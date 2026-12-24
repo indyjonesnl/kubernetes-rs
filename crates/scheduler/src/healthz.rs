@@ -16,57 +16,16 @@
 //!   scheduling loop has no equivalent sync primitive, so the flag is set
 //!   immediately before the scheduler runs, approximating "all handlers ran".
 
-use kubernetes_rs_common::leaderelection::LeaderElector;
+use kubernetes_rs_common::leaderelection::HealthzAdaptor;
 use kubernetes_rs_middleware::healthz::{self, HealthChecker};
 use kubernetes_rs_middleware::lifecycle::LifecycleSignal;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 /// `NewLeaderHealthzAdaptor(time.Second * 20)`
 /// (cmd/kube-scheduler/app/options/options.go:373).
 pub const HEALTHZ_WATCHDOG_TIMEOUT: Duration = Duration::from_secs(20);
-
-/// `HealthzAdaptor` (staging/src/k8s.io/client-go/tools/leaderelection/healthzadaptor.go:32-67):
-/// the `/healthz` check that fails the endpoint when we hold the lease but
-/// have not renewed it within the timeout.
-///
-/// The adaptor is created *before* the elector exists (upstream wires it in
-/// `makeLeaderElectionConfig` and ties it to the elector with
-/// `SetLeaderElection` in `RunOrDie`), so it is nil-safe: until
-/// [`LeaderElectionWatchdog::set_elector`] is called it reports `Ok(())`.
-pub struct LeaderElectionWatchdog {
-    timeout: Duration,
-    elector: Mutex<Option<Arc<LeaderElector>>>,
-}
-
-impl LeaderElectionWatchdog {
-    pub fn new(timeout: Duration) -> Self {
-        Self {
-            timeout,
-            elector: Mutex::new(None),
-        }
-    }
-
-    /// `SetLeaderElection` (healthzadaptor.go:55-59).
-    pub fn set_elector(&self, elector: Arc<LeaderElector>) {
-        *self.elector.lock().unwrap() = Some(elector);
-    }
-}
-
-impl HealthChecker for LeaderElectionWatchdog {
-    fn name(&self) -> &str {
-        "leaderElection"
-    }
-
-    fn check(&self) -> Result<(), String> {
-        let elector = self.elector.lock().unwrap();
-        match elector.as_ref() {
-            Some(elector) => elector.check(self.timeout),
-            None => Ok(()),
-        }
-    }
-}
 
 /// The checks for `/healthz` and `/readyz`, ready for the serve path. The
 /// paths are reported to `/statusz` via [`healthz_paths`] instead.
@@ -82,7 +41,7 @@ pub struct HealthzMaterial {
 /// watchdog (if enabled) + shutdown + `sched-handler-sync`
 /// (cmd/kube-scheduler/app/server.go:183-204).
 pub fn build_healthz(
-    watchdog: Option<Arc<LeaderElectionWatchdog>>,
+    watchdog: Option<Arc<HealthzAdaptor>>,
     shutdown_signal: LifecycleSignal,
     handlers_synced: Arc<AtomicBool>,
 ) -> HealthzMaterial {

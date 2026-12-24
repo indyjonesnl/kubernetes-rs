@@ -3,16 +3,14 @@
 //! here, and the bin stays trivial. Public (but hidden) only so
 //! `tests/it/cli_flags.rs` can exercise the flags.
 
-use crate::healthz::{
-    build_healthz, healthz_paths, LeaderElectionWatchdog, HEALTHZ_WATCHDOG_TIMEOUT,
-};
+use crate::healthz::{build_healthz, healthz_paths, HEALTHZ_WATCHDOG_TIMEOUT};
 use crate::informer_startup::{self, Phase};
 use crate::scheduler::Scheduler;
 use crate::{data_plane, profile, scheduler_config};
 use anyhow::Result;
 use axum::Router;
 use clap::Parser;
-use kubernetes_rs_common::leaderelection::LeaderElector;
+use kubernetes_rs_common::leaderelection::{HealthzAdaptor, LeaderElector};
 use kubernetes_rs_common::observability::MetricsRegistry;
 use kubernetes_rs_common::resources::Pod;
 use kubernetes_rs_middleware::healthz::{
@@ -761,7 +759,7 @@ pub async fn run_cli() -> Result<()> {
     let handlers_synced = Arc::new(AtomicBool::new(false));
     let watchdog = le
         .enabled
-        .then(|| Arc::new(LeaderElectionWatchdog::new(HEALTHZ_WATCHDOG_TIMEOUT)));
+        .then(|| Arc::new(HealthzAdaptor::new(HEALTHZ_WATCHDOG_TIMEOUT)));
     let mut healthz = build_healthz(
         watchdog.clone(),
         shutdown_initiated,
@@ -786,7 +784,15 @@ pub async fn run_cli() -> Result<()> {
     }
     let elector = le
         .enabled
-        .then(|| new_leader_elector(storage.clone(), &ctx, &component_config, identity))
+        .then(|| {
+            new_leader_elector(
+                storage.clone(),
+                &ctx,
+                &component_config,
+                identity,
+                watchdog.clone(),
+            )
+        })
         .transpose()?;
     if args.leader_election_lock_key.is_some() {
         warn!("--leader-election-lock-key is ignored: the lock is a coordination.k8s.io Lease");
@@ -801,14 +807,7 @@ pub async fn run_cli() -> Result<()> {
             .with_handlers_synced(handlers_synced),
     );
     resource_metrics.set(&scheduler, elector.as_ref());
-    run_scheduling(
-        scheduler,
-        elector,
-        watchdog,
-        &ctx,
-        profiles.delay_cache_until_active,
-    )
-    .await
+    run_scheduling(scheduler, elector, &ctx, profiles.delay_cache_until_active).await
 }
 
 /// `resourcelock.New` (client-go
@@ -926,6 +925,7 @@ fn new_leader_elector<L>(
     ctx: &kubernetes_rs_common::signal::ShutdownContext,
     cfg: &crate::component_config::KubeSchedulerConfiguration,
     identity: Option<String>,
+    watch_dog: Option<Arc<HealthzAdaptor>>,
 ) -> Result<Arc<kubernetes_rs_common::leaderelection::LeaderElector>>
 where
     L: kubernetes_rs_storage::Storage + Send + Sync + 'static,
@@ -981,7 +981,7 @@ where
                 }),
                 on_new_leader: None,
             },
-            watch_dog: None,
+            watch_dog,
             // server.go:297-299
             coordinated: kubernetes_rs_common::feature_gates::enabled(
                 kubernetes_rs_common::feature_gates::Feature::CoordinatedLeaderElection,
@@ -996,7 +996,6 @@ where
 async fn run_scheduling<S>(
     scheduler: Arc<Scheduler<S>>,
     elector: Option<Arc<kubernetes_rs_common::leaderelection::LeaderElector>>,
-    watchdog: Option<Arc<LeaderElectionWatchdog>>,
     ctx: &kubernetes_rs_common::signal::ShutdownContext,
     delay: bool,
 ) -> Result<()>
@@ -1004,16 +1003,12 @@ where
     S: kubernetes_rs_storage::Storage + Send + Sync + 'static,
 {
     if let Some(elector) = elector {
-        // Wire the watchdog to the elector once it exists (adapted to the
-        // adaptor being created before the elector; healthzadaptor.go:55-59).
-        if let Some(w) = &watchdog {
-            w.set_elector(elector.clone());
-        }
-        // `leaderElector.Run(ctx)`; on cancel it releases the lock before
+        // `leaderElector.Run(ctx)` through `RunOrDie`, which registers the
+        // watchdog (leaderelection.go:224-235); on cancel it releases the lock before
         // returning, then OnStoppedLeading exits 0.
         let election = {
             let (elector, ctx) = (elector.clone(), ctx.clone());
-            tokio::spawn(async move { elector.run(ctx).await })
+            tokio::spawn(async move { elector.run_or_die(ctx).await })
         };
 
         // server.go:292-294: unless `DelayCacheUntilActive`, the informers
@@ -1141,7 +1136,7 @@ pub async fn run_api_mode(
     let (le, _, _) = leader_election_from_config(component_config)?;
     let watchdog = le
         .enabled
-        .then(|| Arc::new(LeaderElectionWatchdog::new(HEALTHZ_WATCHDOG_TIMEOUT)));
+        .then(|| Arc::new(HealthzAdaptor::new(HEALTHZ_WATCHDOG_TIMEOUT)));
     let mut healthz = build_healthz(
         watchdog.clone(),
         shutdown_initiated,
@@ -1259,18 +1254,12 @@ pub async fn run_api_mode(
             &ctx,
             component_config,
             identity,
+            watchdog,
         )?)
     } else {
         None
     };
     resource_metrics.set(&scheduler, elector.as_ref());
     info!("Scheduler starting (API mode)");
-    run_scheduling(
-        scheduler,
-        elector,
-        watchdog,
-        &ctx,
-        profiles.delay_cache_until_active,
-    )
-    .await
+    run_scheduling(scheduler, elector, &ctx, profiles.delay_cache_until_active).await
 }

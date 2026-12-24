@@ -1321,9 +1321,11 @@ pub async fn run_cli() -> Result<()> {
     // `/healthz` checks: the leader-election watchdog (controllermanager.go:204-213).
     // The secure port is served before the elector exists; the watchdog
     // reports healthy until it is wired in (healthzadaptor.go:45-56).
-    let healthz_watchdog = le
-        .enabled
-        .then(|| Arc::new(crate::healthz::LeaderElectionWatchdog::with_default_timeout()));
+    let healthz_watchdog = le.enabled.then(|| {
+        Arc::new(kubernetes_rs_common::leaderelection::HealthzAdaptor::new(
+            crate::healthz::HEALTHZ_WATCHDOG_TIMEOUT,
+        ))
+    });
     let healthz = MutableHealthzHandler::new(
         healthz_watchdog
             .iter()
@@ -1424,23 +1426,16 @@ pub async fn run_cli() -> Result<()> {
                     }),
                     on_new_leader: None,
                 },
-                watch_dog: None,
+                watch_dog: healthz_watchdog.clone(),
                 coordinated: false,
             },
         )?);
-
-        // Wire the watchdog to the elector (healthzadaptor.go:62-67): the
-        // secure port is already serving, so the check reads the elector at
-        // request time.
-        if let Some(watchdog) = healthz_watchdog.as_ref() {
-            watchdog.set_elector(elector.clone());
-        }
 
         // Start leader election in background (`go leaderElectAndRun`).
         let elector_clone = elector.clone();
         tokio::spawn(async move {
             elector_clone
-                .run(kubernetes_rs_common::signal::ShutdownContext::new())
+                .run_or_die(kubernetes_rs_common::signal::ShutdownContext::new())
                 .await
         });
 

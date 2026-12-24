@@ -36,6 +36,18 @@ pub trait HealthChecker: Send + Sync {
 /// `PingHealthz`.
 pub struct Ping;
 
+/// `leaderelection.HealthzAdaptor` as a `/healthz` check
+/// (client-go tools/leaderelection/healthzadaptor.go).
+impl HealthChecker for kubernetes_rs_common::leaderelection::HealthzAdaptor {
+    fn name(&self) -> &str {
+        kubernetes_rs_common::leaderelection::HealthzAdaptor::name(self)
+    }
+
+    fn check(&self) -> Result<(), String> {
+        kubernetes_rs_common::leaderelection::HealthzAdaptor::check(self).map_err(|e| e.to_string())
+    }
+}
+
 impl HealthChecker for Ping {
     fn name(&self) -> &str {
         "ping"

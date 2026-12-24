@@ -2,7 +2,7 @@
 //!
 //! Ports the upstream `TestLeaderElectionHealthChecker`
 //! (staging/src/k8s.io/client-go/tools/leaderelection/healthzadaptor_test.go)
-//! against the Rust `LeaderElectionWatchdog` and the `sched-handler-sync` /
+//! against the Rust `HealthzAdaptor` and the `sched-handler-sync` /
 //! shutdown checks built by `healthz::build_healthz`, plus the tests for
 //! `healthz_paths`. The middleware crate's tests cover the routing and the
 //! ping fallback; this file covers the scheduler-specific logic.
@@ -11,6 +11,7 @@
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use kubernetes_rs_common::leaderelection::HealthzAdaptor;
 use kubernetes_rs_common::leaderelection::{
     ElectionConfig, LeaderCallbacks, LeaderElectionRecord, LeaderElector, ResourceLock,
 };
@@ -18,9 +19,7 @@ use kubernetes_rs_common::signal::ShutdownContext;
 use kubernetes_rs_common::{Error, Result};
 use kubernetes_rs_middleware::healthz::HealthChecker;
 use kubernetes_rs_middleware::lifecycle::LifecycleSignal;
-use kubernetes_rs_scheduler::healthz::{
-    build_healthz, healthz_paths, LeaderElectionWatchdog, HEALTHZ_WATCHDOG_TIMEOUT,
-};
+use kubernetes_rs_scheduler::healthz::{build_healthz, healthz_paths, HEALTHZ_WATCHDOG_TIMEOUT};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -97,7 +96,7 @@ fn elector_at(
 /// `HealthzAdaptor.Name()` (healthzadaptor.go:38-40).
 #[test]
 fn watchdog_name_is_leader_election() {
-    let watchdog = LeaderElectionWatchdog::new(HEALTHZ_WATCHDOG_TIMEOUT);
+    let watchdog = HealthzAdaptor::new(HEALTHZ_WATCHDOG_TIMEOUT);
     assert_eq!(watchdog.name(), "leaderElection");
 }
 
@@ -105,7 +104,7 @@ fn watchdog_name_is_leader_election() {
 /// created before the elector exists, so it must not fail in that window.
 #[test]
 fn watchdog_without_elector_is_ok() {
-    let watchdog = LeaderElectionWatchdog::new(HEALTHZ_WATCHDOG_TIMEOUT);
+    let watchdog = HealthzAdaptor::new(HEALTHZ_WATCHDOG_TIMEOUT);
     assert!(watchdog.check().is_ok());
 }
 
@@ -114,10 +113,11 @@ fn watchdog_without_elector_is_ok() {
 #[test]
 fn watchdog_far_expired_is_error() {
     let now = Utc::now();
-    let watchdog = LeaderElectionWatchdog::new(HEALTHZ_WATCHDOG_TIMEOUT);
+    let watchdog = HealthzAdaptor::new(HEALTHZ_WATCHDOG_TIMEOUT);
     let elector = elector_at("baz", now, now + chrono::Duration::hours(1));
-    watchdog.set_elector(Arc::new(elector));
-    let err = watchdog.check().unwrap_err();
+    let held = Arc::new(elector);
+    watchdog.set_leader_election(&held);
+    let err = watchdog.check().unwrap_err().to_string();
     assert!(
         err.contains("failed election to renew leadership on lease kube-scheduler"),
         "unexpected error: {err}"
@@ -129,9 +129,10 @@ fn watchdog_far_expired_is_error() {
 #[test]
 fn watchdog_current_is_ok() {
     let now = Utc::now();
-    let watchdog = LeaderElectionWatchdog::new(HEALTHZ_WATCHDOG_TIMEOUT);
+    let watchdog = HealthzAdaptor::new(HEALTHZ_WATCHDOG_TIMEOUT);
     let elector = elector_at("baz", now, now);
-    watchdog.set_elector(Arc::new(elector));
+    let held = Arc::new(elector);
+    watchdog.set_leader_election(&held);
     assert!(watchdog.check().is_ok());
 }
 
@@ -140,9 +141,10 @@ fn watchdog_current_is_ok() {
 #[test]
 fn watchdog_expired_within_timeout_is_ok() {
     let now = Utc::now();
-    let watchdog = LeaderElectionWatchdog::new(HEALTHZ_WATCHDOG_TIMEOUT);
+    let watchdog = HealthzAdaptor::new(HEALTHZ_WATCHDOG_TIMEOUT);
     let elector = elector_at("baz", now, now + chrono::Duration::seconds(61));
-    watchdog.set_elector(Arc::new(elector));
+    let held = Arc::new(elector);
+    watchdog.set_leader_election(&held);
     assert!(watchdog.check().is_ok());
 }
 
@@ -151,9 +153,10 @@ fn watchdog_expired_within_timeout_is_ok() {
 #[test]
 fn watchdog_other_server_holder_is_ok() {
     let now = Utc::now();
-    let watchdog = LeaderElectionWatchdog::new(HEALTHZ_WATCHDOG_TIMEOUT);
+    let watchdog = HealthzAdaptor::new(HEALTHZ_WATCHDOG_TIMEOUT);
     let elector = elector_at("bing", now, now + chrono::Duration::hours(1));
-    watchdog.set_elector(Arc::new(elector));
+    let held = Arc::new(elector);
+    watchdog.set_leader_election(&held);
     assert!(watchdog.check().is_ok());
 }
 
@@ -176,8 +179,9 @@ fn build_healthz_without_watchdog() {
 #[test]
 fn build_healthz_with_watchdog() {
     let now = Utc::now();
-    let watchdog = Arc::new(LeaderElectionWatchdog::new(HEALTHZ_WATCHDOG_TIMEOUT));
-    watchdog.set_elector(Arc::new(elector_at("baz", now, now)));
+    let watchdog = Arc::new(HealthzAdaptor::new(HEALTHZ_WATCHDOG_TIMEOUT));
+    let held = Arc::new(elector_at("baz", now, now));
+    watchdog.set_leader_election(&held);
     let material = build_healthz(
         Some(watchdog.clone()),
         LifecycleSignal::new("ShutdownInitiated"),
@@ -197,12 +201,9 @@ fn build_healthz_with_watchdog() {
 #[test]
 fn build_healthz_watchdog_failure_propagates() {
     let now = Utc::now();
-    let watchdog = Arc::new(LeaderElectionWatchdog::new(HEALTHZ_WATCHDOG_TIMEOUT));
-    watchdog.set_elector(Arc::new(elector_at(
-        "baz",
-        now,
-        now + chrono::Duration::hours(1),
-    )));
+    let watchdog = Arc::new(HealthzAdaptor::new(HEALTHZ_WATCHDOG_TIMEOUT));
+    let held = Arc::new(elector_at("baz", now, now + chrono::Duration::hours(1)));
+    watchdog.set_leader_election(&held);
     let material = build_healthz(
         Some(watchdog),
         LifecycleSignal::new("ShutdownInitiated"),

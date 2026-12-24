@@ -21,12 +21,6 @@ pub struct SetCredentialsArgs {
     /// Path to client-key file for the user entry
     #[arg(long)]
     pub client_key: Option<String>,
-    /// Base64-encoded client certificate data (kubernetes-rs only)
-    #[arg(long)]
-    pub client_certificate_data: Option<String>,
-    /// Base64-encoded client key data (kubernetes-rs only)
-    #[arg(long)]
-    pub client_key_data: Option<String>,
     /// Bearer token for the user entry
     #[arg(long)]
     pub token: Option<String>,
@@ -137,13 +131,6 @@ impl SetCredentialsArgs {
                 &mut user.client_key,
                 &mut user.client_key_data,
             )?;
-        }
-
-        if let Some(data) = &self.client_certificate_data {
-            user.client_certificate_data = non_empty(data);
-        }
-        if let Some(data) = &self.client_key_data {
-            user.client_key_data = non_empty(data);
         }
 
         let mut set_token = false;

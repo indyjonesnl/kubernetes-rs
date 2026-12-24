@@ -777,29 +777,6 @@ users:
         assert_eq!(c.cluster.server, "https://x:6443");
     }
 
-    #[tokio::test]
-    async fn test_set_credentials_with_cert_data() {
-        let (_f, path) = create_test_kubeconfig();
-        execute(
-            ConfigCommands::SetCredentials(Box::new(SetCredentialsArgs {
-                name: "data-user".to_string(),
-                client_certificate_data: Some("Y2VydC1kYXRh".to_string()),
-                client_key_data: Some("a2V5LWRhdGE=".to_string()),
-                ..Default::default()
-            })),
-            Some(path.to_str().unwrap()),
-        )
-        .await
-        .unwrap();
-        let config = KubeConfig::load_from_file(&path).unwrap();
-        let user = config.users.iter().find(|u| u.name == "data-user").unwrap();
-        assert_eq!(
-            user.user.client_certificate_data,
-            Some("Y2VydC1kYXRh".to_string())
-        );
-        assert_eq!(user.user.client_key_data, Some("a2V5LWRhdGE=".to_string()));
-    }
-
     // set_context.go:135 sets the namespace only when the flag is given.
     #[tokio::test]
     async fn test_set_context_without_namespace_writes_none() {

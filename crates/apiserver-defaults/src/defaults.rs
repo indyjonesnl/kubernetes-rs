@@ -246,6 +246,26 @@ pub fn default_resource_list(list: &mut Option<std::collections::HashMap<String,
     }
 }
 
+/// The defaults of a `PersistentVolumeSpec`'s volume source and capacity,
+/// which `SetObjectDefaults_PersistentVolume`
+/// (pkg/apis/core/v1/zz_generated.defaults.go) and
+/// `SetObjectDefaults_VolumeAttachment`'s `inlineVolumeSpec`
+/// (pkg/apis/storage/v1/zz_generated.defaults.go:66-114) both apply.
+pub fn default_persistent_volume_sources(
+    spec: &mut kubernetes_rs_common::resources::volume::PersistentVolumeSpec,
+) {
+    if let Some(iscsi) = spec.iscsi.as_mut() {
+        iscsi.set_defaults();
+    }
+    // SetDefaults_HostPathVolumeSource (pkg/apis/core/v1/defaults.go).
+    if let Some(hp) = spec.host_path.as_mut() {
+        hp.r#type
+            .get_or_insert(kubernetes_rs_common::resources::volume::HostPathType::Unset);
+    }
+    spec.more_sources.apply_defaults();
+    default_resource_map(&mut spec.capacity);
+}
+
 /// [`default_resource_list`] for a non-optional ResourceList (a Go map field
 /// without a pointer, e.g. `PersistentVolumeSpec.Capacity`).
 pub fn default_resource_map(list: &mut std::collections::HashMap<String, String>) {

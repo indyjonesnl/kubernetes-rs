@@ -410,6 +410,73 @@ mod tests {
         assert!(matches!(err, Error::NotFound(_)), "{err:?}");
     }
 
+    async fn defaulted(mut object: serde_json::Value) -> serde_json::Value {
+        SchemeObjectDefaulter
+            .default_object(&apps_deployments(), &mut object)
+            .await;
+        object
+    }
+
+    #[tokio::test]
+    async fn defaulter_defaults_a_resource_claim_and_template_after_patch() {
+        // SetDefaults_ExactDeviceRequest / _DeviceSubRequest
+        // (pkg/apis/resource/v1/defaults.go).
+        let devices = serde_json::json!({"requests": [
+            {"name": "a", "exactly": {"deviceClassName": "c"}},
+            {"name": "b", "firstAvailable": [{"name": "s", "deviceClassName": "c"}]}]});
+        let claim = defaulted(serde_json::json!({
+            "apiVersion": "resource.k8s.io/v1", "kind": "ResourceClaim",
+            "metadata": {"name": "c"}, "spec": {"devices": devices}
+        }))
+        .await;
+        let template = defaulted(serde_json::json!({
+            "apiVersion": "resource.k8s.io/v1", "kind": "ResourceClaimTemplate",
+            "metadata": {"name": "t"}, "spec": {"spec": {"devices": devices}}
+        }))
+        .await;
+        for spec in [&claim["spec"], &template["spec"]["spec"]] {
+            let requests = &spec["devices"]["requests"];
+            for request in [&requests[0]["exactly"], &requests[1]["firstAvailable"][0]] {
+                assert_eq!(request["allocationMode"], "ExactCount", "{spec}");
+                assert_eq!(request["count"], 1, "{spec}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn defaulter_defaults_a_resource_slice_after_patch() {
+        // SetDefaults_DeviceTaint (pkg/apis/resource/v1/defaults.go).
+        let slice = defaulted(serde_json::json!({
+            "apiVersion": "resource.k8s.io/v1", "kind": "ResourceSlice",
+            "metadata": {"name": "s"},
+            "spec": {"driver": "d", "nodeName": "n",
+                "pool": {"name": "p", "generation": 1, "resourceSliceCount": 1},
+                "devices": [{"name": "dev", "taints": [{"key": "k", "effect": "NoSchedule"}]}]}
+        }))
+        .await;
+        assert!(
+            slice["spec"]["devices"][0]["taints"][0]["timeAdded"].is_string(),
+            "{slice}"
+        );
+    }
+
+    #[tokio::test]
+    async fn defaulter_defaults_a_volume_attachment_inline_spec_after_patch() {
+        // SetObjectDefaults_VolumeAttachment
+        // (pkg/apis/storage/v1/zz_generated.defaults.go).
+        let va = defaulted(serde_json::json!({
+            "apiVersion": "storage.k8s.io/v1", "kind": "VolumeAttachment",
+            "metadata": {"name": "va"},
+            "spec": {"attacher": "a", "nodeName": "n",
+                "source": {"inlineVolumeSpec": {"hostPath": {"path": "/x"}}}}
+        }))
+        .await;
+        assert_eq!(
+            va["spec"]["source"]["inlineVolumeSpec"]["hostPath"]["type"], "",
+            "{va}"
+        );
+    }
+
     fn apps_deployments() -> GroupVersionResource {
         GroupVersionResource {
             group: "apps".into(),

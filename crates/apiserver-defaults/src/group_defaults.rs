@@ -145,6 +145,16 @@ pub fn apply_storage_class_defaults(sc: &mut StorageClass) {
     }
 }
 
+/// `SetObjectDefaults_VolumeAttachment`
+/// (pkg/apis/storage/v1/zz_generated.defaults.go:66-114).
+pub fn apply_volume_attachment_defaults(
+    va: &mut kubernetes_rs_common::resources::VolumeAttachment,
+) {
+    if let Some(inline) = va.spec.source.inline_volume_spec.as_mut() {
+        crate::defaults::default_persistent_volume_sources(inline);
+    }
+}
+
 /// The v1 defaulting a decoded CSIDriver goes through: `SetDefaults_CSIDriver`
 /// (pkg/apis/storage/v1/defaults.go:43-71). Runs on create and update.
 pub fn apply_csi_driver_defaults(driver: &mut CSIDriver) {

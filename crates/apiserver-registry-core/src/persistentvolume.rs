@@ -47,22 +47,9 @@ pub fn convert_to_internal(pv: &mut PersistentVolume) {
     if pv.spec.volume_mode.is_none() {
         pv.spec.volume_mode = Some(PersistentVolumeMode::Filesystem);
     }
-    // SetObjectDefaults_PersistentVolume (zz_generated.defaults.go:151-155).
-    if let Some(iscsi) = pv.spec.iscsi.as_mut() {
-        iscsi.set_defaults();
-    }
-
-    // SetDefaults_HostPathVolumeSource (defaults.go:408), reached from
-    // SetObjectDefaults_PersistentVolume (zz_generated.defaults.go:138).
-    if let Some(hp) = pv.spec.host_path.as_mut() {
-        hp.r#type
-            .get_or_insert(kubernetes_rs_common::resources::volume::HostPathType::Unset);
-    }
-
-    // SetObjectDefaults_PersistentVolume (zz_generated.defaults.go:137-181)
-    pv.spec.more_sources.apply_defaults();
-    // SetObjectDefaults_PersistentVolume (zz_generated.defaults.go:136).
-    kubernetes_rs_apiserver_defaults::defaults::default_resource_map(&mut pv.spec.capacity);
+    // The volume source and capacity defaults of
+    // SetObjectDefaults_PersistentVolume (zz_generated.defaults.go:136-181).
+    kubernetes_rs_apiserver_defaults::defaults::default_persistent_volume_sources(&mut pv.spec);
 }
 
 /// `GetWarningsForPersistentVolume` (pkg/api/persistentvolume/util.go:40-110).

@@ -590,6 +590,23 @@ impl ObjectDefaulter for SchemeObjectDefaulter {
                 default_typed(object, g::apply_storage_class_defaults)
             }
             ("storage.k8s.io", "CSIDriver") => default_typed(object, g::apply_csi_driver_defaults),
+            ("storage.k8s.io", "VolumeAttachment") => {
+                default_typed(object, g::apply_volume_attachment_defaults)
+            }
+            // `SetObjectDefaults_ResourceClaim`, `_ResourceClaimTemplate` and
+            // `_ResourceSlice` (pkg/apis/resource/v1/zz_generated.defaults.go).
+            ("resource.k8s.io", "ResourceClaim") => default_typed(
+                object,
+                kubernetes_rs_common::defaults::default_resource_claim,
+            ),
+            ("resource.k8s.io", "ResourceClaimTemplate") => default_typed(
+                object,
+                kubernetes_rs_common::defaults::default_resource_claim_template,
+            ),
+            ("resource.k8s.io", "ResourceSlice") => default_typed(
+                object,
+                kubernetes_rs_common::defaults::default_resource_slice,
+            ),
             ("resource.k8s.io", "DeviceTaintRule") => {
                 default_typed(object, g::apply_device_taint_rule_defaults)
             }

@@ -1402,8 +1402,9 @@ mod tests {
             .with_node_status_report_frequency(Some(Duration::from_secs(300)));
         k.update_node_status().await.unwrap();
         let old = backdate_ready_heartbeat(&storage, 30).await;
-        // Just under the period (no delay): still skipped.
-        k.set_last_status_report_for_test(Duration::from_secs(299));
+        // Under the period (no delay): still skipped. The margin covers the
+        // real time that passes before the gate reads the clock.
+        k.set_last_status_report_for_test(Duration::from_secs(240));
         k.update_node_status().await.unwrap();
         assert_eq!(ready_heartbeat(&storage).await, old);
         // Period elapsed: refreshed.

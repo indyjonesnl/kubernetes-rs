@@ -109,6 +109,12 @@ if it is malformed or has an unknown verdict the PR shows "INVALID latest review
 record" and needs a new review; the script never falls back to an older valid
 marker. Only a validated `MERGEABLE` marker for the current head counts.
 
+Exit status: 0 only when every PR given is READY TO MERGE. A merged or closed PR
+is not (there is nothing left to merge), so it gives 1, like any PR that is not
+ready. A usage error gives 2. A failed GitHub API call aborts the script with a
+non-zero status. `scripts/tests/test-pr-review.sh` covers both scripts with a
+mocked `gh`.
+
 followed by a one-line summary and the full review in a collapsed block. Rules:
 
 - Post **every** review and re-review, including `MERGEABLE` ones.

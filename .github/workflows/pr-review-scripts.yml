@@ -1,0 +1,25 @@
+name: PR review scripts
+
+# scripts/pr-review-state.sh decides whether a PR may be merged: test it and
+# keep it ShellCheck-clean.
+
+on:
+  pull_request:
+    paths:
+      - 'scripts/pr-review-*.sh'
+      - 'scripts/tests/test-pr-review.sh'
+      - '.github/workflows/pr-review-scripts.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: shellcheck + tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+      - name: ShellCheck
+        run: shellcheck scripts/pr-review-state.sh scripts/pr-review-comment.sh scripts/tests/test-pr-review.sh
+      - name: Tests (mocked gh)
+        run: bash scripts/tests/test-pr-review.sh

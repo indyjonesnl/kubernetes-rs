@@ -8,7 +8,9 @@
 # Prints one block per PR: head, base, merge state, CI, the latest recorded
 # review (from the `<!-- pr-review:v1 ... -->` marker comments written by
 # scripts/pr-review-comment.sh) and the next step. Exit status is 0 when every
-# PR given is READY TO MERGE, 1 otherwise.
+# PR given is READY TO MERGE, 1 otherwise. A merged or closed PR has nothing left
+# to merge, so it is not READY TO MERGE and counts towards exit 1. A usage error
+# exits 2; a failed GitHub API call aborts the script with a non-zero status.
 set -euo pipefail
 
 repo="${PR_REVIEW_REPO:-indyjonesnl/kubernetes-rs}"
@@ -31,7 +33,7 @@ for pr in "$@"; do
   title="$(jq -r .title <<<"$info")"
 
   echo "== #$pr $title"
-  if [ "$merged" = "true" ]; then echo "   MERGED"; echo; continue; fi
+  if [ "$merged" = "true" ]; then echo "   MERGED"; echo; all_ready=1; continue; fi
   if [ "$state" != "open" ]; then echo "   $state (not merged)"; echo; all_ready=1; continue; fi
 
   # CI on the exact head: every check run (all pages) and the combined commit
@@ -57,11 +59,11 @@ for pr in "$@"; do
   # repository is public, anyone can comment).
   last="$(gh api --paginate "repos/$repo/issues/$pr/comments?per_page=100" \
     --jq ".[] | select(.user.login == \"$trusted\") | select(.body | contains(\"<!-- pr-review:v1\")) | .body | @json" \
-    | tail -n 1 || true)"
+    | tail -n 1)"
   marker="" r_head="" r_verdict="" invalid=""
   if [ -n "$last" ]; then
     first_line="$(jq -r . <<<"$last" | head -n 1 | tr -d '\r')"
-    if printf '%s' "$first_line" | grep -Eq '^<!-- pr-review:v1 head=[0-9a-f]{40} verdict=(MERGEABLE|NOT_MERGEABLE) job=[0-9a-f]{12} -->$'; then
+    if grep -Eq '^<!-- pr-review:v1 head=[0-9a-f]{40} verdict=(MERGEABLE|NOT_MERGEABLE) job=[0-9a-f]{12} -->$' <<<"$first_line"; then
       marker="$first_line"
       r_head="$(sed -n 's/.* head=\([0-9a-f]\{40\}\) .*/\1/p' <<<"$marker")"
       r_verdict="$(sed -n 's/.* verdict=\(MERGEABLE\|NOT_MERGEABLE\) .*/\1/p' <<<"$marker")"
@@ -103,7 +105,6 @@ for pr in "$@"; do
     next="mergeable_state is '$mstate', not 'clean': wait for GitHub to compute it, then re-run"
   else
     next="READY TO MERGE: gh pr merge $pr --repo $repo --merge --match-head-commit $head"
-    all_ready=$((all_ready))
     echo "   next: $next"
     echo
     continue

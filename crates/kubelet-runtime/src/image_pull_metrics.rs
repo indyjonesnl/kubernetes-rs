@@ -1,17 +1,124 @@
-//! Port of `pkg/kubelet/images/pullmanager/metrics.go` (release-1.35): the
+//! The image manager's metrics: `ensure_image_requests_total`
+//! (`pkg/kubelet/images/metrics.go`), `image_pull_duration_seconds`
+//! (`pkg/kubelet/metrics/metrics.go`, `ImagePullDuration`), and
+//! `pkg/kubelet/images/pullmanager/metrics.go` (release-1.35): the
 //! `kubelet_imagemanager_*` metrics and `meteringRecordsAccessor`, a
 //! `PullRecordsAccessor` wrapper that refreshes the on-disk record gauges
 //! after every successful write or delete.
 //!
-//! The in-memory cache usage gauges are defined here
-//! (`inmemory_pullintents_usage_percent`, `inmemory_pulledrecords_usage_percent`)
-//! and are fed by the cached accessor (kubelet-P2-25f).
+//! The in-memory cache usage gauges are fed by wrapping the cached accessor.
 
-use prometheus::{Gauge, IntCounterVec, Opts, Registry};
+use std::sync::{LazyLock, Once};
+
+use kubernetes_rs_common::observability::register_tracked;
+use prometheus::{Gauge, HistogramOpts, HistogramVec, IntCounterVec, Opts, Registry};
 
 use super::image_pull_manager::{
-    Error, FsPullRecordsAccessor, ImagePullIntent, ImagePulledRecord, PullRecordsAccessor,
+    CachedPullRecordsAccessor, Error, FsPullRecordsAccessor, ImagePullIntent, ImagePulledRecord,
+    PullRecordsAccessor,
 };
+
+/// The package-level vars of `pullmanager/metrics.go`.
+pub static IMAGE_PULL_METRICS: LazyLock<ImagePullMetrics> = LazyLock::new(ImagePullMetrics::new);
+
+/// `ensureImageRequestsCounter` (`images/metrics.go`).
+pub static ENSURE_IMAGE_REQUESTS_TOTAL: LazyLock<IntCounterVec> = LazyLock::new(|| {
+    IntCounterVec::new(
+        Opts::new(
+            "ensure_image_requests_total",
+            "[ALPHA] Number of ensure-image requests processed by the kubelet.",
+        )
+        .subsystem("kubelet_image_manager"),
+        &["pull_policy", "present_locally", "pull_required"],
+    )
+    .expect("static metric opts are valid")
+});
+
+/// `ImagePullDuration`, with `imagePullDurationBuckets`.
+pub static IMAGE_PULL_DURATION_SECONDS: LazyLock<HistogramVec> = LazyLock::new(|| {
+    HistogramVec::new(
+        HistogramOpts::new(
+            "image_pull_duration_seconds",
+            "[ALPHA] Duration in seconds to pull an image.",
+        )
+        .subsystem("kubelet")
+        .buckets(vec![
+            1.0, 5.0, 10.0, 20.0, 30.0, 60.0, 120.0, 180.0, 240.0, 300.0, 360.0, 480.0, 600.0,
+            900.0, 1200.0, 1800.0, 2700.0, 3600.0,
+        ]),
+        &["image_size_in_bytes"],
+    )
+    .expect("static metric opts are valid")
+});
+
+const MIB: u64 = 1024 * 1024;
+const GIB: u64 = 1024 * MIB;
+
+/// `imageSizeBuckets`: lower bound (exclusive) and label.
+const IMAGE_SIZE_BUCKETS: [(u64, &str); 12] = [
+    (0, "0-10MB"),
+    (10 * MIB, "10MB-100MB"),
+    (100 * MIB, "100MB-500MB"),
+    (500 * MIB, "500MB-1GB"),
+    (GIB, "1GB-5GB"),
+    (5 * GIB, "5GB-10GB"),
+    (10 * GIB, "10GB-20GB"),
+    (20 * GIB, "20GB-30GB"),
+    (30 * GIB, "30GB-40GB"),
+    (40 * GIB, "40GB-60GB"),
+    (60 * GIB, "60GB-100GB"),
+    (100 * GIB, "GT100GB"),
+];
+
+/// `GetImageSizeBucket`.
+pub fn image_size_bucket(size_in_bytes: u64) -> &'static str {
+    IMAGE_SIZE_BUCKETS
+        .iter()
+        .rev()
+        .find(|(lower, _)| size_in_bytes > *lower)
+        .map_or("N/A", |(_, label)| label)
+}
+
+/// `recordEnsureImageRequest`; `None` is "unknown".
+pub fn record_ensure_image_request(
+    pull_policy: &str,
+    present_locally: Option<bool>,
+    pull_required: Option<bool>,
+) {
+    let label = |b: Option<bool>| match b {
+        Some(true) => "true",
+        Some(false) => "false",
+        None => "unknown",
+    };
+    ENSURE_IMAGE_REQUESTS_TOTAL
+        .with_label_values(&[
+            pull_policy.to_lowercase().as_str(),
+            label(present_locally),
+            label(pull_required),
+        ])
+        .inc();
+}
+
+static REGISTER: Once = Once::new();
+
+/// The `legacyregistry.MustRegister` calls of the three upstream files.
+pub fn register_image_manager_metrics() {
+    REGISTER.call_once(|| {
+        let registry = prometheus::default_registry();
+        let m = &*IMAGE_PULL_METRICS;
+        for gauge in [
+            &m.fs_pull_intents_size,
+            &m.fs_pulled_records_size,
+            &m.in_mem_intents_percent,
+            &m.in_mem_pulled_records_percent,
+        ] {
+            let _ = register_tracked(registry, gauge);
+        }
+        let _ = register_tracked(registry, &m.must_pull_checks_total);
+        let _ = register_tracked(registry, &*ENSURE_IMAGE_REQUESTS_TOTAL);
+        let _ = register_tracked(registry, &*IMAGE_PULL_DURATION_SECONDS);
+    });
+}
 
 /// `imageManagerSubsystem = kubeletmetrics.KubeletSubsystem + "_imagemanager"`.
 const IMAGE_MANAGER_SUBSYSTEM: &str = "kubelet_imagemanager";
@@ -29,6 +136,15 @@ impl SizeExposedPullRecordsAccessor for FsPullRecordsAccessor {
     }
     fn pulled_records_size(&self) -> Result<usize, Error> {
         FsPullRecordsAccessor::pulled_records_size(self)
+    }
+}
+
+impl SizeExposedPullRecordsAccessor for CachedPullRecordsAccessor {
+    fn intents_size(&self) -> Result<usize, Error> {
+        Ok(CachedPullRecordsAccessor::intents_size(self))
+    }
+    fn pulled_records_size(&self) -> Result<usize, Error> {
+        Ok(CachedPullRecordsAccessor::pulled_records_size(self))
     }
 }
 

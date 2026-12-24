@@ -866,6 +866,23 @@ impl crate::image_manager::image_puller::ImageService for PullService<'_> {
     }
 }
 
+/// The metric variables of one `EnsureImageExists` call, recorded on drop.
+struct EnsureImageRequest<'a> {
+    pull_policy: &'a str,
+    present_locally: Option<bool>,
+    pull_required: Option<bool>,
+}
+
+impl Drop for EnsureImageRequest<'_> {
+    fn drop(&mut self) {
+        crate::image_manager::image_pull_metrics::record_ensure_image_request(
+            self.pull_policy,
+            self.present_locally,
+            self.pull_required,
+        );
+    }
+}
+
 /// Memoised pull credentials of one `EnsureImageExists` call (`sync.OnceValues`).
 type PullCredsCell = tokio::sync::OnceCell<
     std::result::Result<Vec<crate::credentialprovider::TrackedAuthConfig>, String>,
@@ -920,6 +937,7 @@ impl CriContainerRuntime {
         let cri = CriClient::connect(socket).await?;
         // `metrics.Register` (`metrics.go:1300-1304`), gated on ImageVolume.
         image_volume_metrics::register_image_volume_metrics();
+        crate::image_manager::image_pull_metrics::register_image_manager_metrics();
         Ok(Self {
             cri,
             static_pods: None,
@@ -1505,6 +1523,12 @@ impl CriContainerRuntime {
         use crate::image_manager::{self as im, ImageErrorKind, ImageManagerError};
         use kubernetes_rs_common::resources::EventType;
         let policy = pull_policy.unwrap_or("IfNotPresent");
+        // The deferred `recordEnsureImageRequest` (`image_manager.go:171-173`).
+        let mut request = EnsureImageRequest {
+            pull_policy: policy,
+            present_locally: None,
+            pull_required: None,
+        };
         let mut cri = self.cri.clone();
         // `makeLookupPullCredentialsFunc` (`image_manager.go:278`): the lookup
         // runs at most once, and no earlier than needed.
@@ -1559,7 +1583,11 @@ impl CriContainerRuntime {
                     .into());
                 }
             };
-            if let Some(present) = present.filter(|p| !p.id.is_empty()) {
+            // `imagePullPrecheck`'s `imageFound`.
+            let present = present.filter(|p| !p.id.is_empty());
+            request.present_locally = Some(present.is_some());
+            if let Some(present) = present {
+                request.pull_required = Some(false);
                 let Some(pm) = self.image_pull_manager.clone() else {
                     // `EnsureImageExists` with `KubeletEnsureSecretPulledImages`
                     // off (`image_manager.go:241-249`).
@@ -1574,6 +1602,7 @@ impl CriContainerRuntime {
                 // `MustAttemptImagePull` (`image_manager.go:251-262`): the
                 // present image is used only when this pod's credentials may
                 // access it.
+                request.pull_required = None;
                 let must_pull = self
                     .must_attempt_image_pull(
                         &*pm,
@@ -1585,6 +1614,7 @@ impl CriContainerRuntime {
                         &creds_cell,
                     )
                     .await?;
+                request.pull_required = Some(must_pull);
                 if !must_pull {
                     log_it(
                         EventType::Normal,
@@ -1596,6 +1626,11 @@ impl CriContainerRuntime {
                     .await;
                     return Ok(present.id);
                 }
+            }
+            // With `Never` and no image, the precheck itself fails and
+            // `pull_required` stays unknown.
+            if request.present_locally == Some(true) {
+                request.pull_required = Some(true);
             }
             if policy == "Never" {
                 // `imageNotPresentOnNeverPolicyError` (`image_manager.go:155`).
@@ -1612,6 +1647,7 @@ impl CriContainerRuntime {
                 }));
             }
         }
+        request.pull_required = Some(true);
         // `pullImage` (`image_manager.go:323-336`): record the intent to pull
         // before anything else, and the outcome on the way out.
         if let Some(pm) = &self.image_pull_manager {
@@ -1726,6 +1762,14 @@ impl CriContainerRuntime {
             (pulled.image_ref, pulled.credentials_used, pulled.image_size);
         // `m.backOff.GC()` (`image_manager.go:378`).
         self.pull_back_off.record_success(std::time::Instant::now());
+        // `ImagePullDuration`, including the time waiting in the puller's queue.
+        crate::image_manager::image_pull_metrics::IMAGE_PULL_DURATION_SECONDS
+            .with_label_values(
+                &[crate::image_manager::image_pull_metrics::image_size_bucket(
+                    size,
+                )],
+            )
+            .observe((started.elapsed().as_millis() as f64) / 1000.0);
         let took = im::go_duration_string(pulled.pull_duration);
         let took_incl_waiting = im::go_duration_string(started.elapsed());
         log_it(

@@ -238,8 +238,14 @@ impl PullManager {
         image_ref: &str,
         get_pod_credentials: GetPodCredentials<'_>,
     ) -> Result<bool, Error> {
-        self.must_attempt_image_pull_with_result(image, image_ref, get_pod_credentials)
-            .0
+        let (must_pull, result) =
+            self.must_attempt_image_pull_with_result(image, image_ref, get_pod_credentials);
+        // The deferred `recordMustAttemptImagePullResult`.
+        if let Some(result) = result {
+            super::image_pull_metrics::IMAGE_PULL_METRICS
+                .record_must_attempt_image_pull_result(result.as_str());
+        }
+        must_pull
     }
 
     /// `MustAttemptImagePull` plus the `resultForMetrics` upstream records in
@@ -549,6 +555,7 @@ pub fn new_main_kubelet_image_pull_manager(
     images: Vec<Image>,
 ) -> Result<Option<Arc<PullManager>>, String> {
     use super::image_pull_manager::{CachedPullRecordsAccessor, FsPullRecordsAccessor};
+    use super::image_pull_metrics::{MeteringRecordsAccessor, IMAGE_PULL_METRICS};
     use super::image_pull_policies::{
         new_image_pull_credential_verification_policy, ImagePullCredentialsVerificationPolicy,
     };
@@ -568,14 +575,25 @@ pub fn new_main_kubelet_image_pull_manager(
     let intent_cache_size = (2 * max_pods).max(2 * max_parallel_pulls);
     let pull_records_cache_size = 5 * max_pods;
 
+    // Both accessors are metered, as `NewFSPullRecordsAccessor` and
+    // `NewCachedPullRecordsAccessor` wrap themselves.
+    let m = &*IMAGE_PULL_METRICS;
     let cached = CachedPullRecordsAccessor::new(
-        Arc::new(fs_accessor),
+        Arc::new(MeteringRecordsAccessor::new(
+            fs_accessor,
+            m.fs_pull_intents_size.clone(),
+            m.fs_pulled_records_size.clone(),
+        )),
         intent_cache_size,
         pull_records_cache_size,
         max_parallel_pulls,
     );
     Ok(Some(Arc::new(PullManager::new(
-        Arc::new(cached),
+        Arc::new(MeteringRecordsAccessor::new(
+            cached,
+            m.in_mem_intents_percent.clone(),
+            m.in_mem_pulled_records_percent.clone(),
+        )),
         enforcer,
         Arc::new(StaticImageLister(images)),
         max_parallel_pulls,

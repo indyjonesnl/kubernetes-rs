@@ -1307,8 +1307,11 @@ mod blocking_fs_offload_tests {
     }
 
     /// Run `op` while a heartbeat ticks; the FIFO IO inside `op` blocks until
-    /// we open the other end. Returns the ticks seen while it was blocked.
-    async fn ticks_while_blocked<Fut>(fifo: std::path::PathBuf, op: Fut) -> usize
+    /// we open the other end. Returns whether the heartbeat ticked five times
+    /// once `op` was blocked in it. No time window: a loaded machine only
+    /// makes this slower, and if `op` stalls the runtime the ticks can only
+    /// happen after the watchdog has released it.
+    async fn ticks_while_blocked<Fut>(fifo: std::path::PathBuf, op: Fut) -> bool
     where
         Fut: std::future::Future<Output = ()> + Send + 'static,
     {
@@ -1320,11 +1323,31 @@ mod blocking_fs_offload_tests {
                 b.fetch_add(1, Ordering::SeqCst);
             }
         });
-        let task = tokio::spawn(op);
-        tokio::time::sleep(Duration::from_millis(300)).await;
-        let ticks = beats.load(Ordering::SeqCst);
-        // Release the blocked FIFO IO (O_RDWR satisfies either end).
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let blocked = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let is_blocked = blocked.clone();
         let release = std::thread::spawn(move || {
+            use std::os::unix::fs::OpenOptionsExt;
+            // A non-blocking write open of a FIFO fails with ENXIO until a
+            // reader is in its open(). Holding the writer then leaves `op`
+            // blocked in read().
+            let deadline = std::time::Instant::now() + Duration::from_secs(30);
+            let writer = loop {
+                let open = std::fs::OpenOptions::new()
+                    .write(true)
+                    .custom_flags(libc::O_NONBLOCK)
+                    .open(&fifo);
+                if open.is_ok() || std::time::Instant::now() > deadline {
+                    break open;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            };
+            let reached = writer.is_ok();
+            is_blocked.store(true, Ordering::SeqCst);
+            // Release on the caller's signal or, if the runtime is stalled,
+            // after 30s.
+            let stalled = release_rx.recv_timeout(Duration::from_secs(30)).is_err();
+            drop(writer);
             // The code under test may block on several FIFO opens/reads in a
             // row, so keep re-opening: each hold lets the peer's open() complete
             // and each drop gives its read an EOF.
@@ -1335,23 +1358,32 @@ mod blocking_fs_offload_tests {
                     .open(&fifo);
                 std::thread::sleep(Duration::from_millis(100));
             }
+            reached && !stalled
         });
+        let task = tokio::spawn(op);
+        while !blocked.load(Ordering::SeqCst) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let base = beats.load(Ordering::SeqCst);
+        while beats.load(Ordering::SeqCst) < base + 5 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let _ = release_tx.send(());
         let _ = tokio::time::timeout(Duration::from_secs(10), task).await;
         hb.abort();
-        let _ = release.join();
-        ticks
+        release.join().unwrap()
     }
 
     #[tokio::test(flavor = "current_thread")]
     async fn create_pod_volumes_does_not_block_the_runtime() {
         let (vm, pod, _storage, fifo) = setup("resync").await;
-        let ticks = ticks_while_blocked(fifo, async move {
+        let ticked = ticks_while_blocked(fifo, async move {
             let _ = vm.create_pod_volumes(&pod).await;
         })
         .await;
         assert!(
-            ticks >= 5,
-            "runtime starved by blocking fs in create_pod_volumes: {ticks} ticks in 300ms"
+            ticked,
+            "runtime starved by blocking fs in create_pod_volumes"
         );
     }
 }

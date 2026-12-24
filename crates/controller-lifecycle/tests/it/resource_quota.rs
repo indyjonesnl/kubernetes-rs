@@ -460,6 +460,62 @@ mod tests {
         assert_eq!(used.get("requests.cpu").unwrap(), "0");
     }
 
+    /// `QuotaMonitor.controllerFor` (resource_quota_monitor.go:146-172): a
+    /// deleted object replenishes the quota of its namespace, ResourceClaims
+    /// included. The wait is shorter than the 30s resync, so only the watch
+    /// can satisfy it.
+    #[tokio::test]
+    async fn test_deleting_a_resource_claim_recalculates_usage() {
+        const COUNT: &str = "count/resourceclaims.resource.k8s.io";
+        const CLAIM: &str = "/registry/resourceclaims/test-ns/claim";
+        const QUOTA: &str = "/registry/resourcequotas/test-ns/quota";
+        let storage = Arc::new(MemoryStorage::new());
+        let claim = serde_json::json!({
+            "apiVersion": "resource.k8s.io/v1", "kind": "ResourceClaim",
+            "metadata": {"name": "claim", "namespace": "test-ns"},
+            "spec": {"devices": {"requests": [
+                {"name": "r", "exactly": {"deviceClassName": "gpu"}}]}},
+        });
+        storage.create(CLAIM, &claim).await.unwrap();
+        let quota = ResourceQuota {
+            type_meta: TypeMeta {
+                kind: "ResourceQuota".to_string(),
+                api_version: "v1".to_string(),
+            },
+            metadata: ObjectMeta::new("quota").with_namespace("test-ns"),
+            spec: ResourceQuotaSpec {
+                hard: Some([(COUNT.to_string(), "5".to_string())].into()),
+                scopes: None,
+                scope_selector: None,
+            },
+            status: None,
+        };
+        storage.create(QUOTA, &quota).await.unwrap();
+        let used_becomes = |want: &'static str| {
+            let storage = storage.clone();
+            async move {
+                tokio::time::timeout(std::time::Duration::from_secs(10), async {
+                    loop {
+                        let quota: ResourceQuota = storage.get(QUOTA).await.unwrap();
+                        let used = quota.status.and_then(|s| s.used).unwrap_or_default();
+                        if used.get(COUNT).map(String::as_str) == Some(want) {
+                            return;
+                        }
+                        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                    }
+                })
+                .await
+                .unwrap_or_else(|_| panic!("status.used[{COUNT}] never became {want}"));
+            }
+        };
+
+        let run = tokio::spawn(Arc::new(ResourceQuotaController::new(storage.clone())).run());
+        used_becomes("1").await;
+        storage.delete(CLAIM).await.unwrap();
+        used_becomes("0").await;
+        run.abort();
+    }
+
     #[tokio::test]
     async fn test_enqueue_quotas_for_event_reacts_to_pod_change() {
         let storage = Arc::new(MemoryStorage::new());

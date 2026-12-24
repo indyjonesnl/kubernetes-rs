@@ -209,3 +209,84 @@ pub fn encode(families: &[MetricFamily], accept: &str) -> prometheus::Result<(St
     }
     Ok((content_type, body))
 }
+
+/// `processStartedAt` (component-base/metrics/http.go), in seconds since the
+/// epoch.
+#[cfg(feature = "axum-support")]
+fn process_started_at() -> i64 {
+    static STARTED: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
+    *STARTED.get_or_init(|| {
+        crate::slis::process_start_time()
+            .map_or_else(|| chrono::Utc::now().timestamp(), |s| s as i64)
+    })
+}
+
+/// The `promhttp` response to a scrape of `families` with the request headers
+/// `request`.
+#[cfg(feature = "axum-support")]
+pub fn response(
+    families: &[MetricFamily],
+    request: &axum::http::HeaderMap,
+) -> axum::response::Response {
+    use axum::http::{header, HeaderValue, StatusCode};
+    use axum::response::IntoResponse;
+
+    let accept = request
+        .get(header::ACCEPT)
+        .and_then(|h| h.to_str().ok())
+        .unwrap_or_default();
+    let (content_type, mut body) = match encode(families, accept) {
+        Ok(encoded) => encoded,
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("An error has occurred while serving metrics:\n\n{e}\n"),
+            )
+                .into_response()
+        }
+    };
+    let compress = wants_gzip(
+        request
+            .get_all(header::ACCEPT_ENCODING)
+            .iter()
+            .filter_map(|h| h.to_str().ok()),
+    );
+    if compress {
+        body = gzip(&body);
+    }
+    let mut response = (
+        [
+            ("Content-Type", content_type),
+            ("Process-Start-Time-Unix", process_started_at().to_string()),
+        ],
+        body,
+    )
+        .into_response();
+    if compress {
+        response
+            .headers_mut()
+            .insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+    }
+    response
+}
+
+/// `metrics.HandlerWithReset` (component-base/metrics/http.go): `DELETE` resets
+/// the registry, every other method scrapes it.
+#[cfg(feature = "axum-support")]
+pub fn handler_with_reset(
+    gather: impl Fn() -> Vec<MetricFamily> + Clone + Send + Sync + 'static,
+    reset: impl Fn() + Clone + Send + Sync + 'static,
+) -> axum::routing::MethodRouter {
+    use axum::response::IntoResponse;
+    axum::routing::any(
+        move |method: axum::http::Method, headers: axum::http::HeaderMap| {
+            let answer = if method == axum::http::Method::DELETE {
+                reset();
+                "metrics reset\n".into_response()
+            } else {
+                response(&gather(), &headers)
+            };
+            async move { answer }
+        },
+    )
+}

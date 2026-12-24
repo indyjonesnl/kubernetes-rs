@@ -6,6 +6,7 @@
 //! Upstream registers them in `legacyregistry` once (`registerMetrics
 //! sync.Once`); a process-global [`Registry`] plays that role here.
 
+use prometheus::proto::MetricFamily;
 use prometheus::{Encoder, IntCounterVec, Opts, Registry, TextEncoder};
 use std::sync::LazyLock;
 
@@ -99,4 +100,15 @@ pub fn gather() -> String {
         .encode(&SERIES.registry.gather(), &mut buf)
         .expect("text encode");
     String::from_utf8(buf).expect("utf8")
+}
+
+/// The families of [`gather`].
+pub fn families() -> Vec<MetricFamily> {
+    SERIES.registry.gather()
+}
+
+/// `Registry.Reset` of the labelled series.
+pub fn reset() {
+    SERIES.deleting.reset();
+    SERIES.deleting_errors.reset();
 }

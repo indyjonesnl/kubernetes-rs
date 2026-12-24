@@ -7,6 +7,7 @@
 //! role. Upstream's quirk is kept verbatim: both counters share the help text
 //! "Number of PersistentVolumeClaim creation requests".
 
+use prometheus::proto::MetricFamily;
 use prometheus::{Encoder, IntCounter, Opts, Registry, TextEncoder};
 use std::sync::LazyLock;
 
@@ -67,4 +68,9 @@ pub fn gather() -> String {
         .encode(&SERIES.registry.gather(), &mut buf)
         .expect("text encode");
     String::from_utf8(buf).expect("utf8")
+}
+
+/// The families of [`gather`].
+pub fn families() -> Vec<MetricFamily> {
+    SERIES.registry.gather()
 }

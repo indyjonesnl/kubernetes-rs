@@ -4,8 +4,8 @@
 //! Port of `pkg/scheduler/metrics/resources/resources.go` and of the route in
 //! `cmd/kube-scheduler/app/server.go:356-366` (release-1.35).
 
-use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
-use axum::response::{IntoResponse, Response};
+use axum::http::{HeaderMap, Method, StatusCode};
+use axum::response::IntoResponse;
 use axum::Router;
 use kubernetes_rs_common::promhttp;
 use kubernetes_rs_common::quota::{is_hugepage_resource_name, pod_limits, pod_requests};
@@ -112,48 +112,6 @@ fn gather(pods: &[Pod]) -> Vec<MetricFamily> {
     registry.gather()
 }
 
-/// The `promhttp` response for `pods`, stamped with the process start
-/// (`processStartedAt`, component-base/metrics/http.go).
-fn scrape(pods: &[Pod], request: &HeaderMap, started: i64) -> Response {
-    let accept = request
-        .get(header::ACCEPT)
-        .and_then(|h| h.to_str().ok())
-        .unwrap_or_default();
-    let (content_type, mut body) = match promhttp::encode(&gather(pods), accept) {
-        Ok(encoded) => encoded,
-        Err(e) => {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("An error has occurred while serving metrics:\n\n{e}\n"),
-            )
-                .into_response()
-        }
-    };
-    let gzip = promhttp::wants_gzip(
-        request
-            .get_all(header::ACCEPT_ENCODING)
-            .iter()
-            .filter_map(|h| h.to_str().ok()),
-    );
-    if gzip {
-        body = promhttp::gzip(&body);
-    }
-    let mut response = (
-        [
-            ("Content-Type", content_type),
-            ("Process-Start-Time-Unix", started.to_string()),
-        ],
-        body,
-    )
-        .into_response();
-    if gzip {
-        response
-            .headers_mut()
-            .insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
-    }
-    response
-}
-
 /// The `/metrics/resources` route of `installMetricHandler`: only the leader
 /// reports, the others answer with an empty body. `DELETE` answers as
 /// `metrics.HandlerWithReset` does; there is no state to reset.
@@ -161,8 +119,6 @@ pub fn router(
     is_leader: Arc<dyn Fn() -> bool + Send + Sync>,
     pods: Arc<dyn Fn() -> Vec<Pod> + Send + Sync>,
 ) -> Router {
-    let started = kubernetes_rs_common::slis::process_start_time()
-        .map_or_else(|| chrono::Utc::now().timestamp(), |s| s as i64);
     Router::new().route(
         "/metrics/resources",
         axum::routing::any(move |method: Method, headers: HeaderMap| {
@@ -171,7 +127,7 @@ pub fn router(
             } else if method == Method::DELETE {
                 "metrics reset\n".into_response()
             } else {
-                scrape(&pods(), &headers, started)
+                promhttp::response(&gather(&pods()), &headers)
             };
             async move { response }
         }),

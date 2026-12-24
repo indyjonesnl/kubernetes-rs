@@ -670,15 +670,12 @@ fn apply_feature_gates(args: &Args) -> Result<()> {
     Ok(())
 }
 
-/// `GET /metrics` serving `gather()` — the controller-manager `legacyregistry`
+/// `/metrics` served by `metrics` — the controller-manager `legacyregistry`
 /// endpoint. Mirrors the standalone binary's `spawn_metrics_server`
 /// (crates/controller-manager/src/cli.rs); upstream mounts it on the secure
 /// port mux (cmd/kube-controller-manager/app/controllermanager.go).
-fn controller_manager_metrics_router(gather: fn() -> String) -> axum::Router {
-    axum::Router::new().route(
-        "/metrics",
-        axum::routing::get(move || async move { gather() }),
-    )
+fn controller_manager_metrics_router(metrics: axum::routing::MethodRouter) -> axum::Router {
+    axum::Router::new().route("/metrics", metrics)
 }
 
 /// Serve the embedded controller-manager's metrics. A bind failure is logged,
@@ -689,7 +686,7 @@ fn spawn_controller_manager_metrics(port: u16) {
     }
     tokio::spawn(async move {
         let app = controller_manager_metrics_router(
-            kubernetes_rs_controller_manager::controllers::gather_metrics,
+            kubernetes_rs_controller_manager::controllers::metrics_handler(),
         );
         let addr = format!("0.0.0.0:{port}");
         match tokio::net::TcpListener::bind(&addr).await {
@@ -1500,7 +1497,7 @@ mod controller_manager_metrics_tests {
         tokio::spawn(async move {
             axum::serve(
                 listener,
-                controller_manager_metrics_router(|| "cm_marker 1\n".to_string()),
+                controller_manager_metrics_router(axum::routing::get(|| async { "cm_marker 1\n" })),
             )
             .await
             .unwrap();

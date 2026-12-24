@@ -8,6 +8,7 @@
 //! [`gather`] builds the series from it on every scrape.
 
 use super::cache::VolumeCache;
+use prometheus::proto::MetricFamily;
 use prometheus::{Encoder, GaugeVec, Opts, Registry, TextEncoder};
 use std::sync::{Arc, OnceLock};
 
@@ -40,8 +41,24 @@ pub fn gather() -> String {
     }
 }
 
+/// The families of [`gather`].
+pub fn families() -> Vec<MetricFamily> {
+    CACHE
+        .get()
+        .map(|cache| collect(cache.as_ref()))
+        .unwrap_or_default()
+}
+
 /// One gauge series per conflict returned by `cache.get_conflicts()`.
 pub fn render(cache: &dyn VolumeCache) -> String {
+    let mut buf = Vec::new();
+    TextEncoder::new()
+        .encode(&collect(cache), &mut buf)
+        .expect("text encode");
+    String::from_utf8(buf).expect("utf8")
+}
+
+fn collect(cache: &dyn VolumeCache) -> Vec<MetricFamily> {
     let registry = Registry::new();
     let gauge =
         GaugeVec::new(Opts::new(NAME, HELP).subsystem(SUBSYSTEM), &LABELS).expect("valid opts");
@@ -61,9 +78,5 @@ pub fn render(cache: &dyn VolumeCache) -> String {
             ])
             .set(1.0);
     }
-    let mut buf = Vec::new();
-    TextEncoder::new()
-        .encode(&registry.gather(), &mut buf)
-        .expect("text encode");
-    String::from_utf8(buf).expect("utf8")
+    registry.gather()
 }

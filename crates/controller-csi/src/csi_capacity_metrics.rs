@@ -10,6 +10,7 @@
 //! process may run one publisher per CSI driver, so each series carries a
 //! `driver_name` label to keep them apart.
 
+use prometheus::proto::MetricFamily;
 use prometheus::{Encoder, IntGaugeVec, Opts, Registry, TextEncoder};
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
@@ -87,6 +88,22 @@ pub fn register(driver: &str, collect: impl Fn() -> Option<CapacityStats> + Send
 /// The registry in Prometheus text exposition format, with every registered
 /// collector evaluated now (`CollectWithStability`).
 pub fn gather() -> String {
+    let mut buf = Vec::new();
+    TextEncoder::new()
+        .encode(&families(), &mut buf)
+        .expect("text encode");
+    String::from_utf8(buf).expect("utf8")
+}
+
+/// `Registry.Reset` of the labelled series.
+pub fn reset() {
+    SERIES.goal.reset();
+    SERIES.current.reset();
+    SERIES.obsolete.reset();
+}
+
+/// The families of [`gather`].
+pub fn families() -> Vec<MetricFamily> {
     let s = &*SERIES;
     COLLECTORS.lock().unwrap().retain(|driver, collect| {
         let Some(stats) = collect() else {
@@ -97,9 +114,5 @@ pub fn gather() -> String {
         s.obsolete.with_label_values(&[driver]).set(stats.obsolete);
         true
     });
-    let mut buf = Vec::new();
-    TextEncoder::new()
-        .encode(&s.registry.gather(), &mut buf)
-        .expect("text encode");
-    String::from_utf8(buf).expect("utf8")
+    s.registry.gather()
 }

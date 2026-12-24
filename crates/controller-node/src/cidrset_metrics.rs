@@ -11,6 +11,7 @@
 //! (sic) and the histogram's help text is the copy-pasted "Number of endpoints
 //! added on each Service sync".
 
+use prometheus::proto::MetricFamily;
 use prometheus::{
     Encoder, GaugeVec, HistogramOpts, HistogramVec, IntCounterVec, Opts, Registry, TextEncoder,
 };
@@ -143,4 +144,18 @@ pub fn gather() -> String {
         .encode(&SERIES.registry.gather(), &mut buf)
         .expect("text encode");
     String::from_utf8(buf).expect("utf8")
+}
+
+/// The families of [`gather`].
+pub fn families() -> Vec<MetricFamily> {
+    SERIES.registry.gather()
+}
+
+/// `Registry.Reset` of the labelled series.
+pub fn reset() {
+    SERIES.allocations.reset();
+    SERIES.releases.reset();
+    SERIES.max_cidrs.reset();
+    SERIES.usage.reset();
+    SERIES.tries.reset();
 }

@@ -8,6 +8,7 @@
 //! plus `Register()` publish one instance in `legacyregistry`; here
 //! [`Metrics::new`] is `New` and [`global`] is `Global`.
 
+use prometheus::proto::MetricFamily;
 use prometheus::{Encoder, Histogram, HistogramOpts, IntCounter, Opts, Registry, TextEncoder};
 use std::sync::{Arc, LazyLock};
 
@@ -88,4 +89,9 @@ pub fn global() -> Arc<Metrics> {
 /// The global instance's series, for the controller-manager `/metrics`.
 pub fn gather() -> String {
     GLOBAL.gather()
+}
+
+/// The families of [`gather`].
+pub fn families() -> Vec<MetricFamily> {
+    GLOBAL.registry.gather()
 }

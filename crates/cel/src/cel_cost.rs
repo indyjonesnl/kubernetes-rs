@@ -23,6 +23,7 @@
 
 use crate::cel::ErrorValue;
 use crate::cel_struct::OBJECT_ITERABLE_FN;
+use crate::cel_two_var::{PAIRS_FN, PAIR_VAR_PREFIX};
 use crate::cel_unstructured::{self, Schemas, Shape};
 use cel::common::ast::{
     operators, CallExpr, ComprehensionExpr, EntryExpr, Expr, IdedEntryExpr, IdedExpr, ListExpr,
@@ -706,7 +707,18 @@ impl<'a> Tracker<'a> {
         if c.args.len() == 2 && (f == operators::LOGICAL_OR || f == operators::LOGICAL_AND) {
             return self.walk_logical(f == operators::LOGICAL_OR, c, ctx);
         }
+        // A lowered two-variable comprehension ([`crate::cel_two_var`]): cel-go
+        // ranges over the operand itself, and each variable costs what an
+        // identifier costs.
+        if f == PAIRS_FN && c.args.len() == 1 {
+            self.walk(&c.args[0], ctx)?;
+            return resolve(ctx, e);
+        }
         if is_index(c) {
+            if matches!(&c.args[0].expr, Expr::Ident(n) if n.starts_with(PAIR_VAR_PREFIX)) {
+                self.add(SELECT_AND_IDENT_COST)?;
+                return resolve(ctx, e);
+            }
             return self.walk_index(e, c, ctx);
         }
 

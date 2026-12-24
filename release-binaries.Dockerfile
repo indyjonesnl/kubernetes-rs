@@ -21,13 +21,33 @@
 # the git dependency in crates/storage/Cargo.toml; scripts/check-rhino-rev.sh
 # guards the pair). Its binary is `rhino-server` (rhino [[bin]]).
 
-FROM rust:1.100.1-alpine AS builder
+# `rhino` and `workspace` are independent stages so that BuildKit builds them
+# concurrently. Their cargo cache mounts have distinct ids: cargo's package
+# lock lives outside the mounts, so two stages must not share one.
+FROM rust:1.100.1-alpine AS base
 
 # Same toolchain set as all-in-one-musl.Dockerfile (ring, bundled SQLite,
 # mimalloc, tonic/prost codegen).
 RUN apk add --no-cache build-base musl-dev perl protoc protobuf-dev git
 
 WORKDIR /build
+
+# Needs nothing from the build context, so source changes keep this layer.
+FROM base AS rhino
+ARG RHINO_REV=5e07b3ca7d2b04456891d40f6a83e4e10cbcd075
+RUN --mount=type=cache,id=rhino-cargo-registry,target=/usr/local/cargo/registry \
+    --mount=type=cache,id=rhino-cargo-git,target=/usr/local/cargo/git \
+    --mount=type=cache,target=/build/rhino/target \
+    mkdir -p /build/rhino && cd /build/rhino \
+ && git init -q . \
+ && git fetch -q --depth 1 https://github.com/indyjonesnl/rhino.git "${RHINO_REV}" \
+ && git checkout -q FETCH_HEAD \
+ && cargo build --release --bin rhino-server \
+ && strip target/release/rhino-server \
+ && mkdir -p /out \
+ && cp target/release/rhino-server /out/
+
+FROM base AS workspace
 COPY . .
 
 # `.git` is excluded from the context; the version banner's SHA comes from a
@@ -49,17 +69,6 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
  && mkdir -p /out \
  && cp target/release/api-server target/release/kubelet /out/
 
-ARG RHINO_REV=5e07b3ca7d2b04456891d40f6a83e4e10cbcd075
-RUN --mount=type=cache,target=/usr/local/cargo/registry \
-    --mount=type=cache,target=/usr/local/cargo/git \
-    --mount=type=cache,target=/build/rhino/target \
-    mkdir -p /build/rhino && cd /build/rhino \
- && git init -q . \
- && git fetch -q --depth 1 https://github.com/indyjonesnl/rhino.git "${RHINO_REV}" \
- && git checkout -q FETCH_HEAD \
- && cargo build --release --bin rhino-server \
- && strip target/release/rhino-server \
- && cp target/release/rhino-server /out/
-
 FROM scratch AS artifacts
-COPY --from=builder /out/ /
+COPY --from=workspace /out/ /
+COPY --from=rhino /out/ /

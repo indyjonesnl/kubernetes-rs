@@ -114,10 +114,7 @@ impl EventSink for Recorder {
         reason: &str,
         message: &str,
     ) -> kubernetes_rs_common::Result<()> {
-        let t = match event_type {
-            EventType::Normal => "Normal",
-            EventType::Warning => "Warning",
-        };
+        let t = event_type.as_str();
         self.events
             .lock()
             .unwrap()

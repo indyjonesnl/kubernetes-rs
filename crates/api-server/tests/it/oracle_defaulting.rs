@@ -169,10 +169,29 @@ fn rust_default(kind: &str, api: &str, obj: &Value) -> Result<Value, String> {
             res::EndpointSlice,
             r::discovery::endpointslice::convert_to_internal
         ),
+        ("v1", "PodTemplate") => conv!(
+            obj,
+            res::PodTemplate,
+            r::core::podtemplate::convert_to_internal
+        ),
+        ("v1", "Event") => conv!(obj, res::Event, r::core::event::convert_to_internal),
+        ("networking.k8s.io/v1", "IngressClass") => conv!(
+            obj,
+            res::IngressClass,
+            r::networking::ingressclass::convert_to_internal
+        ),
         // Kinds with no decode-time defaulting upstream and none in Rust.
         ("v1", "ConfigMap" | "ServiceAccount")
         | ("networking.k8s.io/v1", "Ingress")
         | ("policy/v1", "PodDisruptionBudget") => Ok(obj.clone()),
+        // No defaulter either, but the typed round trip must add nothing.
+        ("apps/v1", "ControllerRevision") => {
+            conv!(obj, res::ControllerRevision, |_: &mut _| {})
+        }
+        ("networking.k8s.io/v1", "ServiceCIDR") => {
+            conv!(obj, res::ServiceCIDR, |_: &mut _| {})
+        }
+        ("networking.k8s.io/v1", "IPAddress") => conv!(obj, res::IPAddress, |_: &mut _| {}),
         _ => Err(format!("no Rust defaulting wired for {api} {kind}")),
     }
 }

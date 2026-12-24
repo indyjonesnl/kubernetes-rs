@@ -22102,5 +22102,2893 @@
     }
    }
   }
+ },
+ {
+  "apiVersion": "v1",
+  "id": "podtemplate/minimal",
+  "kind": "PodTemplate",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "PodTemplate",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "template": {
+    "metadata": {
+     "labels": {
+      "a": "b"
+     }
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c"
+      }
+     ]
+    }
+   }
+  }
+ },
+ {
+  "apiVersion": "v1",
+  "id": "podtemplate/hostnetwork-ports",
+  "kind": "PodTemplate",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "PodTemplate",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "template": {
+    "metadata": {
+     "labels": {
+      "a": "b"
+     }
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c",
+       "ports": [
+        {
+         "containerPort": 8080
+        }
+       ]
+      }
+     ],
+     "hostNetwork": true
+    }
+   }
+  }
+ },
+ {
+  "apiVersion": "v1",
+  "id": "podtemplate/limits",
+  "kind": "PodTemplate",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "PodTemplate",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "template": {
+    "metadata": {
+     "labels": {
+      "a": "b"
+     }
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c",
+       "resources": {
+        "limits": {
+         "cpu": "1.0005"
+        }
+       }
+      }
+     ]
+    }
+   }
+  }
+ },
+ {
+  "apiVersion": "v1",
+  "id": "podtemplate/volume-0",
+  "kind": "PodTemplate",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "PodTemplate",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "template": {
+    "metadata": {
+     "labels": {
+      "a": "b"
+     }
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c"
+      }
+     ],
+     "volumes": [
+      {
+       "name": "v",
+       "secret": {
+        "secretName": "s"
+       }
+      }
+     ]
+    }
+   }
+  }
+ },
+ {
+  "apiVersion": "apps/v1",
+  "id": "statefulset/volume-0",
+  "kind": "StatefulSet",
+  "object": {
+   "apiVersion": "apps/v1",
+   "kind": "StatefulSet",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "selector": {
+     "matchLabels": {
+      "a": "b"
+     }
+    },
+    "serviceName": "s",
+    "template": {
+     "metadata": {
+      "labels": {
+       "a": "b"
+      }
+     },
+     "spec": {
+      "containers": [
+       {
+        "image": "busybox",
+        "name": "c"
+       }
+      ],
+      "volumes": [
+       {
+        "name": "v",
+        "secret": {
+         "secretName": "s"
+        }
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "apiVersion": "v1",
+  "id": "rc/volume-0",
+  "kind": "ReplicationController",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "ReplicationController",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "template": {
+     "metadata": {
+      "labels": {
+       "a": "b"
+      }
+     },
+     "spec": {
+      "containers": [
+       {
+        "image": "busybox",
+        "name": "c"
+       }
+      ],
+      "volumes": [
+       {
+        "name": "v",
+        "secret": {
+         "secretName": "s"
+        }
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "apiVersion": "batch/v1",
+  "id": "cronjob/volume-0",
+  "kind": "CronJob",
+  "object": {
+   "apiVersion": "batch/v1",
+   "kind": "CronJob",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "jobTemplate": {
+     "spec": {
+      "template": {
+       "metadata": {
+        "labels": {
+         "a": "b"
+        }
+       },
+       "spec": {
+        "containers": [
+         {
+          "image": "busybox",
+          "name": "c"
+         }
+        ],
+        "restartPolicy": "Never",
+        "volumes": [
+         {
+          "name": "v",
+          "secret": {
+           "secretName": "s"
+          }
+         }
+        ]
+       }
+      }
+     }
+    },
+    "schedule": "* * * * *"
+   }
+  }
+ },
+ {
+  "apiVersion": "v1",
+  "id": "podtemplate/volume-1",
+  "kind": "PodTemplate",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "PodTemplate",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "template": {
+    "metadata": {
+     "labels": {
+      "a": "b"
+     }
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c"
+      }
+     ],
+     "volumes": [
+      {
+       "configMap": {
+        "name": "c"
+       },
+       "name": "v"
+      }
+     ]
+    }
+   }
+  }
+ },
+ {
+  "apiVersion": "apps/v1",
+  "id": "statefulset/volume-1",
+  "kind": "StatefulSet",
+  "object": {
+   "apiVersion": "apps/v1",
+   "kind": "StatefulSet",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "selector": {
+     "matchLabels": {
+      "a": "b"
+     }
+    },
+    "serviceName": "s",
+    "template": {
+     "metadata": {
+      "labels": {
+       "a": "b"
+      }
+     },
+     "spec": {
+      "containers": [
+       {
+        "image": "busybox",
+        "name": "c"
+       }
+      ],
+      "volumes": [
+       {
+        "configMap": {
+         "name": "c"
+        },
+        "name": "v"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "apiVersion": "v1",
+  "id": "rc/volume-1",
+  "kind": "ReplicationController",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "ReplicationController",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "template": {
+     "metadata": {
+      "labels": {
+       "a": "b"
+      }
+     },
+     "spec": {
+      "containers": [
+       {
+        "image": "busybox",
+        "name": "c"
+       }
+      ],
+      "volumes": [
+       {
+        "configMap": {
+         "name": "c"
+        },
+        "name": "v"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "apiVersion": "batch/v1",
+  "id": "cronjob/volume-1",
+  "kind": "CronJob",
+  "object": {
+   "apiVersion": "batch/v1",
+   "kind": "CronJob",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "jobTemplate": {
+     "spec": {
+      "template": {
+       "metadata": {
+        "labels": {
+         "a": "b"
+        }
+       },
+       "spec": {
+        "containers": [
+         {
+          "image": "busybox",
+          "name": "c"
+         }
+        ],
+        "restartPolicy": "Never",
+        "volumes": [
+         {
+          "configMap": {
+           "name": "c"
+          },
+          "name": "v"
+         }
+        ]
+       }
+      }
+     }
+    },
+    "schedule": "* * * * *"
+   }
+  }
+ },
+ {
+  "apiVersion": "v1",
+  "id": "podtemplate/volume-2",
+  "kind": "PodTemplate",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "PodTemplate",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "template": {
+    "metadata": {
+     "labels": {
+      "a": "b"
+     }
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c"
+      }
+     ],
+     "volumes": [
+      {
+       "downwardAPI": {
+        "items": [
+         {
+          "fieldRef": {
+           "fieldPath": "metadata.name"
+          },
+          "path": "p"
+         }
+        ]
+       },
+       "name": "v"
+      }
+     ]
+    }
+   }
+  }
+ },
+ {
+  "apiVersion": "apps/v1",
+  "id": "statefulset/volume-2",
+  "kind": "StatefulSet",
+  "object": {
+   "apiVersion": "apps/v1",
+   "kind": "StatefulSet",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "selector": {
+     "matchLabels": {
+      "a": "b"
+     }
+    },
+    "serviceName": "s",
+    "template": {
+     "metadata": {
+      "labels": {
+       "a": "b"
+      }
+     },
+     "spec": {
+      "containers": [
+       {
+        "image": "busybox",
+        "name": "c"
+       }
+      ],
+      "volumes": [
+       {
+        "downwardAPI": {
+         "items": [
+          {
+           "fieldRef": {
+            "fieldPath": "metadata.name"
+           },
+           "path": "p"
+          }
+         ]
+        },
+        "name": "v"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "apiVersion": "v1",
+  "id": "rc/volume-2",
+  "kind": "ReplicationController",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "ReplicationController",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "template": {
+     "metadata": {
+      "labels": {
+       "a": "b"
+      }
+     },
+     "spec": {
+      "containers": [
+       {
+        "image": "busybox",
+        "name": "c"
+       }
+      ],
+      "volumes": [
+       {
+        "downwardAPI": {
+         "items": [
+          {
+           "fieldRef": {
+            "fieldPath": "metadata.name"
+           },
+           "path": "p"
+          }
+         ]
+        },
+        "name": "v"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "apiVersion": "batch/v1",
+  "id": "cronjob/volume-2",
+  "kind": "CronJob",
+  "object": {
+   "apiVersion": "batch/v1",
+   "kind": "CronJob",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "jobTemplate": {
+     "spec": {
+      "template": {
+       "metadata": {
+        "labels": {
+         "a": "b"
+        }
+       },
+       "spec": {
+        "containers": [
+         {
+          "image": "busybox",
+          "name": "c"
+         }
+        ],
+        "restartPolicy": "Never",
+        "volumes": [
+         {
+          "downwardAPI": {
+           "items": [
+            {
+             "fieldRef": {
+              "fieldPath": "metadata.name"
+             },
+             "path": "p"
+            }
+           ]
+          },
+          "name": "v"
+         }
+        ]
+       }
+      }
+     }
+    },
+    "schedule": "* * * * *"
+   }
+  }
+ },
+ {
+  "apiVersion": "v1",
+  "id": "podtemplate/volume-3",
+  "kind": "PodTemplate",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "PodTemplate",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "template": {
+    "metadata": {
+     "labels": {
+      "a": "b"
+     }
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c"
+      }
+     ],
+     "volumes": [
+      {
+       "name": "v",
+       "projected": {
+        "sources": [
+         {
+          "secret": {
+           "name": "s"
+          }
+         },
+         {
+          "configMap": {
+           "name": "c"
+          }
+         },
+         {
+          "serviceAccountToken": {
+           "path": "t"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   }
+  }
+ },
+ {
+  "apiVersion": "apps/v1",
+  "id": "statefulset/volume-3",
+  "kind": "StatefulSet",
+  "object": {
+   "apiVersion": "apps/v1",
+   "kind": "StatefulSet",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "selector": {
+     "matchLabels": {
+      "a": "b"
+     }
+    },
+    "serviceName": "s",
+    "template": {
+     "metadata": {
+      "labels": {
+       "a": "b"
+      }
+     },
+     "spec": {
+      "containers": [
+       {
+        "image": "busybox",
+        "name": "c"
+       }
+      ],
+      "volumes": [
+       {
+        "name": "v",
+        "projected": {
+         "sources": [
+          {
+           "secret": {
+            "name": "s"
+           }
+          },
+          {
+           "configMap": {
+            "name": "c"
+           }
+          },
+          {
+           "serviceAccountToken": {
+            "path": "t"
+           }
+          }
+         ]
+        }
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "apiVersion": "v1",
+  "id": "rc/volume-3",
+  "kind": "ReplicationController",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "ReplicationController",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "template": {
+     "metadata": {
+      "labels": {
+       "a": "b"
+      }
+     },
+     "spec": {
+      "containers": [
+       {
+        "image": "busybox",
+        "name": "c"
+       }
+      ],
+      "volumes": [
+       {
+        "name": "v",
+        "projected": {
+         "sources": [
+          {
+           "secret": {
+            "name": "s"
+           }
+          },
+          {
+           "configMap": {
+            "name": "c"
+           }
+          },
+          {
+           "serviceAccountToken": {
+            "path": "t"
+           }
+          }
+         ]
+        }
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "apiVersion": "batch/v1",
+  "id": "cronjob/volume-3",
+  "kind": "CronJob",
+  "object": {
+   "apiVersion": "batch/v1",
+   "kind": "CronJob",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "jobTemplate": {
+     "spec": {
+      "template": {
+       "metadata": {
+        "labels": {
+         "a": "b"
+        }
+       },
+       "spec": {
+        "containers": [
+         {
+          "image": "busybox",
+          "name": "c"
+         }
+        ],
+        "restartPolicy": "Never",
+        "volumes": [
+         {
+          "name": "v",
+          "projected": {
+           "sources": [
+            {
+             "secret": {
+              "name": "s"
+             }
+            },
+            {
+             "configMap": {
+              "name": "c"
+             }
+            },
+            {
+             "serviceAccountToken": {
+              "path": "t"
+             }
+            }
+           ]
+          }
+         }
+        ]
+       }
+      }
+     }
+    },
+    "schedule": "* * * * *"
+   }
+  }
+ },
+ {
+  "apiVersion": "v1",
+  "id": "podtemplate/volume-4",
+  "kind": "PodTemplate",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "PodTemplate",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "template": {
+    "metadata": {
+     "labels": {
+      "a": "b"
+     }
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c"
+      }
+     ],
+     "volumes": [
+      {
+       "emptyDir": {},
+       "name": "v"
+      }
+     ]
+    }
+   }
+  }
+ },
+ {
+  "apiVersion": "apps/v1",
+  "id": "statefulset/volume-4",
+  "kind": "StatefulSet",
+  "object": {
+   "apiVersion": "apps/v1",
+   "kind": "StatefulSet",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "selector": {
+     "matchLabels": {
+      "a": "b"
+     }
+    },
+    "serviceName": "s",
+    "template": {
+     "metadata": {
+      "labels": {
+       "a": "b"
+      }
+     },
+     "spec": {
+      "containers": [
+       {
+        "image": "busybox",
+        "name": "c"
+       }
+      ],
+      "volumes": [
+       {
+        "emptyDir": {},
+        "name": "v"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "apiVersion": "v1",
+  "id": "rc/volume-4",
+  "kind": "ReplicationController",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "ReplicationController",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "template": {
+     "metadata": {
+      "labels": {
+       "a": "b"
+      }
+     },
+     "spec": {
+      "containers": [
+       {
+        "image": "busybox",
+        "name": "c"
+       }
+      ],
+      "volumes": [
+       {
+        "emptyDir": {},
+        "name": "v"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "apiVersion": "batch/v1",
+  "id": "cronjob/volume-4",
+  "kind": "CronJob",
+  "object": {
+   "apiVersion": "batch/v1",
+   "kind": "CronJob",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "jobTemplate": {
+     "spec": {
+      "template": {
+       "metadata": {
+        "labels": {
+         "a": "b"
+        }
+       },
+       "spec": {
+        "containers": [
+         {
+          "image": "busybox",
+          "name": "c"
+         }
+        ],
+        "restartPolicy": "Never",
+        "volumes": [
+         {
+          "emptyDir": {},
+          "name": "v"
+         }
+        ]
+       }
+      }
+     }
+    },
+    "schedule": "* * * * *"
+   }
+  }
+ },
+ {
+  "apiVersion": "v1",
+  "id": "podtemplate/volume-5",
+  "kind": "PodTemplate",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "PodTemplate",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "template": {
+    "metadata": {
+     "labels": {
+      "a": "b"
+     }
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c"
+      }
+     ],
+     "volumes": [
+      {
+       "hostPath": {
+        "path": "/x"
+       },
+       "name": "v"
+      }
+     ]
+    }
+   }
+  }
+ },
+ {
+  "apiVersion": "apps/v1",
+  "id": "statefulset/volume-5",
+  "kind": "StatefulSet",
+  "object": {
+   "apiVersion": "apps/v1",
+   "kind": "StatefulSet",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "selector": {
+     "matchLabels": {
+      "a": "b"
+     }
+    },
+    "serviceName": "s",
+    "template": {
+     "metadata": {
+      "labels": {
+       "a": "b"
+      }
+     },
+     "spec": {
+      "containers": [
+       {
+        "image": "busybox",
+        "name": "c"
+       }
+      ],
+      "volumes": [
+       {
+        "hostPath": {
+         "path": "/x"
+        },
+        "name": "v"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "apiVersion": "v1",
+  "id": "rc/volume-5",
+  "kind": "ReplicationController",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "ReplicationController",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "template": {
+     "metadata": {
+      "labels": {
+       "a": "b"
+      }
+     },
+     "spec": {
+      "containers": [
+       {
+        "image": "busybox",
+        "name": "c"
+       }
+      ],
+      "volumes": [
+       {
+        "hostPath": {
+         "path": "/x"
+        },
+        "name": "v"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "apiVersion": "batch/v1",
+  "id": "cronjob/volume-5",
+  "kind": "CronJob",
+  "object": {
+   "apiVersion": "batch/v1",
+   "kind": "CronJob",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "jobTemplate": {
+     "spec": {
+      "template": {
+       "metadata": {
+        "labels": {
+         "a": "b"
+        }
+       },
+       "spec": {
+        "containers": [
+         {
+          "image": "busybox",
+          "name": "c"
+         }
+        ],
+        "restartPolicy": "Never",
+        "volumes": [
+         {
+          "hostPath": {
+           "path": "/x"
+          },
+          "name": "v"
+         }
+        ]
+       }
+      }
+     }
+    },
+    "schedule": "* * * * *"
+   }
+  }
+ },
+ {
+  "apiVersion": "v1",
+  "id": "podtemplate/volume-6",
+  "kind": "PodTemplate",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "PodTemplate",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "template": {
+    "metadata": {
+     "labels": {
+      "a": "b"
+     }
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c"
+      }
+     ],
+     "volumes": [
+      {
+       "name": "v"
+      }
+     ]
+    }
+   }
+  }
+ },
+ {
+  "apiVersion": "apps/v1",
+  "id": "statefulset/volume-6",
+  "kind": "StatefulSet",
+  "object": {
+   "apiVersion": "apps/v1",
+   "kind": "StatefulSet",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "selector": {
+     "matchLabels": {
+      "a": "b"
+     }
+    },
+    "serviceName": "s",
+    "template": {
+     "metadata": {
+      "labels": {
+       "a": "b"
+      }
+     },
+     "spec": {
+      "containers": [
+       {
+        "image": "busybox",
+        "name": "c"
+       }
+      ],
+      "volumes": [
+       {
+        "name": "v"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "apiVersion": "v1",
+  "id": "rc/volume-6",
+  "kind": "ReplicationController",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "ReplicationController",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "template": {
+     "metadata": {
+      "labels": {
+       "a": "b"
+      }
+     },
+     "spec": {
+      "containers": [
+       {
+        "image": "busybox",
+        "name": "c"
+       }
+      ],
+      "volumes": [
+       {
+        "name": "v"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "apiVersion": "batch/v1",
+  "id": "cronjob/volume-6",
+  "kind": "CronJob",
+  "object": {
+   "apiVersion": "batch/v1",
+   "kind": "CronJob",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "jobTemplate": {
+     "spec": {
+      "template": {
+       "metadata": {
+        "labels": {
+         "a": "b"
+        }
+       },
+       "spec": {
+        "containers": [
+         {
+          "image": "busybox",
+          "name": "c"
+         }
+        ],
+        "restartPolicy": "Never",
+        "volumes": [
+         {
+          "name": "v"
+         }
+        ]
+       }
+      }
+     }
+    },
+    "schedule": "* * * * *"
+   }
+  }
+ },
+ {
+  "apiVersion": "v1",
+  "id": "podtemplate/volume-7",
+  "kind": "PodTemplate",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "PodTemplate",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "template": {
+    "metadata": {
+     "labels": {
+      "a": "b"
+     }
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c"
+      }
+     ],
+     "volumes": [
+      {
+       "iscsi": {
+        "iqn": "i",
+        "lun": 0,
+        "targetPortal": "1.2.3.4"
+       },
+       "name": "v"
+      }
+     ]
+    }
+   }
+  }
+ },
+ {
+  "apiVersion": "apps/v1",
+  "id": "statefulset/volume-7",
+  "kind": "StatefulSet",
+  "object": {
+   "apiVersion": "apps/v1",
+   "kind": "StatefulSet",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "selector": {
+     "matchLabels": {
+      "a": "b"
+     }
+    },
+    "serviceName": "s",
+    "template": {
+     "metadata": {
+      "labels": {
+       "a": "b"
+      }
+     },
+     "spec": {
+      "containers": [
+       {
+        "image": "busybox",
+        "name": "c"
+       }
+      ],
+      "volumes": [
+       {
+        "iscsi": {
+         "iqn": "i",
+         "lun": 0,
+         "targetPortal": "1.2.3.4"
+        },
+        "name": "v"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "apiVersion": "v1",
+  "id": "rc/volume-7",
+  "kind": "ReplicationController",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "ReplicationController",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "template": {
+     "metadata": {
+      "labels": {
+       "a": "b"
+      }
+     },
+     "spec": {
+      "containers": [
+       {
+        "image": "busybox",
+        "name": "c"
+       }
+      ],
+      "volumes": [
+       {
+        "iscsi": {
+         "iqn": "i",
+         "lun": 0,
+         "targetPortal": "1.2.3.4"
+        },
+        "name": "v"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "apiVersion": "batch/v1",
+  "id": "cronjob/volume-7",
+  "kind": "CronJob",
+  "object": {
+   "apiVersion": "batch/v1",
+   "kind": "CronJob",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "jobTemplate": {
+     "spec": {
+      "template": {
+       "metadata": {
+        "labels": {
+         "a": "b"
+        }
+       },
+       "spec": {
+        "containers": [
+         {
+          "image": "busybox",
+          "name": "c"
+         }
+        ],
+        "restartPolicy": "Never",
+        "volumes": [
+         {
+          "iscsi": {
+           "iqn": "i",
+           "lun": 0,
+           "targetPortal": "1.2.3.4"
+          },
+          "name": "v"
+         }
+        ]
+       }
+      }
+     }
+    },
+    "schedule": "* * * * *"
+   }
+  }
+ },
+ {
+  "apiVersion": "v1",
+  "id": "podtemplate/volume-8",
+  "kind": "PodTemplate",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "PodTemplate",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "template": {
+    "metadata": {
+     "labels": {
+      "a": "b"
+     }
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c"
+      }
+     ],
+     "volumes": [
+      {
+       "name": "v",
+       "rbd": {
+        "image": "i",
+        "monitors": [
+         "m"
+        ]
+       }
+      }
+     ]
+    }
+   }
+  }
+ },
+ {
+  "apiVersion": "apps/v1",
+  "id": "statefulset/volume-8",
+  "kind": "StatefulSet",
+  "object": {
+   "apiVersion": "apps/v1",
+   "kind": "StatefulSet",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "selector": {
+     "matchLabels": {
+      "a": "b"
+     }
+    },
+    "serviceName": "s",
+    "template": {
+     "metadata": {
+      "labels": {
+       "a": "b"
+      }
+     },
+     "spec": {
+      "containers": [
+       {
+        "image": "busybox",
+        "name": "c"
+       }
+      ],
+      "volumes": [
+       {
+        "name": "v",
+        "rbd": {
+         "image": "i",
+         "monitors": [
+          "m"
+         ]
+        }
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "apiVersion": "v1",
+  "id": "rc/volume-8",
+  "kind": "ReplicationController",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "ReplicationController",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "template": {
+     "metadata": {
+      "labels": {
+       "a": "b"
+      }
+     },
+     "spec": {
+      "containers": [
+       {
+        "image": "busybox",
+        "name": "c"
+       }
+      ],
+      "volumes": [
+       {
+        "name": "v",
+        "rbd": {
+         "image": "i",
+         "monitors": [
+          "m"
+         ]
+        }
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "apiVersion": "batch/v1",
+  "id": "cronjob/volume-8",
+  "kind": "CronJob",
+  "object": {
+   "apiVersion": "batch/v1",
+   "kind": "CronJob",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "jobTemplate": {
+     "spec": {
+      "template": {
+       "metadata": {
+        "labels": {
+         "a": "b"
+        }
+       },
+       "spec": {
+        "containers": [
+         {
+          "image": "busybox",
+          "name": "c"
+         }
+        ],
+        "restartPolicy": "Never",
+        "volumes": [
+         {
+          "name": "v",
+          "rbd": {
+           "image": "i",
+           "monitors": [
+            "m"
+           ]
+          }
+         }
+        ]
+       }
+      }
+     }
+    },
+    "schedule": "* * * * *"
+   }
+  }
+ },
+ {
+  "apiVersion": "v1",
+  "id": "podtemplate/volume-9",
+  "kind": "PodTemplate",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "PodTemplate",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "template": {
+    "metadata": {
+     "labels": {
+      "a": "b"
+     }
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c"
+      }
+     ],
+     "volumes": [
+      {
+       "azureDisk": {
+        "diskName": "d",
+        "diskURI": "u"
+       },
+       "name": "v"
+      }
+     ]
+    }
+   }
+  }
+ },
+ {
+  "apiVersion": "apps/v1",
+  "id": "statefulset/volume-9",
+  "kind": "StatefulSet",
+  "object": {
+   "apiVersion": "apps/v1",
+   "kind": "StatefulSet",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "selector": {
+     "matchLabels": {
+      "a": "b"
+     }
+    },
+    "serviceName": "s",
+    "template": {
+     "metadata": {
+      "labels": {
+       "a": "b"
+      }
+     },
+     "spec": {
+      "containers": [
+       {
+        "image": "busybox",
+        "name": "c"
+       }
+      ],
+      "volumes": [
+       {
+        "azureDisk": {
+         "diskName": "d",
+         "diskURI": "u"
+        },
+        "name": "v"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "apiVersion": "v1",
+  "id": "rc/volume-9",
+  "kind": "ReplicationController",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "ReplicationController",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "template": {
+     "metadata": {
+      "labels": {
+       "a": "b"
+      }
+     },
+     "spec": {
+      "containers": [
+       {
+        "image": "busybox",
+        "name": "c"
+       }
+      ],
+      "volumes": [
+       {
+        "azureDisk": {
+         "diskName": "d",
+         "diskURI": "u"
+        },
+        "name": "v"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "apiVersion": "batch/v1",
+  "id": "cronjob/volume-9",
+  "kind": "CronJob",
+  "object": {
+   "apiVersion": "batch/v1",
+   "kind": "CronJob",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "jobTemplate": {
+     "spec": {
+      "template": {
+       "metadata": {
+        "labels": {
+         "a": "b"
+        }
+       },
+       "spec": {
+        "containers": [
+         {
+          "image": "busybox",
+          "name": "c"
+         }
+        ],
+        "restartPolicy": "Never",
+        "volumes": [
+         {
+          "azureDisk": {
+           "diskName": "d",
+           "diskURI": "u"
+          },
+          "name": "v"
+         }
+        ]
+       }
+      }
+     }
+    },
+    "schedule": "* * * * *"
+   }
+  }
+ },
+ {
+  "apiVersion": "v1",
+  "id": "podtemplate/volume-10",
+  "kind": "PodTemplate",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "PodTemplate",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "template": {
+    "metadata": {
+     "labels": {
+      "a": "b"
+     }
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c"
+      }
+     ],
+     "volumes": [
+      {
+       "name": "v",
+       "scaleIO": {
+        "gateway": "g",
+        "secretRef": {
+         "name": "n"
+        },
+        "system": "s"
+       }
+      }
+     ]
+    }
+   }
+  }
+ },
+ {
+  "apiVersion": "apps/v1",
+  "id": "statefulset/volume-10",
+  "kind": "StatefulSet",
+  "object": {
+   "apiVersion": "apps/v1",
+   "kind": "StatefulSet",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "selector": {
+     "matchLabels": {
+      "a": "b"
+     }
+    },
+    "serviceName": "s",
+    "template": {
+     "metadata": {
+      "labels": {
+       "a": "b"
+      }
+     },
+     "spec": {
+      "containers": [
+       {
+        "image": "busybox",
+        "name": "c"
+       }
+      ],
+      "volumes": [
+       {
+        "name": "v",
+        "scaleIO": {
+         "gateway": "g",
+         "secretRef": {
+          "name": "n"
+         },
+         "system": "s"
+        }
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "apiVersion": "v1",
+  "id": "rc/volume-10",
+  "kind": "ReplicationController",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "ReplicationController",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "template": {
+     "metadata": {
+      "labels": {
+       "a": "b"
+      }
+     },
+     "spec": {
+      "containers": [
+       {
+        "image": "busybox",
+        "name": "c"
+       }
+      ],
+      "volumes": [
+       {
+        "name": "v",
+        "scaleIO": {
+         "gateway": "g",
+         "secretRef": {
+          "name": "n"
+         },
+         "system": "s"
+        }
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "apiVersion": "batch/v1",
+  "id": "cronjob/volume-10",
+  "kind": "CronJob",
+  "object": {
+   "apiVersion": "batch/v1",
+   "kind": "CronJob",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "jobTemplate": {
+     "spec": {
+      "template": {
+       "metadata": {
+        "labels": {
+         "a": "b"
+        }
+       },
+       "spec": {
+        "containers": [
+         {
+          "image": "busybox",
+          "name": "c"
+         }
+        ],
+        "restartPolicy": "Never",
+        "volumes": [
+         {
+          "name": "v",
+          "scaleIO": {
+           "gateway": "g",
+           "secretRef": {
+            "name": "n"
+           },
+           "system": "s"
+          }
+         }
+        ]
+       }
+      }
+     }
+    },
+    "schedule": "* * * * *"
+   }
+  }
+ },
+ {
+  "apiVersion": "v1",
+  "id": "podtemplate/volume-11",
+  "kind": "PodTemplate",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "PodTemplate",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "template": {
+    "metadata": {
+     "labels": {
+      "a": "b"
+     }
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c"
+      }
+     ],
+     "volumes": [
+      {
+       "ephemeral": {
+        "volumeClaimTemplate": {
+         "spec": {
+          "resources": {
+           "requests": {
+            "storage": "1Gi"
+           }
+          }
+         }
+        }
+       },
+       "name": "v"
+      }
+     ]
+    }
+   }
+  }
+ },
+ {
+  "apiVersion": "apps/v1",
+  "id": "statefulset/volume-11",
+  "kind": "StatefulSet",
+  "object": {
+   "apiVersion": "apps/v1",
+   "kind": "StatefulSet",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "selector": {
+     "matchLabels": {
+      "a": "b"
+     }
+    },
+    "serviceName": "s",
+    "template": {
+     "metadata": {
+      "labels": {
+       "a": "b"
+      }
+     },
+     "spec": {
+      "containers": [
+       {
+        "image": "busybox",
+        "name": "c"
+       }
+      ],
+      "volumes": [
+       {
+        "ephemeral": {
+         "volumeClaimTemplate": {
+          "spec": {
+           "resources": {
+            "requests": {
+             "storage": "1Gi"
+            }
+           }
+          }
+         }
+        },
+        "name": "v"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "apiVersion": "v1",
+  "id": "rc/volume-11",
+  "kind": "ReplicationController",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "ReplicationController",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "template": {
+     "metadata": {
+      "labels": {
+       "a": "b"
+      }
+     },
+     "spec": {
+      "containers": [
+       {
+        "image": "busybox",
+        "name": "c"
+       }
+      ],
+      "volumes": [
+       {
+        "ephemeral": {
+         "volumeClaimTemplate": {
+          "spec": {
+           "resources": {
+            "requests": {
+             "storage": "1Gi"
+            }
+           }
+          }
+         }
+        },
+        "name": "v"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "apiVersion": "batch/v1",
+  "id": "cronjob/volume-11",
+  "kind": "CronJob",
+  "object": {
+   "apiVersion": "batch/v1",
+   "kind": "CronJob",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "jobTemplate": {
+     "spec": {
+      "template": {
+       "metadata": {
+        "labels": {
+         "a": "b"
+        }
+       },
+       "spec": {
+        "containers": [
+         {
+          "image": "busybox",
+          "name": "c"
+         }
+        ],
+        "restartPolicy": "Never",
+        "volumes": [
+         {
+          "ephemeral": {
+           "volumeClaimTemplate": {
+            "spec": {
+             "resources": {
+              "requests": {
+               "storage": "1Gi"
+              }
+             }
+            }
+           }
+          },
+          "name": "v"
+         }
+        ]
+       }
+      }
+     }
+    },
+    "schedule": "* * * * *"
+   }
+  }
+ },
+ {
+  "apiVersion": "v1",
+  "id": "podtemplate/volume-12",
+  "kind": "PodTemplate",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "PodTemplate",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "template": {
+    "metadata": {
+     "labels": {
+      "a": "b"
+     }
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c"
+      }
+     ],
+     "volumes": [
+      {
+       "image": {
+        "reference": "r"
+       },
+       "name": "v"
+      }
+     ]
+    }
+   }
+  }
+ },
+ {
+  "apiVersion": "apps/v1",
+  "id": "statefulset/volume-12",
+  "kind": "StatefulSet",
+  "object": {
+   "apiVersion": "apps/v1",
+   "kind": "StatefulSet",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "selector": {
+     "matchLabels": {
+      "a": "b"
+     }
+    },
+    "serviceName": "s",
+    "template": {
+     "metadata": {
+      "labels": {
+       "a": "b"
+      }
+     },
+     "spec": {
+      "containers": [
+       {
+        "image": "busybox",
+        "name": "c"
+       }
+      ],
+      "volumes": [
+       {
+        "image": {
+         "reference": "r"
+        },
+        "name": "v"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "apiVersion": "v1",
+  "id": "rc/volume-12",
+  "kind": "ReplicationController",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "ReplicationController",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "template": {
+     "metadata": {
+      "labels": {
+       "a": "b"
+      }
+     },
+     "spec": {
+      "containers": [
+       {
+        "image": "busybox",
+        "name": "c"
+       }
+      ],
+      "volumes": [
+       {
+        "image": {
+         "reference": "r"
+        },
+        "name": "v"
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "apiVersion": "batch/v1",
+  "id": "cronjob/volume-12",
+  "kind": "CronJob",
+  "object": {
+   "apiVersion": "batch/v1",
+   "kind": "CronJob",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "jobTemplate": {
+     "spec": {
+      "template": {
+       "metadata": {
+        "labels": {
+         "a": "b"
+        }
+       },
+       "spec": {
+        "containers": [
+         {
+          "image": "busybox",
+          "name": "c"
+         }
+        ],
+        "restartPolicy": "Never",
+        "volumes": [
+         {
+          "image": {
+           "reference": "r"
+          },
+          "name": "v"
+         }
+        ]
+       }
+      }
+     }
+    },
+    "schedule": "* * * * *"
+   }
+  }
+ },
+ {
+  "apiVersion": "v1",
+  "id": "podtemplate/volume-13",
+  "kind": "PodTemplate",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "PodTemplate",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "template": {
+    "metadata": {
+     "labels": {
+      "a": "b"
+     }
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "name": "c"
+      }
+     ],
+     "volumes": [
+      {
+       "name": "v",
+       "nfs": {
+        "path": "/p",
+        "server": "s"
+       }
+      }
+     ]
+    }
+   }
+  }
+ },
+ {
+  "apiVersion": "apps/v1",
+  "id": "statefulset/volume-13",
+  "kind": "StatefulSet",
+  "object": {
+   "apiVersion": "apps/v1",
+   "kind": "StatefulSet",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "selector": {
+     "matchLabels": {
+      "a": "b"
+     }
+    },
+    "serviceName": "s",
+    "template": {
+     "metadata": {
+      "labels": {
+       "a": "b"
+      }
+     },
+     "spec": {
+      "containers": [
+       {
+        "image": "busybox",
+        "name": "c"
+       }
+      ],
+      "volumes": [
+       {
+        "name": "v",
+        "nfs": {
+         "path": "/p",
+         "server": "s"
+        }
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "apiVersion": "v1",
+  "id": "rc/volume-13",
+  "kind": "ReplicationController",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "ReplicationController",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "template": {
+     "metadata": {
+      "labels": {
+       "a": "b"
+      }
+     },
+     "spec": {
+      "containers": [
+       {
+        "image": "busybox",
+        "name": "c"
+       }
+      ],
+      "volumes": [
+       {
+        "name": "v",
+        "nfs": {
+         "path": "/p",
+         "server": "s"
+        }
+       }
+      ]
+     }
+    }
+   }
+  }
+ },
+ {
+  "apiVersion": "batch/v1",
+  "id": "cronjob/volume-13",
+  "kind": "CronJob",
+  "object": {
+   "apiVersion": "batch/v1",
+   "kind": "CronJob",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "jobTemplate": {
+     "spec": {
+      "template": {
+       "metadata": {
+        "labels": {
+         "a": "b"
+        }
+       },
+       "spec": {
+        "containers": [
+         {
+          "image": "busybox",
+          "name": "c"
+         }
+        ],
+        "restartPolicy": "Never",
+        "volumes": [
+         {
+          "name": "v",
+          "nfs": {
+           "path": "/p",
+           "server": "s"
+          }
+         }
+        ]
+       }
+      }
+     }
+    },
+    "schedule": "* * * * *"
+   }
+  }
+ },
+ {
+  "apiVersion": "networking.k8s.io/v1",
+  "id": "ingressclass/no-params",
+  "kind": "IngressClass",
+  "object": {
+   "apiVersion": "networking.k8s.io/v1",
+   "kind": "IngressClass",
+   "metadata": {
+    "name": "x"
+   },
+   "spec": {
+    "controller": "example.com/c"
+   }
+  }
+ },
+ {
+  "apiVersion": "networking.k8s.io/v1",
+  "id": "ingressclass/params-no-scope",
+  "kind": "IngressClass",
+  "object": {
+   "apiVersion": "networking.k8s.io/v1",
+   "kind": "IngressClass",
+   "metadata": {
+    "name": "x"
+   },
+   "spec": {
+    "controller": "example.com/c",
+    "parameters": {
+     "kind": "K",
+     "name": "n"
+    }
+   }
+  }
+ },
+ {
+  "apiVersion": "networking.k8s.io/v1",
+  "id": "ingressclass/params-empty-scope",
+  "kind": "IngressClass",
+  "object": {
+   "apiVersion": "networking.k8s.io/v1",
+   "kind": "IngressClass",
+   "metadata": {
+    "name": "x"
+   },
+   "spec": {
+    "controller": "example.com/c",
+    "parameters": {
+     "kind": "K",
+     "name": "n",
+     "scope": ""
+    }
+   }
+  }
+ },
+ {
+  "apiVersion": "networking.k8s.io/v1",
+  "id": "ingressclass/params-namespace",
+  "kind": "IngressClass",
+  "object": {
+   "apiVersion": "networking.k8s.io/v1",
+   "kind": "IngressClass",
+   "metadata": {
+    "name": "x"
+   },
+   "spec": {
+    "controller": "example.com/c",
+    "parameters": {
+     "kind": "K",
+     "name": "n",
+     "namespace": "ns",
+     "scope": "Namespace"
+    }
+   }
+  }
+ },
+ {
+  "apiVersion": "networking.k8s.io/v1",
+  "id": "ingressclass/params-empty",
+  "kind": "IngressClass",
+  "object": {
+   "apiVersion": "networking.k8s.io/v1",
+   "kind": "IngressClass",
+   "metadata": {
+    "name": "x"
+   },
+   "spec": {
+    "controller": "example.com/c",
+    "parameters": {}
+   }
+  }
+ },
+ {
+  "apiVersion": "networking.k8s.io/v1",
+  "id": "ingressclass/no-spec",
+  "kind": "IngressClass",
+  "object": {
+   "apiVersion": "networking.k8s.io/v1",
+   "kind": "IngressClass",
+   "metadata": {
+    "name": "x"
+   }
+  }
+ },
+ {
+  "apiVersion": "networking.k8s.io/v1",
+  "id": "servicecidr/minimal",
+  "kind": "ServiceCIDR",
+  "object": {
+   "apiVersion": "networking.k8s.io/v1",
+   "kind": "ServiceCIDR",
+   "metadata": {
+    "name": "x"
+   },
+   "spec": {
+    "cidrs": [
+     "10.96.0.0/24"
+    ]
+   }
+  }
+ },
+ {
+  "apiVersion": "networking.k8s.io/v1",
+  "id": "servicecidr/empty",
+  "kind": "ServiceCIDR",
+  "object": {
+   "apiVersion": "networking.k8s.io/v1",
+   "kind": "ServiceCIDR",
+   "metadata": {
+    "name": "x"
+   }
+  }
+ },
+ {
+  "apiVersion": "networking.k8s.io/v1",
+  "id": "ipaddress/minimal",
+  "kind": "IPAddress",
+  "object": {
+   "apiVersion": "networking.k8s.io/v1",
+   "kind": "IPAddress",
+   "metadata": {
+    "name": "10.96.0.1"
+   },
+   "spec": {
+    "parentRef": {
+     "name": "s",
+     "namespace": "default",
+     "resource": "services"
+    }
+   }
+  }
+ },
+ {
+  "apiVersion": "apps/v1",
+  "id": "controllerrevision/minimal",
+  "kind": "ControllerRevision",
+  "object": {
+   "apiVersion": "apps/v1",
+   "kind": "ControllerRevision",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "revision": 1
+  }
+ },
+ {
+  "apiVersion": "apps/v1",
+  "id": "controllerrevision/data",
+  "kind": "ControllerRevision",
+  "object": {
+   "apiVersion": "apps/v1",
+   "data": {
+    "spec": {
+     "template": {
+      "$patch": "replace"
+     }
+    }
+   },
+   "kind": "ControllerRevision",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "revision": 2
+  }
+ },
+ {
+  "apiVersion": "v1",
+  "id": "event/minimal",
+  "kind": "Event",
+  "object": {
+   "apiVersion": "v1",
+   "involvedObject": {
+    "kind": "Pod",
+    "name": "p"
+   },
+   "kind": "Event",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   }
+  }
+ },
+ {
+  "apiVersion": "v1",
+  "id": "event/full",
+  "kind": "Event",
+  "object": {
+   "action": "a",
+   "apiVersion": "v1",
+   "count": 1,
+   "involvedObject": {
+    "kind": "Pod",
+    "name": "p",
+    "namespace": "default"
+   },
+   "kind": "Event",
+   "message": "m",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "reason": "R",
+   "reportingComponent": "example.com/c",
+   "reportingInstance": "i",
+   "series": {
+    "count": 2
+   },
+   "source": {
+    "component": "c"
+   },
+   "type": "Normal"
+  }
+ },
+ {
+  "apiVersion": "networking.k8s.io/v1",
+  "id": "ingress/default-backend",
+  "kind": "Ingress",
+  "object": {
+   "apiVersion": "networking.k8s.io/v1",
+   "kind": "Ingress",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "defaultBackend": {
+     "service": {
+      "name": "s",
+      "port": {
+       "name": "http"
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "apiVersion": "networking.k8s.io/v1",
+  "id": "ingress/tls-pathtype",
+  "kind": "Ingress",
+  "object": {
+   "apiVersion": "networking.k8s.io/v1",
+   "kind": "Ingress",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "ingressClassName": "c",
+    "rules": [
+     {
+      "host": "a.example.com",
+      "http": {
+       "paths": [
+        {
+         "backend": {
+          "resource": {
+           "kind": "K",
+           "name": "n"
+          }
+         },
+         "path": "/",
+         "pathType": "Prefix"
+        }
+       ]
+      }
+     }
+    ],
+    "tls": [
+     {
+      "hosts": [
+       "a.example.com"
+      ]
+     }
+    ]
+   }
+  }
+ },
+ {
+  "apiVersion": "policy/v1",
+  "id": "pdb/max-unavailable",
+  "kind": "PodDisruptionBudget",
+  "object": {
+   "apiVersion": "policy/v1",
+   "kind": "PodDisruptionBudget",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "maxUnavailable": "50%",
+    "unhealthyPodEvictionPolicy": "AlwaysAllow"
+   }
+  }
+ },
+ {
+  "apiVersion": "policy/v1",
+  "id": "pdb/empty-spec",
+  "kind": "PodDisruptionBudget",
+  "object": {
+   "apiVersion": "policy/v1",
+   "kind": "PodDisruptionBudget",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {}
+  }
+ },
+ {
+  "apiVersion": "discovery.k8s.io/v1",
+  "id": "eps/empty-port",
+  "kind": "EndpointSlice",
+  "object": {
+   "addressType": "IPv6",
+   "apiVersion": "discovery.k8s.io/v1",
+   "endpoints": [
+    {
+     "addresses": [
+      "fd00::1"
+     ],
+     "conditions": {}
+    }
+   ],
+   "kind": "EndpointSlice",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "ports": [
+    {}
+   ]
+  }
+ },
+ {
+  "apiVersion": "discovery.k8s.io/v1",
+  "id": "eps/port-fields",
+  "kind": "EndpointSlice",
+  "object": {
+   "addressType": "IPv4",
+   "apiVersion": "discovery.k8s.io/v1",
+   "endpoints": [],
+   "kind": "EndpointSlice",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "ports": [
+    {
+     "name": "",
+     "port": 53,
+     "protocol": "UDP"
+    }
+   ]
+  }
  }
 ]

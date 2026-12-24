@@ -13,7 +13,8 @@
 ~400 versioned objects across Pod, Service, PV/PVC, RC, LimitRange, Namespace,
 Node, Endpoints, Secret, ConfigMap, Deployment, ReplicaSet, StatefulSet,
 DaemonSet, Job, CronJob, HPA (v2), Ingress, NetworkPolicy, PDB, StorageClass,
-CSIDriver, EndpointSlice. Hand-written probes for one defaulter each (image
+CSIDriver, EndpointSlice, PodTemplate, IngressClass, Event, ControllerRevision,
+ServiceCIDR, IPAddress. Hand-written probes for one defaulter each (image
 pull policy by tag/digest/registry port, probes, volume sources, hostNetwork,
 limits-to-requests, strategies) plus 150 seeded random Pod specs, each also
 wrapped as a Deployment template so the Pod-only defaults (`SetDefaults_Pod`)

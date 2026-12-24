@@ -296,12 +296,10 @@ pub fn validate_event_create(event: &Event, request_version: RequestVersion) -> 
         errs.push(Error::required(&Path::new("eventTime"), ""));
     }
     if event.event_type != EventType::Normal && event.event_type != EventType::Warning {
-        // Unreachable while EventType only models Normal/Warning, but kept for
-        // parity with upstream in case the enum grows.
         errs.push(Error::invalid(
             &Path::new("type"),
             BadValue::Omit,
-            format!("has invalid value: {:?}", event.event_type),
+            format!("has invalid value: {}", event.event_type.as_str()),
         ));
     }
     if !opt_is_zero_time(&event.first_timestamp) {

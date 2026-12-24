@@ -336,9 +336,7 @@ mod tests {
             assert!(!errs.is_empty(), "too long message invalid");
         }
 
-        // invalid type — representable here only as the modeled enum, so the
-        // structurally-impossible "invalid-type" string case is covered by the
-        // serde layer. We assert the two valid types pass and document the gap.
+        // Warning is a valid type.
         {
             let mut ev = base_event();
             ev.metadata = meta("test", "kube-system");
@@ -351,6 +349,26 @@ mod tests {
             ev.event_type = EventType::Warning;
             let errs = validate_event_create(&ev, RequestVersion::EventsV1);
             assert!(errs.is_empty(), "Warning type is valid: {errs:?}");
+        }
+
+        // invalid type: none at all (a value outside the enum is refused by
+        // the decoder).
+        {
+            let mut ev = base_event();
+            ev.metadata = meta("test", "kube-system");
+            ev.involved_object = involved("v1", "Node", "");
+            ev.event_time = Some(some_time());
+            ev.reporting_component = Some("k8s.io/my-controller".to_string());
+            ev.reporting_instance = Some("node-xyz".to_string());
+            ev.action = Some("Do".to_string());
+            ev.reason = "Because".to_string();
+            ev.event_type = EventType::Unset;
+            let errs = validate_event_create(&ev, RequestVersion::EventsV1);
+            assert!(
+                errs.iter()
+                    .any(|e| e.field == "type" && e.detail == "has invalid value: "),
+                "{errs:?}"
+            );
         }
 
         // non-empty firstTimestamp

@@ -1295,10 +1295,7 @@ impl<S: Storage + Send + Sync + 'static> DataPlane<S> {
         related: Option<(&str, &str, &str, &str)>,
     ) {
         if let DataPlane::Api(a) = self {
-            let type_str = match event_type {
-                EventType::Normal => "Normal",
-                EventType::Warning => "Warning",
-            };
+            let type_str = event_type.as_str();
             a.new_recorder(component)
                 .event_with_details(
                     ns,

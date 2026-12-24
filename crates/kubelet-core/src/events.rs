@@ -52,6 +52,10 @@ pub const VOLUME_RESIZE_FAILED: &str = "VolumeResizeFailed";
 /// `FileSystemResizeSuccessful`).
 pub const FILE_SYSTEM_RESIZE_SUCCESS: &str = "FileSystemResizeSuccessful";
 
+/// A pod cannot be started while the network is not ready (`NetworkNotReady`,
+/// `pkg/kubelet/events/event.go:93`).
+pub const NETWORK_NOT_READY: &str = "NetworkNotReady";
+
 /// The component name the kubelet stamps on every event it sources.
 pub const KUBELET_COMPONENT: &str = "kubelet";
 

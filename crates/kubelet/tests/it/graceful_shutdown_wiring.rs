@@ -53,6 +53,8 @@ async fn new_test_kubelet() -> TestKubelet {
     )
     .await
     .unwrap();
+    // `newTestKubelet` (kubelet_test.go:245): the network is ready.
+    kubelet.runtime_state.set_network_state(None);
     TestKubelet {
         kubelet: Arc::new(kubelet),
         fake,

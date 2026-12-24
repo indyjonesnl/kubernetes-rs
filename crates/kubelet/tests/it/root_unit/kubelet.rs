@@ -4939,13 +4939,15 @@ mod sync_pod_fake_cri_tests {
     //! goroutines, so a second concurrent sync is *skipped* (returns `Ok`) and
     //! retried by a later reconcile, rather than queued.
 
-    use kubernetes_rs_common::resources::Pod;
+    use kubernetes_rs_common::resources::{ContainerState, Pod};
+    use kubernetes_rs_common::types::Phase;
     use kubernetes_rs_cri::fake::FakeCri;
     use kubernetes_rs_cri::{v1, CriClient};
     use kubernetes_rs_kubelet::cri_runtime::translate::{labels, sandbox_config};
     use kubernetes_rs_kubelet::kubelet::Kubelet;
     use kubernetes_rs_storage::{Storage, StorageBackend};
     use std::sync::Arc;
+    use std::time::Duration;
 
     /// Test constructor for a [`Kubelet`] on a fake CRI socket + memory storage
     /// (upstream: `newTestKubelet`, `kubelet_test.go:174`). Callers must be
@@ -4981,6 +4983,8 @@ mod sync_pod_fake_cri_tests {
         )
         .await
         .unwrap();
+        // `newTestKubelet` (kubelet_test.go:245): the network is ready.
+        kubelet.runtime_state.set_network_state(None);
         TestKubelet {
             kubelet: Arc::new(kubelet),
             fake,
@@ -5085,6 +5089,134 @@ mod sync_pod_fake_cri_tests {
             .into_iter()
             .find(|(c, _)| c == id)
             .map(|(_, s)| s)
+    }
+
+    /// `SyncPod` sets the status before the network gate (`kubelet.go:2028`):
+    /// a running pod keeps reporting, and nothing is restarted.
+    #[test]
+    #[serial_test::serial]
+    fn a_running_pod_keeps_reporting_while_the_network_is_down() {
+        run(|| async {
+            let t = new_test_kubelet().await;
+            let mut p = restart_pod(
+                serde_json::json!({
+                    "nodeName": "node-test",
+                    "containers": [{"name": "app", "image": "busybox"}]
+                }),
+                "Running",
+            );
+            p.status = Some(
+                serde_json::from_value(serde_json::json!({
+                    "phase": "Running",
+                    "containerStatuses": [{
+                        "name": "app", "ready": true, "restartCount": 0,
+                        "image": "busybox", "imageID": "",
+                        "state": {"running": {}}
+                    }]
+                }))
+                .unwrap(),
+            );
+            store(&t, &p).await;
+            let ids = seed_running(&t, &p, &["app"]).await;
+            exit(&t, &ids[0], 1).await;
+            t.kubelet
+                .runtime_state
+                .set_network_state(Some("no cni config".into()));
+            let created = count(&t.fake, "CreateContainer");
+
+            t.kubelet.sync_pod(&p).await.unwrap_err();
+
+            assert_eq!(count(&t.fake, "CreateContainer"), created);
+            let stored: Pod = t.storage.get(KEY).await.unwrap();
+            let status = stored.status.unwrap().container_statuses.unwrap();
+            assert!(!status[0].ready);
+            assert!(
+                matches!(
+                    status[0].state,
+                    Some(ContainerState {
+                        terminated: Some(_),
+                        ..
+                    })
+                ),
+                "{:?}",
+                status[0].state
+            );
+        });
+    }
+
+    /// The published status is the observed one, also where the stored pod
+    /// holds none (`generateAPIPodStatus`, `convertToAPIContainerStatuses`).
+    #[test]
+    #[serial_test::serial]
+    fn an_unready_network_publishes_statuses_the_stored_pod_lacks() {
+        run(|| async {
+            let t = new_test_kubelet().await;
+            let mut p = restart_pod(
+                serde_json::json!({
+                    "nodeName": "node-test",
+                    "initContainers": [{"name": "setup", "image": "busybox"}],
+                    "containers": [{"name": "app", "image": "busybox"}]
+                }),
+                "Pending",
+            );
+            p.status = None;
+            store(&t, &p).await;
+            let ids = seed_running(&t, &p, &["setup", "app"]).await;
+            exit(&t, &ids[0], 0).await;
+            exit(&t, &ids[1], 1).await;
+            t.kubelet
+                .runtime_state
+                .set_network_state(Some("no cni config".into()));
+
+            t.kubelet.sync_pod(&p).await.unwrap_err();
+
+            let stored: Pod = t.storage.get(KEY).await.unwrap();
+            let status = stored.status.unwrap();
+            let init = status.init_container_statuses.unwrap();
+            assert_eq!((init[0].name.as_str(), init[0].ready), ("setup", true));
+            let app = status.container_statuses.unwrap();
+            assert_eq!((app[0].name.as_str(), app[0].ready), ("app", false));
+            assert!(
+                matches!(
+                    app[0].state,
+                    Some(ContainerState {
+                        terminated: Some(_),
+                        ..
+                    })
+                ),
+                "{:?}",
+                app[0].state
+            );
+        });
+    }
+
+    /// `completeWork` requeues the pod itself (`pod_workers.go:1509-1533`): no
+    /// further update is needed for the retry once the network is ready.
+    #[test]
+    #[serial_test::serial]
+    fn the_pod_worker_retries_by_itself_when_the_network_becomes_ready() {
+        run(|| async {
+            let t = new_test_kubelet().await;
+            t.kubelet
+                .runtime_state
+                .set_network_state(Some("no cni config".into()));
+            let p = pod("default", "web-0", "uid-1");
+            store(&t, &p).await;
+
+            t.kubelet.ensure_pod_worker("default", "web-0").await;
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            assert_eq!(count(&t.fake, "RunPodSandbox"), 0);
+            t.kubelet.runtime_state.set_network_state(None);
+
+            // Well inside the worker's 5s fallback re-sync.
+            tokio::time::timeout(Duration::from_secs(3), async {
+                while count(&t.fake, "RunPodSandbox") == 0 {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            })
+            .await
+            .expect("retried after the transient back-off");
+        });
     }
 
     /// `computeInitContainerActions` (kuberuntime_container.go:1124-1150): a
@@ -5769,6 +5901,62 @@ mod sync_pod_fake_cri_tests {
             assert_ne!(status("early").await.phase, Some(Phase::Failed));
             assert_eq!(status("running").await.phase, Some(Phase::Failed));
         });
+    }
+
+    /// `TestNetworkErrorsWithoutHostNetwork` (`kubelet_test.go:1633`): while the
+    /// network is not ready only host-network pods are started
+    /// (`kubelet.go:2030-2034`).
+    #[test]
+    #[serial_test::serial]
+    fn network_errors_without_host_network() {
+        run(|| async {
+            let t = new_test_kubelet().await;
+            t.kubelet
+                .runtime_state
+                .set_network_state(Some("simulated network error".into()));
+            let mut p = pod("default", "web-0", "uid-1");
+            store(&t, &p).await;
+
+            let err = t.kubelet.sync_pod(&p).await.unwrap_err();
+            assert_eq!(
+                err.to_string(),
+                "network is not ready: simulated network error"
+            );
+            assert_eq!(count(&t.fake, "RunPodSandbox"), 0, "{:?}", t.fake.called());
+            let stored: Pod = t.storage.get("/registry/pods/default/web-0").await.unwrap();
+            let status = stored.status.unwrap();
+            assert_eq!(status.phase, Some(Phase::Pending));
+            let events: Vec<kubernetes_rs_common::resources::Event> =
+                t.storage.list("/registry/events/default/").await.unwrap();
+            let event = events
+                .iter()
+                .find(|e| e.reason == "NetworkNotReady")
+                .expect("NetworkNotReady event");
+            assert_eq!(
+                event.message,
+                "network is not ready: simulated network error"
+            );
+
+            p.spec.as_mut().unwrap().host_network = Some(true);
+            t.storage
+                .update("/registry/pods/default/web-0", &p)
+                .await
+                .unwrap();
+            t.kubelet.sync_pod(&p).await.unwrap();
+            assert_eq!(count(&t.fake, "RunPodSandbox"), 1, "{:?}", t.fake.called());
+        });
+    }
+
+    /// `TestWorkerCompleteWork`'s "NetworkNotReadyError uses
+    /// backOffOnTransientErrorPeriod" (`pod_workers_test.go:969`).
+    #[test]
+    fn network_not_ready_is_retried_after_the_transient_error_period() {
+        use kubernetes_rs_kubelet::kubelet::sync_error_backoff;
+        let err = anyhow::anyhow!("network is not ready: no cni config");
+        assert_eq!(sync_error_backoff(&err, 0.0), Duration::from_secs(1));
+        assert_eq!(sync_error_backoff(&err, 1.0), Duration::from_millis(1500));
+        let other = anyhow::anyhow!("boom");
+        assert_eq!(sync_error_backoff(&other, 0.0), Duration::from_secs(10));
     }
 
     #[test]

@@ -10,7 +10,7 @@ use crate::informer_startup::{self, Phase};
 use crate::scheduler::Scheduler;
 use crate::{data_plane, profile, scheduler_config};
 use anyhow::Result;
-use axum::{routing::get, Router};
+use axum::Router;
 use clap::Parser;
 use kubernetes_rs_common::leaderelection::LeaderElector;
 use kubernetes_rs_common::observability::MetricsRegistry;
@@ -528,6 +528,15 @@ impl ResourceMetricsSources {
     }
 }
 
+/// `legacyregistry.HandlerWithReset()` (server.go:358).
+fn metrics_handler(metrics: Arc<MetricsRegistry>) -> axum::routing::MethodRouter {
+    let registry = metrics.clone();
+    kubernetes_rs_common::promhttp::handler_with_reset(
+        move || registry.families(),
+        move || metrics.reset(),
+    )
+}
+
 /// Serve `/metrics`, `/metrics/resources`, `/healthz`, `/livez`, `/readyz`, `/statusz` and `/flagz`
 /// over the secure port behind the authentication and authorization filters, as
 /// `cmd/kube-scheduler/app/server.go:250-254` + `:340-352` (`buildHandlerChain`)
@@ -537,7 +546,7 @@ impl ResourceMetricsSources {
 pub async fn serve_secure(
     args: &Args,
     component_config: &crate::component_config::KubeSchedulerConfiguration,
-    gather: impl Fn() -> String + Clone + Send + Sync + 'static,
+    metrics: Arc<MetricsRegistry>,
     flags: kubernetes_rs_common::flagz::NamedFlagSetsReader,
     healthz: crate::healthz::HealthzMaterial,
     resource_metrics: Router,
@@ -561,7 +570,7 @@ pub async fn serve_secure(
     listed_paths.extend(healthz_paths());
     // `installMetricHandler` (server.go:356-357): `configz.InstallHandler(mux)`.
     let app = Router::new()
-        .route("/metrics", get(move || async move { gather() }))
+        .route("/metrics", metrics_handler(metrics))
         .merge(resource_metrics)
         .merge(crate::configz::install_handler(configz));
     let app = install_handler(app, healthz.checks);
@@ -730,7 +739,7 @@ pub async fn run_cli() -> Result<()> {
     serve_secure(
         &args,
         &component_config,
-        move || metrics_clone.gather(),
+        metrics_clone,
         flags,
         healthz,
         resource_metrics.router(le.enabled),
@@ -1107,7 +1116,7 @@ pub async fn run_api_mode(
     serve_secure(
         &args,
         component_config,
-        move || metrics_clone.gather(),
+        metrics_clone,
         flags,
         healthz,
         resource_metrics.router(le.enabled),

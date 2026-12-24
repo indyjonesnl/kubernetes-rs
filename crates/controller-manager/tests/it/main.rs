@@ -65,6 +65,7 @@ mod job_extended_test;
 mod job_success_policy_test;
 mod job_tracking_finalizer_test;
 mod kubelet_double;
+mod metrics_handler;
 mod namespace_client_rate_limit;
 mod namespace_controller_test;
 mod networkpolicy_controller_test;

@@ -10,6 +10,7 @@
 //! `unhealthy_nodes_in_zone`, `evictions_total` and the two
 //! `update_*_health_duration_seconds` histograms (`tryUpdateNodeHealth`'s).
 
+use prometheus::proto::MetricFamily;
 use prometheus::{
     exponential_buckets, Encoder, GaugeVec, Histogram, HistogramOpts, IntCounterVec, Opts,
     Registry, TextEncoder,
@@ -201,4 +202,17 @@ pub fn gather() -> String {
         .encode(&SERIES.registry.gather(), &mut buf)
         .expect("text encode");
     String::from_utf8(buf).expect("utf8")
+}
+
+/// The families of [`gather`].
+pub fn families() -> Vec<MetricFamily> {
+    SERIES.registry.gather()
+}
+
+/// `Registry.Reset` of the labelled series.
+pub fn reset() {
+    SERIES.zone_health.reset();
+    SERIES.zone_size.reset();
+    SERIES.unhealthy_nodes.reset();
+    SERIES.evictions_total.reset();
 }

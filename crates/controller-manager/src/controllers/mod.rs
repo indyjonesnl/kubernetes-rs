@@ -111,24 +111,44 @@ pub mod vpa;
 pub use kubernetes_rs_controller_core::{apiservice, clusterrole_aggregation};
 pub mod worker_pool;
 
-/// Every controller's Prometheus series in text exposition format: the
-/// `legacyregistry` equivalent served on the controller-manager `/metrics`.
-pub fn gather_metrics() -> String {
-    use prometheus::Encoder;
-    let mut out = cidrset_metrics::gather();
-    out.push_str(&ephemeral_volume_metrics::gather());
-    out.push_str(&node_lifecycle_metrics::gather());
-    out.push_str(&csi_capacity_metrics::gather());
-    out.push_str(&selinux_warning::metrics::gather());
-    out.push_str(&podgc_metrics::gather());
-    out.push_str(&device_taint_eviction_metrics::gather());
+/// Every controller's Prometheus series: the `legacyregistry` equivalent
+/// served on the controller-manager `/metrics`.
+pub fn metric_families() -> Vec<prometheus::proto::MetricFamily> {
+    let mut families = cidrset_metrics::families();
+    families.extend(ephemeral_volume_metrics::families());
+    families.extend(node_lifecycle_metrics::families());
+    families.extend(csi_capacity_metrics::families());
+    families.extend(selinux_warning::metrics::families());
+    families.extend(podgc_metrics::families());
+    families.extend(device_taint_eviction_metrics::families());
     // Process-global `legacyregistry` (prometheus default registry): holds
     // `version_info` from `ComponentGlobalsRegistry.AddMetrics()`
     // (cmd/kube-controller-manager/app/controllermanager.go:146).
+    families.extend(prometheus::default_registry().gather());
+    families.sort_by(|a, b| a.name().cmp(b.name()));
+    families
+}
+
+/// `Registry.Reset` over those series.
+pub fn reset_metrics() {
+    cidrset_metrics::reset();
+    node_lifecycle_metrics::reset();
+    csi_capacity_metrics::reset();
+    podgc_metrics::reset();
+    kubernetes_rs_common::observability::reset_registered();
+}
+
+/// `legacyregistry.HandlerWithReset()` over [`metric_families`].
+pub fn metrics_handler() -> axum::routing::MethodRouter {
+    kubernetes_rs_common::promhttp::handler_with_reset(metric_families, reset_metrics)
+}
+
+/// [`metric_families`] in text exposition format.
+pub fn gather_metrics() -> String {
+    use prometheus::Encoder;
     let mut buf = Vec::new();
     prometheus::TextEncoder::new()
-        .encode(&prometheus::default_registry().gather(), &mut buf)
+        .encode(&metric_families(), &mut buf)
         .expect("text encode");
-    out.push_str(&String::from_utf8(buf).expect("utf8"));
-    out
+    String::from_utf8(buf).expect("utf8")
 }

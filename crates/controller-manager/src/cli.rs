@@ -897,7 +897,7 @@ pub fn aggregate_errors(errs: &[String]) -> String {
 /// healthy until it is wired in (healthzadaptor.go:45-56).
 pub async fn serve_secure(
     args: &Args,
-    gather: fn() -> String,
+    metrics: axum::routing::MethodRouter,
     effective_version: kubernetes_rs_common::compatibility::EffectiveVersion,
     flags: kubernetes_rs_common::flagz::NamedFlagSetsReader,
     healthz: Arc<MutableHealthzHandler>,
@@ -907,10 +907,7 @@ pub async fn serve_secure(
     if !errs.is_empty() {
         anyhow::bail!("{}", aggregate_errors(&errs));
     }
-    let app = axum::Router::new().route(
-        "/metrics",
-        axum::routing::get(move || async move { gather() }),
-    );
+    let app = axum::Router::new().route("/metrics", metrics);
     // `healthz.InstallHandler` (controllermanager.go:217): `/healthz` on the
     // mux, before `/metrics`, `/flagz` and `/statusz` are added. With no
     // checks yet the handler installs the ping fallback, as upstream.
@@ -975,7 +972,7 @@ pub async fn run_api_mode(
     let healthz = MutableHealthzHandler::new(Vec::new());
     serve_secure(
         &args,
-        crate::controllers::gather_metrics,
+        crate::controllers::metrics_handler(),
         effective_version,
         flags,
         healthz.clone(),
@@ -1302,7 +1299,7 @@ pub async fn run_cli() -> Result<()> {
 
     serve_secure(
         &args,
-        controllers::gather_metrics,
+        controllers::metrics_handler(),
         effective_version,
         flags,
         healthz.clone(),

@@ -335,7 +335,9 @@ where
 /// Alias kept for the labelled-metric call sites.
 pub use register_tracked as register_vec;
 
-fn reset_registered() {
+/// Reset the process-global metrics, for a `legacyregistry` whose other
+/// registries are reset by their owners.
+pub fn reset_registered() {
     for hook in RESETTABLES.lock().unwrap_or_else(|e| e.into_inner()).iter() {
         hook();
     }
@@ -409,18 +411,24 @@ impl MetricsRegistry {
         reset_registered();
     }
 
-    /// Get metrics in Prometheus text format
-    pub fn gather(&self) -> String {
-        use prometheus::Encoder;
-        let encoder = prometheus::TextEncoder::new();
+    /// This registry and the process-global one, as one `legacyregistry`.
+    pub fn families(&self) -> Vec<prometheus::proto::MetricFamily> {
         let mut metric_families = self.registry.gather();
         // `prometheus::default_registry()` is this port's `legacyregistry`
         // (k8s.io/component-base/metrics/legacyregistry): the process-global
         // registry components such as the kubelet's volume manager register
         // into (e.g. `registerSELinuxMetrics`) and `/metrics` serves.
         metric_families.extend(prometheus::default_registry().gather());
+        metric_families.sort_by(|a, b| a.name().cmp(b.name()));
+        metric_families
+    }
+
+    /// Get metrics in Prometheus text format
+    pub fn gather(&self) -> String {
+        use prometheus::Encoder;
+        let encoder = prometheus::TextEncoder::new();
         let mut buffer = Vec::new();
-        encoder.encode(&metric_families, &mut buffer).unwrap();
+        encoder.encode(&self.families(), &mut buffer).unwrap();
         String::from_utf8(buffer).unwrap()
     }
 }

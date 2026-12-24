@@ -511,16 +511,88 @@ mod tests {
         assert!(failures.is_empty(), "{failures:#?}");
     }
 
+    /// `ParsePrivateKeyPEM` reads on past a key block it cannot parse.
+    #[test]
+    fn a_malformed_key_block_before_the_key_is_passed_over() {
+        for (cert, key) in [("rsa.crt", "rsa1.key"), ("ec.crt", "ec1.key")] {
+            for tag in ["PRIVATE KEY", "RSA PRIVATE KEY", "EC PRIVATE KEY"] {
+                let bad = format!("-----BEGIN {tag}-----\nAAAA\n-----END {tag}-----\n");
+                let both = bad + &fixture(key);
+                CertificateAuthority::from_pem(&fixture(cert), &both)
+                    .unwrap_or_else(|e| panic!("{tag} before {key}: {e:#}"));
+            }
+        }
+    }
+
+    /// A secret volume rotates by swapping the `..data` symlink to a new
+    /// timestamped directory and removing the old one (kubelet `AtomicWriter`,
+    /// pkg/volume/util/atomic_writer.go).
+    #[tokio::test]
+    async fn reloader_follows_a_projected_volume_rotation() {
+        use std::os::unix::fs::symlink;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let publish = |stamp: &str, cn: &str| {
+            let (cert, key) = make_named_ca(cn);
+            std::fs::create_dir(root.join(stamp)).unwrap();
+            write_ca(&root.join(stamp), &cert, &key);
+            symlink(stamp, root.join("..data_tmp")).unwrap();
+            std::fs::rename(root.join("..data_tmp"), root.join("..data")).unwrap();
+        };
+        publish("..2026_12_14_000001", "ca-one");
+        for name in ["ca.crt", "ca.key"] {
+            symlink(format!("..data/{name}"), root.join(name)).unwrap();
+        }
+        let ca = files_ca(root).unwrap();
+        let task = ca.run_reloader().unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert_eq!(issuer_cn(&ca).unwrap(), "ca-one");
+
+        // Twice: the second swap needs the watch re-added after the first.
+        for (old, new, cn) in [
+            ("..2026_12_14_000001", "..2026_12_14_000002", "ca-two"),
+            ("..2026_12_14_000002", "..2026_12_14_000003", "ca-three"),
+        ] {
+            publish(new, cn);
+            std::fs::remove_dir_all(root.join(old)).unwrap();
+            let mut got = String::new();
+            for _ in 0..100 {
+                got = issuer_cn(&ca).unwrap();
+                if got == cn {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+            assert_eq!(got, cn);
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        }
+        task.abort();
+    }
+
+    /// The same for CA certificates made outside this codebase (openssl), which
+    /// carry their own Subject Key Identifier.
+    #[test]
+    fn leaf_authority_key_identifier_matches_an_external_cas_subject_key_identifier() {
+        for (cert, key) in [("rsa.crt", "rsa1.key"), ("ec.crt", "ec1.key")] {
+            assert_aki_is_ski(&fixture(cert), &fixture(key));
+        }
+    }
+
     #[test]
     fn leaf_authority_key_identifier_is_the_cas_subject_key_identifier() {
         // x509.CreateCertificate sets the leaf's AuthorityKeyId to the parent's
         // SubjectKeyId (when the parent has one).
         let (cert_pem, key_pem) = make_ca();
-        let ca = CertificateAuthority::from_pem(&cert_pem, &key_pem).unwrap();
+        assert_aki_is_ski(&cert_pem, &key_pem);
+    }
+
+    fn assert_aki_is_ski(cert_pem: &str, key_pem: &str) {
+        let ca = CertificateAuthority::from_pem(cert_pem, key_pem).unwrap();
         let leaf = ca
             .sign(&make_csr("leaf"), &[KeyUsage::ClientAuth], None)
             .unwrap();
-        let ca_der = ::pem::parse(&cert_pem).unwrap();
+        let ca_der = ::pem::parse(cert_pem).unwrap();
         let leaf_der = ::pem::parse(leaf).unwrap();
         let ca_x = parse(&ca_der);
         let leaf_x = parse(&leaf_der);
@@ -538,6 +610,7 @@ mod tests {
                 }
                 _ => None,
             });
+        assert!(ski.is_some(), "the fixture CA carries an SKI");
         assert_eq!(aki, ski);
     }
 }

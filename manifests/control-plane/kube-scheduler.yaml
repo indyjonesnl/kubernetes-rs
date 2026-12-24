@@ -68,6 +68,13 @@ spec:
     - "https://api-server:6443"
     - "--kubeconfig"
     - "@CERTS_PATH@/scheduler.conf"
+    # Delegated authentication and authorization for the secure port, as
+    # kubeadm passes them (phases/controlplane/manifests.go
+    # getSchedulerCommand).
+    - "--authentication-kubeconfig"
+    - "@CERTS_PATH@/scheduler.conf"
+    - "--authorization-kubeconfig"
+    - "@CERTS_PATH@/scheduler.conf"
     - "--interval"
     - "1"
     volumeMounts:

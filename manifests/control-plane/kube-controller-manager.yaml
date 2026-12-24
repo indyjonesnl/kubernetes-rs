@@ -76,6 +76,17 @@ spec:
     - "https://api-server:6443"
     - "--kubeconfig"
     - "@CERTS_PATH@/controller-manager.conf"
+    # Delegated authentication and authorization for the secure port, as
+    # kubeadm passes them (phases/controlplane/manifests.go
+    # getControllerManagerCommand).
+    - "--authentication-kubeconfig"
+    - "@CERTS_PATH@/controller-manager.conf"
+    - "--authorization-kubeconfig"
+    - "@CERTS_PATH@/controller-manager.conf"
+    - "--client-ca-file"
+    - "@CERTS_PATH@/ca.crt"
+    - "--requestheader-client-ca-file"
+    - "@CERTS_PATH@/front-proxy-ca.crt"
     - "--sync-interval"
     - "5"
     # kubeadm's value (cmd/kubeadm/app/phases/controlplane/manifests.go): each

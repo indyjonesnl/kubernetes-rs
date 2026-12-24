@@ -173,6 +173,69 @@ mod tests {
         assert!(found, "default SA not created within 5s of namespace add");
     }
 
+    /// `--concurrent-serviceaccount-token-syncs` is the worker count of the
+    /// TokensController only; the ServiceAccounts controller has its own one
+    /// worker (cmd/kube-controller-manager/app/core.go:709,
+    /// service_accounts.go:96).
+    #[tokio::test]
+    async fn token_workers_populate_token_secrets() {
+        use kubernetes_rs_common::resources::Secret;
+        for (workers, populated) in [(0, false), (2, true)] {
+            let storage = Arc::new(MemoryStorage::new());
+            let key = kubernetes_rs_common::sa_keys::signing_key_from_pem(
+                TEST_RSA_PRIVATE_PEM.as_bytes(),
+            )
+            .unwrap();
+            let namespace: kubernetes_rs_common::resources::Namespace =
+                serde_json::from_value(serde_json::json!({
+                    "apiVersion": "v1", "kind": "Namespace", "metadata": {"name": "ns"}
+                }))
+                .unwrap();
+            storage
+                .create(&build_key("namespaces", None, "ns"), &namespace)
+                .await
+                .unwrap();
+            let account: ServiceAccount = serde_json::from_value(serde_json::json!({
+                "apiVersion": "v1", "kind": "ServiceAccount",
+                "metadata": {"name": "sa", "namespace": "ns", "uid": "u"}
+            }))
+            .unwrap();
+            storage
+                .create(&build_key("serviceaccounts", Some("ns"), "sa"), &account)
+                .await
+                .unwrap();
+            let secret: Secret = serde_json::from_value(serde_json::json!({
+                "apiVersion": "v1", "kind": "Secret",
+                "type": "kubernetes.io/service-account-token",
+                "metadata": {"name": "tok", "namespace": "ns",
+                    "annotations": {"kubernetes.io/service-account.name": "sa"}}
+            }))
+            .unwrap();
+            let secret_key = build_key("secrets", Some("ns"), "tok");
+            storage.create(&secret_key, &secret).await.unwrap();
+
+            let controller = ServiceAccountController::new(storage.clone())
+                .with_signing_key(key)
+                .with_token_workers(workers);
+            let handle = tokio::spawn(Arc::new(controller).run());
+            let default_sa = build_key("serviceaccounts", Some("ns"), "default");
+            let mut done = (false, false);
+            for _ in 0..20 {
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                let stored: Secret = storage.get(&secret_key).await.unwrap();
+                done = (
+                    storage.get::<ServiceAccount>(&default_sa).await.is_ok(),
+                    stored.data.is_some_and(|d| d.contains_key("token")),
+                );
+                if done == (true, populated) && populated {
+                    break;
+                }
+            }
+            handle.abort();
+            assert_eq!(done, (true, populated), "{workers} token workers");
+        }
+    }
+
     /// #3071: a namespace created AFTER the list revision but BEFORE the
     /// watches open (the list-then-watch gap) must still surface as a namespace
     /// event. Reflector `ListAndWatch` watches from the list's resourceVersion;

@@ -672,8 +672,7 @@ mod api_mode_opt_in_controller_tests {
     use super::*;
 
     /// Each `--concurrent-*-syncs` value reaches the library config (the
-    /// options' `ApplyTo`); only a controller with a fixed worker count is
-    /// still reported as ignored.
+    /// options' `ApplyTo`).
     #[test]
     fn api_mode_config_carries_concurrent_syncs() {
         let args = Args::try_parse_from([
@@ -683,13 +682,14 @@ mod api_mode_opt_in_controller_tests {
             "--concurrent-deployment-syncs=11",
             "--concurrent-gc-syncs=12",
             "--concurrent-ephemeralvolume-syncs=13",
+            "--concurrent-serviceaccount-token-syncs=14",
         ])
         .unwrap();
         let c = api_mode_config(&args, None, None, false).unwrap();
         assert_eq!(c.concurrent_syncs.concurrent_deployment_syncs, 11);
         assert_eq!(c.concurrent_syncs.concurrent_gc_syncs, 12);
         assert_eq!(c.concurrent_syncs.concurrent_ephemeralvolume_syncs, 13);
-        assert!(c.concurrent_syncs.given().is_empty());
+        assert_eq!(c.concurrent_syncs.concurrent_serviceaccount_token_syncs, 14);
     }
 
     /// `--api-server-url` / `--kubeconfig` selects API mode, which builds the

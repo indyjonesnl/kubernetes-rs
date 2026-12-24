@@ -3,6 +3,7 @@ use futures::StreamExt;
 use kubernetes_rs_common::resources::{Namespace, Secret, ServiceAccount};
 use kubernetes_rs_common::sa_keys::SigningKey;
 use kubernetes_rs_common::types::{ObjectMeta, TypeMeta};
+use kubernetes_rs_controller_core::worker_pool::spawn_workers;
 use kubernetes_rs_storage::{build_key, build_prefix, extract_key, Storage, WorkQueue};
 use serde::Serialize;
 use std::collections::HashMap;
@@ -89,6 +90,13 @@ pub fn load_signing_key_file(path: &std::path::Path) -> Result<SigningKey> {
     })
 }
 
+/// The ServiceAccounts controller's queue and the TokensController's two.
+struct Queues {
+    namespaces: WorkQueue,
+    service_accounts: WorkQueue,
+    secrets: WorkQueue,
+}
+
 /// ServiceAccountController: the union of upstream's two ServiceAccount controllers.
 ///
 /// 1. Creates the "default" ServiceAccount in each namespace — upstream
@@ -119,7 +127,15 @@ pub struct ServiceAccountController<S: Storage> {
     /// Upstream carries these in the Secret queue key (`makeSecretQueueKey`,
     /// tokens_controller.go:599-607) because the object is gone by sync time.
     pub deleted_tokens: std::sync::Mutex<HashMap<String, (String, String)>>,
+    /// `--concurrent-serviceaccount-token-syncs`: the TokensController's
+    /// workers per queue (`tokenController.Run(ctx, ...)`,
+    /// cmd/kube-controller-manager/app/service_accounts.go:96).
+    token_workers: usize,
 }
+
+/// `ConcurrentSATokenSyncs`
+/// (pkg/controller/serviceaccount/config/v1alpha1/defaults.go).
+const CONCURRENT_SA_TOKEN_SYNCS: usize = 5;
 
 impl<S: Storage + 'static> ServiceAccountController<S> {
     pub fn new(storage: Arc<S>) -> Self {
@@ -131,6 +147,7 @@ impl<S: Storage + 'static> ServiceAccountController<S> {
         }
 
         Self {
+            token_workers: CONCURRENT_SA_TOKEN_SYNCS,
             token_storage: Arc::clone(&storage),
             storage,
             signing_key,
@@ -193,14 +210,33 @@ impl<S: Storage + 'static> ServiceAccountController<S> {
 
     /// Watch-based run loop. Watches for serviceaccount changes and
     /// periodically resyncs every 30s.
-    pub async fn run(self: Arc<Self>) -> Result<()> {
-        let queue = WorkQueue::named("serviceaccount");
+    /// Set the TokensController's worker count.
+    pub fn with_token_workers(mut self, workers: usize) -> Self {
+        self.token_workers = workers;
+        self
+    }
 
-        let worker_queue = queue.clone();
-        let worker_self = Arc::clone(&self);
-        tokio::spawn(async move {
-            worker_self.worker(worker_queue).await;
+    pub async fn run(self: Arc<Self>) -> Result<()> {
+        let queues = Queues {
+            namespaces: WorkQueue::named("serviceaccount"),
+            service_accounts: WorkQueue::named("serviceaccount_tokens_service"),
+            secrets: WorkQueue::named("serviceaccount_tokens_secret"),
+        };
+
+        // `ServiceAccountsController.Run(ctx, 1)`
+        // (cmd/kube-controller-manager/app/core.go:709).
+        spawn_workers(1, &queues.namespaces, |queue| {
+            let this = Arc::clone(&self);
+            async move { this.worker(queue).await }
         });
+        // `TokensController.Run` starts `workers` for each of its two queues
+        // (tokens_controller.go:183-186).
+        for queue in [&queues.service_accounts, &queues.secrets] {
+            spawn_workers(self.token_workers, queue, |queue| {
+                let this = Arc::clone(&self);
+                async move { this.token_worker(queue).await }
+            });
+        }
 
         loop {
             // List-then-watch from the list's revision. Port of the reflector's
@@ -217,7 +253,7 @@ impl<S: Storage + 'static> ServiceAccountController<S> {
                     continue;
                 }
             };
-            self.enqueue_all(&queue).await;
+            self.enqueue_all(&queues).await;
 
             let (mut watch, mut secret_watch, mut ns_watch) =
                 match self.open_watches(list_rev).await {
@@ -241,7 +277,8 @@ impl<S: Storage + 'static> ServiceAccountController<S> {
                         match event {
                             Some(Ok(ev)) => {
                                 let key = extract_key(&ev);
-                                queue.add(key).await;
+                                queues.namespaces.add(key.clone()).await;
+                                queues.service_accounts.add(key).await;
                             }
                             Some(Err(e)) => {
                                 tracing::warn!("Watch error: {}, reconnecting", e);
@@ -257,7 +294,7 @@ impl<S: Storage + 'static> ServiceAccountController<S> {
                         match event {
                             Some(Ok(ev)) => {
                                 if let Some(key) = namespace_event_key(&ev) {
-                                    queue.add(key).await;
+                                    queues.namespaces.add(key).await;
                                 }
                             }
                             Some(Err(e)) => {
@@ -274,7 +311,7 @@ impl<S: Storage + 'static> ServiceAccountController<S> {
                         match event {
                             Some(Ok(ev)) => {
                                 self.note_deleted_token(&ev);
-                                queue.add(extract_key(&ev)).await
+                                queues.secrets.add(extract_key(&ev)).await
                             }
                             Some(Err(e)) => {
                                 tracing::warn!("Secret watch error: {}, reconnecting", e);
@@ -287,7 +324,7 @@ impl<S: Storage + 'static> ServiceAccountController<S> {
                         }
                     }
                     _ = resync.tick() => {
-                        self.enqueue_all(&queue).await;
+                        self.enqueue_all(&queues).await;
                     }
                 }
             }
@@ -324,60 +361,61 @@ impl<S: Storage + 'static> ServiceAccountController<S> {
         Ok((sa, secrets, namespaces))
     }
 
-    /// Main reconciliation loop - ensures all namespaces have default ServiceAccounts
+    /// Whether `namespace` is being deleted: nothing is synced there, so as
+    /// not to fight the namespace controller.
+    async fn is_terminating(&self, namespace: &str) -> bool {
+        self.storage
+            .get::<Namespace>(&build_key("namespaces", None, namespace))
+            .await
+            .is_ok_and(|ns| ns.metadata.deletion_timestamp.is_some())
+    }
+
+    /// The ServiceAccounts controller's worker: ensures the default
+    /// ServiceAccount of a key's namespace. A failed sync is re-queued with
+    /// `AddRateLimited` rather than waiting for the resync.
     async fn worker(&self, queue: WorkQueue) {
         while let Some(key) = queue.get().await {
-            let parts: Vec<&str> = key.splitn(3, '/').collect();
-            let (ns, name) = match parts.len() {
-                3 => (parts[1], parts[2]),
-                _ => {
-                    queue.done(&key).await;
-                    continue;
+            let result = match key.split('/').nth(1) {
+                Some(ns) if !self.is_terminating(ns).await => {
+                    self.ensure_default_serviceaccount(ns).await
                 }
+                _ => Ok(()),
             };
-            // Skip namespaces that are being deleted — don't create SAs
-            // in terminating namespaces (fights with namespace controller)
-            let ns_key = build_key("namespaces", None, ns);
-            if let Ok(namespace) = self.storage.get::<Namespace>(&ns_key).await {
-                if namespace.metadata.deletion_timestamp.is_some() {
-                    queue.forget(&key).await;
-                    queue.done(&key).await;
-                    continue;
-                }
-            }
-            if parts[0] == "secrets" {
-                match self.sync_token_secret(ns, name).await {
-                    Ok(()) => queue.forget(&key).await,
-                    Err(e) => {
-                        tracing::error!("Failed to sync token secret {}: {}", key, e);
-                        queue.requeue_rate_limited(key.clone()).await;
-                    }
-                }
-                queue.done(&key).await;
-                continue;
-            }
-            // Ensure the default service account exists in this namespace.
-            // Upstream `processNextWorkItem` re-queues a failed sync with
-            // `c.queue.AddRateLimited(key)` rather than waiting for the resync.
-            if let Err(e) = self.ensure_default_serviceaccount(ns).await {
-                tracing::error!("Failed to ensure default SA in {}: {}", ns, e);
-                queue.requeue_rate_limited(key.clone()).await;
-                queue.done(&key).await;
-                continue;
-            }
-            // Reconcile the specific service account
-            match self.reconcile_serviceaccount(ns, name).await {
-                Ok(()) => queue.forget(&key).await,
-                Err(e) => {
-                    tracing::error!("Failed to reconcile {}: {}", key, e);
-                    queue.requeue_rate_limited(key.clone()).await;
-                }
-            }
-            queue.done(&key).await;
+            Self::finish(&queue, key, result).await;
         }
     }
 
-    async fn enqueue_all(&self, queue: &WorkQueue) {
+    /// The TokensController's worker: `syncSecret` for a `secrets/` key,
+    /// `syncServiceAccount` for a `serviceaccounts/` one.
+    async fn token_worker(&self, queue: WorkQueue) {
+        while let Some(key) = queue.get().await {
+            let parts: Vec<&str> = key.splitn(3, '/').collect();
+            let result = match parts[..] {
+                [kind, ns, name] if !self.is_terminating(ns).await => {
+                    if kind == "secrets" {
+                        self.sync_token_secret(ns, name).await
+                    } else {
+                        self.reconcile_serviceaccount(ns, name).await
+                    }
+                }
+                _ => Ok(()),
+            };
+            Self::finish(&queue, key, result).await;
+        }
+    }
+
+    async fn finish(queue: &WorkQueue, key: String, result: Result<()>) {
+        match result {
+            Ok(()) => queue.forget(&key).await,
+            Err(e) => {
+                tracing::error!("Failed to sync {}: {}", key, e);
+                queue.requeue_rate_limited(key.clone()).await;
+            }
+        }
+        queue.done(&key).await;
+    }
+
+    async fn enqueue_all(&self, queues: &Queues) {
         // Enqueue all existing service accounts
         match self
             .storage
@@ -388,7 +426,7 @@ impl<S: Storage + 'static> ServiceAccountController<S> {
                 for item in &items {
                     let ns = item.metadata.namespace.as_deref().unwrap_or("");
                     let key = format!("serviceaccounts/{}/{}", ns, item.metadata.name);
-                    queue.add(key).await;
+                    queues.service_accounts.add(key).await;
                 }
             }
             Err(e) => {
@@ -403,7 +441,8 @@ impl<S: Storage + 'static> ServiceAccountController<S> {
                     .filter(|s| s.secret_type.as_deref() == Some(SECRET_TYPE_SERVICE_ACCOUNT_TOKEN))
                 {
                     let ns = secret.metadata.namespace.as_deref().unwrap_or("");
-                    queue
+                    queues
+                        .secrets
                         .add(format!("secrets/{}/{}", ns, secret.metadata.name))
                         .await;
                 }
@@ -422,7 +461,7 @@ impl<S: Storage + 'static> ServiceAccountController<S> {
                 for ns in &namespaces {
                     if ns.metadata.deletion_timestamp.is_none() {
                         let key = format!("serviceaccounts/{}/default", ns.metadata.name);
-                        queue.add(key).await;
+                        queues.namespaces.add(key).await;
                     }
                 }
             }

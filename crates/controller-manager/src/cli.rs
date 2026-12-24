@@ -765,7 +765,6 @@ impl Args {
             .filter(|(g, _)| *g)
             .map(|(_, n)| n)
             .collect();
-        out.extend(self.concurrent_syncs_flags.given());
         out.extend(self.sync_period_volume_flags.given());
         out
     }

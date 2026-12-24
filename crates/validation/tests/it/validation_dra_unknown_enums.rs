@@ -6,7 +6,7 @@ use kubernetes_rs_validation::field::{Error, ErrorType, Path};
 use kubernetes_rs_validation::resourceclaim::{
     validate_resource_claim, validate_resource_claim_status_update,
 };
-use kubernetes_rs_validation::resourceslice::validate_resource_slice;
+use kubernetes_rs_validation::resourceslice::{validate_device_taint, validate_resource_slice};
 use serde_json::json;
 
 fn claim(exactly: serde_json::Value) -> ResourceClaim {
@@ -47,6 +47,32 @@ fn unknown_toleration_operator_is_not_supported() {
             "spec.devices.requests[0].exactly.tolerations[0].operator"
         )
         .is_some(),
+        "{errs:?}"
+    );
+}
+
+#[test]
+fn empty_toleration_effect_is_unset() {
+    // validation.go:1428-1430, `case toleration.Effect == "":`.
+    let c = claim(json!({"deviceClassName": "gpu", "allocationMode": "All",
+        "tolerations": [{"operator": "Exists", "effect": ""}]}));
+    let errs = validate_resource_claim(&c);
+    assert!(
+        !errs
+            .iter()
+            .any(|e| e.field.ends_with("tolerations[0].effect")),
+        "{errs:?}"
+    );
+}
+
+#[test]
+fn empty_taint_effect_is_required() {
+    // validation.go:1400-1401, `case taint.Effect == "":`.
+    let taint = serde_json::from_value(json!({"key": "example.com/k", "effect": ""})).unwrap();
+    let errs = validate_device_taint(&taint, None, &Path::new("taint"));
+    assert!(
+        errs.iter()
+            .any(|e| e.error_type == ErrorType::Required && e.field == "taint.effect"),
         "{errs:?}"
     );
 }

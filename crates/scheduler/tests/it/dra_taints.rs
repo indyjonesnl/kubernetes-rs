@@ -1,8 +1,6 @@
 //! Tests for `kubernetes_rs_scheduler::dra_taints` (the lib has `test = false`).
 
-use kubernetes_rs_common::resources::dra::{
-    Device, DeviceTaint, DeviceTaintEffect, DeviceToleration,
-};
+use kubernetes_rs_common::resources::dra::{Device, DeviceTaint, DeviceToleration};
 use kubernetes_rs_scheduler::dra_taints::{all_taints_tolerated, taint_tolerated, tolerates_taint};
 use serde_json::json;
 
@@ -75,7 +73,7 @@ fn explicit_empty_strings_behave_like_absent_ones() {
     let taint: DeviceTaint =
         serde_json::from_value(json!({"key": "k", "effect": "NoSchedule"})).unwrap();
     let wild = tol(json!({"key": "k", "operator": "Exists", "effect": ""}));
-    assert_eq!(wild.effect, Some(DeviceTaintEffect::Unknown(String::new())));
+    assert_eq!(wild.effect, None);
     assert!(tolerates_taint(&wild, &taint));
     let equal = tol(json!({"key": "k", "operator": "", "effect": ""}));
     assert!(tolerates_taint(&equal, &taint));

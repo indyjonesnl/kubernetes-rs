@@ -31,9 +31,12 @@ use chrono::Utc;
 use futures::StreamExt;
 use ipnet::IpNet;
 use kubernetes_rs_common::resources::{
-    IPAddress, ServiceCIDR, ServiceCIDRCondition, ServiceCIDRStatus,
+    EventSource, EventType, IPAddress, ObjectReference, ServiceCIDR, ServiceCIDRCondition,
+    ServiceCIDRStatus,
 };
-use kubernetes_rs_storage::{build_key, build_prefix, Storage, WatchEvent, WorkQueue};
+use kubernetes_rs_storage::{
+    build_key, build_prefix, EventRecorder, Storage, WatchEvent, WorkQueue,
+};
 use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -267,11 +270,14 @@ pub struct ServiceCIDRController<S: Storage> {
     storage: Arc<S>,
     interval: Duration,
     deletion_grace_period: Duration,
+    /// `c.eventRecorder`.
+    recorder: EventRecorder<S>,
 }
 
 impl<S: Storage + 'static> ServiceCIDRController<S> {
     pub fn new(storage: Arc<S>) -> Self {
         Self {
+            recorder: EventRecorder::new(storage.clone()),
             storage,
             interval: Duration::from_secs(30),
             deletion_grace_period: DELETION_GRACE_PERIOD,
@@ -514,9 +520,45 @@ impl<S: Storage + 'static> ServiceCIDRController<S> {
 
         // Created or Updated: the ServiceCIDR must have a finalizer.
         self.add_finalizer_if_needed(cidr).await?;
-        self.update_condition_if_needed(cidr, "True", "", READY_MESSAGE)
-            .await?;
+        if let Err(e) = self
+            .update_condition_if_needed(cidr, "True", "", READY_MESSAGE)
+            .await
+        {
+            self.record_ready_failure(cidr).await;
+            return Err(e);
+        }
         Ok(None)
+    }
+
+    /// The `KubernetesServiceCIDRError` event (`:349`). A failure to record
+    /// it is logged: the status error is the one to return.
+    async fn record_ready_failure(&self, cidr: &ServiceCIDR) {
+        let involved = ObjectReference {
+            kind: Some("ServiceCIDR".to_string()),
+            name: Some(cidr.metadata.name.clone()),
+            uid: Some(cidr.metadata.uid.clone()),
+            api_version: Some("networking.k8s.io/v1".to_string()),
+            resource_version: cidr.metadata.resource_version.clone(),
+            ..Default::default()
+        };
+        // `controllerName` (`:59`, `:77`).
+        let source = EventSource {
+            component: "service-cidr-controller".to_string(),
+            host: None,
+        };
+        if let Err(e) = self
+            .recorder
+            .event(
+                &involved,
+                &source,
+                EventType::Warning,
+                "KubernetesServiceCIDRError",
+                "The ServiceCIDR Status can not be set to Ready=True",
+            )
+            .await
+        {
+            warn!("failed to record KubernetesServiceCIDRError event: {e}");
+        }
     }
 
     /// Upstream `addServiceCIDRFinalizerIfNeeded` (`:418-441`).

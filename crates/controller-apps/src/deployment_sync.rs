@@ -10,7 +10,7 @@ use crate::deployment_util::{
     get_replica_set_fraction, get_replica_set_proportion, max_surge, set_replicas_annotations,
     DESIRED_REPLICAS_ANNOTATION, MAX_REPLICAS_ANNOTATION, REVISION_ANNOTATION,
 };
-use kubernetes_rs_common::resources::{Deployment, ReplicaSet};
+use kubernetes_rs_common::resources::{Deployment, EventType, ReplicaSet};
 use kubernetes_rs_storage::{build_key, Storage};
 use std::cmp::Ordering;
 use tracing::info;
@@ -223,8 +223,28 @@ impl<S: Storage + 'static> DeploymentController<S> {
             "Scaling ReplicaSet {}/{} from {} to {}",
             namespace, rs.metadata.name, updated.spec.replicas, replicas
         );
+        let old_replicas = updated.spec.replicas;
         updated.spec.replicas = replicas;
         self.storage.update(&key, &updated).await?;
+        // `scaleReplicaSet` (sync.go:420-435): only a change of size.
+        if old_replicas != replicas {
+            let direction = if old_replicas < replicas {
+                "up"
+            } else {
+                "down"
+            };
+            let message = format!(
+                "Scaled {direction} replica set {} from {old_replicas} to {replicas}",
+                rs.metadata.name
+            );
+            self.record_deployment_event(
+                deployment,
+                EventType::Normal,
+                "ScalingReplicaSet",
+                &message,
+            )
+            .await;
+        }
         Ok(())
     }
 

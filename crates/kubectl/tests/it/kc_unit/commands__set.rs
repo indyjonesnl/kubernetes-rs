@@ -404,6 +404,7 @@ mod tests {
             "deployment/nginx",
             &["nginx=nginx:1.21".to_string()],
             "default",
+            &Default::default(),
         )
         .await;
         assert!(result.is_err());
@@ -417,6 +418,7 @@ mod tests {
             "nginx",
             &["nginx=nginx:1.21".to_string()],
             "default",
+            &Default::default(),
         )
         .await;
         assert!(result.is_err());
@@ -451,6 +453,7 @@ mod tests {
             None,
             Some("cpu=200m"),
             None,
+            &Default::default(),
         )
         .await;
         assert!(result.is_err());
@@ -459,15 +462,28 @@ mod tests {
     #[tokio::test]
     async fn test_execute_selector_returns_err_on_unreachable() {
         let client = make_test_client();
-        let result =
-            execute_selector(&client, "service/web", &["app=web".to_string()], "default").await;
+        let result = execute_selector(
+            &client,
+            "service/web",
+            &["app=web".to_string()],
+            "default",
+            &Default::default(),
+        )
+        .await;
         assert!(result.is_err());
     }
 
     #[tokio::test]
     async fn test_execute_serviceaccount_returns_err_on_unreachable() {
         let client = make_test_client();
-        let result = execute_serviceaccount(&client, "deployment/web", "my-sa", "default").await;
+        let result = execute_serviceaccount(
+            &client,
+            "deployment/web",
+            "my-sa",
+            "default",
+            &Default::default(),
+        )
+        .await;
         assert!(result.is_err());
     }
 
@@ -527,7 +543,14 @@ mod tests {
     #[tokio::test]
     async fn test_execute_image_no_container_images_returns_err() {
         let client = make_test_client();
-        let result = execute_image(&client, "deployment/nginx", &[], "default").await;
+        let result = execute_image(
+            &client,
+            "deployment/nginx",
+            &[],
+            "default",
+            &Default::default(),
+        )
+        .await;
         // Empty container_images should fail (after fetching, but resource fetch fails first)
         assert!(result.is_err());
     }
@@ -539,8 +562,9 @@ mod tests {
             resource: "deployment/nginx".to_string(),
             container_images: vec!["nginx=nginx:1.21".to_string()],
             namespace: Some("test-ns".to_string()),
+            record: None,
         };
-        let result = execute_set(&client, cmd, "default").await;
+        let result = execute_set(&client, cmd, "default", &Default::default()).await;
         assert!(result.is_err()); // connection error
     }
 }

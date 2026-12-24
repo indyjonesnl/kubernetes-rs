@@ -755,6 +755,10 @@ pub enum SetCommands {
         /// Namespace
         #[arg(short = 'n', long)]
         namespace: Option<String>,
+        /// Record current kubectl command in the resource annotation
+        /// (deprecated).
+        #[arg(long, hide = true, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
+        record: Option<bool>,
     },
     /// Update environment variables on a resource
     Env {
@@ -789,6 +793,10 @@ pub enum SetCommands {
         /// Resource requests (cpu=100m,memory=256Mi)
         #[arg(long)]
         requests: Option<String>,
+        /// Record current kubectl command in the resource annotation
+        /// (deprecated).
+        #[arg(long, hide = true, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
+        record: Option<bool>,
     },
     /// Set the selector on a resource
     Selector {
@@ -805,6 +813,10 @@ pub enum SetCommands {
         /// Resource container name (for pods)
         #[arg(long)]
         resource_version: Option<String>,
+        /// Record current kubectl command in the resource annotation
+        /// (deprecated).
+        #[arg(long, hide = true, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
+        record: Option<bool>,
     },
     /// Update ServiceAccountName of a resource
     #[command(name = "serviceaccount")]
@@ -816,6 +828,10 @@ pub enum SetCommands {
         /// Namespace
         #[arg(short = 'n', long)]
         namespace: Option<String>,
+        /// Record current kubectl command in the resource annotation
+        /// (deprecated).
+        #[arg(long, hide = true, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
+        record: Option<bool>,
     },
     /// Update User, Group, or ServiceAccount in a RoleBinding/ClusterRoleBinding
     Subject {
@@ -834,6 +850,19 @@ pub enum SetCommands {
         #[arg(long)]
         group: Option<String>,
     },
+}
+
+impl SetCommands {
+    /// `--record`, on the subcommands that have `RecordFlags` upstream.
+    pub fn record(&self) -> Option<bool> {
+        match self {
+            Self::Image { record, .. }
+            | Self::Resources { record, .. }
+            | Self::Selector { record, .. }
+            | Self::ServiceAccount { record, .. } => *record,
+            Self::Env { .. } | Self::Subject { .. } => None,
+        }
+    }
 }
 
 #[derive(Subcommand)]

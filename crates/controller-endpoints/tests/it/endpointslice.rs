@@ -312,10 +312,9 @@ mod tests {
             es.endpoints.is_empty(),
             "EndpointSlice should be empty when no pods exist"
         );
-        assert!(
-            !es.ports.is_empty(),
-            "EndpointSlice should have ports from the service"
-        );
+        // The placeholder slice has no ports (`reconcileByAddressType`,
+        // reconciler.go:269-278).
+        assert!(es.ports.is_empty());
 
         // 3. Create a matching pod with IP and Ready condition
         let pod = Pod {

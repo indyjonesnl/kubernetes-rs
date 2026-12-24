@@ -1,10 +1,10 @@
 use crate::address_type::{address_types_for_service, get_endpoint_addresses};
 use crate::endpointslice_tracker::EndpointSliceTracker;
 use crate::events::record_warning;
+use crate::slice_reconciler::{reconcile_address_type, PortGroup, SlicePlan};
 use crate::trigger_time_tracker::{format_rfc3339_nano, TriggerTimeTracker};
 use anyhow::{anyhow, Result};
 use futures::StreamExt;
-use kubernetes_rs_common::names::simple_name_generator;
 use kubernetes_rs_common::resources::endpointslice::{
     Endpoint, EndpointConditions, EndpointPort, EndpointReference,
 };
@@ -26,25 +26,7 @@ use tracing::{debug, error, info};
 /// multiplies it by a random 1-2 factor, see [`resync_period`]). Each
 /// resync re-fires the service handler, `onServiceUpdate`
 /// (`endpointslice_controller.go:122-126`). This replaces a 5s sweep (#2208).
-/// Carry the identity of the stored slice over to the slice about to replace it.
-///
-/// Upstream updates `existingSlice.DeepCopy()` with the new endpoints and
-/// labels (staging/src/k8s.io/endpointslice/reconciler.go:551, :559), so the
-/// object it PUTs keeps the stored UID. The API server turns a non-empty
-/// `metadata.uid` on an update into a UID precondition
-/// (`defaultUpdatedObjectInfo.Preconditions`,
-/// staging/src/k8s.io/apiserver/pkg/registry/rest/update.go:188-203), so a
-/// freshly built slice carrying a new random UID is a permanent 409 once
-/// EndpointSlice is served by the generic Store (#2108).
-fn adopt_existing_identity(slice: &mut EndpointSlice, existing: &EndpointSlice) {
-    slice.metadata.uid = existing.metadata.uid.clone();
-    slice.metadata.creation_timestamp = existing.metadata.creation_timestamp;
-    slice.metadata.resource_version = existing.metadata.resource_version.clone();
-}
-
-pub const MANAGED_BY_LABEL: &str = "endpointslice.kubernetes.io/managed-by";
-pub const SERVICE_NAME_LABEL: &str = "kubernetes.io/service-name";
-pub const CONTROLLER_NAME: &str = "endpointslice-controller.k8s.io";
+pub use crate::slice_reconciler::{CONTROLLER_NAME, MANAGED_BY_LABEL, SERVICE_NAME_LABEL};
 
 /// `endpointSliceChangeMinSyncDelay`
 /// (pkg/controller/endpointslice/endpointslice_controller.go:69).
@@ -98,71 +80,6 @@ impl SliceLabels {
             managed_by_controller: managed_by_controller(slice),
         }
     }
-}
-
-/// A slice the Service should have.
-struct DesiredSlice {
-    address_type: &'static str,
-    ports: Vec<EndpointPort>,
-    endpoints: Vec<Endpoint>,
-}
-
-/// `NewPortMapKey` (staging/src/k8s.io/endpointslice/util/controller_utils.go):
-/// the same ports in any order are the same key.
-fn port_map_key(ports: &[EndpointPort]) -> Vec<String> {
-    let mut key: Vec<String> = ports
-        .iter()
-        .map(|p| serde_json::to_string(p).unwrap_or_default())
-        .collect();
-    key.sort();
-    key
-}
-
-/// Which stored slice each desired slice is written to, and which stored
-/// slices are left to delete.
-///
-/// - `reconcileByAddressType` (reconciler.go:176-187): an owned slice
-///   (`ownedBy`, utils.go:158-165) serves the desired slice with its address
-///   type and port map.
-/// - `finalize` (reconciler.go:413-437): a desired slice without one takes over
-///   an owned slice of its address type that would otherwise be deleted.
-/// - Otherwise it is `None`: a new slice, to be created (never updated) under
-///   a `generateName` name.
-fn assign_slice_names(
-    service: &Service,
-    desired: &[DesiredSlice],
-    existing: Vec<EndpointSlice>,
-) -> (Vec<Option<String>>, Vec<EndpointSlice>) {
-    let owned_by_service =
-        |slice: &EndpointSlice| {
-            slice.metadata.owner_references.iter().flatten().any(|o| {
-                o.uid == service.metadata.uid && o.kind == "Service" && o.api_version == "v1"
-            })
-        };
-    let mut left: Vec<Option<EndpointSlice>> = existing.into_iter().map(Some).collect();
-    let mut claim = |matches: &dyn Fn(&EndpointSlice) -> bool| {
-        left.iter_mut()
-            .find(|s| {
-                s.as_ref()
-                    .is_some_and(|s| owned_by_service(s) && matches(s))
-            })
-            .and_then(Option::take)
-            .map(|s| s.metadata.name)
-    };
-    let mut names: Vec<Option<String>> = desired
-        .iter()
-        .map(|d| {
-            claim(&|s| {
-                s.address_type == d.address_type && port_map_key(&s.ports) == port_map_key(&d.ports)
-            })
-        })
-        .collect();
-    for (name, d) in names.iter_mut().zip(desired) {
-        if name.is_none() {
-            *name = claim(&|s| s.address_type == d.address_type);
-        }
-    }
-    (names, left.into_iter().flatten().collect())
 }
 
 /// Port of `onEndpointSliceAdd` / `onEndpointSliceUpdate` /
@@ -399,6 +316,10 @@ type PodSnapshot = HashMap<String, HashMap<String, Pod>>;
 /// (cmd/kube-controller-manager/app/options/endpointslicecontroller.go:28-45).
 const CONCURRENT_SERVICE_ENDPOINT_SYNCS: usize = 5;
 
+/// `MaxEndpointsPerSlice`
+/// (pkg/controller/endpointslice/config/v1alpha1/defaults.go:38).
+const MAX_ENDPOINTS_PER_SLICE: usize = 100;
+
 /// `EndpointSliceControllerConfiguration`; the defaults are
 /// pkg/controller/endpointslice/config/v1alpha1/defaults.go.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -408,6 +329,8 @@ pub struct Options {
     /// `--endpointslice-updates-batch-period`: the delay of syncs triggered
     /// by pod and EndpointSlice changes.
     pub batch_period: std::time::Duration,
+    /// `--max-endpoints-per-slice`.
+    pub max_endpoints_per_slice: usize,
 }
 
 impl Default for Options {
@@ -415,6 +338,7 @@ impl Default for Options {
         Self {
             concurrent_syncs: CONCURRENT_SERVICE_ENDPOINT_SYNCS,
             batch_period: std::time::Duration::ZERO,
+            max_endpoints_per_slice: MAX_ENDPOINTS_PER_SLICE,
         }
     }
 }
@@ -1117,19 +1041,13 @@ impl<S: Storage + 'static> EndpointSliceController<S> {
             HashMap::new()
         };
 
-        // Group pods by their resolved port mapping.
-        // Each group gets its own EndpointSlice with only the ports those pods serve.
-        // This follows K8s's reconcileByAddressType / getEndpointPorts pattern.
-        // Use (serialized ports, ports) as key since EndpointPort doesn't implement Hash.
-        //
         // Slices are built per address type (`Reconciler.Reconcile` ->
         // `reconcileByAddressType`, reconciler.go:105-176), each from the pod
-        // addresses of that type.
+        // addresses of that type, grouped there by port mapping.
         let address_types = address_types_for_service(service);
-        let mut desired: Vec<DesiredSlice> = Vec::new();
+        let mut desired: Vec<(&'static str, Vec<PortGroup>)> = Vec::new();
         for address_type in address_types {
-            let mut port_groups: HashMap<String, (Vec<EndpointPort>, Vec<Endpoint>)> =
-                HashMap::new();
+            let mut port_groups: Vec<PortGroup> = Vec::new();
 
             for pod in &matching_pods {
                 let endpoint_ports = self.get_endpoint_ports(service, pod);
@@ -1224,44 +1142,10 @@ impl<S: Storage + 'static> EndpointSliceController<S> {
                     }
                 }
 
-                let port_key = serde_json::to_string(&endpoint_ports).unwrap_or_default();
-                port_groups
-                    .entry(port_key)
-                    .or_insert_with(|| (endpoint_ports, Vec::new()))
-                    .1
-                    .push(endpoint);
+                port_groups.push((endpoint_ports, vec![endpoint]));
             }
 
-            // If no port groups were created but the service has ports,
-            // create an empty slice with the service's ports
-            if port_groups.is_empty() && !service.spec.ports.is_empty() {
-                let ports: Vec<EndpointPort> = service
-                    .spec
-                    .ports
-                    .iter()
-                    .map(|sp| EndpointPort {
-                        // K8s always sets port name, even if empty string.
-                        // A nil name causes kubectl describe to crash (nil pointer deref).
-                        name: Some(sp.name.clone().unwrap_or_default()),
-                        port: Some(sp.port as i32),
-                        protocol: sp.protocol.clone(),
-                        app_protocol: sp.app_protocol.clone(),
-                    })
-                    .collect();
-                let port_key = serde_json::to_string(&ports).unwrap_or_default();
-                port_groups.insert(port_key, (ports, Vec::new()));
-            }
-
-            // Sorted by port map so the order of the slices is stable.
-            let mut port_groups: Vec<_> = port_groups.into_iter().collect();
-            port_groups.sort_by(|a, b| a.0.cmp(&b.0));
-            desired.extend(port_groups.into_iter().map(|(_key, (ports, endpoints))| {
-                DesiredSlice {
-                    address_type,
-                    ports,
-                    endpoints,
-                }
-            }));
+            desired.push((address_type, port_groups));
         }
 
         // The slices this controller already has for the Service
@@ -1291,148 +1175,39 @@ impl<S: Storage + 'static> EndpointSliceController<S> {
                     .as_ref()
                     .and_then(|l| l.get(SERVICE_NAME_LABEL))
                     == Some(service_name)
+                // `dropEndpointSlicesPendingDeletion`
+                // (endpointslice_controller.go:433, :664-673).
+                && slice.metadata.deletion_timestamp.is_none()
         });
         existing_slices.sort_by(|a, b| a.metadata.name.cmp(&b.metadata.name));
 
-        // `reconciler.Reconcile`.
-        let reconciled: Result<()> = async {
-            let (names, stale) = assign_slice_names(service, &desired, existing_slices);
-            for (wanted, claimed) in desired.into_iter().zip(names) {
-                // `finalize` (reconciler.go:443-445): no new slices for a Service
-                // pending deletion, so as not to race the garbage collector.
-                if claimed.is_none() && service.metadata.deletion_timestamp.is_some() {
-                    continue;
-                }
-                // `generateName` (`getEndpointSlicePrefix`, utils.go:147-154).
-                let is_new = claimed.is_none();
-                let slice_name =
-                    claimed.unwrap_or_else(|| simple_name_generator(&format!("{service_name}-")));
-                let DesiredSlice {
-                    address_type,
-                    ports,
-                    endpoints,
-                } = wanted;
-                let mut slice = EndpointSlice::new(&slice_name, address_type);
-                slice.metadata.namespace = Some(namespace.to_string());
-                slice.ports = ports;
-                slice.endpoints = endpoints;
-
-                // Set labels
-                let labels = slice.metadata.labels.get_or_insert_with(Default::default);
-                labels.insert(
-                    "kubernetes.io/service-name".to_string(),
-                    service_name.clone(),
-                );
-                labels.insert(
-                    "endpointslice.kubernetes.io/managed-by".to_string(),
-                    "endpointslice-controller.k8s.io".to_string(),
-                );
-
-                // Set owner reference to the Service
-                slice.metadata.owner_references =
-                    Some(vec![kubernetes_rs_common::types::OwnerReference {
-                        api_version: "v1".to_string(),
-                        kind: "Service".to_string(),
-                        name: service_name.clone(),
-                        uid: service.metadata.uid.clone(),
-                        controller: Some(true),
-                        block_owner_deletion: Some(true),
-                    }]);
-
-                let slice_key = build_key("endpointslices", Some(namespace), &slice_name);
-
-                // A new slice is created outright, as upstream's `Create`: a name
-                // collision then fails with AlreadyExists and the next sync draws
-                // another name, never overwriting someone else's slice.
-                let stored = if is_new {
-                    Err(kubernetes_rs_common::Error::NotFound(slice_key.clone()))
-                } else {
-                    self.storage.get::<EndpointSlice>(&slice_key).await
-                };
-                // Check if existing slice matches — skip write if nothing changed
-                match stored {
-                    Ok(existing) => {
-                        if existing.endpoints == slice.endpoints && existing.ports == slice.ports {
-                            continue;
-                        }
-                        adopt_existing_identity(&mut slice, &existing);
-                        // reconciler.go:459.
-                        add_trigger_time_annotation(&mut slice, last_change_trigger_time);
-                        match self.storage.update(&slice_key, &slice).await {
-                            Ok(updated) => {
-                                // reconciler.go:464.
-                                self.slice_tracker.update(&updated);
-                                info!(
-                                    "Updated endpointslice {}/{} for service ({} endpoints)",
-                                    namespace,
-                                    slice_name,
-                                    slice.endpoints.len()
-                                );
-                            }
-                            Err(e) => {
-                                return Err(anyhow!(
-                        "failed to update {slice_name} EndpointSlice for Service {namespace}/{service_name}: {e}"
-                    ))
-                            }
-                        }
-                    }
-                    // Only an ABSENT slice may be created. Treating every read
-                    // error as "absent" turned a transient (or decode) failure into
-                    // an endless create/AlreadyExists loop that never updated the
-                    // slice, so endpoints went stale for as long as the error
-                    // lasted.
-                    Err(kubernetes_rs_common::Error::NotFound(_)) => {
-                        slice.metadata.resource_version = None;
-                        // reconciler.go:444.
-                        add_trigger_time_annotation(&mut slice, last_change_trigger_time);
-                        let created = match self.storage.create(&slice_key, &slice).await {
-                            Ok(created) => created,
-                            // reconciler.go:447-450: creates keep failing in a
-                            // terminating namespace, so the item is dropped.
-                            Err(e) if is_namespace_terminating_rejection(&e) => return Ok(()),
-                            Err(e) => {
-                                return Err(anyhow!(
-                        "failed to create EndpointSlice for Service {namespace}/{service_name}: {e}"
-                    ))
-                            }
-                        };
-                        // reconciler.go:453.
-                        self.slice_tracker.update(&created);
-                        info!(
-                            "Created endpointslice {}/{} for service",
-                            namespace, slice_name
-                        );
-                    }
-                    Err(e) => {
-                        error!(
-                            "Cannot read endpointslice {}/{}: {} — not creating a duplicate",
-                            namespace, slice_name, e
-                        );
-                        return Err(e.into());
-                    }
-                }
+        // `Reconciler.Reconcile` (reconciler.go:107-165): the slices of an
+        // address type the Service no longer has are deleted; each supported
+        // type is reconciled on its own, and one failing does not stop the rest.
+        let mut by_type: HashMap<&str, Vec<EndpointSlice>> = HashMap::new();
+        let mut unsupported = Vec::new();
+        for slice in existing_slices {
+            match desired.iter().find(|(t, _)| *t == slice.address_type) {
+                Some((t, _)) => by_type.entry(t).or_default().push(slice),
+                None => unsupported.push(slice),
             }
-
-            // Delete the slices no desired slice claimed (`finalize`).
-            for existing in &stale {
-                let slice_name = &existing.metadata.name;
-                let stale_key = build_key("endpointslices", Some(namespace), slice_name);
-                self.storage.delete(&stale_key).await.map_err(|e| {
-                    anyhow!(
-                        "failed to delete {slice_name} EndpointSlice for Service {namespace}/{service_name}: {e}"
-                    )
-                })?;
-                // reconciler.go:473.
-                self.slice_tracker.expect_deletion(existing);
-                info!(
-                    "Deleted stale endpointslice {}/{} (no longer needed for service {})",
-                    namespace, slice_name, service_name
-                );
-            }
-
-            Ok(())
         }
-        .await;
+        let mut reconciled: Result<()> = Ok(());
+        for (address_type, port_groups) in desired {
+            let plan = reconcile_address_type(
+                service,
+                address_type,
+                by_type.remove(address_type).unwrap_or_default(),
+                port_groups,
+                self.options.max_endpoints_per_slice,
+            );
+            let written = self.finalize(service, plan, last_change_trigger_time).await;
+            reconciled = reconciled.and(written);
+        }
+        for slice in unsupported {
+            let deleted = self.delete_slice(service, &slice).await;
+            reconciled = reconciled.and(deleted);
+        }
         if let Err(e) = &reconciled {
             self.record_service_warning(
                 service,
@@ -1444,6 +1219,92 @@ impl<S: Storage + 'static> EndpointSliceController<S> {
             .await;
         }
         reconciled
+    }
+
+    /// The writes of `finalize` (reconciler.go:439-476).
+    async fn finalize(
+        &self,
+        service: &Service,
+        plan: SlicePlan,
+        trigger_time: Option<chrono::DateTime<chrono::Utc>>,
+    ) -> Result<()> {
+        let namespace = service.metadata.namespace.as_deref().unwrap_or("default");
+        let service_name = &service.metadata.name;
+        let key = |slice: &EndpointSlice| {
+            build_key("endpointslices", Some(namespace), &slice.metadata.name)
+        };
+
+        // No new slices for a Service pending deletion, so as not to race the
+        // garbage collector (:442).
+        if service.metadata.deletion_timestamp.is_none() {
+            for mut slice in plan.create {
+                add_trigger_time_annotation(&mut slice, trigger_time);
+                // Created outright: a name collision fails with AlreadyExists
+                // and the next sync draws another name.
+                let created = match self.storage.create(&key(&slice), &slice).await {
+                    Ok(created) => created,
+                    // :447-450: creates keep failing in a terminating
+                    // namespace, so the item is dropped.
+                    Err(e) if is_namespace_terminating_rejection(&e) => return Ok(()),
+                    Err(e) => {
+                        return Err(anyhow!(
+                            "failed to create EndpointSlice for Service {namespace}/{service_name}: {e}"
+                        ))
+                    }
+                };
+                self.slice_tracker.update(&created);
+                info!(
+                    "Created endpointslice {}/{} for service",
+                    namespace, created.metadata.name
+                );
+            }
+        }
+
+        for mut slice in plan.update {
+            add_trigger_time_annotation(&mut slice, trigger_time);
+            let updated = self
+                .storage
+                .update(&key(&slice), &slice)
+                .await
+                .map_err(|e| {
+                    anyhow!(
+                        "failed to update {} EndpointSlice for Service {namespace}/{service_name}: {e}",
+                        slice.metadata.name
+                    )
+                })?;
+            self.slice_tracker.update(&updated);
+            info!(
+                "Updated endpointslice {}/{} for service ({} endpoints)",
+                namespace,
+                updated.metadata.name,
+                updated.endpoints.len()
+            );
+        }
+
+        for slice in &plan.delete {
+            self.delete_slice(service, slice).await?;
+        }
+        Ok(())
+    }
+
+    async fn delete_slice(&self, service: &Service, slice: &EndpointSlice) -> Result<()> {
+        let namespace = service.metadata.namespace.as_deref().unwrap_or("default");
+        let slice_name = &slice.metadata.name;
+        self.storage
+            .delete(&build_key("endpointslices", Some(namespace), slice_name))
+            .await
+            .map_err(|e| {
+                anyhow!(
+                    "failed to delete {slice_name} EndpointSlice for Service {namespace}/{}: {e}",
+                    service.metadata.name
+                )
+            })?;
+        self.slice_tracker.expect_deletion(slice);
+        info!(
+            "Deleted endpointslice {}/{} (no longer needed for service {})",
+            namespace, slice_name, service.metadata.name
+        );
+        Ok(())
     }
 
     /// A `syncService` Warning about `service`.

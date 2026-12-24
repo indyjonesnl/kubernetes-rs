@@ -621,7 +621,10 @@ fn resolve_client_connection(
         (None, None) if in_cluster_env => ClientConfig::in_cluster()?,
         (None, None) => return Ok(None),
         (Some(path), master) => {
-            let cfg = KubeConfig::load_from_file_resolved(path)?;
+            let mut cfg = KubeConfig::load_from_file_resolved(path)?;
+            if insecure_flag {
+                cfg.override_insecure_skip_tls_verify()?;
+            }
             let base_url = match master {
                 Some(m) => m.to_string(),
                 None => cfg.get_server()?,
@@ -639,15 +642,9 @@ fn resolve_client_connection(
                 base_url,
                 token: cfg.get_token()?.filter(|t| !t.is_empty()),
                 bearer_token_file: token_file,
-                // An insecure flag override clears the kubeconfig's CA, so it
-                // is neither read nor in conflict (clientcmd
-                // client_config.go:586-590).
-                ca_pem: if insecure_flag {
-                    None
-                } else {
-                    cfg.get_ca_cert_pem()?
-                        .map(|b| String::from_utf8_lossy(&b).into_owned())
-                },
+                ca_pem: cfg
+                    .get_ca_cert_pem()?
+                    .map(|b| String::from_utf8_lossy(&b).into_owned()),
                 client_cert_pem: cfg.get_client_cert_pem().ok().flatten(),
                 client_key_pem: cfg.get_client_key_pem().ok().flatten(),
                 insecure_skip_tls_verify: insecure_flag
@@ -1214,6 +1211,41 @@ mod client_connection_tests {
         assert!(c.config.insecure_skip_tls_verify);
         assert_eq!(c.config.ca_pem, None);
         assert!(resolve_client_connection(Some(kc), None, false, false).is_err());
+    }
+
+    /// Undecodable `certificate-authority-data` fails when clientcmd loads the
+    /// file, so the insecure flag does not hide it.
+    #[test]
+    fn insecure_flag_keeps_undecodable_ca_data_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let kc = dir.path().join("kc");
+        std::fs::write(
+            &kc,
+            "apiVersion: v1\nkind: Config\nclusters:\n- name: c\n  cluster:\n    server: https://kc.example:6443\n    certificate-authority-data: '%%%'\nusers:\n- name: u\n  user:\n    token: t\ncontexts:\n- name: x\n  context:\n    cluster: c\n    user: u\ncurrent-context: x\n",
+        )
+        .unwrap();
+        assert!(resolve_client_connection(kc.to_str(), None, true, false).is_err());
+    }
+
+    /// The override applies to the cluster before `ConfigToExecCluster` reads
+    /// it (client_config.go:586-590): an exec plugin with `provideClusterInfo`
+    /// needs no CA file and is told to skip verification.
+    #[test]
+    fn insecure_flag_applies_to_the_exec_cluster_info() {
+        let dir = tempfile::tempdir().unwrap();
+        let kc = dir.path().join("kc");
+        std::fs::write(
+            &kc,
+            "apiVersion: v1\nkind: Config\nclusters:\n- name: c\n  cluster:\n    server: https://kc.example:6443\n    certificate-authority: missing.crt\nusers:\n- name: u\n  user:\n    exec:\n      apiVersion: client.authentication.k8s.io/v1\n      command: plugin\n      interactiveMode: Never\n      provideClusterInfo: true\ncontexts:\n- name: x\n  context:\n    cluster: c\n    user: u\ncurrent-context: x\n",
+        )
+        .unwrap();
+        let conn = resolve_client_connection(kc.to_str(), None, true, false)
+            .unwrap()
+            .unwrap();
+        let cluster = conn.kubeconfig.as_ref().unwrap();
+        assert!(cluster.should_skip_tls_verify().unwrap());
+        assert_eq!(cluster.get_ca_cert_pem().unwrap(), None);
+        build_api_client(&conn, 0.0, 0.0, &Default::default()).unwrap();
     }
 
     /// `options.go` Complete(): the config file's `clientConnection.kubeconfig`

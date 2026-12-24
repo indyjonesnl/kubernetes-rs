@@ -32,6 +32,8 @@ pub struct RunPodParams {
     /// `--command`: use the extra args as `command` instead of `args`.
     pub command: bool,
     pub args: Vec<String>,
+    /// `--record` (run.go `RunOptions.Recorder`).
+    pub recorder: crate::record::Recorder,
 }
 
 /// `getRestartPolicy` (`pkg/cmd/run/run.go:515`).
@@ -276,6 +278,9 @@ pub async fn execute(
     let generated = generate_pod(&params)?;
     // createGeneratedObject: overrides are applied to the generated object.
     let mut pod = apply_overrides(&generated, &params.overrides, &params.override_type)?;
+
+    // run.go:624: after the overrides, before a dry run prints the object.
+    params.recorder.record(&mut pod);
 
     // Handle dry-run
     if let Some(dr) = dry_run {

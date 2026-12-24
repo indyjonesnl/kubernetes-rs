@@ -1,4 +1,5 @@
 use crate::discovery::RestMapper;
+use crate::record::Recorder;
 use crate::types::ApplyCommands;
 use anyhow::{Context, Result};
 use kubernetes_rs_client::csaupgrade;
@@ -36,6 +37,8 @@ pub struct ApplyOptions {
     pub output: Option<String>,
     /// Validation directive: true/strict, false/ignore, warn.
     pub validate: Option<String>,
+    /// `--record` (apply.go `ApplyOptions.Recorder`).
+    pub recorder: Recorder,
 }
 
 impl Default for ApplyOptions {
@@ -52,6 +55,7 @@ impl Default for ApplyOptions {
             subresource: String::new(),
             output: None,
             validate: None,
+            recorder: Recorder::default(),
         }
     }
 }
@@ -667,6 +671,8 @@ async fn apply_resource(
 ) -> Result<ApplyResult> {
     // YAML doc -> JSON Value.
     let mut json: Value = serde_json::to_value(value)?;
+    // apply.go:558: before anything is sent, or saved as last applied.
+    options.recorder.record(&mut json);
     let kind = json
         .get("kind")
         .and_then(|k| k.as_str())

@@ -242,6 +242,78 @@ mod feature_gates_flag_tests {
         reset_to_defaults();
     }
 
+    /// `TestMergeKubeletConfigurations` "cli args override kubelet.conf.d",
+    /// and authentication keeps the flag baseline when only drop-ins are given.
+    #[test]
+    #[serial]
+    fn flags_override_the_drop_ins() {
+        reset_to_defaults();
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("10-kubelet.conf"),
+            "apiVersion: kubelet.config.k8s.io/v1beta1\nkind: KubeletConfiguration\nregistryBurst: 4\nregistryPullQPS: 3\n",
+        )
+        .unwrap();
+        let args = Args::try_parse_from([
+            "kubelet",
+            "--config-dir",
+            dir.path().to_str().unwrap(),
+            "--registry-burst=8",
+        ])
+        .unwrap();
+
+        let config = load_configuration(&args).unwrap().unwrap();
+
+        assert_eq!(config.effective_registry_burst(), 8);
+        assert_eq!(config.effective_registry_pull_qps(), 3);
+        let (authn, authz) =
+            server_auth::resolve_auth_config(Some(&config), &server_auth::AuthFlags::default());
+        assert!(authn.anonymous_enabled);
+        assert!(!authn.webhook_enabled);
+        assert_eq!(authz.mode, server_auth::AuthzMode::parse("AlwaysAllow"));
+        assert!(load_configuration(&parse("--feature-gates="))
+            .unwrap()
+            .is_none());
+        reset_to_defaults();
+    }
+
+    /// Unset fields are resolved where they are read, so drop-ins that set
+    /// nothing must leave every resolved setting as it is without any file.
+    #[test]
+    #[serial]
+    fn an_empty_drop_in_directory_changes_no_resolved_setting() {
+        reset_to_defaults();
+        let dir = tempfile::tempdir().unwrap();
+        let args = Args::try_parse_from(["kubelet", "--config-dir", dir.path().to_str().unwrap()])
+            .unwrap();
+        let config = load_configuration(&args).unwrap().unwrap();
+
+        let resolved = |file: Option<&KubeletConfiguration>| {
+            let eviction = build_eviction_manager(&args, file).unwrap();
+            let mut thresholds: Vec<String> = eviction
+                .thresholds
+                .iter()
+                .map(|t| format!("{t:?}"))
+                .collect();
+            thresholds.sort();
+            let images = image_pull_config(&args, file).unwrap();
+            let auth = server_auth::resolve_auth_config(file, &server_auth::AuthFlags::default());
+            format!(
+                "{thresholds:#?} {:?} {:?} {:?} {:?} {} {} {} {auth:?}",
+                server_listen_address(&args, file).unwrap(),
+                healthz_listen_address(&args, file),
+                process_limits(&args, file),
+                resolve_dns_settings(&args, file),
+                images.effective_registry_pull_qps(),
+                images.effective_registry_burst(),
+                images.effective_serialize_image_pulls(),
+            )
+        };
+
+        assert_eq!(resolved(Some(&config)), resolved(None));
+        reset_to_defaults();
+    }
+
     /// Defaulting (defaults.go:113-115) runs before flag precedence: a file's
     /// `registryBurst: 0` is 10, a flag's 0 stays 0.
     #[test]

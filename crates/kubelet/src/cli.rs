@@ -77,6 +77,11 @@ pub struct Args {
     #[arg(long, value_name = "FILE")]
     pub config: Option<String>,
 
+    /// Directory of `*.conf` drop-ins merged over `--config` in lexical order
+    /// (upstream `--config-dir`).
+    #[arg(long, value_name = "DIR")]
+    pub config_dir: Option<String>,
+
     /// The endpoint of the container runtime service (upstream
     /// `--container-runtime-endpoint`). Overrides `containerRuntimeEndpoint` in
     /// `--config` and `CONTAINER_RUNTIME_ENDPOINT`.
@@ -622,7 +627,27 @@ pub fn apply_feature_gates(args: &Args) -> Result<()> {
 /// `DefaultMutableFeatureGate.SetFromMap(kc.FeatureGates)` (:204, :615) runs
 /// before `ValidateKubeletServer`, which depends on the gates.
 pub fn load_config_file(args: &Args, path: &str) -> Result<KubeletConfiguration> {
-    let mut config = KubeletConfiguration::parse_file(path)?;
+    apply_flag_precedence(args, KubeletConfiguration::parse_file(path)?, path)
+}
+
+/// The configuration `--config` and `--config-dir` describe, if either is given
+/// (server.go:211-233).
+pub fn load_configuration(args: &Args) -> Result<Option<KubeletConfiguration>> {
+    let file = args.config.as_deref().filter(|p| !p.is_empty());
+    let Some(dir) = args.config_dir.as_deref().filter(|d| !d.is_empty()) else {
+        return file.map(|path| load_config_file(args, path)).transpose();
+    };
+    let config = KubeletConfiguration::parse_with_drop_ins(file.map(std::path::Path::new), dir)?;
+    apply_flag_precedence(args, config, dir).map(Some)
+}
+
+/// `kubeletConfigFlagPrecedence` (server.go:405-431) over a decoded
+/// configuration, then its validation. `source` names it in errors.
+fn apply_flag_precedence(
+    args: &Args,
+    mut config: KubeletConfiguration,
+    source: &str,
+) -> Result<KubeletConfiguration> {
     let flag_keys: std::collections::HashSet<&str> = args
         .feature_gates
         .split(',')
@@ -641,7 +666,7 @@ pub fn load_config_file(args: &Args, path: &str) -> Result<KubeletConfiguration>
         m.retain(|k, _| !flag_keys.contains(k.as_str()));
     }
     kubernetes_rs_common::feature_gates::set_from_map(&from_file)
-        .map_err(|e| anyhow::anyhow!("invalid featureGates in {path}: {e}"))?;
+        .map_err(|e| anyhow::anyhow!("invalid featureGates in {source}: {e}"))?;
     // options.go: --runonce overrides the file's runOnce before validation.
     // server.go kubeletConfigFlagPrecedence: only an explicitly set flag wins.
     if let Some(v) = args.runonce {
@@ -832,10 +857,9 @@ pub async fn run_cli() -> Result<()> {
         server::set_flagz_reader(kubernetes_rs_common::flagz::flags_from_clap(&cmd, &matches));
     }
 
-    // Load configuration file if specified
-    let config_file = if let Some(config_path) = &args.config {
-        info!("Loading kubelet configuration from: {}", config_path);
-        Some(load_config_file(&args, config_path)?)
+    // Load the configuration file and drop-ins, if specified
+    let config_file = if let Some(config) = load_configuration(&args)? {
+        Some(config)
     } else {
         // options.go registers --runonce into KubeletConfiguration.RunOnce and
         // ValidateKubeletConfiguration (validation.go:153-155) rejects it, with

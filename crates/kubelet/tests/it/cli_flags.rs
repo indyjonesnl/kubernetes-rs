@@ -760,6 +760,25 @@ mod healthz_server_flag_tests {
         assert!(serving_cert_files(&parse(&["--tls-cert-file=/a.crt"]), None).is_err());
     }
 
+    /// `staticPodPath` (v1beta1/types.go), with `--pod-manifest-path` over it
+    /// (options.go:324, server.go:405-431); empty disables static pods.
+    #[test]
+    fn the_static_pod_path_comes_from_the_flag_then_the_file() {
+        let file = config("staticPodPath: /etc/kubernetes/manifests\n");
+        for (flags, file, want) in [
+            (&[][..], None, None),
+            (&[], Some(&file), Some("/etc/kubernetes/manifests")),
+            (&["--pod-manifest-path=/flag"], Some(&file), Some("/flag")),
+            (&["--pod-manifest-path="], Some(&file), None),
+        ] {
+            assert_eq!(
+                static_pod_path(&parse(flags), file),
+                want.map(std::path::PathBuf::from),
+                "{flags:?}"
+            );
+        }
+    }
+
     /// `resolveRelativePaths` over `KubeletConfigurationPathRefs`
     /// (configfiles.go:82, helpers.go:22-31): relative to the file's directory.
     #[test]
@@ -770,7 +789,7 @@ mod healthz_server_flag_tests {
             &path,
             "apiVersion: kubelet.config.k8s.io/v1beta1\nkind: KubeletConfiguration\n\
              tlsCertFile: pki/a.crt\ntlsPrivateKeyFile: /abs/a.key\nresolvConf: ''\n\
-             volumePluginDir: ./plugins\nauthentication:\n  x509:\n    clientCAFile: ca.crt\n",
+             volumePluginDir: ./plugins\nstaticPodPath: manifests\nauthentication:\n  x509:\n    clientCAFile: ca.crt\n",
         )
         .unwrap();
         let c = KubeletConfiguration::parse_file(&path).unwrap();
@@ -779,6 +798,7 @@ mod healthz_server_flag_tests {
         assert_eq!(c.tls_private_key_file.as_deref(), Some("/abs/a.key"));
         assert_eq!(c.resolv_conf.as_deref(), Some(""));
         assert_eq!(c.volume_plugin_dir, Some(at("plugins")));
+        assert_eq!(c.static_pod_path, Some(at("manifests")));
         let ca = c.authentication.and_then(|a| a.x509.client_ca_file);
         assert_eq!(ca, Some(at("ca.crt")));
     }

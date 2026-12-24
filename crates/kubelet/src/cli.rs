@@ -9,6 +9,7 @@ use crate::{
 };
 
 use anyhow::{Context, Result};
+use clap::builder::TypedValueParser;
 use clap::Parser;
 use config::{KubeletConfiguration, RuntimeConfig};
 use eviction::{
@@ -404,7 +405,12 @@ pub struct Args {
 
     /// Directory of static pod manifests (upstream --pod-manifest-path /
     /// staticPodPath). Disabled when unset.
-    #[arg(long, value_name = "DIR")]
+    #[arg(
+        long,
+        value_name = "DIR",
+        // `--pod-manifest-path=` overrides the file's staticPodPath with none.
+        value_parser = clap::builder::OsStringValueParser::new().map(std::path::PathBuf::from),
+    )]
     pub pod_manifest_path: Option<std::path::PathBuf>,
 
     /// Comma-separated `key=value` label pairs to add to the node (upstream
@@ -710,6 +716,18 @@ pub fn server_enabled(args: &Args, config: Option<&KubeletConfiguration>) -> boo
     args.enable_server
         .or(config.and_then(|c| c.enable_server))
         .unwrap_or(true)
+}
+
+/// Where static pod manifests are read from: `--pod-manifest-path` over
+/// `staticPodPath` (options.go:324, server.go:405-431). Empty disables them.
+pub fn static_pod_path(
+    args: &Args,
+    config: Option<&KubeletConfiguration>,
+) -> Option<std::path::PathBuf> {
+    args.pod_manifest_path
+        .clone()
+        .or_else(|| config?.static_pod_path.as_deref().map(Into::into))
+        .filter(|p| !p.as_os_str().is_empty())
 }
 
 /// The configured serving certificate and key, the flags over the config file;
@@ -1139,6 +1157,7 @@ pub async fn run_cli() -> Result<()> {
 
     let server_address = server_listen_address(&args, config_file.as_ref())?;
     let enable_server = server_enabled(&args, config_file.as_ref());
+    let pod_manifest_path = static_pod_path(&args, config_file.as_ref());
     let tls_files = serving_cert_files(&args, config_file.as_ref())?;
     let healthz_address = healthz_listen_address(&args, config_file.as_ref());
     let (oom_score_adj, max_open_files) = process_limits(&args, config_file.as_ref());
@@ -1376,7 +1395,7 @@ pub async fn run_cli() -> Result<()> {
             args.seccomp_default,
             config_file.as_ref(),
         ))
-        .with_pod_manifest_path(args.pod_manifest_path.clone())
+        .with_pod_manifest_path(pod_manifest_path)
         .with_event_storage(event_storage.clone())
         .with_heartbeat_storage(heartbeat_storage.clone())
         .with_node_status_update_frequency(node_status_update_frequency)

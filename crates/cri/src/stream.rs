@@ -20,11 +20,23 @@ pub mod labels {
     pub const CONTAINER_NAME: &str = "io.kubernetes.container.name";
 }
 
-/// The CRI runtime endpoint, from `CONTAINER_RUNTIME_ENDPOINT`
-/// (default `unix:///run/containerd/containerd.sock`).
+/// The endpoint set on the command line or in the config file.
+static CONFIGURED_ENDPOINT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// Set the endpoint [`runtime_endpoint`] returns, ahead of the environment.
+/// Only the first call counts; it belongs to startup.
+pub fn set_runtime_endpoint(endpoint: String) {
+    let _ = CONFIGURED_ENDPOINT.set(endpoint);
+}
+
+/// The CRI runtime endpoint: the configured one, else
+/// `CONTAINER_RUNTIME_ENDPOINT`, else
+/// `unix:///run/containerd/containerd.sock`.
 pub fn runtime_endpoint() -> String {
-    std::env::var("CONTAINER_RUNTIME_ENDPOINT")
-        .unwrap_or_else(|_| "unix:///run/containerd/containerd.sock".to_string())
+    CONFIGURED_ENDPOINT.get().cloned().unwrap_or_else(|| {
+        std::env::var("CONTAINER_RUNTIME_ENDPOINT")
+            .unwrap_or_else(|_| "unix:///run/containerd/containerd.sock".to_string())
+    })
 }
 
 /// Connect a fresh CRI client to the configured runtime endpoint.

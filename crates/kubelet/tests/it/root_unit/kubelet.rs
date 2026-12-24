@@ -6170,3 +6170,38 @@ mod pod_update_grace_tests {
         assert_eq!(stored(), 5);
     }
 }
+
+mod register_node_tests {
+    use super::__parent::*;
+    use kubernetes_rs_kubelet::kubelet::*;
+
+    /// `registerNode: false` creates no Node object
+    /// (kubelet_node_status.go:463).
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn register_node_false_creates_no_node() {
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("absent.sock");
+        std::env::set_var(
+            "CONTAINER_RUNTIME_ENDPOINT",
+            format!("unix://{}", sock.display()),
+        );
+        let storage = Arc::new(StorageBackend::new_memory());
+        let kubelet = Kubelet::new(
+            "node-rn".into(),
+            storage.clone(),
+            10,
+            dir.path().join("vols").display().to_string(),
+            "10.96.0.10".into(),
+            "cluster.local".into(),
+            "bridge".into(),
+            String::new(),
+        )
+        .await
+        .unwrap()
+        .with_register_node(false);
+        kubelet.register_node().await.unwrap();
+        let key = build_key("nodes", None, "node-rn");
+        assert!(storage.get::<Node>(&key).await.is_err());
+    }
+}

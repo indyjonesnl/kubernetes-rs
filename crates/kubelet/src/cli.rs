@@ -77,6 +77,18 @@ pub struct Args {
     #[arg(long, value_name = "FILE")]
     pub config: Option<String>,
 
+    /// The endpoint of the container runtime service (upstream
+    /// `--container-runtime-endpoint`). Overrides `containerRuntimeEndpoint` in
+    /// `--config` and `CONTAINER_RUNTIME_ENDPOINT`.
+    #[arg(long)]
+    pub container_runtime_endpoint: Option<String>,
+
+    /// Register the node with the apiserver (upstream `--register-node`,
+    /// default true). An explicit flag overrides `registerNode` in `--config`.
+    #[arg(long, value_name = "BOOL", num_args = 0..=1, default_missing_value = "true",
+          require_equals = true, action = clap::ArgAction::Set)]
+    pub register_node: Option<bool>,
+
     /// Fail to start if swap is enabled (upstream `--fail-swap-on`,
     /// cmd/kubelet/app/options/options.go; default true via
     /// SetDefaults_KubeletConfiguration). An explicit `--fail-swap-on` overrides `failSwapOn` in `--config`.
@@ -905,6 +917,15 @@ pub async fn run_cli() -> Result<()> {
         .as_ref()
         .and_then(|c| c.effective_max_container_restart_period_gated());
 
+    // `containerRuntimeEndpoint`: set before the first CRI connection.
+    if let Some(endpoint) = config::resolve_container_runtime_endpoint(
+        args.container_runtime_endpoint.as_deref(),
+        config_file.as_ref(),
+    )? {
+        kubernetes_rs_cri::stream::set_runtime_endpoint(endpoint);
+    }
+    let register_node = config::resolve_register_node(args.register_node, config_file.as_ref());
+
     // `failSwapOn` (NewContainerManager, container_manager_linux.go:210-224).
     // Default true as upstream (v1beta1/defaults.go SetDefaults_KubeletConfiguration);
     // deployments on swap hosts pass `--fail-swap-on=false` / `failSwapOn: false`.
@@ -1298,7 +1319,8 @@ pub async fn run_cli() -> Result<()> {
                 .map_or(0, |c| c.effective_pods_per_core() as i64),
         )
         .with_node_labels(node_labels)
-        .with_register_with_taints(register_with_taints),
+        .with_register_with_taints(register_with_taints)
+        .with_register_node(register_node),
     );
 
     kubelet.register_pod_certificate_metrics(&plugin_metrics.registry);

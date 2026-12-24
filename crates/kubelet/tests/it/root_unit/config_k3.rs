@@ -622,3 +622,36 @@ mod tests {
         );
     }
 }
+
+mod runtime_endpoint_and_register_node {
+    use kubernetes_rs_kubelet::config::{
+        resolve_container_runtime_endpoint, resolve_register_node, KubeletConfiguration,
+    };
+
+    #[test]
+    fn flags_override_the_file_which_is_read() {
+        let file: KubeletConfiguration = serde_yaml::from_str(
+            "registerNode: false\ncontainerRuntimeEndpoint: unix:///run/crio/crio.sock\n",
+        )
+        .unwrap();
+        assert!(!resolve_register_node(None, Some(&file)));
+        assert!(resolve_register_node(Some(true), Some(&file)));
+        assert!(resolve_register_node(None, None));
+
+        let resolve = |flag, file| resolve_container_runtime_endpoint(flag, file).unwrap();
+        assert_eq!(
+            resolve(None, Some(&file)).as_deref(),
+            Some("unix:///run/crio/crio.sock")
+        );
+        assert_eq!(
+            resolve(Some("unix:///a.sock"), Some(&file)).as_deref(),
+            Some("unix:///a.sock")
+        );
+        let empty = KubeletConfiguration {
+            container_runtime_endpoint: Some(String::new()),
+            ..Default::default()
+        };
+        assert_eq!(resolve(None, Some(&empty)), None);
+        assert!(resolve_container_runtime_endpoint(Some(""), None).is_err());
+    }
+}

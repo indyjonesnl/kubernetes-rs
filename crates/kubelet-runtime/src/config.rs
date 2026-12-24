@@ -717,6 +717,16 @@ pub struct KubeletConfiguration {
     /// `registerNode` is true and upon the initial registration of the node.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub register_with_taints: Option<Vec<Taint>>,
+
+    /// `registerNode` (v1beta1/types.go:887): create the Node object at
+    /// startup. Defaults to true (v1beta1/defaults.go:298-300).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub register_node: Option<bool>,
+
+    /// `containerRuntimeEndpoint` (v1beta1/types.go:908): the CRI socket of
+    /// the runtime.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub container_runtime_endpoint: Option<String>,
 }
 
 /// `utilfeature.DefaultFeatureGate.Enabled(features.NodeLogQuery)` on the
@@ -1290,6 +1300,8 @@ impl Default for KubeletConfiguration {
             system_reserved: None,
             kube_reserved: None,
             register_with_taints: None,
+            register_node: None,
+            container_runtime_endpoint: None,
         }
     }
 }
@@ -2411,4 +2423,26 @@ pub fn resolve_seccomp_default(flag: Option<bool>, file: Option<&KubeletConfigur
 pub fn resolve_fail_swap_on(flag: Option<bool>, file: Option<&KubeletConfiguration>) -> bool {
     flag.or_else(|| file.and_then(|c| c.fail_swap_on))
         .unwrap_or(true)
+}
+/// Effective `registerNode`: the flag, else the file, else true.
+pub fn resolve_register_node(flag: Option<bool>, file: Option<&KubeletConfiguration>) -> bool {
+    flag.or_else(|| file.and_then(|c| c.register_node))
+        .unwrap_or(true)
+}
+
+/// The CRI endpoint set by `--container-runtime-endpoint` or, failing that, by
+/// the config file, where an empty value is the unset one
+/// (v1beta1/defaults.go:304-306). `None` leaves the environment or the default.
+/// An empty flag is an error, as `NewRemoteRuntimeService("")` is upstream.
+pub fn resolve_container_runtime_endpoint(
+    flag: Option<&str>,
+    file: Option<&KubeletConfiguration>,
+) -> Result<Option<String>> {
+    match flag {
+        Some("") => anyhow::bail!("--container-runtime-endpoint must not be empty"),
+        Some(endpoint) => Ok(Some(endpoint.to_string())),
+        None => Ok(file
+            .and_then(|c| c.container_runtime_endpoint.clone())
+            .filter(|endpoint| !endpoint.is_empty())),
+    }
 }

@@ -102,6 +102,17 @@ pub static GRACEFUL_SHUTDOWN_END_TIME: LazyLock<prometheus::Gauge> = LazyLock::n
     .expect("valid graceful shutdown end time gauge definition")
 });
 
+/// `LifecycleHandlerHTTPFallbacks` (pkg/kubelet/metrics/metrics.go:810-817).
+pub static LIFECYCLE_HANDLER_HTTP_FALLBACKS: LazyLock<prometheus::IntCounter> = LazyLock::new(
+    || {
+        prometheus::IntCounter::with_opts(Opts::new(
+            format!("{KUBELET_SUBSYSTEM}_lifecycle_handler_http_fallbacks_total"),
+            "[ALPHA] The number of times lifecycle handlers successfully fell back to http from https.",
+        ))
+        .expect("valid lifecycle handler fallback counter definition")
+    },
+);
+
 static REGISTER_METRICS: Once = Once::new();
 
 /// `Register` (`metrics.go:84-91`): `registerMetrics.Do(...)` over the same
@@ -126,6 +137,12 @@ pub fn register() {
         // metrics.go:1234: DevicePluginRegistrationCount.
         kubernetes_rs_common::observability::register_vec(r, &*DEVICE_PLUGIN_REGISTRATION_COUNT)
             .expect("device plugin registration counter registered once");
+        // metrics.go:1287: LifecycleHandlerHTTPFallbacks.
+        kubernetes_rs_common::observability::register_tracked(
+            r,
+            &*LIFECYCLE_HANDLER_HTTP_FALLBACKS,
+        )
+        .expect("lifecycle handler fallback counter registered once");
         // metrics.go:1281-1285.
         if kubernetes_rs_common::feature_gates::enabled(
             kubernetes_rs_common::feature_gates::Feature::GracefulNodeShutdown,

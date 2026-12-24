@@ -15,11 +15,15 @@ use std::sync::Arc;
 
 /// Reconciles one HPA on cpu utilization 80 over a Deployment `web` of
 /// `replicas` and returns the recorded `(type, reason, message)`, sorted.
-async fn events(target: &str, replicas: i32, cpu: Option<i32>) -> Vec<(String, String, String)> {
+pub(crate) async fn events(
+    target: &str,
+    replicas: i32,
+    cpu: Option<i32>,
+) -> Vec<(String, String, String)> {
     events_for(target, replicas, cpu, utilization_80()).await
 }
 
-fn utilization_80() -> MetricSpec {
+pub(crate) fn utilization_80() -> MetricSpec {
     MetricSpec {
         metric_type: "Resource".to_string(),
         resource: Some(ResourceMetricSource {
@@ -38,11 +42,34 @@ fn utilization_80() -> MetricSpec {
     }
 }
 
-async fn events_for(
+pub(crate) async fn events_for(
     target: &str,
     replicas: i32,
     cpu: Option<i32>,
     metric: MetricSpec,
+) -> Vec<(String, String, String)> {
+    events_for_metrics(target, replicas, cpu, vec![metric]).await
+}
+
+pub(crate) async fn events_for_metrics(
+    target: &str,
+    replicas: i32,
+    cpu: Option<i32>,
+    metrics: Vec<MetricSpec>,
+) -> Vec<(String, String, String)> {
+    let target = CrossVersionObjectReference {
+        kind: "Deployment".to_string(),
+        name: target.to_string(),
+        api_version: Some("apps/v1".to_string()),
+    };
+    events_for_ref(target, replicas, cpu, metrics).await
+}
+
+pub(crate) async fn events_for_ref(
+    target: CrossVersionObjectReference,
+    replicas: i32,
+    cpu: Option<i32>,
+    metrics: Vec<MetricSpec>,
 ) -> Vec<(String, String, String)> {
     let storage = Arc::new(MemoryStorage::new());
     let mut deployment = Deployment::new(
@@ -69,14 +96,10 @@ async fn events_for(
         "web",
         "default",
         HorizontalPodAutoscalerSpec {
-            scale_target_ref: CrossVersionObjectReference {
-                kind: "Deployment".to_string(),
-                name: target.to_string(),
-                api_version: Some("apps/v1".to_string()),
-            },
+            scale_target_ref: target,
             min_replicas: Some(1),
             max_replicas: 10,
-            metrics: Some(vec![metric]),
+            metrics: Some(metrics),
             behavior: None,
         },
     );

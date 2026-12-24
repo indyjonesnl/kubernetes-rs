@@ -3597,6 +3597,7 @@ dependencies = [
  "kubernetes-rs-common",
  "kubernetes-rs-controller-core",
  "kubernetes-rs-storage",
+ "prometheus",
  "reqwest",
  "rustls",
  "serde_json",

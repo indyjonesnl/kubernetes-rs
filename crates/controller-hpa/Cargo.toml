@@ -15,6 +15,7 @@ futures.workspace = true
 kubernetes-rs-client = { path = "../client" }
 kubernetes-rs-common = { path = "../common", features = ["axum-support", "clap-support"] }
 kubernetes-rs-storage = { path = "../storage", features = ["api-client"] }
+prometheus.workspace = true
 reqwest = { workspace = true }
 rustls = { workspace = true }
 serde_json.workspace = true

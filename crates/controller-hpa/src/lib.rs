@@ -6,6 +6,7 @@ pub mod hpa;
 pub mod hpa_behavior;
 mod hpa_events;
 pub mod hpa_metrics_client;
+mod hpa_monitor;
 pub mod hpa_pod_grouping;
 pub mod hpa_replica_calculator;
 mod hpa_selector;

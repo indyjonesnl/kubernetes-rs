@@ -1,6 +1,7 @@
 //! `validateAndParseSelector` and the `hpaSelectors` map behind it
 //! (pkg/controller/podautoscaler/horizontal.go:366-430, release-1.35).
 
+use crate::hpa_monitor;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::Mutex;
@@ -24,15 +25,18 @@ impl HpaSelectors {
 
     /// `enqueueHPA` (:243-252).
     pub(crate) fn register(&self, namespace: &str, name: &str) {
-        self.lock()
+        let mut selectors = self.lock();
+        selectors
             .entry((namespace.to_string(), name.to_string()))
             .or_insert(Selector::Nothing);
+        hpa_monitor::observe_hpa_count(selectors.len());
     }
 
     /// `deleteHPA` (:266-268).
     pub(crate) fn delete(&self, namespace: &str, name: &str) {
-        self.lock()
-            .remove(&(namespace.to_string(), name.to_string()));
+        let mut selectors = self.lock();
+        selectors.remove(&(namespace.to_string(), name.to_string()));
+        hpa_monitor::observe_hpa_count(selectors.len());
     }
 
     /// Store the selector of a registered HPA (:414-419).

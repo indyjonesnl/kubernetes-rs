@@ -840,26 +840,3 @@ LABEL org.opencontainers.image.revision="${KUBERNETES_RS_GIT_SHA}" \
       org.opencontainers.image.source="https://github.com/indyjonesnl/kubernetes-rs"
 ENTRYPOINT ["/app/kube-proxy"]
 CMD ["--node-name", "node-1"]
-
-# ---------------------------------------------------------------------
-# Stage: kubectl runtime. Replaces the standalone kubectl.Dockerfile, which
-# compiled kubectl a second time; this packages the binary from `binaries`.
-# ---------------------------------------------------------------------
-FROM debian:sid-slim AS kubectl
-
-RUN apt-get update && apt-get install -y \
-    ca-certificates \
-    libssl3 \
-    && rm -rf /var/lib/apt/lists/*
-
-WORKDIR /app
-
-COPY --from=binaries /kubectl /app/kubectl
-
-# Revision label last, so a new commit only invalidates metadata, not the
-# apt/COPY layers above it.
-ARG KUBERNETES_RS_GIT_SHA=""
-LABEL org.opencontainers.image.revision="${KUBERNETES_RS_GIT_SHA}" \
-      org.opencontainers.image.source="https://github.com/indyjonesnl/kubernetes-rs"
-ENTRYPOINT ["/app/kubectl"]
-CMD ["--server", "http://api-server:6443"]

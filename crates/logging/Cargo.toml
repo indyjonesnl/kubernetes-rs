@@ -9,6 +9,7 @@ description = "The upstream component-base logging flags (-v, --vmodule, --loggi
 [dependencies]
 anyhow.workspace = true
 clap.workspace = true
+serde.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 kubernetes-rs-common = { path = "../common" }

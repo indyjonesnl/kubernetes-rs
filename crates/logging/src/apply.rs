@@ -134,7 +134,7 @@ pub fn apply_with_options(
     } else {
         &c.options.text
     };
-    let buffered = routing.split_stream && routing.info_buffer_size > 0;
+    let buffered = routing.split_stream && routing.info_buffer_size.value() > 0;
     options.writer = Some(output_writer(c.format == JSON_LOG_FORMAT, routing, streams));
 
     init_tracing(service, &base, options)?;
@@ -249,9 +249,9 @@ pub fn output_writer(
     let info: BoxedMakeWriter = streams
         .info_stream
         .unwrap_or_else(|| BoxedMakeWriter::new(io::stdout));
-    let info = if routing.info_buffer_size > 0 {
+    let info = if routing.info_buffer_size.value() > 0 {
         // "Prevent integer overflow."
-        let size = routing.info_buffer_size.min(2 * 1024 * 1024 * 1024) as usize;
+        let size = routing.info_buffer_size.value().min(2 * 1024 * 1024 * 1024) as usize;
         buffered(info, size)
     } else {
         info

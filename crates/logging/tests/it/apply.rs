@@ -143,7 +143,7 @@ fn emit(json: bool, w: BoxedMakeWriter) {
 fn routing(split: bool, buffer: i64) -> OutputRoutingOptions {
     OutputRoutingOptions {
         split_stream: split,
-        info_buffer_size: buffer,
+        info_buffer_size: buffer.into(),
     }
 }
 

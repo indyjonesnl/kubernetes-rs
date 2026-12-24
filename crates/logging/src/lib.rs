@@ -22,6 +22,6 @@ pub use apply::{
     LoggingOptions, EXIT_FLUSH_TIMEOUT,
 };
 pub use flags::LoggingArgs;
-pub use types::{LoggingConfiguration, VModuleItem};
+pub use types::{InfoBufferSize, LoggingConfiguration, VModuleItem};
 pub use validate::validate;
 pub use verflag::{VersionArgs, VersionValue};

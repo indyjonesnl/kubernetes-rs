@@ -109,7 +109,7 @@ pub fn validate(
                 format!("Feature {LOGGING_ALPHA_OPTIONS} is disabled"),
             ));
         }
-        if o.info_buffer_size != 0 && !gate_enabled(LOGGING_ALPHA_OPTIONS) {
+        if o.info_buffer_size.value() != 0 && !gate_enabled(LOGGING_ALPHA_OPTIONS) {
             errs.push(Error::forbidden(
                 &p.child("infoBufferSize"),
                 format!("Feature {LOGGING_ALPHA_OPTIONS} is disabled"),

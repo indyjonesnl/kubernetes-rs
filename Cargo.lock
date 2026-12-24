@@ -4232,6 +4232,7 @@ dependencies = [
  "kubernetes-rs-common",
  "kubernetes-rs-types",
  "kubernetes-rs-validation-base",
+ "serde",
  "tracing",
  "tracing-subscriber",
 ]

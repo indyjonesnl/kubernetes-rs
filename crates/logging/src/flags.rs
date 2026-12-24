@@ -8,9 +8,10 @@
 use std::time::Duration;
 
 use clap::Args;
-use kubernetes_rs_types::quantity::Quantity;
 
-use crate::types::{LoggingConfiguration, VModuleItem, DEFAULT_LOG_FORMAT, LOG_FLUSH_FREQ_DEFAULT};
+use crate::types::{
+    InfoBufferSize, LoggingConfiguration, VModuleItem, DEFAULT_LOG_FORMAT, LOG_FLUSH_FREQ_DEFAULT,
+};
 
 /// `logsapi.AddFlags` as a clap argument group; flatten it into a binary's
 /// `Args` with `#[command(flatten)]`.
@@ -62,10 +63,10 @@ pub struct LoggingArgs {
     #[arg(
         long = "log-text-info-buffer-size",
         default_value = "0",
-        value_parser = parse_info_buffer_size,
+        value_parser = InfoBufferSize::parse,
         value_name = "quantity"
     )]
-    pub log_text_info_buffer_size: i64,
+    pub log_text_info_buffer_size: InfoBufferSize,
 
     /// [Alpha] In JSON format, write error messages to stderr and info messages to stdout. The default is to write a single stream to stdout. Enable the LoggingAlphaOptions feature gate to use this.
     #[arg(
@@ -81,10 +82,10 @@ pub struct LoggingArgs {
     #[arg(
         long = "log-json-info-buffer-size",
         default_value = "0",
-        value_parser = parse_info_buffer_size,
+        value_parser = InfoBufferSize::parse,
         value_name = "quantity"
     )]
-    pub log_json_info_buffer_size: i64,
+    pub log_json_info_buffer_size: InfoBufferSize,
 }
 
 impl LoggingArgs {
@@ -156,13 +157,6 @@ pub fn parse_vmodule(value: &str) -> Result<Vec<VModuleItem>, String> {
         });
     }
     Ok(items)
-}
-
-/// `QuantityValue.Set` + `Value()`: a resource quantity rounded up to a whole
-/// number of bytes.
-fn parse_info_buffer_size(s: &str) -> Result<i64, String> {
-    let q = Quantity::parse(s).map_err(|e| e.to_string())?;
-    Ok(i64::try_from(q.value()).unwrap_or(i64::MAX))
 }
 
 /// Re-exported for tests and callers that build a default frequency.

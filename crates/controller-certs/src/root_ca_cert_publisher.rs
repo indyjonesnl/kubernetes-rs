@@ -172,10 +172,14 @@ impl<S: Storage + 'static> RootCACertPublisher<S> {
                 Arc::new(cm_lw),
                 config_map_key as fn(&Value) -> String,
             )),
-            namespaces: Arc::new(Reflector::new(
-                Arc::new(ns_lw),
-                namespace_key as fn(&Namespace) -> String,
-            )),
+            namespaces: Arc::new(
+                Reflector::new(Arc::new(ns_lw), namespace_key as fn(&Namespace) -> String)
+                    .with_transform(|mut ns: Namespace| {
+                        // `CreateControllerContext` (controllermanager.go:475) trims them.
+                        ns.metadata.managed_fields = None;
+                        Ok(ns)
+                    }),
+            ),
         }
     }
 

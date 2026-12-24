@@ -230,7 +230,15 @@ impl<S: Storage + 'static> TTLAfterFinishedController<S> {
         Self {
             workers: CONCURRENT_TTL_SYNCS,
             storage,
-            jobs: Arc::new(Reflector::new(Arc::new(lw), job_key as fn(&Job) -> String)),
+            jobs: Arc::new(
+                Reflector::new(Arc::new(lw), job_key as fn(&Job) -> String).with_transform(
+                    |mut job: Job| {
+                        // `CreateControllerContext` (controllermanager.go:475) trims them.
+                        job.metadata.managed_fields = None;
+                        Ok(job)
+                    },
+                ),
+            ),
             queue: WorkQueue::named(QUEUE_NAME),
             clock: Arc::new(Utc::now),
         }

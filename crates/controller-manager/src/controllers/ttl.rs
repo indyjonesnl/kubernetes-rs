@@ -124,10 +124,15 @@ impl<S: Storage + 'static> TtlController<S> {
         let lw = StorageListWatch::<S, Node>::new(storage.clone(), build_prefix("nodes", None));
         Self {
             storage,
-            nodes: Arc::new(Reflector::new(
-                Arc::new(lw),
-                node_key as fn(&Node) -> String,
-            )),
+            nodes: Arc::new(
+                Reflector::new(Arc::new(lw), node_key as fn(&Node) -> String).with_transform(
+                    |mut node: Node| {
+                        // `CreateControllerContext` (controllermanager.go:475) trims them.
+                        node.metadata.managed_fields = None;
+                        Ok(node)
+                    },
+                ),
+            ),
             queue: WorkQueue::named(QUEUE_NAME),
             sizing: Mutex::new(Sizing::default()),
         }

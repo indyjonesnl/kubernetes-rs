@@ -539,13 +539,20 @@ pub struct ResourceClaimController<S: Storage> {
 impl<S: Storage + 'static> ResourceClaimController<S> {
     /// `NewController`.
     pub fn new(storage: Arc<S>, features: Features) -> Self {
-        let pods = Arc::new(Reflector::new(
-            Arc::new(StorageListWatch::<S, Pod>::new(
-                storage.clone(),
-                build_prefix("pods", None),
-            )),
-            pod_key as fn(&Pod) -> String,
-        ));
+        let pods = Arc::new(
+            Reflector::new(
+                Arc::new(StorageListWatch::<S, Pod>::new(
+                    storage.clone(),
+                    build_prefix("pods", None),
+                )),
+                pod_key as fn(&Pod) -> String,
+            )
+            .with_transform(|mut pod: Pod| {
+                // `CreateControllerContext` (controllermanager.go:475) trims them.
+                pod.metadata.managed_fields = None;
+                Ok(pod)
+            }),
+        );
         let claims = Arc::new(Reflector::new(
             Arc::new(StorageListWatch::<S, ResourceClaim>::new(
                 storage.clone(),
@@ -553,13 +560,20 @@ impl<S: Storage + 'static> ResourceClaimController<S> {
             )),
             claim_key as fn(&ResourceClaim) -> String,
         ));
-        let templates = Arc::new(Reflector::new(
-            Arc::new(StorageListWatch::<S, ResourceClaimTemplate>::new(
-                storage.clone(),
-                build_prefix("resourceclaimtemplates", None),
-            )),
-            template_key as fn(&ResourceClaimTemplate) -> String,
-        ));
+        let templates = Arc::new(
+            Reflector::new(
+                Arc::new(StorageListWatch::<S, ResourceClaimTemplate>::new(
+                    storage.clone(),
+                    build_prefix("resourceclaimtemplates", None),
+                )),
+                template_key as fn(&ResourceClaimTemplate) -> String,
+            )
+            .with_transform(|mut template: ResourceClaimTemplate| {
+                // `CreateControllerContext` (controllermanager.go:475) trims them.
+                template.metadata.managed_fields = None;
+                Ok(template)
+            }),
+        );
         register_metrics(claims.clone());
         Self {
             features,

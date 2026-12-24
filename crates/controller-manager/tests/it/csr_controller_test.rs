@@ -488,6 +488,52 @@ mod sar_approval {
         storage.get(&key).await.unwrap()
     }
 
+    /// Direct-storage mode: the review is answered from the stored RBAC
+    /// objects, so the approval follows the requestor's grant.
+    #[tokio::test]
+    async fn storage_reviewer_approves_only_an_rbac_granted_requestor() {
+        use kubernetes_rs_common::resources::rbac::{ClusterRole, ClusterRoleBinding};
+        use kubernetes_rs_controller_manager::controllers::csr_sar_approver::StorageSubjectAccessReviewer;
+        let storage = setup_test().await;
+        let key = build_key("certificatesigningrequests", None, "n1");
+        let csr = node_csr("n1");
+        storage.create(&key, &csr).await.unwrap();
+        let c = CertificateSigningRequestController::new(storage.clone())
+            .with_sar_reviewer(Arc::new(StorageSubjectAccessReviewer::new(storage.clone())));
+        assert!(c.reconcile_csr(&csr).await.is_err());
+
+        let role: ClusterRole = serde_json::from_value(serde_json::json!({
+            "apiVersion": "rbac.authorization.k8s.io/v1", "kind": "ClusterRole",
+            "metadata": {"name": "nodeclient"},
+            "rules": [{"apiGroups": ["certificates.k8s.io"],
+                "resources": ["certificatesigningrequests/nodeclient"], "verbs": ["create"]}]
+        }))
+        .unwrap();
+        let binding: ClusterRoleBinding = serde_json::from_value(serde_json::json!({
+            "apiVersion": "rbac.authorization.k8s.io/v1", "kind": "ClusterRoleBinding",
+            "metadata": {"name": "nodeclient"},
+            "roleRef": {"apiGroup": "rbac.authorization.k8s.io", "kind": "ClusterRole",
+                "name": "nodeclient"},
+            "subjects": [{"apiGroup": "rbac.authorization.k8s.io", "kind": "User",
+                "name": "system:serviceaccount:kube-system:bootstrapper"}]
+        }))
+        .unwrap();
+        storage
+            .create(&build_key("clusterroles", None, "nodeclient"), &role)
+            .await
+            .unwrap();
+        storage
+            .create(
+                &build_key("clusterrolebindings", None, "nodeclient"),
+                &binding,
+            )
+            .await
+            .unwrap();
+        c.reconcile_csr(&csr).await.unwrap();
+        let csr: CertificateSigningRequest = storage.get(&key).await.unwrap();
+        assert_eq!(csr.status.unwrap().conditions.unwrap()[0].type_, "Approved");
+    }
+
     #[tokio::test]
     async fn allowed_sar_approves_with_recognizer_message() {
         let csr = run(true).await;

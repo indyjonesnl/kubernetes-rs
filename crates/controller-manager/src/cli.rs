@@ -2206,8 +2206,11 @@ pub async fn run_cli() -> Result<()> {
     // Start CertificateSigningRequest controller, enabling the in-process signer
     // when --cluster-signing-cert-file/--cluster-signing-key-file are given.
     let csr_controller = {
-        let controller =
-            csr_signing_config(&args, &controller_selector).build_controller(storage.clone())?;
+        let controller = csr_signing_config(&args, &controller_selector)
+            .build_controller(storage.clone())?
+            .with_sar_reviewer(Arc::new(
+                controllers::csr_sar_approver::StorageSubjectAccessReviewer::new(storage.clone()),
+            ));
         Arc::new(controller)
     };
     // One struct plays the signing and the approving roles; each role follows

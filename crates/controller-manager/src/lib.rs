@@ -264,10 +264,8 @@ pub struct ControllerManagerConfig {
     /// Creates the SubjectAccessReviews of the CSR approver
     /// (`sarApprover.authorize`, pkg/controller/certificates/approver/sarapprove.go:118-137).
     /// `run_with_api` fills it with an `ApiSubjectAccessReviewer` on the
-    /// `certificate-controller` client when `None`. Direct-storage mode has no
-    /// api-server to review against: the controller then approves nothing and
-    /// leaves recognized CSRs pending (`sarApprover` never approves on
-    /// recognition alone).
+    /// `certificate-controller` client when `None`. [`run`] has no api-server
+    /// to review against and fills it with a `StorageSubjectAccessReviewer`.
     pub csr_sar_reviewer:
         Option<Arc<dyn crate::controllers::csr_sar_approver::SubjectAccessReviewer>>,
     /// `--use-service-account-credentials` (kubecloudshared.go:57): each
@@ -285,8 +283,15 @@ pub struct ControllerManagerConfig {
 /// binary's storage mode, and the standalone binary).
 pub async fn run(
     storage: Arc<StorageBackend>,
-    config: ControllerManagerConfig,
+    mut config: ControllerManagerConfig,
 ) -> anyhow::Result<()> {
+    if config.csr_sar_reviewer.is_none() {
+        config.csr_sar_reviewer = Some(Arc::new(
+            crate::controllers::csr_sar_approver::StorageSubjectAccessReviewer::new(
+                storage.clone(),
+            ),
+        ));
+    }
     run_controllers(move |_name| storage.clone(), config, None).await
 }
 

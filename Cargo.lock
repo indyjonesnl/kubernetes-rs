@@ -3030,6 +3030,7 @@ dependencies = [
  "prometheus",
  "rand 0.9.4",
  "reqwest",
+ "rustls",
  "serde",
  "serde_json",
  "tokio",

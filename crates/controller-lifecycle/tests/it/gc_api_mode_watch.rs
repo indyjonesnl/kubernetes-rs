@@ -1,0 +1,70 @@
+//! In API mode the garbage collector reaches the cluster through `ApiStorage`,
+//! which has no registry-wide watch. Upstream's `GraphBuilder` watches each
+//! resource (`pkg/controller/garbagecollector/graph_builder.go` `syncMonitors`).
+
+use kubernetes_rs_client::http::ApiClient;
+use kubernetes_rs_controller_lifecycle::garbage_collector::GarbageCollector;
+use kubernetes_rs_storage::api_storage::ApiStorage;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+use tokio::sync::mpsc;
+
+/// An api-server that reports every request line, answers lists with no items
+/// and leaves watches open.
+async fn spawn_server() -> (String, mpsc::UnboundedReceiver<String>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let (tx, rx) = mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let tx = tx.clone();
+            tokio::spawn(async move {
+                let mut buf = vec![0; 4096];
+                let n = socket.read(&mut buf).await.unwrap_or(0);
+                let request = String::from_utf8_lossy(&buf[..n]).into_owned();
+                let line = request.lines().next().unwrap_or("").to_string();
+                let watch = line.contains("watch=true");
+                let _ = tx.send(line);
+                if watch {
+                    tokio::time::sleep(Duration::from_secs(60)).await;
+                    return;
+                }
+                let body = r#"{"items":[]}"#;
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = socket.write_all(response.as_bytes()).await;
+            });
+        }
+    });
+    (base, rx)
+}
+
+#[tokio::test]
+async fn api_mode_watches_each_collected_resource() {
+    let (base, mut requests) = spawn_server().await;
+    let client = Arc::new(ApiClient::new(&base, true, None).unwrap());
+    let gc = Arc::new(GarbageCollector::new(Arc::new(ApiStorage::new(client))));
+    let run = tokio::spawn(async move { gc.run().await });
+
+    let mut wanted = vec![
+        "/api/v1/pods?",
+        "/apis/apps/v1/deployments?",
+        "/apis/apps/v1/replicasets?",
+        "/apis/batch/v1/jobs?",
+    ];
+    let seen = tokio::time::timeout(Duration::from_secs(20), async {
+        while !wanted.is_empty() {
+            let line = requests.recv().await.expect("server stopped");
+            if line.contains("watch=true") {
+                wanted.retain(|path| !line.contains(path));
+            }
+        }
+    })
+    .await;
+    run.abort();
+    assert!(seen.is_ok(), "never watched {wanted:?}");
+}

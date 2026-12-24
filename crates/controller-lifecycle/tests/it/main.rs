@@ -2,6 +2,7 @@
 #![allow(non_snake_case)]
 mod garbage_collector;
 mod gc_api;
+mod gc_api_mode_watch;
 mod namespace;
 mod resource_quota;
 mod storage_version_migrator;

@@ -21,6 +21,36 @@ use tracing::{debug, error, info, warn};
 /// `resyncMonitors` over `GetDeletableResources`).
 const REGISTRY_PREFIX: &str = "/registry/";
 
+/// The resources the collector scans and watches.
+const GC_RESOURCE_TYPES: &[&str] = &[
+    "namespaces",
+    "pods",
+    "services",
+    "endpoints",
+    "endpointslices",
+    "ingresses",
+    "networkpolicies",
+    "verticalpodautoscalers",
+    "resourceclaims",
+    "certificatesigningrequests",
+    "customresourcedefinitions",
+    "deployments",
+    "replicationcontrollers",
+    "replicasets",
+    "statefulsets",
+    "daemonsets",
+    "controllerrevisions",
+    "jobs",
+    "cronjobs",
+    "configmaps",
+    "secrets",
+    "serviceaccounts",
+    "persistentvolumeclaims",
+    "persistentvolumes",
+    "clusterroles",
+    "clusterrolebindings",
+];
+
 /// How long a watch-kicked scan waits before running, so a cascade that
 /// deletes many objects costs one scan rather than one per object. Also the
 /// floor on how fast a broken watch can drive rescans.
@@ -257,16 +287,41 @@ impl<S: Storage + 'static> GarbageCollector<S> {
                 }
             }
             if watch.is_none() {
-                match self.storage.watch(REGISTRY_PREFIX).await {
+                match self.watch_registry().await {
                     Ok(w) => watch = Some(w),
-                    Err(e) => warn!(
-                        "GC registry watch unavailable ({}); polling only this cycle",
-                        e
-                    ),
+                    Err(e) => warn!("GC watch unavailable ({}); polling only this cycle", e),
                 }
             }
             self.wait_for_next_scan(interval, &mut watch).await;
         }
+    }
+
+    /// The events that kick a scan: one registry-wide watch where the backend
+    /// has it, else one monitor per collected resource, as upstream's
+    /// `GraphBuilder` runs them
+    /// (pkg/controller/garbagecollector/graph_builder.go `syncMonitors`).
+    /// `ApiStorage` has no registry-wide watch.
+    async fn watch_registry(
+        &self,
+    ) -> kubernetes_rs_common::Result<kubernetes_rs_storage::WatchStream> {
+        use futures::StreamExt;
+        if let Ok(watch) = self.storage.watch(REGISTRY_PREFIX).await {
+            return Ok(watch);
+        }
+        let mut monitors = Vec::with_capacity(GC_RESOURCE_TYPES.len());
+        for resource_type in GC_RESOURCE_TYPES {
+            let prefix = format!("/registry/{resource_type}/");
+            let watch = self.storage.watch(&prefix).await?;
+            // The merged stream outlives any one monitor, so an ended one
+            // reports itself and `run` reconnects them all.
+            let ended = futures::stream::once(async move {
+                Err(kubernetes_rs_common::Error::Internal(format!(
+                    "watch of {prefix} ended"
+                )))
+            });
+            monitors.push(watch.chain(ended).boxed());
+        }
+        Ok(futures::stream::select_all(monitors).boxed())
     }
 
     /// Wait out `interval`, but return early when a deletion event says there
@@ -501,58 +556,13 @@ impl<S: Storage + 'static> GarbageCollector<S> {
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let mut resources = Vec::new();
 
-        // List all resources across all namespaces and resource types
-        // In a real implementation, this would be more sophisticated
-        // For now, we'll scan known resource types
-        let resource_types = vec![
-            ("namespaces", false), // cluster-scoped
-            ("pods", true),
-            ("services", true),
-            ("endpoints", true),
-            ("endpointslices", true),
-            ("ingresses", true),
-            ("networkpolicies", true),
-            ("verticalpodautoscalers", true),
-            ("resourceclaims", true),
-            ("certificatesigningrequests", false), // cluster-scoped
-            ("customresourcedefinitions", false),  // cluster-scoped
-            ("deployments", true),
-            ("replicationcontrollers", true),
-            ("replicasets", true),
-            ("statefulsets", true),
-            ("daemonsets", true),
-            ("controllerrevisions", true),
-            ("jobs", true),
-            ("cronjobs", true),
-            ("configmaps", true),
-            ("secrets", true),
-            ("serviceaccounts", true),
-            ("persistentvolumeclaims", true),
-            ("persistentvolumes", false),   // cluster-scoped
-            ("clusterroles", false),        // cluster-scoped
-            ("clusterrolebindings", false), // cluster-scoped
-        ];
-
-        for (resource_type, namespaced) in resource_types {
-            if namespaced {
-                // For namespaced resources, we need to list across all namespaces
-                // This is simplified - in reality we'd list all namespaces first
-                let prefix = format!("/registry/{}/", resource_type);
-                if let Ok(items) = self
-                    .list_resources_with_metadata(&prefix, resource_type)
-                    .await
-                {
-                    resources.extend(items);
-                }
-            } else {
-                // For cluster-scoped resources
-                let prefix = format!("/registry/{}/", resource_type);
-                if let Ok(items) = self
-                    .list_resources_with_metadata(&prefix, resource_type)
-                    .await
-                {
-                    resources.extend(items);
-                }
+        for resource_type in GC_RESOURCE_TYPES {
+            let prefix = format!("/registry/{}/", resource_type);
+            if let Ok(items) = self
+                .list_resources_with_metadata(&prefix, resource_type)
+                .await
+            {
+                resources.extend(items);
             }
         }
 

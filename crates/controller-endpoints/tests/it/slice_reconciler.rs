@@ -29,7 +29,7 @@ fn pod(i: usize) -> Pod {
         "apiVersion": "v1", "kind": "Pod",
         "metadata": {"name": format!("pod{i}"), "namespace": NS, "uid": format!("uid{i}"),
                      "labels": {"app": "web"}},
-        "spec": {"containers": [{"name": "c", "image": "i"}]},
+        "spec": {"nodeName": "node-1", "containers": [{"name": "c", "image": "i"}]},
         "status": {"phase": "Running", "podIP": ip, "podIPs": [{"ip": ip}],
                    "conditions": [{"type": "Ready", "status": "True"}]}
     }))
@@ -104,7 +104,7 @@ fn controller(
 /// pods has one placeholder slice with no ports, and it is not rewritten.
 #[tokio::test]
 async fn placeholder_slice_is_created_once() {
-    let storage = Arc::new(MemoryStorage::new());
+    let storage = storage_with_node().await;
     let c = controller(&storage, 100);
     let svc = service(json!({}));
     c.reconcile_service(&svc).await.unwrap();
@@ -125,7 +125,7 @@ async fn placeholder_slice_is_created_once() {
 /// endpoints, and comes back when they are gone.
 #[tokio::test]
 async fn placeholder_slice_is_recycled() {
-    let storage = Arc::new(MemoryStorage::new());
+    let storage = storage_with_node().await;
     let c = controller(&storage, 100);
     let svc = service(json!({}));
     c.reconcile_service(&svc).await.unwrap();
@@ -151,7 +151,7 @@ async fn slices_are_split_at_the_maximum() {
         (125, vec![125, 125]),
         (1000, vec![250]),
     ] {
-        let storage = Arc::new(MemoryStorage::new());
+        let storage = storage_with_node().await;
         add_pods(&storage, 0..250).await;
         controller(&storage, max)
             .reconcile_service(&service(json!({})))
@@ -165,7 +165,7 @@ async fn slices_are_split_at_the_maximum() {
 /// filled or left alone rather than rewritten.
 #[tokio::test]
 async fn new_endpoints_do_not_rewrite_full_slices() {
-    let storage = Arc::new(MemoryStorage::new());
+    let storage = storage_with_node().await;
     let c = controller(&storage, 100);
     let svc = service(json!({}));
     add_pods(&storage, 0..100).await;
@@ -187,7 +187,7 @@ async fn new_endpoints_do_not_rewrite_full_slices() {
 /// anyway takes the new endpoints.
 #[tokio::test]
 async fn updated_slices_are_packed_first() {
-    let storage = Arc::new(MemoryStorage::new());
+    let storage = storage_with_node().await;
     let c = controller(&storage, 10);
     let svc = service(json!({}));
     add_pods(&storage, 0..20).await;
@@ -205,7 +205,7 @@ async fn updated_slices_are_packed_first() {
 /// `TestReconcileEndpointSlicesRecycling`: emptied slices are deleted.
 #[tokio::test]
 async fn emptied_slices_are_deleted() {
-    let storage = Arc::new(MemoryStorage::new());
+    let storage = storage_with_node().await;
     let c = controller(&storage, 10);
     let svc = service(json!({}));
     add_pods(&storage, 0..30).await;
@@ -223,7 +223,7 @@ async fn emptied_slices_are_deleted() {
 /// `...ReservedLabels`.
 #[tokio::test]
 async fn service_labels_are_copied_to_slices() {
-    let storage = Arc::new(MemoryStorage::new());
+    let storage = storage_with_node().await;
     let c = controller(&storage, 100);
     add_pods(&storage, 0..1).await;
     c.reconcile_service(&service(json!({"team": "a"})))
@@ -254,7 +254,7 @@ async fn service_labels_are_copied_to_slices() {
 /// same name with another UID is not reused.
 #[tokio::test]
 async fn slices_of_a_recreated_service_are_replaced() {
-    let storage = Arc::new(MemoryStorage::new());
+    let storage = storage_with_node().await;
     let c = controller(&storage, 100);
     add_pods(&storage, 0..1).await;
     let mut svc = service(json!({}));
@@ -276,7 +276,7 @@ async fn slices_of_a_recreated_service_are_replaced() {
 /// Service that is being deleted.
 #[tokio::test]
 async fn no_slices_are_created_for_a_deleting_service() {
-    let storage = Arc::new(MemoryStorage::new());
+    let storage = storage_with_node().await;
     add_pods(&storage, 0..1).await;
     let mut svc = service(json!({}));
     svc.metadata.deletion_timestamp = Some(chrono::Utc::now());
@@ -290,7 +290,7 @@ async fn no_slices_are_created_for_a_deleting_service() {
 /// The sweep path applies the same reconciler.
 #[tokio::test]
 async fn reconcile_all_splits_slices() {
-    let storage = Arc::new(MemoryStorage::new());
+    let storage = storage_with_node().await;
     storage
         .create(&build_key("services", Some(NS), "web"), &service(json!({})))
         .await
@@ -298,4 +298,23 @@ async fn reconcile_all_splits_slices() {
     add_pods(&storage, 0..11).await;
     controller(&storage, 5).reconcile_all().await.unwrap();
     assert_eq!(sizes(&storage).await, vec![5, 5, 1]);
+}
+
+/// The Node the fixtures' pods run on: a pod whose Node does not exist is not
+/// an endpoint (reconciler.go:212-224).
+async fn storage_with_node() -> std::sync::Arc<kubernetes_rs_storage::MemoryStorage> {
+    use kubernetes_rs_storage::Storage as _;
+    let storage = std::sync::Arc::new(kubernetes_rs_storage::MemoryStorage::new());
+    let node: kubernetes_rs_common::resources::Node = serde_json::from_value(serde_json::json!({
+        "apiVersion": "v1", "kind": "Node", "metadata": {"name": "node-1"}
+    }))
+    .unwrap();
+    storage
+        .create(
+            &kubernetes_rs_storage::build_key("nodes", None, "node-1"),
+            &node,
+        )
+        .await
+        .unwrap();
+    storage
 }

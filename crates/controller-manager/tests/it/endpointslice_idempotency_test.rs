@@ -20,7 +20,7 @@ use kubernetes_rs_common::resources::{
 };
 use kubernetes_rs_common::types::{ObjectMeta, Phase, TypeMeta};
 use kubernetes_rs_controller_manager::controllers::endpointslice::EndpointSliceController;
-use kubernetes_rs_storage::{build_key, build_prefix, MemoryStorage, Storage};
+use kubernetes_rs_storage::{build_key, build_prefix, Storage};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -58,6 +58,7 @@ fn ready_pod(name: &str, ns: &str, pod_ip: &str) -> Pod {
             .with_namespace(ns)
             .with_labels(HashMap::from([("app".to_string(), "foo".to_string())])),
         spec: Some(PodSpec {
+            node_name: Some("node-1".to_string()),
             containers: vec![Container {
                 name: "c".to_string(),
                 ports: Some(vec![ContainerPort {
@@ -117,7 +118,7 @@ async fn key_of_slice<S: Storage>(storage: &S, ns: &str, service: &str) -> Strin
 /// generating a watch event each interval — the classic hot-loop signature.
 #[tokio::test]
 async fn test_endpointslice_reconcile_idempotent_on_stable_state() {
-    let storage = Arc::new(MemoryStorage::new());
+    let storage = storage_with_node().await;
     let controller = EndpointSliceController::new(Arc::clone(&storage));
 
     let s = svc("foo", "default", false);
@@ -167,7 +168,7 @@ async fn test_endpointslice_reconcile_idempotent_on_stable_state() {
 /// read-only on Pods). Both invariants verified by byte-equal Pod JSON.
 #[tokio::test]
 async fn test_endpointslice_does_not_include_succeeded_pods() {
-    let storage = Arc::new(MemoryStorage::new());
+    let storage = storage_with_node().await;
     let controller = EndpointSliceController::new(Arc::clone(&storage));
 
     let s = svc("foo", "default", false);
@@ -214,7 +215,7 @@ async fn test_endpointslice_does_not_include_succeeded_pods() {
 /// events and rebuilds iptables in a tight loop).
 #[tokio::test]
 async fn test_endpointslice_terminating_pod_stable_representation() {
-    let storage = Arc::new(MemoryStorage::new());
+    let storage = storage_with_node().await;
     let controller = EndpointSliceController::new(Arc::clone(&storage));
 
     let s = svc("foo", "default", false);
@@ -286,7 +287,7 @@ async fn test_endpointslice_terminating_pod_stable_representation() {
 /// If the order flips, kube-proxy observes a write every reconcile interval.
 #[tokio::test]
 async fn test_endpoint_ordering_deterministic() {
-    let storage = Arc::new(MemoryStorage::new());
+    let storage = storage_with_node().await;
     let controller = EndpointSliceController::new(Arc::clone(&storage));
 
     let s = svc("foo", "default", false);
@@ -383,3 +384,22 @@ struct PortsAndEndpoints {
 // Sanity check that helper types are wired correctly (won't surface as a
 // false-negative on a missing import if the test file otherwise compiles).
 fn _imports_alive(_: EndpointConditions, _: EndpointReference) {}
+
+/// The Node the fixtures' pods run on: a pod whose Node does not exist is not
+/// an endpoint (reconciler.go:212-224).
+async fn storage_with_node() -> std::sync::Arc<kubernetes_rs_storage::MemoryStorage> {
+    use kubernetes_rs_storage::Storage as _;
+    let storage = std::sync::Arc::new(kubernetes_rs_storage::MemoryStorage::new());
+    let node: kubernetes_rs_common::resources::Node = serde_json::from_value(serde_json::json!({
+        "apiVersion": "v1", "kind": "Node", "metadata": {"name": "node-1"}
+    }))
+    .unwrap();
+    storage
+        .create(
+            &kubernetes_rs_storage::build_key("nodes", None, "node-1"),
+            &node,
+        )
+        .await
+        .unwrap();
+    storage
+}

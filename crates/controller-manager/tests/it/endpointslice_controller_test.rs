@@ -1,13 +1,12 @@
 use kubernetes_rs_common::resources::EndpointSlice;
 use kubernetes_rs_controller_manager::controllers::endpointslice::EndpointSliceController;
-use kubernetes_rs_storage::{build_key, MemoryStorage, Storage};
-use std::sync::Arc;
+use kubernetes_rs_storage::{build_key, Storage};
 
 #[tokio::test]
 async fn test_externally_created_endpointslice_not_deleted() {
     // Conformance tests create EndpointSlices directly (not via Endpoints).
     // The orphan cleanup should NOT delete these.
-    let storage = Arc::new(MemoryStorage::new());
+    let storage = storage_with_node().await;
     let controller = EndpointSliceController::new(storage.clone());
 
     // Create an EndpointSlice directly (simulating what conformance tests do)
@@ -74,4 +73,23 @@ async fn test_externally_created_endpointslice_not_deleted() {
         result.is_ok(),
         "Externally-created EndpointSlice should NOT be deleted by orphan cleanup"
     );
+}
+
+/// The Node the fixtures' pods run on: a pod whose Node does not exist is not
+/// an endpoint (reconciler.go:212-224).
+async fn storage_with_node() -> std::sync::Arc<kubernetes_rs_storage::MemoryStorage> {
+    use kubernetes_rs_storage::Storage as _;
+    let storage = std::sync::Arc::new(kubernetes_rs_storage::MemoryStorage::new());
+    let node: kubernetes_rs_common::resources::Node = serde_json::from_value(serde_json::json!({
+        "apiVersion": "v1", "kind": "Node", "metadata": {"name": "node-1"}
+    }))
+    .unwrap();
+    storage
+        .create(
+            &kubernetes_rs_storage::build_key("nodes", None, "node-1"),
+            &node,
+        )
+        .await
+        .unwrap();
+    storage
 }

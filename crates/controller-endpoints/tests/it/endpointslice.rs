@@ -1,6 +1,25 @@
 //! Unit tests moved from `src/controllers/endpointslice.rs`.
 #![allow(unused_imports, dead_code)]
 
+/// The Node the fixtures' pods run on: a pod whose Node does not exist is not
+/// an endpoint (reconciler.go:212-224).
+async fn storage_with_node() -> std::sync::Arc<kubernetes_rs_storage::MemoryStorage> {
+    use kubernetes_rs_storage::Storage as _;
+    let storage = std::sync::Arc::new(kubernetes_rs_storage::MemoryStorage::new());
+    let node: kubernetes_rs_common::resources::Node = serde_json::from_value(serde_json::json!({
+        "apiVersion": "v1", "kind": "Node", "metadata": {"name": "node-1"}
+    }))
+    .unwrap();
+    storage
+        .create(
+            &kubernetes_rs_storage::build_key("nodes", None, "node-1"),
+            &node,
+        )
+        .await
+        .unwrap();
+    storage
+}
+
 mod __parent {
     pub use anyhow::Result;
     pub use futures::StreamExt;
@@ -23,6 +42,7 @@ mod __parent {
 
 mod tests {
     use super::__parent::*;
+    use super::storage_with_node;
     use kubernetes_rs_common::resources::{ContainerPort, ServicePort, ServiceSpec};
     use kubernetes_rs_common::types::ObjectMeta;
     use kubernetes_rs_controller_endpoints::endpointslice::*;
@@ -33,7 +53,7 @@ mod tests {
     /// (endpointslice_controller.go:503).
     #[tokio::test]
     async fn pod_changes_are_delayed_by_the_batch_period() {
-        let storage = Arc::new(MemoryStorage::new());
+        let storage = storage_with_node().await;
         let service: Service = serde_json::from_value(serde_json::json!({
             "apiVersion": "v1", "kind": "Service",
             "metadata": {"name": "web", "namespace": "default"},
@@ -94,7 +114,7 @@ mod tests {
     /// trigger-time state (endpointslice_controller.go:388-390).
     #[tokio::test]
     async fn test_sync_service_missing() {
-        let storage = Arc::new(MemoryStorage::new());
+        let storage = storage_with_node().await;
         let controller = EndpointSliceController::new(Arc::clone(&storage));
 
         let existing = Service {
@@ -149,13 +169,13 @@ mod tests {
 
     #[tokio::test]
     async fn test_endpointslice_controller_creation() {
-        let storage = Arc::new(MemoryStorage::new());
+        let storage = storage_with_node().await;
         let _controller = EndpointSliceController::new(storage);
     }
 
     #[tokio::test]
     async fn test_pod_port_filtering_named_ports() {
-        let storage = Arc::new(MemoryStorage::new());
+        let storage = storage_with_node().await;
         let controller = EndpointSliceController::new(Arc::clone(&storage));
 
         // Create a service with two named target ports
@@ -204,6 +224,7 @@ mod tests {
                 .with_namespace("default")
                 .with_labels(HashMap::from([("app".to_string(), "test".to_string())])),
             spec: Some(kubernetes_rs_common::resources::PodSpec {
+                node_name: Some("node-1".to_string()),
                 containers: vec![kubernetes_rs_common::resources::Container {
                     name: "c1".to_string(),
                     ports: Some(vec![ContainerPort {
@@ -229,7 +250,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_orphan_detection_skips_externally_managed_slices() {
-        let storage = Arc::new(MemoryStorage::new());
+        let storage = storage_with_node().await;
         let controller = EndpointSliceController::new(Arc::clone(&storage));
 
         // Create an EndpointSlice NOT managed by the controller
@@ -276,7 +297,7 @@ mod tests {
     /// causing kube-proxy to never generate DNAT rules for the service.
     #[tokio::test]
     async fn test_endpointslice_updates_when_pod_becomes_ready() {
-        let storage = Arc::new(MemoryStorage::new());
+        let storage = storage_with_node().await;
         let controller = EndpointSliceController::new(Arc::clone(&storage));
 
         // 1. Create a service with one port (port 80, no targetPort)
@@ -326,6 +347,7 @@ mod tests {
                 .with_namespace("test-ns")
                 .with_labels(HashMap::from([("app".to_string(), "test".to_string())])),
             spec: Some(kubernetes_rs_common::resources::PodSpec {
+                node_name: Some("node-1".to_string()),
                 containers: vec![kubernetes_rs_common::resources::Container {
                     name: "agnhost".to_string(),
                     ports: Some(vec![ContainerPort {
@@ -386,7 +408,7 @@ mod tests {
     /// in-flight requests to fail mid-flight.
     #[tokio::test]
     async fn test_endpointslice_keeps_terminating_pods() {
-        let storage = Arc::new(MemoryStorage::new());
+        let storage = storage_with_node().await;
         let controller = EndpointSliceController::new(Arc::clone(&storage));
 
         let service = Service {
@@ -426,6 +448,7 @@ mod tests {
             },
             metadata: pod_meta,
             spec: Some(kubernetes_rs_common::resources::PodSpec {
+                node_name: Some("node-1".to_string()),
                 containers: vec![kubernetes_rs_common::resources::Container {
                     name: "c".to_string(),
                     ..Default::default()
@@ -481,13 +504,13 @@ mod tests {
         );
     }
 
-    /// publishNotReadyAddresses=true forces ready=true and serving=true on every
+    /// publishNotReadyAddresses=true forces ready=true (not serving) on every
     /// endpoint, regardless of pod readiness. This is required for headless
     /// services that fronts gossip-style protocols (e.g. peer-discovery) where
     /// clients need to see all pods, including those still starting up.
     #[tokio::test]
     async fn test_endpointslice_publish_not_ready_addresses() {
-        let storage = Arc::new(MemoryStorage::new());
+        let storage = storage_with_node().await;
         let controller = EndpointSliceController::new(Arc::clone(&storage));
 
         let service = Service {
@@ -526,6 +549,7 @@ mod tests {
                 .with_namespace("default")
                 .with_labels(HashMap::from([("app".to_string(), "test".to_string())])),
             spec: Some(kubernetes_rs_common::resources::PodSpec {
+                node_name: Some("node-1".to_string()),
                 containers: vec![kubernetes_rs_common::resources::Container {
                     name: "c".to_string(),
                     ..Default::default()
@@ -570,8 +594,8 @@ mod tests {
         );
         assert_eq!(
             conds.serving,
-            Some(true),
-            "publishNotReadyAddresses=true must force serving=true"
+            Some(false),
+            "serving is the pod's readiness only (podToEndpoint, utils.go:39)"
         );
     }
 
@@ -667,7 +691,7 @@ mod tests {
         }
 
         const SERVICES: usize = 12;
-        let inner = Arc::new(MemoryStorage::new());
+        let inner = storage_with_node().await;
         let storage = Arc::new(CountingStorage {
             inner: Arc::clone(&inner),
             pod_lists: AtomicUsize::new(0),
@@ -815,7 +839,7 @@ mod tests {
             }
         }
 
-        let inner = Arc::new(MemoryStorage::new());
+        let inner = storage_with_node().await;
         let storage = Arc::new(SlowStorage {
             inner: Arc::clone(&inner),
             in_flight: AtomicUsize::new(0),
@@ -965,6 +989,7 @@ mod tests {
                 .with_namespace("ns")
                 .with_labels(HashMap::from([("app".to_string(), "snap".to_string())])),
             spec: Some(kubernetes_rs_common::resources::PodSpec {
+                node_name: Some("node-1".to_string()),
                 containers: vec![kubernetes_rs_common::resources::Container {
                     name: "c".to_string(),
                     ..Default::default()
@@ -999,7 +1024,7 @@ mod tests {
     #[tokio::test]
     async fn run_shares_one_pod_snapshot_across_service_syncs() {
         use std::sync::atomic::Ordering;
-        let inner = Arc::new(MemoryStorage::new());
+        let inner = storage_with_node().await;
         let storage = Arc::new(PodListCounter {
             inner: Arc::clone(&inner),
             pod_lists: std::sync::atomic::AtomicUsize::new(0),
@@ -1034,7 +1059,7 @@ mod tests {
     #[tokio::test]
     async fn pod_snapshot_follows_pod_watch_events() {
         use std::sync::atomic::Ordering;
-        let inner = Arc::new(MemoryStorage::new());
+        let inner = storage_with_node().await;
         let storage = Arc::new(PodListCounter {
             inner: Arc::clone(&inner),
             pod_lists: std::sync::atomic::AtomicUsize::new(0),
@@ -1088,7 +1113,7 @@ mod tests {
     /// which queues the owning Service.
     #[tokio::test]
     async fn deleted_slice_is_recreated_without_waiting_for_resync() {
-        let storage = Arc::new(MemoryStorage::new());
+        let storage = storage_with_node().await;
         let mut svc = snapshot_service("svc");
         svc.spec.selector = Some(HashMap::from([("app".to_string(), "x".to_string())]));
         storage
@@ -1242,7 +1267,7 @@ mod tests {
     /// the resync (the add/update half of the tracker port).
     #[tokio::test]
     async fn externally_edited_slice_is_repaired_without_waiting_for_resync() {
-        let storage = Arc::new(MemoryStorage::new());
+        let storage = storage_with_node().await;
         let mut svc = snapshot_service("svc");
         svc.spec.selector = Some(HashMap::from([("app".to_string(), "x".to_string())]));
         storage
@@ -1443,7 +1468,7 @@ mod tests {
     /// landed, then stays open (`HasSynced` never regresses).
     #[tokio::test]
     async fn wait_for_pods_synced_blocks_until_first_pod_list() {
-        let controller = EndpointSliceController::new(Arc::new(MemoryStorage::new()));
+        let controller = EndpointSliceController::new(storage_with_node().await);
         let pending = tokio::time::timeout(
             std::time::Duration::from_millis(100),
             controller.wait_for_pods_synced(),
@@ -1475,7 +1500,7 @@ mod tests {
     /// separate sync resolves it to the matching services.
     #[tokio::test]
     async fn pod_event_goes_through_pod_queue_to_matching_services() {
-        let storage = Arc::new(MemoryStorage::new());
+        let storage = storage_with_node().await;
         let mut hit = snapshot_service("hit");
         hit.spec.selector = Some([("app".to_string(), "x".to_string())].into());
         let mut miss = snapshot_service("miss");
@@ -1518,6 +1543,14 @@ mod tests {
         use kubernetes_rs_controller_support::uid_precondition_double::UidPreconditionStorage;
 
         let storage = Arc::new(UidPreconditionStorage::new());
+        let node: kubernetes_rs_common::resources::Node = serde_json::from_value(
+            serde_json::json!({"apiVersion": "v1", "kind": "Node", "metadata": {"name": "node-1"}}),
+        )
+        .unwrap();
+        storage
+            .create(&build_key("nodes", None, "node-1"), &node)
+            .await
+            .unwrap();
         let controller = EndpointSliceController::new(Arc::clone(&storage));
 
         let service = Service {
@@ -1563,6 +1596,7 @@ mod tests {
                 .with_namespace("default")
                 .with_labels(HashMap::from([("app".to_string(), "test".to_string())])),
             spec: Some(kubernetes_rs_common::resources::PodSpec {
+                node_name: Some("node-1".to_string()),
                 containers: vec![kubernetes_rs_common::resources::Container {
                     name: "c".to_string(),
                     ..Default::default()

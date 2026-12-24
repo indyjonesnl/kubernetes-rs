@@ -1,16 +1,13 @@
 //! `kubectl config set-credentials`
 //! (`kubectl/pkg/cmd/config/set_credentials.go`, release-1.35).
 
+use crate::commands::config_modify::ConfigAccess;
 use crate::commands::debug::read_csv_record;
 use crate::commands::set::parse_pairs_with_removals;
 use anyhow::{bail, Result};
 use base64::Engine;
-use kubernetes_rs_client::kubeconfig::{
-    relativize_config_paths, resolve_local_paths, write_to_file, AuthProvider, EnvVar, ExecConfig,
-    KubeConfig, User, UserEntry,
-};
+use kubernetes_rs_client::kubeconfig::{AuthProvider, EnvVar, ExecConfig, User, UserEntry};
 use std::collections::{BTreeMap, HashMap};
-use std::path::Path;
 
 /// The flags of `newCmdConfigSetCredentials`. `None` is a flag not
 /// `Provided()`.
@@ -284,44 +281,26 @@ fn string_slice(values: &[String]) -> Result<Vec<String>> {
     Ok(out)
 }
 
-/// `setCredentialsOptions.run` on the file at `config_path`.
-pub fn run(args: &SetCredentialsArgs, config_path: &Path) -> Result<()> {
+/// `setCredentialsOptions.run`.
+pub fn run(args: &SetCredentialsArgs, access: &ConfigAccess) -> Result<()> {
     let provider_args = pairs(&string_slice(&args.auth_provider_arg)?, "auth-provider-arg")?;
     let env = pairs(&args.exec_env, "exec-env")?;
     let exec_args = string_slice(&args.exec_arg)?;
     args.validate()?;
 
-    // `GetStartingConfig`: a file that does not exist yet is an empty config.
-    let mut config = if config_path.exists() {
-        KubeConfig::load_from_file(&config_path.to_path_buf())?
-    } else {
-        KubeConfig::empty()
-    };
-    let index = match config.users.iter().position(|u| u.name == args.name) {
-        Some(index) => index,
-        None => {
-            config.users.push(UserEntry {
-                name: args.name.clone(),
-                user: User::default(),
-            });
-            config.users.len() - 1
-        }
-    };
-
-    // As `ModifyConfig(..., relativizePaths=true)` does for the entry it
-    // writes: paths are absolute while being modified and relative to the
-    // kubeconfig's directory once written.
-    let mut entry = KubeConfig::empty();
-    entry.users.push(config.users[index].clone());
-    let origin = config_path.to_string_lossy();
-    resolve_local_paths(&mut entry, &origin).map_err(anyhow::Error::msg)?;
-    args.modify(&mut entry.users[0].user, provider_args, exec_args, env)?;
-    let absolute = std::path::absolute(config_path)?;
-    let base = absolute.parent().unwrap_or(Path::new("/"));
-    relativize_config_paths(&mut entry, base).map_err(anyhow::Error::msg)?;
-    config.users[index] = entry.users.remove(0);
-
-    write_to_file(&config, config_path)?;
+    access.modify(true, |config, _| {
+        let index = match config.users.iter().position(|u| u.name == args.name) {
+            Some(index) => index,
+            None => {
+                config.users.push(UserEntry {
+                    name: args.name.clone(),
+                    user: User::default(),
+                });
+                config.users.len() - 1
+            }
+        };
+        args.modify(&mut config.users[index].user, provider_args, exec_args, env)
+    })?;
     println!("User \"{}\" set.", args.name);
     Ok(())
 }

@@ -7,13 +7,13 @@
 //! named cluster, user or context. Pointer fields (`exec`, `auth-provider`)
 //! and maps other than those three cannot be descended into, as upstream.
 
+use crate::commands::config_modify::ConfigAccess;
 use anyhow::{anyhow, bail, Result};
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use kubernetes_rs_client::kubeconfig::{
-    write_to_file, Cluster, ClusterEntry, Context, ContextEntry, KubeConfig, User, UserEntry,
+    Cluster, ClusterEntry, Context, ContextEntry, KubeConfig, User, UserEntry,
 };
-use std::path::Path;
 
 const CONFIG_FIELDS: &[&str] = &[
     "kind",
@@ -362,36 +362,33 @@ fn modify(config: &mut KubeConfig, property: &Property, change: Change) -> Resul
     }
 }
 
-/// `GetStartingConfig`, the change, then `ModifyConfig`.
-fn apply(config_path: &Path, property: &str, change: Change) -> Result<()> {
-    let mut config = if config_path.exists() {
-        KubeConfig::load_from_file(&config_path.to_path_buf())?
-    } else {
-        KubeConfig::empty()
-    };
-    modify(&mut config, &parse_property(property)?, change)?;
-    write_to_file(&config, config_path)
+/// `GetStartingConfig`, the change, then `ModifyConfig` with paths kept as
+/// they are.
+fn apply(access: &ConfigAccess, property: &str, change: Change) -> Result<()> {
+    access.modify(false, |config, _| {
+        modify(config, &parse_property(property)?, change)
+    })
 }
 
 /// `setOptions.run`.
-pub fn set(config_path: &Path, property: &str, value: &str, raw_bytes: bool) -> Result<()> {
+pub fn set(access: &ConfigAccess, property: &str, value: &str, raw_bytes: bool) -> Result<()> {
     if value.is_empty() {
         bail!("you cannot use set to unset a property");
     }
     if property.is_empty() {
         bail!("you must specify a property");
     }
-    apply(config_path, property, Change::Set { value, raw_bytes })?;
+    apply(access, property, Change::Set { value, raw_bytes })?;
     println!("Property \"{property}\" set.");
     Ok(())
 }
 
 /// `unsetOptions.run`.
-pub fn unset(config_path: &Path, property: &str) -> Result<()> {
+pub fn unset(access: &ConfigAccess, property: &str) -> Result<()> {
     if property.is_empty() {
         bail!("you must specify a property");
     }
-    apply(config_path, property, Change::Unset)?;
+    apply(access, property, Change::Unset)?;
     println!("Property \"{property}\" unset.");
     Ok(())
 }

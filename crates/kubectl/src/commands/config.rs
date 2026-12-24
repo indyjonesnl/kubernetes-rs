@@ -1,38 +1,23 @@
+use crate::commands::config_modify::ConfigAccess;
 use crate::printers::table::tab_format;
 use crate::types::ConfigCommands;
 use anyhow::{Context as _, Result};
 use base64::Engine;
-use kubernetes_rs_client::kubeconfig::{
-    relativize_path_with_no_backsteps, Cluster, ClusterEntry, Context, ContextEntry, FileLock,
-    KubeConfig,
-};
-use std::path::{Path, PathBuf};
+use kubernetes_rs_client::kubeconfig::{Cluster, ClusterEntry, Context, ContextEntry, KubeConfig};
 
 /// Execute config commands for kubeconfig management
 pub async fn execute(command: ConfigCommands, kubeconfig_path: Option<&str>) -> Result<()> {
-    let config_path = if let Some(path) = kubeconfig_path {
-        PathBuf::from(path)
-    } else {
-        KubeConfig::default_path()?
-    };
-
-    // `ModifyConfig` holds `<file>.lock` from reading the config until it is
-    // written; a second writer fails instead of losing an update.
-    let _lock = match command {
-        ConfigCommands::CurrentContext {}
-        | ConfigCommands::View { .. }
-        | ConfigCommands::GetContexts { .. }
-        | ConfigCommands::GetClusters {}
-        | ConfigCommands::GetUsers {} => None,
-        _ => Some(
-            FileLock::lock(&config_path)
-                .with_context(|| format!("open {}.lock", config_path.display()))?,
-        ),
-    };
+    let access = ConfigAccess::new(kubeconfig_path)?;
+    // The file the messages name (`configFile` in the delete and rename
+    // commands).
+    let config_file = access.default_filename();
 
     match command {
         ConfigCommands::CurrentContext {} => {
-            let config = KubeConfig::load_from_file(&config_path)?;
+            let config = access.starting_config()?;
+            if config.current_context.is_empty() {
+                anyhow::bail!("current-context is not set");
+            }
             println!("{}", config.current_context);
         }
         ConfigCommands::View {
@@ -54,35 +39,40 @@ pub async fn execute(command: ConfigCommands, kubeconfig_path: Option<&str>) -> 
             crate::commands::config_view::view(&a, &mut std::io::stdout())?;
         }
         ConfigCommands::UseContext { name } => {
-            let mut config = KubeConfig::load_from_file(&config_path)?;
-            if !config.contexts.iter().any(|ctx| ctx.name == name) {
-                anyhow::bail!("Context '{}' not found in kubeconfig", name);
-            }
-            config.current_context = name.clone();
-            let yaml = serde_yaml::to_string(&config)?;
-            std::fs::write(&config_path, yaml)?;
-            println!("Switched to context \"{}\"", name);
+            access.modify(true, |config, _| {
+                if name.is_empty() {
+                    anyhow::bail!("empty context names are not allowed");
+                }
+                if !config.contexts.iter().any(|c| c.name == name) {
+                    anyhow::bail!("no context exists with the name: \"{name}\"");
+                }
+                config.current_context = name.clone();
+                Ok(())
+            })?;
+            println!("Switched to context \"{}\".", name);
         }
         ConfigCommands::GetContexts {
             names,
             output,
             no_headers,
         } => {
-            let config = KubeConfig::load_from_file(&config_path)?;
+            let config = access.starting_config()?;
             get_contexts(&config, &names, output.as_deref(), no_headers)?;
         }
         ConfigCommands::GetClusters {} => {
-            let config = KubeConfig::load_from_file(&config_path)?;
+            let config = access.starting_config()?;
             println!("NAME");
             for cluster in &config.clusters {
                 println!("{}", cluster.name);
             }
         }
         ConfigCommands::GetUsers {} => {
-            let config = KubeConfig::load_from_file(&config_path)?;
+            let config = access.starting_config()?;
+            let mut names: Vec<&str> = config.users.iter().map(|u| u.name.as_str()).collect();
+            names.sort_unstable();
             println!("NAME");
-            for user in &config.users {
-                println!("{}", user.name);
+            for name in names {
+                println!("{name}");
             }
         }
         ConfigCommands::Set {
@@ -91,93 +81,71 @@ pub async fn execute(command: ConfigCommands, kubeconfig_path: Option<&str>) -> 
             set_raw_bytes,
         } => {
             crate::commands::config_navigation::set(
-                &config_path,
+                &access,
                 &property,
                 &value,
                 set_raw_bytes == Some(true),
             )?;
         }
         ConfigCommands::Unset { property } => {
-            crate::commands::config_navigation::unset(&config_path, &property)?;
+            crate::commands::config_navigation::unset(&access, &property)?;
         }
         ConfigCommands::DeleteCluster { name } => {
-            let mut config = KubeConfig::load_from_file(&config_path)?;
-            let initial_len = config.clusters.len();
-            config.clusters.retain(|c| c.name != name);
-            if config.clusters.len() == initial_len {
-                anyhow::bail!(
-                    "cannot delete cluster \"{}\", not in {}",
-                    name,
-                    config_path.display()
-                );
-            }
-            let yaml = serde_yaml::to_string(&config)?;
-            std::fs::write(&config_path, yaml)?;
-            println!(
-                "deleted cluster \"{}\" from {}",
-                name,
-                config_path.display()
-            );
+            access.modify(true, |config, _| {
+                let before = config.clusters.len();
+                config.clusters.retain(|c| c.name != name);
+                if config.clusters.len() == before {
+                    anyhow::bail!("cannot delete cluster {name}, not in {config_file}");
+                }
+                Ok(())
+            })?;
+            println!("deleted cluster {name} from {config_file}");
         }
         ConfigCommands::DeleteContext { name } => {
-            let mut config = KubeConfig::load_from_file(&config_path)?;
-            let initial_len = config.contexts.len();
-            config.contexts.retain(|c| c.name != name);
-            if config.contexts.len() == initial_len {
-                anyhow::bail!(
-                    "cannot delete context \"{}\", not in {}",
-                    name,
-                    config_path.display()
-                );
-            }
-            let yaml = serde_yaml::to_string(&config)?;
-            std::fs::write(&config_path, yaml)?;
-            println!(
-                "deleted context \"{}\" from {}",
-                name,
-                config_path.display()
-            );
+            access.modify(true, |config, _| {
+                let before = config.contexts.len();
+                config.contexts.retain(|c| c.name != name);
+                if config.contexts.len() == before {
+                    anyhow::bail!("cannot delete context {name}, not in {config_file}");
+                }
+                if config.current_context == name {
+                    eprintln!("warning: this removed your active context, use \"kubectl config use-context\" to select a different one");
+                }
+                Ok(())
+            })?;
+            println!("deleted context {name} from {config_file}");
         }
         ConfigCommands::DeleteUser { name } => {
-            let mut config = KubeConfig::load_from_file(&config_path)?;
-            let initial_len = config.users.len();
-            config.users.retain(|u| u.name != name);
-            if config.users.len() == initial_len {
-                anyhow::bail!(
-                    "cannot delete user \"{}\", not in {}",
-                    name,
-                    config_path.display()
-                );
-            }
-            let yaml = serde_yaml::to_string(&config)?;
-            std::fs::write(&config_path, yaml)?;
-            println!("deleted user \"{}\" from {}", name, config_path.display());
+            access.modify(true, |config, _| {
+                let before = config.users.len();
+                config.users.retain(|u| u.name != name);
+                if config.users.len() == before {
+                    anyhow::bail!("cannot delete user {name}, not in {config_file}");
+                }
+                Ok(())
+            })?;
+            println!("deleted user {name} from {config_file}");
         }
         ConfigCommands::RenameContext { old_name, new_name } => {
-            let mut config = KubeConfig::load_from_file(&config_path)?;
-            if config.contexts.iter().any(|c| c.name == new_name) {
-                anyhow::bail!(
-                    "cannot rename context \"{}\": context \"{}\" already exists",
-                    old_name,
-                    new_name
-                );
-            }
-            let mut found = false;
-            for ctx in &mut config.contexts {
-                if ctx.name == old_name {
-                    ctx.name = new_name.clone();
-                    found = true;
-                    break;
+            access.modify(true, |config, origins| {
+                let Some(index) = config.contexts.iter().position(|c| c.name == old_name) else {
+                    anyhow::bail!(
+                        "cannot rename the context \"{old_name}\", it's not in {config_file}"
+                    );
+                };
+                if config.contexts.iter().any(|c| c.name == new_name) {
+                    anyhow::bail!("cannot rename the context \"{old_name}\", the context \"{new_name}\" already exists in {config_file}");
                 }
-            }
-            if !found {
-                anyhow::bail!("cannot rename context \"{}\": context not found", old_name);
-            }
-            if config.current_context == old_name {
-                config.current_context = new_name.clone();
-            }
-            let yaml = serde_yaml::to_string(&config)?;
-            std::fs::write(&config_path, yaml)?;
+                config.contexts[index].name = new_name.clone();
+                // The renamed context stays in its file.
+                if let Some(origin) = origins.contexts.get(&old_name).cloned() {
+                    origins.contexts.insert(new_name.clone(), origin);
+                }
+                if config.current_context == old_name {
+                    config.current_context = new_name.clone();
+                }
+                Ok(())
+            })?;
             println!("Context \"{}\" renamed to \"{}\".", old_name, new_name);
         }
         ConfigCommands::SetCluster {
@@ -203,29 +171,19 @@ pub async fn execute(command: ConfigCommands, kubeconfig_path: Option<&str>) -> 
                 anyhow::bail!("you must specify a non-empty cluster name");
             }
             flags.validate()?;
-            let mut config = KubeConfig::load_from_file(&config_path)?;
-            let index = match config.clusters.iter().position(|c| c.name == name) {
-                Some(index) => index,
-                None => {
-                    config.clusters.push(ClusterEntry {
-                        name: name.clone(),
-                        cluster: Cluster {
-                            server: String::new(),
-                            certificate_authority: None,
-                            certificate_authority_data: None,
-                            insecure_skip_tls_verify: None,
-                            tls_server_name: None,
-                            proxy_url: None,
-                            disable_compression: false,
-                            extensions: Vec::new(),
-                        },
-                    });
-                    config.clusters.len() - 1
-                }
-            };
-            flags.modify(&mut config.clusters[index].cluster, &config_path)?;
-            let yaml = serde_yaml::to_string(&config)?;
-            std::fs::write(&config_path, yaml)?;
+            access.modify(true, |config, _| {
+                let index = match config.clusters.iter().position(|c| c.name == name) {
+                    Some(index) => index,
+                    None => {
+                        config.clusters.push(ClusterEntry {
+                            name: name.clone(),
+                            cluster: Cluster::default(),
+                        });
+                        config.clusters.len() - 1
+                    }
+                };
+                flags.modify(&mut config.clusters[index].cluster)
+            })?;
             println!("Cluster \"{}\" set.", name);
         }
         ConfigCommands::SetContext {
@@ -243,44 +201,44 @@ pub async fn execute(command: ConfigCommands, kubeconfig_path: Option<&str>) -> 
             if name.is_some() && current {
                 anyhow::bail!("you cannot specify both a context name and --current");
             }
-            let mut config = KubeConfig::load_from_file(&config_path)?;
-            let name = match name {
-                Some(name) => name,
-                None if config.current_context.is_empty() => {
-                    anyhow::bail!("no current context is set")
+            let (name, exists) = access.modify(true, |config, _| {
+                let name = match name {
+                    Some(name) => name,
+                    None if config.current_context.is_empty() => {
+                        anyhow::bail!("no current context is set")
+                    }
+                    None => config.current_context.clone(),
+                };
+                let ctx_entry = config.contexts.iter_mut().find(|c| c.name == name);
+                let exists = ctx_entry.is_some();
+                if let Some(entry) = ctx_entry {
+                    if let Some(c) = cluster {
+                        entry.context.cluster = c;
+                    }
+                    if let Some(u) = user {
+                        entry.context.user = u;
+                    }
+                    if let Some(ns) = namespace {
+                        entry.context.namespace = ns;
+                    }
+                } else {
+                    config.contexts.push(ContextEntry {
+                        name: name.clone(),
+                        context: Context {
+                            cluster: cluster.unwrap_or_default(),
+                            user: user.unwrap_or_default(),
+                            namespace: namespace.unwrap_or_default(),
+                            extensions: Vec::new(),
+                        },
+                    });
                 }
-                None => config.current_context.clone(),
-            };
-            let ctx_entry = config.contexts.iter_mut().find(|c| c.name == name);
-            let exists = ctx_entry.is_some();
-            if let Some(entry) = ctx_entry {
-                if let Some(c) = cluster {
-                    entry.context.cluster = c;
-                }
-                if let Some(u) = user {
-                    entry.context.user = u;
-                }
-                if let Some(ns) = namespace {
-                    entry.context.namespace = ns;
-                }
-            } else {
-                config.contexts.push(ContextEntry {
-                    name: name.clone(),
-                    context: Context {
-                        cluster: cluster.unwrap_or_default(),
-                        user: user.unwrap_or_default(),
-                        namespace: namespace.unwrap_or_default(),
-                        extensions: Vec::new(),
-                    },
-                });
-            }
-            let yaml = serde_yaml::to_string(&config)?;
-            std::fs::write(&config_path, yaml)?;
+                Ok((name, exists))
+            })?;
             let verb = if exists { "modified" } else { "created" };
             println!("Context \"{}\" {}.", name, verb);
         }
         ConfigCommands::SetCredentials(args) => {
-            crate::commands::config_credentials::run(&args, &config_path)?;
+            crate::commands::config_credentials::run(&args, &access)?;
         }
     }
 
@@ -384,9 +342,8 @@ impl SetCluster {
         Ok(())
     }
 
-    /// `setClusterOptions.modifyCluster`, then the path relativization of
-    /// `ModifyConfig` for the written certificate authority.
-    fn modify(&self, cluster: &mut Cluster, config_path: &Path) -> Result<()> {
+    /// `setClusterOptions.modifyCluster`.
+    fn modify(&self, cluster: &mut Cluster) -> Result<()> {
         if let Some(server) = &self.server {
             cluster.server = server.clone();
             // A new server drops the TLS server name of the old one.
@@ -421,12 +378,7 @@ impl SetCluster {
                 } else {
                     std::path::absolute(ca)?
                 };
-                let mut path = absolute.to_string_lossy().into_owned();
-                let base = std::path::absolute(config_path)?;
-                let base = base.parent().unwrap_or(Path::new("/"));
-                relativize_path_with_no_backsteps(vec![&mut path], base)
-                    .map_err(anyhow::Error::msg)?;
-                cluster.certificate_authority = Some(path);
+                cluster.certificate_authority = Some(absolute.to_string_lossy().into_owned());
                 cluster.insecure_skip_tls_verify = None;
                 cluster.certificate_authority_data = None;
             }

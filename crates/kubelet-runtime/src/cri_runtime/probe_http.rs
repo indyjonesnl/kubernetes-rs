@@ -1,6 +1,7 @@
-//! The HTTP prober (pkg/probe/http). Written on hyper's connection API because
-//! the request must carry exactly the headers of `newProbeRequest`, including
-//! none of a default `Accept`, and must never go through a proxy.
+//! The HTTP prober (pkg/probe/http) and the lifecycle `httpGet` request.
+//! Written on hyper's connection API because the request must carry exactly the
+//! headers of `newProbeRequest`, including none of a default `Accept`, and must
+//! never go through a proxy.
 
 use std::sync::Arc;
 
@@ -23,7 +24,7 @@ pub struct ProbeResponse {
 type Error = Box<dyn std::error::Error + Send + Sync>;
 
 /// `newProbeRequest` (pkg/probe/http/request.go).
-fn probe_headers(configured: &[HTTPHeader]) -> Result<HeaderMap, Error> {
+fn probe_headers(configured: &[HTTPHeader], purpose: &str) -> Result<HeaderMap, Error> {
     let mut headers = HeaderMap::new();
     for h in configured {
         headers.append(
@@ -32,7 +33,8 @@ fn probe_headers(configured: &[HTTPHeader]) -> Result<HeaderMap, Error> {
         );
     }
     if !headers.contains_key(USER_AGENT) {
-        headers.insert(USER_AGENT, HeaderValue::from_static("kube-probe/1.35"));
+        let agent = format!("kube-{purpose}/1.35");
+        headers.insert(USER_AGENT, HeaderValue::from_str(&agent)?);
     } else if headers.get(USER_AGENT).is_some_and(|v| v.is_empty()) {
         // Go's transport writes no empty `User-Agent`.
         headers.remove(USER_AGENT);
@@ -49,11 +51,31 @@ fn probe_headers(configured: &[HTTPHeader]) -> Result<HeaderMap, Error> {
 /// connection per request, and redirects follow `RedirectChecker` (same
 /// hostname only, at most 10). `authority` is the first request's `Host`.
 pub async fn get(
-    mut url: Url,
+    url: Url,
     authority: String,
     configured: &[HTTPHeader],
 ) -> Result<ProbeResponse, Error> {
-    let mut headers = probe_headers(configured)?;
+    let headers = probe_headers(configured, "probe")?;
+    follow(url, authority, headers).await
+}
+
+/// The request of an `httpGet` lifecycle handler (`runHTTPHandler`,
+/// pkg/kubelet/lifecycle/handlers.go). Its client checks redirects like the
+/// prober's, `RedirectChecker(false)` (kubelet.go:591-596).
+pub async fn lifecycle_get(
+    url: Url,
+    authority: String,
+    configured: &[HTTPHeader],
+) -> Result<ProbeResponse, Error> {
+    let headers = probe_headers(configured, "lifecycle")?;
+    follow(url, authority, headers).await
+}
+
+async fn follow(
+    mut url: Url,
+    authority: String,
+    mut headers: HeaderMap,
+) -> Result<ProbeResponse, Error> {
     let mut host = match headers.remove(HOST) {
         Some(v) if !v.is_empty() => v,
         _ => HeaderValue::from_str(&authority)?,

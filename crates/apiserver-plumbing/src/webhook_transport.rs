@@ -13,9 +13,14 @@
 use crate::egress_http::{webhook_tls_client_config, EgressHttpClient};
 use crate::egress_selector::{Dialer, EgressSelector, EgressType};
 use kubernetes_rs_admission_webhook::transport::{
-    Dial, TransportFuture, WebhookHttpError, WebhookHttpRequest, WebhookHttpResponse,
+    check_wait, Dial, TransportFuture, WebhookHttpError, WebhookHttpRequest, WebhookHttpResponse,
     WebhookTransport,
 };
+
+fn retried(status: u16, headers: &axum::http::HeaderMap) -> bool {
+    let retry_after = headers.get("retry-after").and_then(|v| v.to_str().ok());
+    check_wait(status, retry_after).is_some()
+}
 
 /// The `egressSelector` the wrapper is built with
 /// (`NewDefaultAuthenticationInfoResolverWrapper`'s second argument).
@@ -78,11 +83,20 @@ impl WebhookTransport for EgressWebhookTransport {
             let creds = req.credentials.request_headers();
             let headers: Vec<(&str, String)> =
                 creds.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
-            let response = client.post_json(&target.url, &headers, req.body).await;
+            // An answer to be repeated is drained, not read
+            // (`readAndCloseResponseBody`, rest/with_retry.go).
+            let response = client
+                .post_json_discarding(&target.url, &headers, req.body, &retried)
+                .await;
             certificates.of_egress(&response).report(&target.url);
             match response {
                 Ok(r) => Ok(WebhookHttpResponse {
                     status: r.status,
+                    retry_after: r
+                        .headers
+                        .get("retry-after")
+                        .and_then(|v| v.to_str().ok())
+                        .map(str::to_string),
                     body: r.body.to_vec(),
                 }),
                 Err(e) if e.timeout => Err(WebhookHttpError {

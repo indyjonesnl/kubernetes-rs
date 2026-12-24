@@ -2511,6 +2511,7 @@ dependencies = [
  "chrono",
  "futures",
  "kubernetes-rs-cel",
+ "kubernetes-rs-client",
  "kubernetes-rs-common",
  "kubernetes-rs-discovery",
  "kubernetes-rs-storage",

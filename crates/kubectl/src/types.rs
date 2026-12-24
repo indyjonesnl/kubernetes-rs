@@ -784,10 +784,8 @@ pub enum SetCommands {
     },
     /// Update environment variables on a resource
     Env {
-        /// Resource (TYPE/NAME, e.g., deployment/registry)
-        resource: String,
-        /// Environment variables (KEY=VALUE, KEY-, or `-` to read stdin)
-        env_vars: Vec<String>,
+        /// TYPE NAME | TYPE/NAME, then KEY=VALUE, KEY- or `-` to read stdin
+        args: Vec<String>,
         /// Specify a key-value pair for an environment variable to set into each container
         #[arg(short = 'e', long = "env")]
         env: Vec<String>,
@@ -813,12 +811,45 @@ pub enum SetCommands {
         /// Namespace
         #[arg(short = 'n', long)]
         namespace: Option<String>,
-        /// Container name
-        #[arg(short = 'c', long, visible_alias = "containers")]
-        container: Option<String>,
+        /// The names of containers in the selected pod templates to change, `*` wildcards allowed
+        #[arg(short = 'c', long, visible_alias = "containers", default_value = "*")]
+        container: String,
         /// List environment variables
         #[arg(long)]
         list: bool,
+        /// Show the values secret or configmap references resolve to when listing variables
+        #[arg(long)]
+        resolve: bool,
+        /// Filename, directory, or URL to files identifying the resource to update
+        #[arg(short = 'f', long = "filename", value_delimiter = ',')]
+        filename: Vec<String>,
+        /// Process the directory used in -f, --filename recursively
+        #[arg(short = 'R', long)]
+        recursive: bool,
+        /// Process the kustomization directory
+        #[arg(short = 'k', long)]
+        kustomize: Option<String>,
+        /// Selector (label query) to filter on
+        #[arg(short = 'l', long)]
+        selector: Option<String>,
+        /// Select all resources in the namespace of the specified resource types
+        #[arg(long)]
+        all: bool,
+        /// Do not contact the api-server but run locally
+        #[arg(long)]
+        local: bool,
+        /// Must be "none", "server", or "client"
+        #[arg(long, default_value = "none", num_args = 0..=1, require_equals = true, default_missing_value = "unchanged")]
+        dry_run: String,
+        /// Output format: json, yaml, name, jsonpath
+        #[arg(short = 'o', long)]
+        output: Option<String>,
+        /// Keep the managedFields when printing objects in JSON or YAML
+        #[arg(long)]
+        show_managed_fields: bool,
+        /// Name of the manager used to track field ownership
+        #[arg(long, default_value = "kubectl-set")]
+        field_manager: String,
     },
     /// Update resource requests/limits on a resource
     Resources {

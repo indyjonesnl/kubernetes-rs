@@ -1,3 +1,4 @@
+use super::set_env::EnvOptions;
 use crate::discovery::ResourceMapping;
 use crate::record::{Recorder, CHANGE_CAUSE_ANNOTATION};
 use crate::types::SetCommands;
@@ -10,6 +11,7 @@ pub async fn execute_set(
     client: &ApiClient,
     command: SetCommands,
     default_namespace: &str,
+    enforce_namespace: bool,
     recorder: &Recorder,
 ) -> Result<()> {
     match command {
@@ -29,8 +31,7 @@ pub async fn execute_set(
             .await
         }
         SetCommands::Env {
-            resource,
-            env_vars,
+            args,
             env,
             from,
             prefix,
@@ -39,24 +40,42 @@ pub async fn execute_set(
             namespace,
             container,
             list,
+            resolve,
+            filename,
+            recursive,
+            kustomize,
+            selector,
+            all,
+            local,
+            dry_run,
+            output,
+            show_managed_fields,
+            field_manager,
         } => {
-            let flags = EnvFlags {
+            let options = EnvOptions {
+                args,
                 env,
                 from,
                 prefix,
                 keys,
                 overwrite,
-            };
-            execute_env_with(
-                client,
-                &resource,
-                &env_vars,
-                namespace.as_deref().unwrap_or(default_namespace),
-                container.as_deref(),
+                enforce_namespace: enforce_namespace || namespace.is_some(),
+                namespace: namespace.unwrap_or_else(|| default_namespace.to_string()),
+                container,
                 list,
-                &flags,
-            )
-            .await
+                resolve,
+                filenames: filename,
+                recursive,
+                kustomize,
+                selector,
+                all,
+                local,
+                dry_run,
+                output,
+                show_managed_fields,
+                field_manager,
+            };
+            super::set_env::run(client, &options, &mut std::io::stdout()).await
         }
         SetCommands::Resources {
             resource,
@@ -389,79 +408,11 @@ pub fn image_patch_ops(
     (ops, errs)
 }
 
-/// The `set env` flags that shape the variables (`EnvOptions`, set_env.go).
-#[derive(Debug, Clone)]
-pub struct EnvFlags {
-    /// `-e` / `--env`.
-    pub env: Vec<String>,
-    /// `--from`: a ConfigMap or Secret whose keys become variables.
-    pub from: Option<String>,
-    /// `--prefix`, prepended to every variable set.
-    pub prefix: Option<String>,
-    /// `--keys`: the keys of `--from` to import; all when empty.
-    pub keys: Vec<String>,
-    /// `--overwrite` (default true).
-    pub overwrite: bool,
-}
-
-impl Default for EnvFlags {
-    fn default() -> Self {
-        Self {
-            env: Vec::new(),
-            from: None,
-            prefix: None,
-            keys: Vec::new(),
-            overwrite: true,
-        }
-    }
-}
-
-/// The variables `--from` imports (`RunEnv`, set_env.go:350-420): one
-/// `valueFrom` reference per selected key.
-async fn env_from_resource(
-    client: &ApiClient,
-    from: &str,
-    keys: &[String],
-    namespace: &str,
-) -> Result<Vec<Value>> {
-    let (resource_type, name) = parse_resource_arg(from)?;
-    let (path, _) = resolve_resource(client, &resource_type, &name, namespace).await?;
-    let source: Value = client
-        .get(&path)
-        .await
-        .map_err(|e| anyhow::anyhow!("{e}"))?;
-    let reference = match source.get("kind").and_then(Value::as_str) {
-        Some("Secret") => "secretKeyRef",
-        Some("ConfigMap") => "configMapKeyRef",
-        _ => anyhow::bail!("unsupported resource specified in --from"),
-    };
-    let mut env = Vec::new();
-    for (key, _) in source
-        .get("data")
-        .and_then(Value::as_object)
-        .into_iter()
-        .flatten()
-    {
-        if !env_keys_contain(key, keys) {
-            continue;
-        }
-        let env_name = key_to_env_name(key);
-        if env_name != *key {
-            eprintln!("Warning: key {key} transferred to {env_name}");
-        }
-        env.push(json!({"name": env_name,
-            "valueFrom": {reference: {"name": name, "key": key}}}));
-    }
-    Ok(env)
-}
-
 /// Update environment variables on a resource.
 ///
 /// Usage: `kubectl set env deployment/registry STORAGE_DIR=/local`
 ///
-/// Ports `EnvOptions.RunEnv` (set_env.go:280): `ParseEnv`, `selectContainers`
-/// over containers plus init containers, `validateNoOverwrites` under
-/// `--overwrite=false`, `updateEnv`, and the `--list` output.
+/// [`super::set_env::run`] with the default flags.
 pub async fn execute_env(
     client: &ApiClient,
     resource: &str,
@@ -470,149 +421,16 @@ pub async fn execute_env(
     container_name: Option<&str>,
     list: bool,
 ) -> Result<()> {
-    let flags = EnvFlags::default();
-    execute_env_with(
-        client,
-        resource,
-        env_vars,
-        namespace,
-        container_name,
+    let options = EnvOptions {
+        args: std::iter::once(resource.to_string())
+            .chain(env_vars.iter().cloned())
+            .collect(),
+        namespace: namespace.to_string(),
+        container: container_name.unwrap_or("*").to_string(),
         list,
-        &flags,
-    )
-    .await
-}
-
-/// [`execute_env`] with `-e`, `--from`, `--keys`, `--prefix` and `--overwrite`.
-pub async fn execute_env_with(
-    client: &ApiClient,
-    resource: &str,
-    env_vars: &[String],
-    namespace: &str,
-    container_name: Option<&str>,
-    list: bool,
-    flags: &EnvFlags,
-) -> Result<()> {
-    let from = flags.from.as_deref().filter(|f| !f.is_empty());
-    if !flags.keys.is_empty() && from.is_none() {
-        anyhow::bail!("when specifying --keys, a configmap or secret must be provided with --from");
-    }
-    let (resource_type, name) = parse_resource_arg(resource)?;
-    let (path, mapping) = resolve_resource(client, &resource_type, &name, namespace).await?;
-
-    // ParseEnv(append(o.EnvParams, o.envArgs...), o.In)
-    let mut stdin = std::io::stdin();
-    let spec: Vec<String> = flags.env.iter().chain(env_vars).cloned().collect();
-    let (mut env, remove, _used_stdin) = parse_env(&spec, Some(&mut stdin))?;
-    if let Some(from) = from {
-        env.extend(env_from_resource(client, from, &flags.keys, namespace).await?);
-    }
-    if let Some(prefix) = flags.prefix.as_deref().filter(|p| !p.is_empty()) {
-        for e in &mut env {
-            e["name"] = json!(format!("{prefix}{}", env_name(e)));
-        }
-    }
-
-    // Get current resource
-    let current: Value = client
-        .get(&path)
-        .await
-        .map_err(|e| anyhow::anyhow!("{}", e))
-        .context("Failed to get resource")?;
-
-    // ContainerSelector defaults to "*" (NewEnvOptions).
-    let selector = container_name.unwrap_or("*");
-    let spec_ptr = pod_spec_pointer(&current);
-    let pod_spec = current.pointer(&spec_ptr).cloned().unwrap_or(Value::Null);
-    let kind = current.get("kind").and_then(|k| k.as_str()).unwrap_or("");
-    let obj_name = current
-        .pointer("/metadata/name")
-        .and_then(|n| n.as_str())
-        .unwrap_or(&name);
-
-    // containers = selectContainers(spec.Containers) + selectContainers(spec.InitContainers)
-    let empty = Vec::new();
-    let mut selected: Vec<(String, usize, &Value)> = Vec::new();
-    for field in ["containers", "initContainers"] {
-        for (i, c) in pod_spec
-            .get(field)
-            .and_then(|c| c.as_array())
-            .unwrap_or(&empty)
-            .iter()
-            .enumerate()
-        {
-            let cname = c.get("name").and_then(|n| n.as_str()).unwrap_or("");
-            if select_string(cname, selector) {
-                selected.push((field.to_string(), i, c));
-            }
-        }
-    }
-    if selected.is_empty() {
-        eprintln!("Warning: {kind}/{obj_name} does not have any containers matching {selector:?}");
-        return Ok(());
-    }
-
-    let mut ops: Vec<Value> = Vec::new();
-    for (field, i, c) in &selected {
-        let existing: Vec<Value> = c
-            .get("env")
-            .and_then(|e| e.as_array())
-            .cloned()
-            .unwrap_or_default();
-        if !flags.overwrite {
-            validate_no_overwrites(&existing, &env)?;
-        }
-        let updated = update_env(&existing, &env, &remove);
-        if list {
-            let cname = c.get("name").and_then(|n| n.as_str()).unwrap_or("");
-            println!("# {kind} {obj_name}, container {cname}");
-            for e in &updated {
-                let n = e.get("name").and_then(|n| n.as_str()).unwrap_or("");
-                match e.get("valueFrom") {
-                    None | Some(Value::Null) => {
-                        let v = e.get("value").and_then(|v| v.as_str()).unwrap_or("");
-                        println!("{n}={v}");
-                    }
-                    Some(_) => println!("# {n} from {}", env_var_ref_string(&e["valueFrom"])),
-                }
-            }
-            continue;
-        }
-        let env_path = format!("{spec_ptr}/{field}/{i}/env");
-        if updated == existing {
-            continue;
-        }
-        if updated.is_empty() {
-            ops.push(json!({"op": "remove", "path": env_path}));
-        } else {
-            ops.push(json!({"op": "add", "path": env_path, "value": updated}));
-        }
-    }
-    if list {
-        return Ok(());
-    }
-
-    // make sure arguments to set or replace environment variables are set
-    // before returning a successful message (set_env.go:545)
-    if ops.is_empty() {
-        // no changes
-        return Ok(());
-    }
-    if env.is_empty() && remove.is_empty() {
-        anyhow::bail!("at least one environment variable must be provided");
-    }
-
-    let _result: Value = client
-        .patch(&path, &Value::Array(ops), "application/json-patch+json")
-        .await
-        .context("failed to patch env update to pod template")?;
-
-    println!(
-        "{} env updated",
-        crate::ops::resource_label(&mapping, &name)
-    );
-
-    Ok(())
+        ..Default::default()
+    };
+    super::set_env::run(client, &options, &mut std::io::stdout()).await
 }
 
 /// JSON pointer to the pod spec of a pod or of an object with a pod template
@@ -628,37 +446,6 @@ fn pod_spec_pointer(obj: &Value) -> String {
     } else {
         "/spec".to_string()
     }
-}
-
-/// `GetEnvVarRefString` (cmd/set/env/env_resolve.go): a short description of
-/// an env var's `valueFrom`.
-fn env_var_ref_string(from: &Value) -> String {
-    let sel = |k: &str| -> Option<(String, String)> {
-        let r = from.get(k)?;
-        Some((
-            r.get("name")?.as_str()?.to_string(),
-            r.get("key")?.as_str()?.to_string(),
-        ))
-    };
-    if let Some(f) = from.get("fieldRef") {
-        return format!(
-            "field path {}",
-            f.get("fieldPath").and_then(|v| v.as_str()).unwrap_or("")
-        );
-    }
-    if let Some(r) = from.get("resourceFieldRef") {
-        return format!(
-            "resource {}",
-            r.get("resource").and_then(|v| v.as_str()).unwrap_or("")
-        );
-    }
-    if let Some((n, k)) = sel("configMapKeyRef") {
-        return format!("configmap {n}, key {k}");
-    }
-    if let Some((n, k)) = sel("secretKeyRef") {
-        return format!("secret {n}, key {k}");
-    }
-    String::new()
 }
 
 /// `IsEnvironmentArgument` (cmd/set/env/env_parse.go:35): the regexp

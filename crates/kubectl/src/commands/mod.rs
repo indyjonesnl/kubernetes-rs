@@ -50,6 +50,7 @@ pub mod rollout_revisions;
 pub mod run;
 pub mod scale;
 pub mod set;
+pub mod set_env;
 pub mod taint;
 pub mod top;
 pub mod version;

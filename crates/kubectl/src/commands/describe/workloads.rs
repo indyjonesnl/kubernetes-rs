@@ -232,7 +232,7 @@ fn describe_resources(res: &Value, w: &mut PrefixWriter, level: usize) {
 }
 
 /// `resourcehelper.ExtractContainerResourceValue` (kubectl/pkg/util/resource).
-fn extract_container_resource_value(rfr: &Value, container: &Value) -> Option<String> {
+pub(crate) fn extract_container_resource_value(rfr: &Value, container: &Value) -> Option<String> {
     let divisor = rfr
         .get("divisor")
         .and_then(Value::as_str)

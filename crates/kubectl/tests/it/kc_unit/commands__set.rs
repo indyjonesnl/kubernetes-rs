@@ -564,7 +564,7 @@ mod tests {
             namespace: Some("test-ns".to_string()),
             record: None,
         };
-        let result = execute_set(&client, cmd, "default", &Default::default()).await;
+        let result = execute_set(&client, cmd, "default", false, &Default::default()).await;
         assert!(result.is_err()); // connection error
     }
 }

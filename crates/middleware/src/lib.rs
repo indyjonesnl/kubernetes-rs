@@ -27,6 +27,7 @@ pub mod token_union;
 pub mod tokenfile;
 pub mod warning;
 
+use axum::http::header::{HeaderValue, SEC_WEBSOCKET_PROTOCOL};
 use axum::{
     body::Body,
     extract::Request,
@@ -1321,12 +1322,21 @@ pub async fn auth_middleware(
         None
     };
 
-    // Extract Bearer token from Authorization header
-    let auth_header = request
-        .headers()
-        .get("Authorization")
-        .and_then(|h| h.to_str().ok())
-        .unwrap_or("");
+    // `bearertoken.New(tokenAuth), websocket.NewProtocolAuthenticator(tokenAuth)`
+    // (pkg/kubeapiserver/authenticator/config.go:211): the header token first,
+    // then the one a websocket client offers as a subprotocol, each with the
+    // subprotocol header to leave behind if it is the one that authenticates.
+    let mut bearer_tokens: Vec<(String, Option<HeaderValue>)> =
+        secure_serving::authn::bearer_token(request.headers())
+            .map(|t| (t, None))
+            .into_iter()
+            .collect();
+    match secure_serving::authn::websocket_bearer_token(request.headers()) {
+        Ok(found) => bearer_tokens.extend(found.map(|(t, filtered)| (t, Some(filtered)))),
+        Err(e) => {
+            authn_error.get_or_insert(e);
+        }
+    }
 
     let mut observations = AuthObservations::default();
     // `--api-audiences` (authentication.go:616-620): the API server's own
@@ -1362,28 +1372,47 @@ pub async fn auth_middleware(
         // is how the in-cluster system:kube-scheduler cert is honored.
         debug!("Authenticated user (client cert): {}", user.username);
         user
-    } else if let Some(token) = auth_header.strip_prefix("Bearer ") {
+    } else if !bearer_tokens.is_empty() {
         // Every token authenticator, behind the token cache.
         let cache = request
             .extensions()
-            .get::<Arc<token_union::TokenUnionCache>>();
-        let record = token_union::authenticate_token_union(
-            &token_manager,
-            &storage,
-            cache.map(|c| c.as_ref()),
-            token,
-            &api_audiences,
-        )
-        .await;
-        observations = record.observations.clone();
-        match &record.result {
-            Ok((user, audiences)) => {
-                debug!("Authenticated user (bearer token): {}", user.username);
-                matched_audiences = audiences.clone();
-                user.clone()
+            .get::<Arc<token_union::TokenUnionCache>>()
+            .cloned();
+        let mut errors = Vec::new();
+        let mut authenticated = None;
+        for (token, filtered_protocols) in &bearer_tokens {
+            let record = token_union::authenticate_token_union(
+                &token_manager,
+                &storage,
+                cache.as_deref(),
+                token,
+                &api_audiences,
+            )
+            .await;
+            observations = record.observations.clone();
+            match &record.result {
+                Ok(found) => {
+                    // The token is removed so nothing behind this filter sees it
+                    // (request/websocket/protocol.go:93-98).
+                    if let Some(filtered) = filtered_protocols {
+                        request
+                            .headers_mut()
+                            .insert(SEC_WEBSOCKET_PROTOCOL, filtered.clone());
+                    }
+                    authenticated = Some(found.clone());
+                    break;
+                }
+                Err(e) => errors.extend(e.iter().cloned()),
             }
-            Err(errors) => {
-                warn!("Rejecting bearer token: {}", token_union_error(errors));
+        }
+        match authenticated {
+            Some((user, audiences)) => {
+                debug!("Authenticated user (bearer token): {}", user.username);
+                matched_audiences = audiences;
+                user
+            }
+            None => {
+                warn!("Rejecting bearer token: {}", token_union_error(&errors));
                 // An authenticator's error is `error`; a token none of them
                 // claimed is `failure`.
                 record_failure(!errors.is_empty());

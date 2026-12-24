@@ -1,76 +1,43 @@
-//! Unit tests moved from `src/commands/version.rs`.
-#![allow(unused_imports, dead_code)]
+//! Port of `kubectl/pkg/cmd/version/skew_warning_test.go`.
 
-mod __parent {
-    pub use anyhow::Result;
-    pub use kubernetes_rs_client::http::ApiClient;
-    pub use serde::Deserialize;
-    pub use serde_json::json;
+use kubernetes_rs_common::compatibility::VersionInfo;
+use kubernetes_rs_kubectl::commands::version::skew_warning;
+
+fn info(git_version: &str) -> VersionInfo {
+    VersionInfo {
+        git_version: git_version.to_string(),
+        ..Default::default()
+    }
 }
 
-mod tests {
-    use super::__parent::*;
-    use kubernetes_rs_kubectl::commands::version::*;
-
-    #[test]
-    fn test_client_version_constant() {
-        // CLIENT_VERSION should be a valid semver string from Cargo.toml
-        assert!(!CLIENT_VERSION.is_empty());
+#[test]
+fn print_version_skew_warning() {
+    for (client, server, warns) in [
+        ("v1.19.1", "v1.19.1", false),
+        ("v1.19.1", "v1.19.7-alpha", false),
+        ("v1.19.1", "v1.19.7-beta", false),
+        ("v1.18.5", "v1.19.1", false),
+        ("v1.19.1", "v1.18.5", false),
+        ("v1.17.7", "v1.19.1", true),
+        ("v1.19.1", "v1.17.7", true),
+        ("v1.19.1", "v2.19.1", true),
+    ] {
+        let got = skew_warning(&info(client), &info(server)).unwrap();
+        assert_eq!(got.is_some(), warns, "{client} {server}");
     }
+    assert!(skew_warning(&info("v1.19.1"), &info("nonsense")).is_err());
+}
 
-    #[test]
-    fn test_client_version_json_structure() {
-        let client_version = serde_json::json!({
-            "major": "1",
-            "minor": "35",
-            "gitVersion": format!("v{}", CLIENT_VERSION),
-            "goVersion": "rust",
-            "compiler": "rustc",
-            "platform": std::env::consts::OS
-        });
-        assert_eq!(client_version["major"], "1");
-        assert_eq!(client_version["minor"], "35");
-        assert!(client_version["gitVersion"]
-            .as_str()
-            .unwrap()
-            .starts_with("v"));
-        assert_eq!(client_version["goVersion"], "rust");
-        assert_eq!(client_version["compiler"], "rustc");
-    }
-
-    #[test]
-    fn test_server_version_deserialization() {
-        let json = r#"{
-            "major": "1",
-            "minor": "29",
-            "gitVersion": "v1.29.0",
-            "gitCommit": "abc123",
-            "gitTreeState": "clean",
-            "buildDate": "2024-01-01",
-            "goVersion": "go1.21",
-            "compiler": "gc",
-            "platform": "linux/amd64"
-        }"#;
-        let sv: ServerVersion = serde_json::from_str(json).unwrap();
-        assert_eq!(sv.major, "1");
-        assert_eq!(sv.minor, "29");
-        assert_eq!(sv.git_version, "v1.29.0");
-        assert_eq!(sv.platform, "linux/amd64");
-    }
-
-    #[test]
-    fn test_server_version_deserialization_minimal() {
-        // Only major, minor, gitVersion required; rest have defaults
-        let json = r#"{
-            "major": "1",
-            "minor": "35",
-            "gitVersion": "v1.35.0"
-        }"#;
-        let sv: ServerVersion = serde_json::from_str(json).unwrap();
-        assert_eq!(sv.major, "1");
-        assert_eq!(sv.minor, "35");
-        assert_eq!(sv.git_version, "v1.35.0");
-        assert_eq!(sv.git_commit, "");
-        assert_eq!(sv.platform, "");
+/// `ParseSemantic`, not `Parse`: a two-component version is refused.
+#[test]
+fn version_skew_needs_semantic_versions() {
+    let ours = info("v1.35.0");
+    for (server, ok) in [
+        ("v1.35.0", true),
+        ("v1.35.0-alpha.1", true),
+        ("v1.35", false),
+        ("v1.35.0-invalid_suffix", false),
+    ] {
+        assert_eq!(skew_warning(&ours, &info(server)).is_ok(), ok, "{server}");
     }
 }

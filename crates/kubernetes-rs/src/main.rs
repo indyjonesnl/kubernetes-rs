@@ -91,6 +91,22 @@ struct Args {
     )]
     etcd_compaction_interval: std::time::Duration,
 
+    /// `--encryption-provider-config` (etcd.go:186): encrypt resources at
+    /// rest. Handed to the storage the embedded api-server writes through.
+    #[arg(long)]
+    encryption_provider_config: Option<String>,
+
+    /// `--encryption-provider-config-automatic-reload` (etcd.go:189).
+    #[arg(
+        long,
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "true",
+        default_value_t = false,
+        action = clap::ArgAction::Set,
+    )]
+    encryption_provider_config_automatic_reload: bool,
+
     /// Redis URL (only used when --storage-backend=redis)
     #[arg(long, default_value = "redis://localhost:6379")]
     redis_url: String,
@@ -827,9 +843,25 @@ async fn async_main() -> Result<()> {
             );
         }
     };
-    let mut storage = StorageBackend::new_with_etcd_compaction_interval(
+    let (transformers, reload_controller) = match &args.encryption_provider_config {
+        Some(path) => {
+            let (handle, controller) =
+                kubernetes_rs_api_server::encryption_reload::load_transformers(
+                    path,
+                    args.encryption_provider_config_automatic_reload,
+                )?;
+            (Some(handle), controller)
+        }
+        // EtcdOptions.Validate (etcd.go:115).
+        None if args.encryption_provider_config_automatic_reload => anyhow::bail!(
+            "--encryption-provider-config-automatic-reload must be set with --encryption-provider-config"
+        ),
+        None => (None, None),
+    };
+    let mut storage = StorageBackend::new_with_options(
         storage_config,
         args.etcd_compaction_interval,
+        transformers,
     )
     .await?;
     if args.in_process_bus {
@@ -891,6 +923,13 @@ async fn async_main() -> Result<()> {
     let api_stop = kubernetes_rs_api_server::lifecycle::LifecycleSignal::new("Stop");
     api_config.stop = api_stop.clone();
     api_config.shutdown = shutdown;
+    if let Some(controller) = reload_controller {
+        kubernetes_rs_api_server::encryption_reload::register_post_start_hook(
+            kubernetes_rs_api_server::post_start_hooks::global(),
+            controller,
+            api_stop.clone(),
+        );
+    }
     let api_handle = tokio::spawn(async move {
         kubernetes_rs_api_server::run(api_storage, api_config)
             .await

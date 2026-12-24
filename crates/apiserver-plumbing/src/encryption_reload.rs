@@ -164,6 +164,32 @@ impl DynamicEncryptionConfigContent {
     }
 }
 
+/// `maybeApplyResourceTransformers` (etcd.go:292-335): the transformers of
+/// `--encryption-provider-config` and, with automatic reload, the controller
+/// that swaps them (start it with [`register_post_start_hook`]). A bad file
+/// stops startup.
+pub fn load_transformers(
+    path: &str,
+    automatic_reload: bool,
+) -> anyhow::Result<(TransformerHandle, Option<DynamicEncryptionConfigContent>)> {
+    let (set, hash) = load_encryption_config_with_hash(path)
+        .map_err(|e| anyhow::anyhow!("--encryption-provider-config: {e}"))?;
+    info!("Encryption at rest configured from {path}");
+    let handle = TransformerHandle::new(Arc::new(set));
+    let controller = automatic_reload.then(|| {
+        let api_server_id = std::env::var("HOSTNAME").unwrap_or_default();
+        metrics::record_encryption_config_last_config_info(&api_server_id, &hash);
+        DynamicEncryptionConfigContent::new(
+            "encryption-provider-config-automatic-reload-controller",
+            path,
+            handle.clone(),
+            &hash,
+            &api_server_id,
+        )
+    });
+    Ok((handle, controller))
+}
+
 /// The `PostStartHook` of `maybeApplyResourceTransformers` (etcd.go).
 pub const AUTOMATIC_RELOAD_HOOK: &str = "start-encryption-provider-config-automatic-reload";
 

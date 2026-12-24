@@ -750,57 +750,33 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
         reason: &str,
         message: &str,
     ) {
-        let ns = pod.metadata.namespace.as_deref().unwrap_or("default");
         let component = crate::profile::pod_scheduler_name(recorder_pod);
         let message = &truncate_message(message);
-        // API mode: POST through the data plane's client recorder.
+        let regarding = pod_reference(pod);
+        let related = related.map(pod_reference);
+        // Storage mode records through the storage recorder.
         if let Some(recorder) = self.recorder.as_ref() {
-            let involved = ObjectReference {
-                kind: Some("Pod".to_string()),
-                namespace: Some(ns.to_string()),
-                name: Some(pod.metadata.name.clone()),
-                uid: Some(pod.metadata.uid.clone()),
-                api_version: Some("v1".to_string()),
-                resource_version: pod.metadata.resource_version.clone(),
-                field_path: None,
-            };
             // `recorderImpl.makeEvent` (client-go/tools/events/event_recorder.go:91-108):
             // action, reportingController and reportingInstance.
             let details = kubernetes_rs_storage::EventDetails {
                 action: event_action(reason).map(str::to_string),
                 reporting_component: Some(component.to_string()),
                 reporting_instance: Some(reporting_instance(component)),
-                related: related.map(|r| ObjectReference {
-                    kind: Some("Pod".to_string()),
-                    namespace: r.metadata.namespace.clone(),
-                    name: Some(r.metadata.name.clone()),
-                    uid: Some(r.metadata.uid.clone()),
-                    api_version: Some("v1".to_string()),
-                    resource_version: r.metadata.resource_version.clone(),
-                    field_path: None,
-                }),
+                related,
             };
             // Not awaited: `Eventf` never delays scheduling.
-            drop(recorder.event_with_details(&involved, event_type, reason, message, &details));
+            drop(recorder.event_with_details(&regarding, event_type, reason, message, &details));
         } else {
             self.data
                 .emit_event_api(
                     component,
-                    ns,
-                    reason,
-                    message,
+                    regarding,
+                    related,
                     event_type,
-                    ("Pod", ns, &pod.metadata.name, &pod.metadata.uid),
+                    reason,
                     event_action(reason),
+                    message,
                     &reporting_instance(component),
-                    related.map(|r| {
-                        (
-                            "Pod",
-                            r.metadata.namespace.as_deref().unwrap_or("default"),
-                            r.metadata.name.as_str(),
-                            r.metadata.uid.as_str(),
-                        )
-                    }),
                 )
                 .await;
         }
@@ -4406,21 +4382,12 @@ impl<S: Storage + Send + Sync + 'static> CycleHandle<'_, S> {
 #[async_trait::async_trait]
 impl<S: Storage + Send + Sync + 'static> crate::fwk::Handle for CycleHandle<'_, S> {
     async fn record_normal_event(&self, pod: &Pod, reason: &str, message: &str) {
-        let ns = pod.metadata.namespace.as_deref().unwrap_or("default");
         let component = crate::profile::pod_scheduler_name(pod);
         // `Eventf(pod, nil, v1.EventTypeNormal, reason, "Scheduling", msg)`
         // (dynamicresources.go).
         let action = "Scheduling";
+        let regarding = pod_reference(pod);
         if let Some(recorder) = self.recorder {
-            let involved = ObjectReference {
-                kind: Some("Pod".to_string()),
-                namespace: Some(ns.to_string()),
-                name: Some(pod.metadata.name.clone()),
-                uid: Some(pod.metadata.uid.clone()),
-                api_version: Some("v1".to_string()),
-                resource_version: pod.metadata.resource_version.clone(),
-                field_path: None,
-            };
             let details = kubernetes_rs_storage::EventDetails {
                 action: Some(action.to_string()),
                 reporting_component: Some(component.to_string()),
@@ -4428,7 +4395,7 @@ impl<S: Storage + Send + Sync + 'static> crate::fwk::Handle for CycleHandle<'_, 
                 related: None,
             };
             drop(recorder.event_with_details(
-                &involved,
+                &regarding,
                 EventType::Normal,
                 reason,
                 message,
@@ -4438,14 +4405,13 @@ impl<S: Storage + Send + Sync + 'static> crate::fwk::Handle for CycleHandle<'_, 
             self.data
                 .emit_event_api(
                     component,
-                    ns,
-                    reason,
-                    message,
-                    EventType::Normal,
-                    ("Pod", ns, &pod.metadata.name, &pod.metadata.uid),
-                    Some(action),
-                    &reporting_instance(component),
+                    regarding,
                     None,
+                    EventType::Normal,
+                    reason,
+                    Some(action),
+                    message,
+                    &reporting_instance(component),
                 )
                 .await;
         }
@@ -4728,6 +4694,20 @@ mod abort_on_drop_tests {
     }
 }
 
+/// `ref.GetReference` (client-go/tools/reference/ref.go:38-102) of a Pod, as
+/// `recorderImpl.Eventf` takes it of its `regarding` and `related` objects.
+fn pod_reference(pod: &Pod) -> ObjectReference {
+    ObjectReference {
+        kind: Some("Pod".to_string()),
+        namespace: pod.metadata.namespace.clone(),
+        name: Some(pod.metadata.name.clone()),
+        uid: Some(pod.metadata.uid.clone()),
+        api_version: Some("v1".to_string()),
+        resource_version: pod.metadata.resource_version.clone(),
+        field_path: None,
+    }
+}
+
 /// The `action` argument of the scheduler's `Eventf` calls: `Scheduled` ->
 /// "Binding" (schedule_one.go:1019), `FailedScheduling` -> "Scheduling"
 /// (:402, :1113), `Preempted` -> "Preempting" (preemption.go:216).
@@ -4776,6 +4756,80 @@ mod event_action_tests {
         let long = "é".repeat(600);
         let got = truncate_message(&long);
         assert!(got.len() <= 1024 && got.ends_with(" ..."), "{}", got.len());
+    }
+
+    /// `Eventf` refers to its objects with `ref.GetReference` (client-go/
+    /// tools/reference/ref.go), which keeps the `resourceVersion`; the API
+    /// mode events must carry it as the storage mode ones do.
+    #[tokio::test]
+    async fn api_mode_events_refer_to_the_pods_resource_version() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut request = String::new();
+            let mut buf = [0u8; 4096];
+            // The body is the last thing sent: read up to its closing brace.
+            while !(request.contains("\r\n\r\n{") && request.ends_with('}')) {
+                let n = sock.read(&mut buf).await.unwrap();
+                if n == 0 {
+                    break;
+                }
+                request.push_str(&String::from_utf8_lossy(&buf[..n]));
+            }
+            let reply = "HTTP/1.1 201 Created\r\ncontent-type: application/json\r\n\
+                         content-length: 2\r\n\r\n{}";
+            sock.write_all(reply.as_bytes()).await.unwrap();
+            tx.send(request).unwrap();
+        });
+        let client =
+            kubernetes_rs_client::http::ApiClient::new(&format!("http://{addr}"), true, None)
+                .unwrap();
+        let scheduler = Scheduler::new_api_with_profiles(
+            crate::data_plane::ApiBackend::new(Arc::new(client)),
+            1,
+            crate::profile::Map::new_map(vec![crate::profile::Profile::named("default-scheduler")])
+                .unwrap(),
+        );
+        let pod = |name: &str, rv: &str| -> Pod {
+            serde_json::from_value(serde_json::json!({
+                "apiVersion": "v1", "kind": "Pod",
+                "metadata": {"name": name, "namespace": "ns", "uid": name, "resourceVersion": rv}
+            }))
+            .unwrap()
+        };
+        let (preemptor, victim) = (pod("preemptor", "41"), pod("victim", "42"));
+        scheduler
+            .emit_pod_event_from(
+                &preemptor,
+                &victim,
+                Some(&preemptor),
+                EventType::Normal,
+                "Preempted",
+                "m",
+            )
+            .await;
+        let request = tokio::time::timeout(Duration::from_secs(10), rx.recv())
+            .await
+            .expect("an event POST")
+            .unwrap();
+        let (_, body) = request.split_once("\r\n\r\n").unwrap();
+        let event: serde_json::Value = serde_json::from_str(body).unwrap();
+        assert_eq!(event["regarding"]["resourceVersion"], "42", "{event}");
+        assert_eq!(event["related"]["resourceVersion"], "41", "{event}");
+    }
+
+    /// `GetReference` copies the namespace; only the Event's own namespace
+    /// falls back to `default` (`makeEvent`).
+    #[test]
+    fn pod_reference_keeps_an_absent_namespace() {
+        let pod: Pod = serde_json::from_value(serde_json::json!({
+            "apiVersion": "v1", "kind": "Pod", "metadata": {"name": "p"}
+        }))
+        .unwrap();
+        assert_eq!(pod_reference(&pod).namespace, None);
     }
 
     #[test]

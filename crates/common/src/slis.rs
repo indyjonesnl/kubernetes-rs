@@ -30,7 +30,8 @@ pub fn process_start_time_gauge() -> GaugeVec {
     gauge
 }
 
-fn process_start_time() -> Option<f64> {
+/// Seconds since the epoch at which this process started, from `/proc`.
+pub fn process_start_time() -> Option<f64> {
     let process = std::fs::read_to_string("/proc/self/stat").ok()?;
     let (_, fields) = process.rsplit_once(')')?;
     let ticks: f64 = fields.split_whitespace().nth(19)?.parse().ok()?;

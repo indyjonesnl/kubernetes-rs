@@ -27,6 +27,7 @@ mod handler_latency;
 mod handlers_sync;
 mod healthz;
 mod informer_startup;
+mod metrics_resources;
 mod oracle_preempt;
 mod oracle_schedqueue;
 mod oracle_scheduler;

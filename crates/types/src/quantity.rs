@@ -234,6 +234,11 @@ impl Quantity {
         self.format
     }
 
+    /// `Quantity.AsApproximateFloat64`: may lose precision.
+    pub fn as_approximate_f64(&self) -> f64 {
+        (self.mantissa as f64) * 10f64.powi(self.scale)
+    }
+
     /// True when the underlying value is zero regardless of format /
     /// scale.
     pub fn is_zero(&self) -> bool {

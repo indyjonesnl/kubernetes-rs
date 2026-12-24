@@ -3,11 +3,11 @@ use axum::{
     http::{HeaderMap, Method, StatusCode},
     response::{IntoResponse, Response},
 };
+use kubernetes_rs_common::promhttp;
 use prometheus::{
-    Encoder, GaugeVec, HistogramOpts, HistogramVec, IntCounter, IntCounterVec, IntGauge, Opts,
-    Registry,
+    GaugeVec, HistogramOpts, HistogramVec, IntCounter, IntCounterVec, IntGauge, Opts, Registry,
 };
-use std::{collections::BTreeMap, sync::OnceLock};
+use std::sync::OnceLock;
 
 struct Metrics {
     slis: Registry,
@@ -491,193 +491,6 @@ pub(super) fn observe_proxy_probe(healthz: bool, code: &str) {
 
 // Port of vendor/github.com/munnerz/goautoneg/autoneg.go:98-165. Sort accept
 // clauses by quality and specificity; expfmt falls back to text regardless of q.
-fn accept_clauses(header: &str) -> Vec<(f32, String, BTreeMap<String, String>)> {
-    let mut clauses = Vec::new();
-    for clause in header.split(',') {
-        let mut parts = clause.trim_matches(' ').split(';');
-        let mime = parts.next().unwrap_or_default().trim_matches(' ');
-        if mime != "*" && (mime.matches('/').count() != 1 || mime.ends_with('/')) {
-            continue;
-        }
-        let mut params = BTreeMap::new();
-        let mut quality: f32 = 1.0;
-        for part in parts {
-            let Some((key, value)) = part.split_once('=') else {
-                continue;
-            };
-            if value.contains('=') {
-                continue;
-            }
-            let key = key.trim_matches(' ');
-            if key == "q" {
-                quality = value.parse().unwrap_or(0.0);
-            } else {
-                params.insert(key.to_owned(), value.trim_matches(' ').to_owned());
-            }
-        }
-        clauses.push((quality, mime.to_owned(), params));
-    }
-    // goautoneg/autoneg.go:62-74 compares quality and wildcard specificity.
-    fn less(
-        a: &(f32, String, BTreeMap<String, String>),
-        b: &(f32, String, BTreeMap<String, String>),
-    ) -> bool {
-        if a.0 > b.0 {
-            return true;
-        }
-        let (a_type, a_sub) = a.1.split_once('/').unwrap_or(("*", "*"));
-        let (b_type, b_sub) = b.1.split_once('/').unwrap_or(("*", "*"));
-        if a_type != "*" && b_type == "*" {
-            return true;
-        }
-        a_sub != "*" && b_sub == "*"
-    }
-    // Insertion sort uses the upstream Less relation directly, including its
-    // non-lexicographic wildcard behaviour (do not impose a stronger ordering).
-    for i in 1..clauses.len() {
-        let mut j = i;
-        while j > 0 && less(&clauses[j], &clauses[j - 1]) {
-            clauses.swap(j, j - 1);
-            j -= 1;
-        }
-    }
-    clauses
-}
-
-// vendor/github.com/prometheus/common/expfmt/encode.go:65-99: OpenMetrics is
-// deliberately not negotiated by HandlerOpts{}; unsupported Accept => text.
-fn format(header: &str) -> (String, String, String) {
-    let mut escaping = "underscores".to_owned();
-    for (_, mime, params) in accept_clauses(header) {
-        if let Some(value) = params.get("escaping") {
-            if ["allow-utf-8", "underscores", "dots", "values"].contains(&value.as_str()) {
-                escaping.clone_from(value);
-            }
-        }
-        if mime == "application/vnd.google.protobuf"
-            && params
-                .get("proto")
-                .is_some_and(|v| v == "io.prometheus.client.MetricFamily")
-        {
-            if let Some(encoding) = params.get("encoding") {
-                if ["delimited", "text", "compact-text"].contains(&encoding.as_str()) {
-                    return (format!("application/vnd.google.protobuf; proto=io.prometheus.client.MetricFamily; encoding={encoding}; escaping={escaping}"), encoding.clone(), escaping);
-                }
-            }
-        }
-        if mime == "text/plain"
-            && params
-                .get("version")
-                .is_none_or(|v| v.is_empty() || v == "0.0.4")
-        {
-            break;
-        }
-    }
-    (
-        format!("text/plain; version=0.0.4; charset=utf-8; escaping={escaping}"),
-        "plain".to_owned(),
-        escaping,
-    )
-}
-
-// promhttp/http.go:465-490 and internal/github.com/golang/gddo/httputil/negotiate.go:19-39:
-// identity wins equal qualities; unsupported/q=0 negotiation falls back to it.
-fn encoding_specs(headers: &HeaderMap) -> Vec<(&str, f64)> {
-    // Port header.ParseAccept, including stopping at an invalid parameter
-    // within one header while continuing with other header values
-    // (header/header.go:64-141).
-    fn skip_space(value: &str) -> &str {
-        value.trim_start_matches([' ', '\t', '\r', '\n'])
-    }
-    fn quality(value: &str) -> Option<(f64, &str)> {
-        let first = *value.as_bytes().first()?;
-        if first != b'0' && first != b'1' {
-            return None;
-        }
-        let base = f64::from(first - b'0');
-        let rest = &value[1..];
-        let Some(rest) = rest.strip_prefix('.') else {
-            return Some((base, rest));
-        };
-        let count = rest.bytes().take_while(u8::is_ascii_digit).count();
-        let mut numerator: i64 = 0;
-        let mut denominator: i64 = 1;
-        for digit in rest.bytes().take(count) {
-            numerator = numerator
-                .wrapping_mul(10)
-                .wrapping_add(i64::from(digit - b'0'));
-            denominator = denominator.wrapping_mul(10);
-        }
-        Some((base + numerator as f64 / denominator as f64, &rest[count..]))
-    }
-    let mut specs = Vec::new();
-    for header in headers.get_all("accept-encoding") {
-        let Ok(mut rest) = header.to_str() else {
-            continue;
-        };
-        loop {
-            let count = rest
-                .bytes()
-                .take_while(|byte| {
-                    *byte == b'/'
-                        || (*byte > 32 && *byte < 127 && !b"\"(),/:;<=>?@[]\\{}".contains(byte))
-                })
-                .count();
-            if count == 0 {
-                break;
-            }
-            let token = &rest[..count];
-            rest = skip_space(&rest[count..]);
-            let mut q = 1.0;
-            if let Some(parameters) = rest.strip_prefix(';') {
-                let Some(value) = skip_space(parameters).strip_prefix("q=") else {
-                    break;
-                };
-                let Some((parsed, remaining)) = quality(value) else {
-                    break;
-                };
-                q = parsed;
-                rest = remaining;
-            }
-            specs.push((token, q));
-            let Some(remaining) = skip_space(rest).strip_prefix(',') else {
-                break;
-            };
-            rest = skip_space(remaining);
-        }
-    }
-    specs
-}
-
-fn wants_gzip(headers: &HeaderMap) -> bool {
-    let specs = encoding_specs(headers);
-    let mut best = -1.0;
-    let mut selected = "identity";
-    for offer in ["identity", "gzip"] {
-        for (encoding, quality) in &specs {
-            if *quality > best && (*encoding == offer || *encoding == "*") {
-                best = *quality;
-                selected = offer;
-            }
-        }
-    }
-    best > 0.0 && selected == "gzip"
-}
-
-fn gzip(body: &[u8]) -> Vec<u8> {
-    // promhttp uses compress/gzip, whose gzip.go:147-158,246-248 writes a
-    // header, DEFLATE, then CRC32/ISIZE. Use existing locked Rust codecs.
-    let mut encoded = vec![0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 255];
-    encoded.extend(miniz_oxide::deflate::compress_to_vec(body, 6));
-    encoded.extend(
-        crc::Crc::<u32>::new(&crc::CRC_32_ISO_HDLC)
-            .checksum(body)
-            .to_le_bytes(),
-    );
-    encoded.extend((body.len() as u32).to_le_bytes());
-    encoded
-}
-
 pub(super) fn render(headers: HeaderMap, slis: bool, method: Method) -> Response {
     let metrics = metrics();
     // component-base/metrics/http.go:77-85 and registry.go:396-401:
@@ -708,33 +521,18 @@ pub(super) fn render(headers: HeaderMap, slis: bool, method: Method) -> Response
         .get("accept")
         .and_then(|h| h.to_str().ok())
         .unwrap_or_default();
-    let (content_type, encoding, escaping) = format(accept);
-    // model/metric.go:353-359 preserves legacy-valid metric/label names,
-    // which prometheus validates when these collectors are registered.
-    let _ = escaping;
-    let mut body = Vec::new();
-    let result = match encoding.as_str() {
-        "delimited" => prometheus::ProtobufEncoder::new().encode(&families, &mut body),
-        "text" | "compact-text" => {
-            for family in &families {
-                let text = if encoding == "text" {
-                    protobuf::text_format::print_to_string_pretty(family)
-                } else {
-                    protobuf::text_format::print_to_string(family)
-                };
-                body.extend(text.as_bytes());
-                body.push(b'\n');
-            }
-            Ok(())
-        }
-        _ => prometheus::TextEncoder::new().encode(&families, &mut body),
-    };
+    let result = promhttp::encode(&families, accept);
     // promhttp/http.go:157-158: process-start header is independent of format.
     let response = match result {
-        Ok(()) => {
-            let compressed = wants_gzip(&headers);
+        Ok((content_type, mut body)) => {
+            let compressed = promhttp::wants_gzip(
+                headers
+                    .get_all("accept-encoding")
+                    .iter()
+                    .filter_map(|h| h.to_str().ok()),
+            );
             if compressed {
-                body = gzip(&body);
+                body = promhttp::gzip(&body);
             }
             let mut response = (
                 [

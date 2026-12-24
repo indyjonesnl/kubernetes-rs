@@ -71,11 +71,6 @@ fn fail(function: &str, msg: impl Into<String>) -> ExecutionError {
     ExecutionError::function_error(function, msg.into())
 }
 
-/// `Quantity.AsApproximateFloat64`.
-fn as_approximate_float(q: &Quantity) -> f64 {
-    (q.mantissa as f64) * 10f64.powi(q.scale)
-}
-
 fn quantity_arg<'a>(v: &'a Value, name: &str) -> Result<&'a QuantityVal, ExecutionError> {
     downcast::<QuantityVal>(v).ok_or_else(|| no_such_overload(name))
 }
@@ -127,7 +122,7 @@ pub fn register(ctx: &mut Context<'_, '_>) {
     // (cel keeps one function per name; upstream overloads by receiver type).
     add_function(ctx, "asApproximateFloat", |This(this): This<Value>| -> R {
         let q = quantity_arg(&this, "asApproximateFloat")?;
-        Ok(Value::Float(as_approximate_float(&q.0)))
+        Ok(Value::Float(q.0.as_approximate_f64()))
     });
     add_function(ctx, "asInteger", |This(this): This<Value>| -> R {
         let q = quantity_arg(&this, "asInteger")?;

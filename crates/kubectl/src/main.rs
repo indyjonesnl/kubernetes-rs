@@ -69,7 +69,7 @@ enum Commands {
     /// Get resources
     Get {
         /// Resource type (pod, service, deployment, node, namespace)
-        #[arg(required_unless_present = "raw")]
+        #[arg(required_unless_present_any = ["raw", "filename", "kustomize"])]
         resource_type: Option<String>,
 
         /// Resource names (TYPE NAME...; TYPE/NAME arguments are accepted too)
@@ -145,6 +145,20 @@ enum Commands {
         /// YAML format.
         #[arg(long)]
         show_managed_fields: bool,
+
+        /// Filename, directory, or URL to files identifying the resource to
+        /// get from the server.
+        #[arg(short = 'f', long = "filename", value_delimiter = ',')]
+        filename: Vec<String>,
+
+        /// Process the directory used in -f, --filename recursively
+        #[arg(short = 'R', long)]
+        recursive: bool,
+
+        /// Process the kustomization directory. This flag can't be used
+        /// together with -f or -R.
+        #[arg(short = 'k', long)]
+        kustomize: Option<String>,
 
         /// Raw URI to request from the server. Uses the transport specified by
         /// the kubeconfig file.
@@ -1891,10 +1905,15 @@ async fn main() -> Result<()> {
             show_managed_fields,
             raw: _,
             subresource,
+            filename,
+            recursive,
+            kustomize,
         } => {
-            // Only an empty --raw gets here without a resource type.
-            let resource_type = resource_type
-                .ok_or_else(|| anyhow::anyhow!("You must specify the type of resource to get."))?;
+            // Without `-f`/`-k`, only an empty --raw gets here without one.
+            if resource_type.is_none() && filename.is_empty() && kustomize.is_none() {
+                anyhow::bail!("You must specify the type of resource to get.");
+            }
+            let resource_type = resource_type.unwrap_or_default();
             let ns = if all_namespaces {
                 None
             } else {
@@ -1922,6 +1941,11 @@ async fn main() -> Result<()> {
                     output_watch_events,
                     show_managed_fields,
                     subresource,
+                    filenames: filename,
+                    recursive,
+                    kustomize,
+                    // `ToRawKubeConfigLoader().Namespace()`.
+                    enforce_namespace: cli.config_flags.namespace.is_some(),
                 },
             )
             .await?;

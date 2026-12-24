@@ -709,6 +709,14 @@ pub struct GetPrintExtras {
     pub show_managed_fields: bool,
     /// `--subresource` (get.go:192): get this subresource of the named object.
     pub subresource: Option<String>,
+    /// `-f/--filename`: get the objects these manifests name.
+    pub filenames: Vec<String>,
+    /// `-R/--recursive`.
+    pub recursive: bool,
+    /// `-k/--kustomize`.
+    pub kustomize: Option<String>,
+    /// `--namespace` was given: manifests must not name another one.
+    pub enforce_namespace: bool,
 }
 
 /// The flags `--raw` cannot be combined with (get.go `Validate`).
@@ -1017,13 +1025,23 @@ pub async fn execute_enhanced_with(
     // behavior). Each is resolved via the mapper; kinds the server doesn't
     // serve are silently skipped rather than erroring out.
     let is_all = resource_type.eq_ignore_ascii_case("all");
+    let from_files = !extras.filenames.is_empty() || extras.kustomize.is_some();
     let mut args = vec![if is_all {
         ALL_RESOURCE_KINDS.join(",")
     } else {
         resource_type.to_string()
     }];
     args.extend_from_slice(names);
-    let requests = crate::resource_builder::resource_requests(&args)?;
+    // `-f` needs no resource type.
+    if from_files && resource_type.is_empty() {
+        args.remove(0);
+    }
+    // With `-f` the arguments only matter to be refused (`visitByPaths`).
+    let requests = if from_files {
+        Vec::new()
+    } else {
+        crate::resource_builder::resource_requests(&args)?
+    };
     let subresource = extras.subresource.as_deref().filter(|s| !s.is_empty());
     let named = requests.iter().any(|(_, n)| n.is_some());
 
@@ -1032,7 +1050,7 @@ pub async fn execute_enhanced_with(
     let has_selector = [selector, field_selector]
         .iter()
         .any(|v| v.is_some_and(|v| !v.trim().is_empty()));
-    if named && has_selector {
+    if named && has_selector && !from_files {
         if resource_type.contains('/') {
             anyhow::bail!(
                 "selectors and the all flag cannot be used when passing resource/name arguments"
@@ -1045,7 +1063,10 @@ pub async fn execute_enhanced_with(
     }
 
     // Every type is mapped before anything is fetched (builder.go `mappingFor`).
-    let mut resolved: Vec<(crate::discovery::ResourceMapping, Option<String>)> = Vec::new();
+    let mut resolved: Vec<Request> = Vec::new();
+    // `ContinueOnError` (get.go:471): a failed object or request does not stop
+    // the others.
+    let mut errs: Vec<anyhow::Error> = Vec::new();
     for (rtype, name) in requests {
         // Under `get all` an unservable kind is skipped instead of failing the
         // whole command.
@@ -1057,16 +1078,53 @@ pub async fn execute_enhanced_with(
         if name.is_some() && all_namespaces && mapping.namespaced {
             anyhow::bail!("error: a resource cannot be retrieved by name across all namespaces");
         }
-        resolved.push((mapping, name));
+        resolved.push(Request {
+            mapping,
+            name,
+            namespace: namespace.map(str::to_string),
+            local: None,
+        });
+    }
+    // `Result.sources`: the manifests `-f`/`-k` name, after expansion.
+    let mut sources = 0;
+    if from_files {
+        sources = file_requests(
+            client,
+            &mut mapper,
+            &args,
+            namespace,
+            all_namespaces,
+            extras,
+            &mut resolved,
+            &mut errs,
+        )
+        .await?;
     }
 
     if watch || extras.watch_only {
         // get.go watch(): `SingleResourceType`, and `Result.Watch` takes one
         // source.
-        let Some((mapping, name)) = resolved.first() else {
+        // get.go watch(): an error from `r.Infos()` ends the command.
+        if let Some(e) = crate::resource_builder::aggregate(errs) {
+            return Err(e);
+        }
+        let Some(first) = resolved.first() else {
             return Ok(());
         };
-        if resolved.iter().any(|(m, _)| !same_gvk(m, mapping)) {
+        let (mapping, name) = (&first.mapping, &first.name);
+        // `Result.Watch` (result.go:223-239) over the sources of `-f`.
+        if from_files && sources != 1 {
+            anyhow::bail!(
+                "error: you may only watch a single resource or type of resource at a time"
+            );
+        }
+        if from_files && resolved.len() > 1 {
+            anyhow::bail!(
+                "error: watch is only supported on individual resources and resource collections - {} resources were found",
+                resolved.len()
+            );
+        }
+        if resolved.iter().any(|r| !same_gvk(&r.mapping, mapping)) {
             anyhow::bail!("error: you may only specify a single resource type");
         }
         if resolved.len() > 1 {
@@ -1081,7 +1139,7 @@ pub async fn execute_enhanced_with(
         };
         // ops::list_path applies the all-namespaces cluster-wide override, so
         // `get pods -A --watch` hits `/api/v1/pods`.
-        let list_path = crate::ops::list_path(mapping, namespace, all_namespaces);
+        let list_path = crate::ops::list_path(mapping, first.namespace.as_deref(), all_namespaces);
         return match watch_resources(
             client,
             &list_path,
@@ -1108,24 +1166,54 @@ pub async fn execute_enhanced_with(
     // objects that were actually returned. Phase 1 fetches, phase 2 prints.
     let human = is_human_output(output)?;
     // `IntoSingleItemImplied`: exactly one object was asked for by name.
-    let single_implied = !is_all && named && resolved.len() == 1;
+    // builder.go `Path`, `Stdin`: one manifest source that is not a stream.
+    let single_file = sources == 1 && !extras.filenames.iter().any(|f| f == "-");
+    let single_implied = resolved.len() == 1 && (single_file || (!is_all && named));
     let mut fetched: Vec<(crate::discovery::ResourceMapping, Fetched)> = Vec::new();
-    // `ContinueOnError` (get.go:471): a failed request does not stop the others.
-    let mut errs: Vec<anyhow::Error> = Vec::new();
-    for (mapping, name) in resolved {
-        match fetch_kind(
-            client,
-            &mapping,
-            name.as_deref(),
-            namespace,
-            all_namespaces,
-            output,
-            &query_string,
-            sort_by,
-            subresource,
-        )
-        .await
-        {
+    // `FilterByLabelSelector` over what `RetrieveLatest` returned, for `-f`
+    // only (builder.go:1158-1164). A server-side Table has no labels, so
+    // upstream prints none of them with a selector either.
+    let file_filter = match selector
+        .map(str::trim)
+        .filter(|s| from_files && !s.is_empty())
+    {
+        Some(sel) => Some(
+            kubernetes_rs_common::label_selector::LabelSelector::parse(sel).map_err(|e| {
+                anyhow::anyhow!("the provided selector \"{sel}\" is not valid: {e}")
+            })?,
+        ),
+        None => None,
+    };
+    for Request {
+        mapping,
+        name,
+        namespace,
+        local,
+    } in resolved
+    {
+        let result = match local {
+            Some(object) => Ok(Fetched::Single(object)),
+            None => {
+                fetch_kind(
+                    client,
+                    &mapping,
+                    name.as_deref(),
+                    namespace.as_deref(),
+                    all_namespaces,
+                    output,
+                    &query_string,
+                    sort_by,
+                    subresource,
+                )
+                .await
+            }
+        };
+        if let (Some(filter), Ok(Fetched::Single(object))) = (&file_filter, &result) {
+            if !filter.matches_resource(object) {
+                continue;
+            }
+        }
+        match result {
             Ok(f) if human => push_human(&mut fetched, mapping, f),
             Ok(f) => fetched.push((mapping, f)),
             // get.go:477-478 IgnoreErrors(IsNotFound).
@@ -1206,6 +1294,72 @@ pub async fn execute_enhanced_with(
     }
 
     crate::resource_builder::aggregate(errs).map_or(Ok(()), Err)
+}
+
+/// One `resource.Info` still to be fetched.
+struct Request {
+    mapping: crate::discovery::ResourceMapping,
+    /// `None` selects the whole collection.
+    name: Option<String>,
+    namespace: Option<String>,
+    /// A manifest object without a name, printed as read.
+    local: Option<serde_json::Value>,
+}
+
+/// `FilenameParam` with `Latest` (get.go:461-475, builder.go `visitByPaths`):
+/// the objects of the manifests, to be read back from the server
+/// (`RetrieveLatest`, visitor.go:687-701). Returns the number of sources.
+#[allow(clippy::too_many_arguments)]
+async fn file_requests(
+    client: &ApiClient,
+    mapper: &mut crate::discovery::RestMapper,
+    args: &[String],
+    namespace: Option<&str>,
+    all_namespaces: bool,
+    extras: &GetPrintExtras,
+    requests: &mut Vec<Request>,
+    errs: &mut Vec<anyhow::Error>,
+) -> Result<usize> {
+    let selection = crate::resource_builder::Selection {
+        args,
+        // `AllNamespaces` clears the namespace objects would default to.
+        namespace: namespace.unwrap_or_default(),
+        enforce_namespace: extras.enforce_namespace && !all_namespaces,
+        filenames: &extras.filenames,
+        recursive: extras.recursive,
+        kustomize: extras.kustomize.as_deref(),
+        selector: None,
+        field_selector: None,
+        all: false,
+        all_namespaces,
+    };
+    let objects = crate::resource_builder::read_objects(&selection, errs)?;
+    let sources = match extras.kustomize {
+        Some(_) => 1,
+        None => crate::commands::apply::collect_files(&extras.filenames, extras.recursive)?.len(),
+    };
+    for object in objects {
+        match crate::resource_builder::file_target(client, &selection, mapper, object).await {
+            Ok(t) => {
+                if !t.name.is_empty() && t.mapping.namespaced && t.namespace.is_empty() {
+                    errs.push(anyhow::anyhow!(
+                        "no namespace set on resource {} \"{}\"",
+                        t.mapping.plural,
+                        t.name
+                    ));
+                    continue;
+                }
+                requests.push(Request {
+                    local: t.name.is_empty().then_some(t.object).flatten(),
+                    name: (!t.name.is_empty()).then_some(t.name),
+                    namespace: Some(t.namespace),
+                    mapping: t.mapping,
+                });
+            }
+            Err(e) => errs.push(e),
+        }
+    }
+    Ok(sources)
 }
 
 fn same_gvk(a: &crate::discovery::ResourceMapping, b: &crate::discovery::ResourceMapping) -> bool {

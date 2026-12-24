@@ -2,8 +2,7 @@
 //! ControllerRevisions (`kubectl/pkg/polymorphichelpers/{history,rollback}.go`).
 
 use kubernetes_rs_client::http::ApiClient;
-use kubernetes_rs_kubectl::commands::rollout::{rollout_history, rollout_undo, type_and_name};
-use kubernetes_rs_kubectl::commands::rollout_revisions::{view_history, RevisionedKind};
+use kubernetes_rs_kubectl::commands::rollout_revisions::{rollback, view_history, RevisionedKind};
 use serde_json::{json, Value};
 use std::sync::{Arc, Mutex};
 
@@ -120,7 +119,8 @@ fn patches(seen: &Seen) -> Vec<(String, String, String, String)> {
 async fn history_of_daemon_set_and_stateful_set_lists_their_controller_revisions() {
     for kind in ["daemonset", "statefulset"] {
         let (client, seen) = start().await;
-        rollout_history(&client, kind, "web", "default", None)
+        let kind = RevisionedKind::parse(kind).unwrap();
+        view_history(&client, kind, "default", "web", 0)
             .await
             .unwrap();
         assert!(seen
@@ -136,7 +136,7 @@ async fn history_of_daemon_set_and_stateful_set_lists_their_controller_revisions
 async fn history_of_a_missing_revision_fails() {
     let (client, _) = start().await;
     // revision 7 belongs to another controller
-    let err = rollout_history(&client, "daemonset", "web", "default", Some(7))
+    let err = view_history(&client, RevisionedKind::DaemonSet, "default", "web", 7)
         .await
         .unwrap_err();
     assert_eq!(err.to_string(), "unable to find the specified revision");
@@ -146,7 +146,8 @@ async fn history_of_a_missing_revision_fails() {
 async fn undo_sends_the_previous_revision_as_a_strategic_merge_patch() {
     for (kind, plural) in [("daemonset", "daemonsets"), ("statefulset", "statefulsets")] {
         let (client, seen) = start().await;
-        rollout_undo(&client, kind, "web", "default", None)
+        let kind = RevisionedKind::parse(kind).unwrap();
+        rollback(&client, kind, "default", "web", 0, "none")
             .await
             .unwrap();
         let sent = patches(&seen);
@@ -164,16 +165,24 @@ async fn undo_sends_the_previous_revision_as_a_strategic_merge_patch() {
 #[tokio::test]
 async fn undo_to_the_current_template_is_skipped() {
     let (client, seen) = start().await;
-    rollout_undo(&client, "daemonset", "web", "default", Some(2))
-        .await
-        .unwrap();
+    rollback(
+        &client,
+        RevisionedKind::DaemonSet,
+        "default",
+        "web",
+        2,
+        "none",
+    )
+    .await
+    .unwrap();
     assert!(patches(&seen).is_empty());
 }
 
 #[tokio::test]
 async fn undo_to_an_unknown_revision_fails() {
     let (client, _) = start().await;
-    let err = rollout_undo(&client, "statefulset", "web", "default", Some(9))
+    let kind = RevisionedKind::StatefulSet;
+    let err = rollback(&client, kind, "default", "web", 9, "none")
         .await
         .unwrap_err();
     assert_eq!(
@@ -198,12 +207,4 @@ async fn history_prints_the_revision_table_and_a_revision_template() {
         .unwrap();
     assert!(one.starts_with("Pod Template:\n  Labels:"), "{one}");
     assert!(one.contains("Image:         web:1\n"), "{one}");
-}
-
-#[test]
-fn resource_arguments_take_both_forms() {
-    assert_eq!(type_and_name("ds", Some("web")).unwrap(), ("ds", "web"));
-    assert_eq!(type_and_name("ds/web", None).unwrap(), ("ds", "web"));
-    assert!(type_and_name("ds/web", Some("x")).is_err());
-    assert!(type_and_name("ds", None).is_err());
 }

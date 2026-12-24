@@ -125,10 +125,29 @@ fn template_of(workload: &Value, history: &Value) -> Result<Value> {
 }
 
 /// `printTemplate`.
-fn print_template(template: &Value) -> String {
+pub(crate) fn print_template(template: &Value) -> String {
     let mut w = PrefixWriter::new();
     describe_pod_template(Some(template), &mut w);
     w.finish()
+}
+
+/// `GetHistory`: the workload as each revision would make it.
+pub async fn history_objects(
+    client: &ApiClient,
+    kind: RevisionedKind,
+    namespace: &str,
+    name: &str,
+) -> Result<BTreeMap<i64, Value>> {
+    let (workload, history) = workload_history(client, kind, namespace, name).await?;
+    history
+        .iter()
+        .map(|h| {
+            let data = h.get("data").cloned().unwrap_or_else(|| json!({}));
+            let applied = apply_patch(&workload, &data, PatchType::StrategicMergePatch)
+                .map_err(|e| anyhow!("{e}"))?;
+            Ok((revision_of(h), applied))
+        })
+        .collect()
 }
 
 /// `printHistory`: the overview of all revisions, or one revision's pod
@@ -172,13 +191,14 @@ pub async fn view_history(
 
 /// `DaemonSetRollbacker.Rollback` / `StatefulSetRollbacker.Rollback`; returns
 /// the operation the name printer reports. `to_revision` 0 means the previous
-/// revision.
+/// revision; `dry_run` is `none`, `client` or `server`.
 pub async fn rollback(
     client: &ApiClient,
     kind: RevisionedKind,
     namespace: &str,
     name: &str,
     to_revision: i64,
+    dry_run: &str,
 ) -> Result<String> {
     let not_found = || anyhow!("unable to find specified revision {to_revision} in history");
     if to_revision < 0 {
@@ -197,6 +217,10 @@ pub async fn rollback(
     }
     .ok_or_else(not_found)?;
 
+    if dry_run == "client" {
+        return Ok(print_template(&template_of(&workload, target)?));
+    }
+
     // `daemonSetMatch` / `statefulsetMatch`: the revision's data is the current
     // template plus `$patch: replace`. Compared as JSON values, not bytes.
     let mut current = workload
@@ -213,7 +237,7 @@ pub async fn rollback(
 
     let _: Value = client
         .patch(
-            &path(kind, namespace, name),
+            &super::label::patch_url(&path(kind, namespace, name), dry_run == "server", ""),
             &data,
             "application/strategic-merge-patch+json",
         )

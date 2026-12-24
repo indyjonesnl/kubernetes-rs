@@ -2625,7 +2625,8 @@ async fn main() -> Result<()> {
             commands::drain::execute_uncordon(&client, &nodes, &flags).await?;
         }
         Commands::Rollout { command } => {
-            commands::rollout::execute(&client, command, &default_namespace).await?;
+            commands::rollout::execute(&client, command, &default_namespace, enforce_namespace)
+                .await?;
         }
         Commands::Top { command } => {
             commands::top::execute(&client, command, &default_namespace).await?;

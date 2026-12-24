@@ -1,15 +1,40 @@
-use super::rollout_revisions::{self, RevisionedKind};
+use super::rollout_resources::{self, Action, Scope};
 use crate::types::RolloutCommands;
-use anyhow::{Context, Result};
+use anyhow::Result;
 use kubernetes_rs_client::http::ApiClient;
-use serde_json::{json, Value};
+use serde_json::Value;
 
 /// Execute rollout commands
 pub async fn execute(
     client: &ApiClient,
     command: RolloutCommands,
     default_namespace: &str,
+    enforce_namespace: bool,
 ) -> Result<()> {
+    run(
+        client,
+        command,
+        default_namespace,
+        enforce_namespace,
+        &mut std::io::stdout(),
+    )
+    .await
+}
+
+/// [`execute`] writing to `out` (`status` still prints to stdout).
+pub async fn run(
+    client: &ApiClient,
+    command: RolloutCommands,
+    default_namespace: &str,
+    enforce_namespace: bool,
+    out: &mut dyn std::io::Write,
+) -> Result<()> {
+    let scope = |namespace: &Option<String>| Scope {
+        namespace: namespace
+            .clone()
+            .unwrap_or_else(|| default_namespace.to_string()),
+        enforce_namespace: enforce_namespace || namespace.is_some(),
+    };
     match command {
         RolloutCommands::Status {
             args,
@@ -26,68 +51,50 @@ pub async fn execute(
                 revision,
                 timeout: Some(super::exec::parse_go_duration(&timeout)?),
             };
-            rollout_status_run(client, &args, &filename, selector.as_deref(), ns, &opts).await?;
+            rollout_status_run(client, &args, &filename, selector.as_deref(), ns, &opts).await
         }
         RolloutCommands::History {
-            resource_type,
-            name,
-            namespace,
+            resources,
             revision,
         } => {
-            let ns = namespace.as_deref().unwrap_or(default_namespace);
-            let (resource_type, name) = type_and_name(&resource_type, name.as_deref())?;
-            rollout_history(client, resource_type, name, ns, revision).await?;
+            let scope = scope(&resources.namespace);
+            rollout_resources::history(client, &resources, &scope, revision, out).await
         }
         RolloutCommands::Undo {
-            resource_type,
-            name,
-            namespace,
+            resources,
             to_revision,
+            dry_run,
         } => {
-            let ns = namespace.as_deref().unwrap_or(default_namespace);
-            let (resource_type, name) = type_and_name(&resource_type, name.as_deref())?;
-            rollout_undo(client, resource_type, name, ns, to_revision).await?;
+            let scope = scope(&resources.namespace);
+            rollout_resources::undo(client, &resources, &scope, to_revision, &dry_run, out).await
         }
         RolloutCommands::Restart {
-            resource_type,
-            name,
-            namespace,
+            resources,
+            field_manager,
         } => {
-            let ns = namespace.as_deref().unwrap_or(default_namespace);
-            rollout_restart(client, &resource_type, &name, ns).await?;
+            let scope = scope(&resources.namespace);
+            let action = Action::Restart;
+            rollout_resources::patch_each(client, &resources, &scope, action, &field_manager, out)
+                .await
         }
         RolloutCommands::Pause {
-            resource_type,
-            name,
-            namespace,
+            resources,
+            field_manager,
         } => {
-            let ns = namespace.as_deref().unwrap_or(default_namespace);
-            rollout_pause(client, &resource_type, &name, ns).await?;
+            let scope = scope(&resources.namespace);
+            let action = Action::Pause;
+            rollout_resources::patch_each(client, &resources, &scope, action, &field_manager, out)
+                .await
         }
         RolloutCommands::Resume {
-            resource_type,
-            name,
-            namespace,
+            resources,
+            field_manager,
         } => {
-            let ns = namespace.as_deref().unwrap_or(default_namespace);
-            rollout_resume(client, &resource_type, &name, ns).await?;
+            let scope = scope(&resources.namespace);
+            let action = Action::Resume;
+            rollout_resources::patch_each(client, &resources, &scope, action, &field_manager, out)
+                .await
         }
-    }
-
-    Ok(())
-}
-
-/// `TYPE NAME` or `TYPE/NAME`, the two resource argument forms of
-/// `rollout history` and `rollout undo`.
-pub fn type_and_name<'a>(first: &'a str, name: Option<&'a str>) -> Result<(&'a str, &'a str)> {
-    match (first.split_once('/'), name) {
-        (None, Some(name)) => Ok((first, name)),
-        (Some((resource_type, name)), None) if !name.is_empty() => Ok((resource_type, name)),
-        (Some(_), Some(_)) => anyhow::bail!(
-            "there is no need to specify a resource type as a separate argument when passing \
-             arguments in resource/name form"
-        ),
-        _ => anyhow::bail!("required resource not specified"),
     }
 }
 
@@ -550,302 +557,6 @@ pub async fn rollout_status_with(
             .map_err(|_| anyhow::anyhow!("timed out waiting for the condition"))?,
         _ => run.await,
     }
-}
-
-pub async fn rollout_history(
-    client: &ApiClient,
-    resource_type: &str,
-    name: &str,
-    namespace: &str,
-    revision: Option<i32>,
-) -> Result<()> {
-    let number = i64::from(revision.unwrap_or(0));
-    if number < 0 {
-        anyhow::bail!("revision must be a positive integer: {number}");
-    }
-    if let Some(kind) = RevisionedKind::parse(resource_type) {
-        let info = rollout_revisions::view_history(client, kind, namespace, name, number).await?;
-        let with_revision = match number {
-            0 => String::new(),
-            n => format!("with revision #{n}"),
-        };
-        println!("{}/{name} {with_revision}\n{info}", kind.resource());
-        return Ok(());
-    }
-
-    let (_api_base, _) = get_resource_api_path(resource_type, namespace, name)?;
-    let rs_path = format!("/apis/apps/v1/namespaces/{}/replicasets", namespace);
-
-    let replicasets: Value = client
-        .get(&rs_path)
-        .await
-        .context("Failed to get replicasets")?;
-
-    if let Some(items) = replicasets.get("items").and_then(|v| v.as_array()) {
-        let mut history: Vec<_> = items
-            .iter()
-            .filter(|rs| {
-                rs.get("metadata")
-                    .and_then(|m| m.get("ownerReferences"))
-                    .and_then(|o| o.as_array())
-                    .map(|refs| {
-                        refs.iter()
-                            .any(|r| r.get("name").and_then(|n| n.as_str()) == Some(name))
-                    })
-                    .unwrap_or(false)
-            })
-            .collect();
-
-        history.sort_by_key(|rs| {
-            rs.get("metadata")
-                .and_then(|m| m.get("annotations"))
-                .and_then(|a| a.get("deployment.kubernetes.io/revision"))
-                .and_then(|r| r.as_str())
-                .and_then(|s| s.parse::<i32>().ok())
-                .unwrap_or(0)
-        });
-
-        if let Some(rev) = revision {
-            // Show specific revision
-            if let Some(rs) = history.iter().find(|rs| {
-                rs.get("metadata")
-                    .and_then(|m| m.get("annotations"))
-                    .and_then(|a| a.get("deployment.kubernetes.io/revision"))
-                    .and_then(|r| r.as_str())
-                    .and_then(|s| s.parse::<i32>().ok())
-                    == Some(rev)
-            }) {
-                println!("Revision {}:", rev);
-                if let Some(spec) = rs.get("spec") {
-                    println!("{}", serde_json::to_string_pretty(spec)?);
-                }
-            } else {
-                anyhow::bail!("Revision {} not found", rev);
-            }
-        } else {
-            // Show all revisions
-            println!("{:<10} {:<30}", "REVISION", "CHANGE-CAUSE");
-            for rs in history {
-                let rev = rs
-                    .get("metadata")
-                    .and_then(|m| m.get("annotations"))
-                    .and_then(|a| a.get("deployment.kubernetes.io/revision"))
-                    .and_then(|r| r.as_str())
-                    .unwrap_or("0");
-                let cause = rs
-                    .get("metadata")
-                    .and_then(|m| m.get("annotations"))
-                    .and_then(|a| a.get("kubernetes.io/change-cause"))
-                    .and_then(|c| c.as_str())
-                    .unwrap_or("<none>");
-                println!("{:<10} {:<30}", rev, cause);
-            }
-        }
-    }
-
-    Ok(())
-}
-
-pub async fn rollout_undo(
-    client: &ApiClient,
-    resource_type: &str,
-    name: &str,
-    namespace: &str,
-    to_revision: Option<i32>,
-) -> Result<()> {
-    if let Some(kind) = RevisionedKind::parse(resource_type) {
-        let to_revision = i64::from(to_revision.unwrap_or(0));
-        let operation =
-            rollout_revisions::rollback(client, kind, namespace, name, to_revision).await?;
-        println!("{}/{name} {operation}", kind.resource());
-        return Ok(());
-    }
-
-    let (api_path, _) = get_resource_api_path(resource_type, namespace, name)?;
-
-    if resource_type != "deployment" {
-        anyhow::bail!("Rollout undo is only supported for deployments");
-    }
-
-    // Get the deployment
-    let _deployment: Value = client
-        .get(&api_path)
-        .await
-        .context("Failed to get deployment")?;
-
-    // Get replicasets to find the target revision
-    let rs_path = format!("/apis/apps/v1/namespaces/{}/replicasets", namespace);
-    let replicasets: Value = client
-        .get(&rs_path)
-        .await
-        .context("Failed to get replicasets")?;
-
-    if let Some(items) = replicasets.get("items").and_then(|v| v.as_array()) {
-        let mut history: Vec<_> = items
-            .iter()
-            .filter(|rs| {
-                rs.get("metadata")
-                    .and_then(|m| m.get("ownerReferences"))
-                    .and_then(|o| o.as_array())
-                    .map(|refs| {
-                        refs.iter()
-                            .any(|r| r.get("name").and_then(|n| n.as_str()) == Some(name))
-                    })
-                    .unwrap_or(false)
-            })
-            .collect();
-
-        history.sort_by_key(|rs| {
-            rs.get("metadata")
-                .and_then(|m| m.get("annotations"))
-                .and_then(|a| a.get("deployment.kubernetes.io/revision"))
-                .and_then(|r| r.as_str())
-                .and_then(|s| s.parse::<i32>().ok())
-                .unwrap_or(0)
-        });
-
-        let target_rs = if let Some(rev) = to_revision {
-            history.iter().find(|rs| {
-                rs.get("metadata")
-                    .and_then(|m| m.get("annotations"))
-                    .and_then(|a| a.get("deployment.kubernetes.io/revision"))
-                    .and_then(|r| r.as_str())
-                    .and_then(|s| s.parse::<i32>().ok())
-                    == Some(rev)
-            })
-        } else {
-            // Get previous revision (second to last)
-            history.iter().rev().nth(1)
-        };
-
-        if let Some(rs) = target_rs {
-            // Update deployment with the template from the target replicaset
-            if let Some(template) = rs.get("spec").and_then(|s| s.get("template")) {
-                let patch = json!({
-                    "spec": {
-                        "template": template
-                    }
-                });
-
-                let _: Value = client
-                    .patch(&api_path, &patch, "application/merge-patch+json")
-                    .await
-                    .context("Failed to rollback deployment")?;
-
-                let target_rev = rs
-                    .get("metadata")
-                    .and_then(|m| m.get("annotations"))
-                    .and_then(|a| a.get("deployment.kubernetes.io/revision"))
-                    .and_then(|r| r.as_str())
-                    .unwrap_or("unknown");
-
-                println!(
-                    "deployment.apps/{} rolled back to revision {}",
-                    name, target_rev
-                );
-            } else {
-                anyhow::bail!("Target replicaset has no template");
-            }
-        } else {
-            anyhow::bail!("Target revision not found");
-        }
-    }
-
-    Ok(())
-}
-
-pub async fn rollout_restart(
-    client: &ApiClient,
-    resource_type: &str,
-    name: &str,
-    namespace: &str,
-) -> Result<()> {
-    let (api_path, _) = get_resource_api_path(resource_type, namespace, name)?;
-
-    // Trigger a restart by updating the restart annotation
-    let now = chrono::Utc::now().to_rfc3339();
-    let patch = json!({
-        "spec": {
-            "template": {
-                "metadata": {
-                    "annotations": {
-                        "kubectl.kubernetes.io/restartedAt": now
-                    }
-                }
-            }
-        }
-    });
-
-    let _: Value = client
-        .patch(&api_path, &patch, "application/merge-patch+json")
-        .await
-        .context("Failed to restart resource")?;
-
-    println!("{} {} restarted", resource_type, name);
-
-    Ok(())
-}
-
-pub async fn rollout_pause(
-    client: &ApiClient,
-    resource_type: &str,
-    name: &str,
-    namespace: &str,
-) -> Result<()> {
-    if resource_type != "deployment" {
-        anyhow::bail!("Rollout pause is only supported for deployments");
-    }
-
-    let api_path = format!(
-        "/apis/apps/v1/namespaces/{}/deployments/{}",
-        namespace, name
-    );
-
-    let patch = json!({
-        "spec": {
-            "paused": true
-        }
-    });
-
-    let _: Value = client
-        .patch(&api_path, &patch, "application/merge-patch+json")
-        .await
-        .context("Failed to pause deployment")?;
-
-    println!("deployment.apps/{} paused", name);
-
-    Ok(())
-}
-
-pub async fn rollout_resume(
-    client: &ApiClient,
-    resource_type: &str,
-    name: &str,
-    namespace: &str,
-) -> Result<()> {
-    if resource_type != "deployment" {
-        anyhow::bail!("Rollout resume is only supported for deployments");
-    }
-
-    let api_path = format!(
-        "/apis/apps/v1/namespaces/{}/deployments/{}",
-        namespace, name
-    );
-
-    let patch = json!({
-        "spec": {
-            "paused": false
-        }
-    });
-
-    let _: Value = client
-        .patch(&api_path, &patch, "application/merge-patch+json")
-        .await
-        .context("Failed to resume deployment")?;
-
-    println!("deployment.apps/{} resumed", name);
-
-    Ok(())
 }
 
 pub fn get_resource_api_path(

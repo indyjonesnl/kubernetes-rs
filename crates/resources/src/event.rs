@@ -42,7 +42,7 @@ pub struct Event {
     pub source: EventSource,
 
     /// Type of this event (Normal, Warning), new types could be added in the future
-    #[serde(rename = "type", default)]
+    #[serde(rename = "type", default, skip_serializing_if = "EventType::is_unset")]
     pub event_type: EventType,
 
     /// The time at which the event was first recorded
@@ -64,7 +64,7 @@ pub struct Event {
     pub last_timestamp: Option<DateTime<Utc>>,
 
     /// The number of times this event has occurred
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_zero_i32")]
     pub count: i32,
 
     /// Optional action that was taken/failed regarding the Regarding object
@@ -186,9 +186,29 @@ pub struct EventSource {
 /// EventType is the type of an event
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 pub enum EventType {
+    /// Go's `""`: an Event sent without a type. Upstream registers no
+    /// defaulter for Events, so it stays unset.
     #[default]
+    #[serde(rename = "")]
+    Unset,
     Normal,
     Warning,
+}
+
+impl EventType {
+    /// The wire value.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            EventType::Unset => "",
+            EventType::Normal => "Normal",
+            EventType::Warning => "Warning",
+        }
+    }
+
+    /// `omitempty`.
+    pub fn is_unset(&self) -> bool {
+        *self == EventType::Unset
+    }
 }
 
 /// EventSeries contains information on series of events
@@ -210,6 +230,7 @@ pub struct EventSeries {
     /// (`pkg/apis/core/validation/events.go`).
     #[serde(
         default = "zero_micro_time",
+        skip_serializing_if = "is_zero_micro_time",
         serialize_with = "kubernetes_rs_types::types::k8s_micro_time_required::serialize",
         deserialize_with = "kubernetes_rs_types::types::k8s_micro_time_required::deserialize"
     )]
@@ -250,6 +271,10 @@ fn default_api_version() -> String {
 
 fn default_kind() -> String {
     "Event".to_string()
+}
+
+fn is_zero_micro_time(time: &DateTime<Utc>) -> bool {
+    *time == zero_micro_time()
 }
 
 /// Go's zero `metav1.MicroTime` — what an absent `lastObservedTime` decodes to,
@@ -329,7 +354,7 @@ pub struct EventV1 {
     /// Typed like the core field rather than upstream's bare `string`: the
     /// core endpoint already rejects an unknown value at decode time, and
     /// coercing one to `Normal` here would silently accept it instead.
-    #[serde(rename = "type", default)]
+    #[serde(rename = "type", default, skip_serializing_if = "EventType::is_unset")]
     pub event_type: EventType,
 
     #[serde(default)]

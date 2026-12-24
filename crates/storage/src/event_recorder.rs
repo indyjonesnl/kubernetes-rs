@@ -105,10 +105,7 @@ impl EventDetails {
         }
         // FNV-1a (32-bit): stable across Rust versions, unlike `DefaultHasher`.
         let mut h: u32 = 0x811c_9dc5;
-        let type_str = match event_type {
-            EventType::Normal => "Normal",
-            EventType::Warning => "Warning",
-        };
+        let type_str = event_type.as_str();
         // `getKey` copies the whole `ObjectReference`; serializing it keeps
         // every field and tells an absent one from an empty one.
         let related = self
@@ -421,7 +418,8 @@ fn build_correlator_event(
             host: source.host.clone().unwrap_or_default(),
         },
         event_type: match event_type {
-            EventType::Normal => CorrelatorEventType::Normal,
+            // Recorders always name a type.
+            EventType::Normal | EventType::Unset => CorrelatorEventType::Normal,
             EventType::Warning => CorrelatorEventType::Warning,
         },
         reporting_controller: details

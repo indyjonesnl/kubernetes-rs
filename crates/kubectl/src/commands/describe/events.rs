@@ -393,8 +393,12 @@ pub fn describe_events_at(events: &[Event], w: &mut PrefixWriter, now: DateTime<
         w.write(
             LEVEL_1,
             &format!(
-                "{:?}\t{}\t{}\t{}\t{}\n",
-                e.event_type, e.reason, interval, source, message
+                "{}\t{}\t{}\t{}\t{}\n",
+                e.event_type.as_str(),
+                e.reason,
+                interval,
+                source,
+                message
             ),
         );
     }

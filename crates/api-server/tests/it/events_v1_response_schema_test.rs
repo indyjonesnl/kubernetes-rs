@@ -404,7 +404,8 @@ async fn a_patch_of_a_deprecated_name_reaches_its_core_counterpart() {
         core.get("deprecatedCount").is_none(),
         "the core object kept a v1-only key: {core}"
     );
-    assert_eq!(core["count"], json!(0));
+    // `count,omitempty` (`core/v1/types.go`): a zero count is not serialized.
+    assert!(core.get("count").is_none(), "{core}");
 }
 
 /// `series` is the one field an `events.k8s.io/v1` update may change

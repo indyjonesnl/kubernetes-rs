@@ -35279,5 +35279,4694 @@
    "spec.strategy",
    "status"
   ]
+ },
+ {
+  "id": "podtemplate/minimal",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "PodTemplate",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "template": {
+    "metadata": {
+     "labels": {
+      "a": "b"
+     }
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "imagePullPolicy": "Always",
+       "name": "c",
+       "resources": {},
+       "terminationMessagePath": "/dev/termination-log",
+       "terminationMessagePolicy": "File"
+      }
+     ],
+     "dnsPolicy": "ClusterFirst",
+     "restartPolicy": "Always",
+     "schedulerName": "default-scheduler",
+     "securityContext": {},
+     "terminationGracePeriodSeconds": 30
+    }
+   }
+  },
+  "ok": true,
+  "valueStructs": [
+   "metadata",
+   "template",
+   "template.metadata",
+   "template.spec",
+   "template.spec.containers.0",
+   "template.spec.containers.0.resources"
+  ]
+ },
+ {
+  "id": "podtemplate/hostnetwork-ports",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "PodTemplate",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "template": {
+    "metadata": {
+     "labels": {
+      "a": "b"
+     }
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "imagePullPolicy": "Always",
+       "name": "c",
+       "ports": [
+        {
+         "containerPort": 8080,
+         "protocol": "TCP"
+        }
+       ],
+       "resources": {},
+       "terminationMessagePath": "/dev/termination-log",
+       "terminationMessagePolicy": "File"
+      }
+     ],
+     "dnsPolicy": "ClusterFirst",
+     "hostNetwork": true,
+     "restartPolicy": "Always",
+     "schedulerName": "default-scheduler",
+     "securityContext": {},
+     "terminationGracePeriodSeconds": 30
+    }
+   }
+  },
+  "ok": true,
+  "valueStructs": [
+   "metadata",
+   "template",
+   "template.metadata",
+   "template.spec",
+   "template.spec.containers.0",
+   "template.spec.containers.0.ports.0",
+   "template.spec.containers.0.resources"
+  ]
+ },
+ {
+  "id": "podtemplate/limits",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "PodTemplate",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "template": {
+    "metadata": {
+     "labels": {
+      "a": "b"
+     }
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "imagePullPolicy": "Always",
+       "name": "c",
+       "resources": {
+        "limits": {
+         "cpu": "1001m"
+        }
+       },
+       "terminationMessagePath": "/dev/termination-log",
+       "terminationMessagePolicy": "File"
+      }
+     ],
+     "dnsPolicy": "ClusterFirst",
+     "restartPolicy": "Always",
+     "schedulerName": "default-scheduler",
+     "securityContext": {},
+     "terminationGracePeriodSeconds": 30
+    }
+   }
+  },
+  "ok": true,
+  "valueStructs": [
+   "metadata",
+   "template",
+   "template.metadata",
+   "template.spec",
+   "template.spec.containers.0",
+   "template.spec.containers.0.resources"
+  ]
+ },
+ {
+  "id": "podtemplate/volume-0",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "PodTemplate",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "template": {
+    "metadata": {
+     "labels": {
+      "a": "b"
+     }
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "imagePullPolicy": "Always",
+       "name": "c",
+       "resources": {},
+       "terminationMessagePath": "/dev/termination-log",
+       "terminationMessagePolicy": "File"
+      }
+     ],
+     "dnsPolicy": "ClusterFirst",
+     "restartPolicy": "Always",
+     "schedulerName": "default-scheduler",
+     "securityContext": {},
+     "terminationGracePeriodSeconds": 30,
+     "volumes": [
+      {
+       "name": "v",
+       "secret": {
+        "defaultMode": 420,
+        "secretName": "s"
+       }
+      }
+     ]
+    }
+   }
+  },
+  "ok": true,
+  "valueStructs": [
+   "metadata",
+   "template",
+   "template.metadata",
+   "template.spec",
+   "template.spec.volumes.0",
+   "template.spec.containers.0",
+   "template.spec.containers.0.resources"
+  ]
+ },
+ {
+  "id": "statefulset/volume-0",
+  "object": {
+   "apiVersion": "apps/v1",
+   "kind": "StatefulSet",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "persistentVolumeClaimRetentionPolicy": {
+     "whenDeleted": "Retain",
+     "whenScaled": "Retain"
+    },
+    "podManagementPolicy": "OrderedReady",
+    "replicas": 1,
+    "revisionHistoryLimit": 10,
+    "selector": {
+     "matchLabels": {
+      "a": "b"
+     }
+    },
+    "serviceName": "s",
+    "template": {
+     "metadata": {
+      "labels": {
+       "a": "b"
+      }
+     },
+     "spec": {
+      "containers": [
+       {
+        "image": "busybox",
+        "imagePullPolicy": "Always",
+        "name": "c",
+        "resources": {},
+        "terminationMessagePath": "/dev/termination-log",
+        "terminationMessagePolicy": "File"
+       }
+      ],
+      "dnsPolicy": "ClusterFirst",
+      "restartPolicy": "Always",
+      "schedulerName": "default-scheduler",
+      "securityContext": {},
+      "terminationGracePeriodSeconds": 30,
+      "volumes": [
+       {
+        "name": "v",
+        "secret": {
+         "defaultMode": 420,
+         "secretName": "s"
+        }
+       }
+      ]
+     }
+    },
+    "updateStrategy": {
+     "rollingUpdate": {
+      "partition": 0
+     },
+     "type": "RollingUpdate"
+    }
+   },
+   "status": {
+    "availableReplicas": 0,
+    "replicas": 0
+   }
+  },
+  "ok": true,
+  "valueStructs": [
+   "metadata",
+   "spec",
+   "spec.template",
+   "spec.template.metadata",
+   "spec.template.spec",
+   "spec.template.spec.volumes.0",
+   "spec.template.spec.containers.0",
+   "spec.template.spec.containers.0.resources",
+   "spec.updateStrategy",
+   "status"
+  ]
+ },
+ {
+  "id": "rc/volume-0",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "ReplicationController",
+   "metadata": {
+    "labels": {
+     "a": "b"
+    },
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "replicas": 1,
+    "selector": {
+     "a": "b"
+    },
+    "template": {
+     "metadata": {
+      "labels": {
+       "a": "b"
+      }
+     },
+     "spec": {
+      "containers": [
+       {
+        "image": "busybox",
+        "imagePullPolicy": "Always",
+        "name": "c",
+        "resources": {},
+        "terminationMessagePath": "/dev/termination-log",
+        "terminationMessagePolicy": "File"
+       }
+      ],
+      "dnsPolicy": "ClusterFirst",
+      "restartPolicy": "Always",
+      "schedulerName": "default-scheduler",
+      "securityContext": {},
+      "terminationGracePeriodSeconds": 30,
+      "volumes": [
+       {
+        "name": "v",
+        "secret": {
+         "defaultMode": 420,
+         "secretName": "s"
+        }
+       }
+      ]
+     }
+    }
+   },
+   "status": {
+    "replicas": 0
+   }
+  },
+  "ok": true,
+  "valueStructs": [
+   "metadata",
+   "spec",
+   "spec.template.metadata",
+   "spec.template.spec",
+   "spec.template.spec.volumes.0",
+   "spec.template.spec.containers.0",
+   "spec.template.spec.containers.0.resources",
+   "status"
+  ]
+ },
+ {
+  "id": "cronjob/volume-0",
+  "object": {
+   "apiVersion": "batch/v1",
+   "kind": "CronJob",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "concurrencyPolicy": "Allow",
+    "failedJobsHistoryLimit": 1,
+    "jobTemplate": {
+     "metadata": {},
+     "spec": {
+      "template": {
+       "metadata": {
+        "labels": {
+         "a": "b"
+        }
+       },
+       "spec": {
+        "containers": [
+         {
+          "image": "busybox",
+          "imagePullPolicy": "Always",
+          "name": "c",
+          "resources": {},
+          "terminationMessagePath": "/dev/termination-log",
+          "terminationMessagePolicy": "File"
+         }
+        ],
+        "dnsPolicy": "ClusterFirst",
+        "restartPolicy": "Never",
+        "schedulerName": "default-scheduler",
+        "securityContext": {},
+        "terminationGracePeriodSeconds": 30,
+        "volumes": [
+         {
+          "name": "v",
+          "secret": {
+           "defaultMode": 420,
+           "secretName": "s"
+          }
+         }
+        ]
+       }
+      }
+     }
+    },
+    "schedule": "* * * * *",
+    "successfulJobsHistoryLimit": 3,
+    "suspend": false
+   },
+   "status": {}
+  },
+  "ok": true,
+  "valueStructs": [
+   "metadata",
+   "spec",
+   "spec.jobTemplate",
+   "spec.jobTemplate.metadata",
+   "spec.jobTemplate.spec",
+   "spec.jobTemplate.spec.template",
+   "spec.jobTemplate.spec.template.metadata",
+   "spec.jobTemplate.spec.template.spec",
+   "spec.jobTemplate.spec.template.spec.volumes.0",
+   "spec.jobTemplate.spec.template.spec.containers.0",
+   "spec.jobTemplate.spec.template.spec.containers.0.resources",
+   "status"
+  ]
+ },
+ {
+  "id": "podtemplate/volume-1",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "PodTemplate",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "template": {
+    "metadata": {
+     "labels": {
+      "a": "b"
+     }
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "imagePullPolicy": "Always",
+       "name": "c",
+       "resources": {},
+       "terminationMessagePath": "/dev/termination-log",
+       "terminationMessagePolicy": "File"
+      }
+     ],
+     "dnsPolicy": "ClusterFirst",
+     "restartPolicy": "Always",
+     "schedulerName": "default-scheduler",
+     "securityContext": {},
+     "terminationGracePeriodSeconds": 30,
+     "volumes": [
+      {
+       "configMap": {
+        "defaultMode": 420,
+        "name": "c"
+       },
+       "name": "v"
+      }
+     ]
+    }
+   }
+  },
+  "ok": true,
+  "valueStructs": [
+   "metadata",
+   "template",
+   "template.metadata",
+   "template.spec",
+   "template.spec.volumes.0",
+   "template.spec.containers.0",
+   "template.spec.containers.0.resources"
+  ]
+ },
+ {
+  "id": "statefulset/volume-1",
+  "object": {
+   "apiVersion": "apps/v1",
+   "kind": "StatefulSet",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "persistentVolumeClaimRetentionPolicy": {
+     "whenDeleted": "Retain",
+     "whenScaled": "Retain"
+    },
+    "podManagementPolicy": "OrderedReady",
+    "replicas": 1,
+    "revisionHistoryLimit": 10,
+    "selector": {
+     "matchLabels": {
+      "a": "b"
+     }
+    },
+    "serviceName": "s",
+    "template": {
+     "metadata": {
+      "labels": {
+       "a": "b"
+      }
+     },
+     "spec": {
+      "containers": [
+       {
+        "image": "busybox",
+        "imagePullPolicy": "Always",
+        "name": "c",
+        "resources": {},
+        "terminationMessagePath": "/dev/termination-log",
+        "terminationMessagePolicy": "File"
+       }
+      ],
+      "dnsPolicy": "ClusterFirst",
+      "restartPolicy": "Always",
+      "schedulerName": "default-scheduler",
+      "securityContext": {},
+      "terminationGracePeriodSeconds": 30,
+      "volumes": [
+       {
+        "configMap": {
+         "defaultMode": 420,
+         "name": "c"
+        },
+        "name": "v"
+       }
+      ]
+     }
+    },
+    "updateStrategy": {
+     "rollingUpdate": {
+      "partition": 0
+     },
+     "type": "RollingUpdate"
+    }
+   },
+   "status": {
+    "availableReplicas": 0,
+    "replicas": 0
+   }
+  },
+  "ok": true,
+  "valueStructs": [
+   "metadata",
+   "spec",
+   "spec.template",
+   "spec.template.metadata",
+   "spec.template.spec",
+   "spec.template.spec.volumes.0",
+   "spec.template.spec.containers.0",
+   "spec.template.spec.containers.0.resources",
+   "spec.updateStrategy",
+   "status"
+  ]
+ },
+ {
+  "id": "rc/volume-1",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "ReplicationController",
+   "metadata": {
+    "labels": {
+     "a": "b"
+    },
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "replicas": 1,
+    "selector": {
+     "a": "b"
+    },
+    "template": {
+     "metadata": {
+      "labels": {
+       "a": "b"
+      }
+     },
+     "spec": {
+      "containers": [
+       {
+        "image": "busybox",
+        "imagePullPolicy": "Always",
+        "name": "c",
+        "resources": {},
+        "terminationMessagePath": "/dev/termination-log",
+        "terminationMessagePolicy": "File"
+       }
+      ],
+      "dnsPolicy": "ClusterFirst",
+      "restartPolicy": "Always",
+      "schedulerName": "default-scheduler",
+      "securityContext": {},
+      "terminationGracePeriodSeconds": 30,
+      "volumes": [
+       {
+        "configMap": {
+         "defaultMode": 420,
+         "name": "c"
+        },
+        "name": "v"
+       }
+      ]
+     }
+    }
+   },
+   "status": {
+    "replicas": 0
+   }
+  },
+  "ok": true,
+  "valueStructs": [
+   "metadata",
+   "spec",
+   "spec.template.metadata",
+   "spec.template.spec",
+   "spec.template.spec.volumes.0",
+   "spec.template.spec.containers.0",
+   "spec.template.spec.containers.0.resources",
+   "status"
+  ]
+ },
+ {
+  "id": "cronjob/volume-1",
+  "object": {
+   "apiVersion": "batch/v1",
+   "kind": "CronJob",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "concurrencyPolicy": "Allow",
+    "failedJobsHistoryLimit": 1,
+    "jobTemplate": {
+     "metadata": {},
+     "spec": {
+      "template": {
+       "metadata": {
+        "labels": {
+         "a": "b"
+        }
+       },
+       "spec": {
+        "containers": [
+         {
+          "image": "busybox",
+          "imagePullPolicy": "Always",
+          "name": "c",
+          "resources": {},
+          "terminationMessagePath": "/dev/termination-log",
+          "terminationMessagePolicy": "File"
+         }
+        ],
+        "dnsPolicy": "ClusterFirst",
+        "restartPolicy": "Never",
+        "schedulerName": "default-scheduler",
+        "securityContext": {},
+        "terminationGracePeriodSeconds": 30,
+        "volumes": [
+         {
+          "configMap": {
+           "defaultMode": 420,
+           "name": "c"
+          },
+          "name": "v"
+         }
+        ]
+       }
+      }
+     }
+    },
+    "schedule": "* * * * *",
+    "successfulJobsHistoryLimit": 3,
+    "suspend": false
+   },
+   "status": {}
+  },
+  "ok": true,
+  "valueStructs": [
+   "metadata",
+   "spec",
+   "spec.jobTemplate",
+   "spec.jobTemplate.metadata",
+   "spec.jobTemplate.spec",
+   "spec.jobTemplate.spec.template",
+   "spec.jobTemplate.spec.template.metadata",
+   "spec.jobTemplate.spec.template.spec",
+   "spec.jobTemplate.spec.template.spec.volumes.0",
+   "spec.jobTemplate.spec.template.spec.containers.0",
+   "spec.jobTemplate.spec.template.spec.containers.0.resources",
+   "status"
+  ]
+ },
+ {
+  "id": "podtemplate/volume-2",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "PodTemplate",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "template": {
+    "metadata": {
+     "labels": {
+      "a": "b"
+     }
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "imagePullPolicy": "Always",
+       "name": "c",
+       "resources": {},
+       "terminationMessagePath": "/dev/termination-log",
+       "terminationMessagePolicy": "File"
+      }
+     ],
+     "dnsPolicy": "ClusterFirst",
+     "restartPolicy": "Always",
+     "schedulerName": "default-scheduler",
+     "securityContext": {},
+     "terminationGracePeriodSeconds": 30,
+     "volumes": [
+      {
+       "downwardAPI": {
+        "defaultMode": 420,
+        "items": [
+         {
+          "fieldRef": {
+           "apiVersion": "v1",
+           "fieldPath": "metadata.name"
+          },
+          "path": "p"
+         }
+        ]
+       },
+       "name": "v"
+      }
+     ]
+    }
+   }
+  },
+  "ok": true,
+  "valueStructs": [
+   "metadata",
+   "template",
+   "template.metadata",
+   "template.spec",
+   "template.spec.volumes.0",
+   "template.spec.volumes.0.downwardAPI.items.0",
+   "template.spec.containers.0",
+   "template.spec.containers.0.resources"
+  ]
+ },
+ {
+  "id": "statefulset/volume-2",
+  "object": {
+   "apiVersion": "apps/v1",
+   "kind": "StatefulSet",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "persistentVolumeClaimRetentionPolicy": {
+     "whenDeleted": "Retain",
+     "whenScaled": "Retain"
+    },
+    "podManagementPolicy": "OrderedReady",
+    "replicas": 1,
+    "revisionHistoryLimit": 10,
+    "selector": {
+     "matchLabels": {
+      "a": "b"
+     }
+    },
+    "serviceName": "s",
+    "template": {
+     "metadata": {
+      "labels": {
+       "a": "b"
+      }
+     },
+     "spec": {
+      "containers": [
+       {
+        "image": "busybox",
+        "imagePullPolicy": "Always",
+        "name": "c",
+        "resources": {},
+        "terminationMessagePath": "/dev/termination-log",
+        "terminationMessagePolicy": "File"
+       }
+      ],
+      "dnsPolicy": "ClusterFirst",
+      "restartPolicy": "Always",
+      "schedulerName": "default-scheduler",
+      "securityContext": {},
+      "terminationGracePeriodSeconds": 30,
+      "volumes": [
+       {
+        "downwardAPI": {
+         "defaultMode": 420,
+         "items": [
+          {
+           "fieldRef": {
+            "apiVersion": "v1",
+            "fieldPath": "metadata.name"
+           },
+           "path": "p"
+          }
+         ]
+        },
+        "name": "v"
+       }
+      ]
+     }
+    },
+    "updateStrategy": {
+     "rollingUpdate": {
+      "partition": 0
+     },
+     "type": "RollingUpdate"
+    }
+   },
+   "status": {
+    "availableReplicas": 0,
+    "replicas": 0
+   }
+  },
+  "ok": true,
+  "valueStructs": [
+   "metadata",
+   "spec",
+   "spec.template",
+   "spec.template.metadata",
+   "spec.template.spec",
+   "spec.template.spec.volumes.0",
+   "spec.template.spec.volumes.0.downwardAPI.items.0",
+   "spec.template.spec.containers.0",
+   "spec.template.spec.containers.0.resources",
+   "spec.updateStrategy",
+   "status"
+  ]
+ },
+ {
+  "id": "rc/volume-2",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "ReplicationController",
+   "metadata": {
+    "labels": {
+     "a": "b"
+    },
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "replicas": 1,
+    "selector": {
+     "a": "b"
+    },
+    "template": {
+     "metadata": {
+      "labels": {
+       "a": "b"
+      }
+     },
+     "spec": {
+      "containers": [
+       {
+        "image": "busybox",
+        "imagePullPolicy": "Always",
+        "name": "c",
+        "resources": {},
+        "terminationMessagePath": "/dev/termination-log",
+        "terminationMessagePolicy": "File"
+       }
+      ],
+      "dnsPolicy": "ClusterFirst",
+      "restartPolicy": "Always",
+      "schedulerName": "default-scheduler",
+      "securityContext": {},
+      "terminationGracePeriodSeconds": 30,
+      "volumes": [
+       {
+        "downwardAPI": {
+         "defaultMode": 420,
+         "items": [
+          {
+           "fieldRef": {
+            "apiVersion": "v1",
+            "fieldPath": "metadata.name"
+           },
+           "path": "p"
+          }
+         ]
+        },
+        "name": "v"
+       }
+      ]
+     }
+    }
+   },
+   "status": {
+    "replicas": 0
+   }
+  },
+  "ok": true,
+  "valueStructs": [
+   "metadata",
+   "spec",
+   "spec.template.metadata",
+   "spec.template.spec",
+   "spec.template.spec.volumes.0",
+   "spec.template.spec.volumes.0.downwardAPI.items.0",
+   "spec.template.spec.containers.0",
+   "spec.template.spec.containers.0.resources",
+   "status"
+  ]
+ },
+ {
+  "id": "cronjob/volume-2",
+  "object": {
+   "apiVersion": "batch/v1",
+   "kind": "CronJob",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "concurrencyPolicy": "Allow",
+    "failedJobsHistoryLimit": 1,
+    "jobTemplate": {
+     "metadata": {},
+     "spec": {
+      "template": {
+       "metadata": {
+        "labels": {
+         "a": "b"
+        }
+       },
+       "spec": {
+        "containers": [
+         {
+          "image": "busybox",
+          "imagePullPolicy": "Always",
+          "name": "c",
+          "resources": {},
+          "terminationMessagePath": "/dev/termination-log",
+          "terminationMessagePolicy": "File"
+         }
+        ],
+        "dnsPolicy": "ClusterFirst",
+        "restartPolicy": "Never",
+        "schedulerName": "default-scheduler",
+        "securityContext": {},
+        "terminationGracePeriodSeconds": 30,
+        "volumes": [
+         {
+          "downwardAPI": {
+           "defaultMode": 420,
+           "items": [
+            {
+             "fieldRef": {
+              "apiVersion": "v1",
+              "fieldPath": "metadata.name"
+             },
+             "path": "p"
+            }
+           ]
+          },
+          "name": "v"
+         }
+        ]
+       }
+      }
+     }
+    },
+    "schedule": "* * * * *",
+    "successfulJobsHistoryLimit": 3,
+    "suspend": false
+   },
+   "status": {}
+  },
+  "ok": true,
+  "valueStructs": [
+   "metadata",
+   "spec",
+   "spec.jobTemplate",
+   "spec.jobTemplate.metadata",
+   "spec.jobTemplate.spec",
+   "spec.jobTemplate.spec.template",
+   "spec.jobTemplate.spec.template.metadata",
+   "spec.jobTemplate.spec.template.spec",
+   "spec.jobTemplate.spec.template.spec.volumes.0",
+   "spec.jobTemplate.spec.template.spec.volumes.0.downwardAPI.items.0",
+   "spec.jobTemplate.spec.template.spec.containers.0",
+   "spec.jobTemplate.spec.template.spec.containers.0.resources",
+   "status"
+  ]
+ },
+ {
+  "id": "podtemplate/volume-3",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "PodTemplate",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "template": {
+    "metadata": {
+     "labels": {
+      "a": "b"
+     }
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "imagePullPolicy": "Always",
+       "name": "c",
+       "resources": {},
+       "terminationMessagePath": "/dev/termination-log",
+       "terminationMessagePolicy": "File"
+      }
+     ],
+     "dnsPolicy": "ClusterFirst",
+     "restartPolicy": "Always",
+     "schedulerName": "default-scheduler",
+     "securityContext": {},
+     "terminationGracePeriodSeconds": 30,
+     "volumes": [
+      {
+       "name": "v",
+       "projected": {
+        "defaultMode": 420,
+        "sources": [
+         {
+          "secret": {
+           "name": "s"
+          }
+         },
+         {
+          "configMap": {
+           "name": "c"
+          }
+         },
+         {
+          "serviceAccountToken": {
+           "expirationSeconds": 3600,
+           "path": "t"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   }
+  },
+  "ok": true,
+  "valueStructs": [
+   "metadata",
+   "template",
+   "template.metadata",
+   "template.spec",
+   "template.spec.volumes.0",
+   "template.spec.volumes.0.projected.sources.0",
+   "template.spec.volumes.0.projected.sources.1",
+   "template.spec.volumes.0.projected.sources.2",
+   "template.spec.containers.0",
+   "template.spec.containers.0.resources"
+  ]
+ },
+ {
+  "id": "statefulset/volume-3",
+  "object": {
+   "apiVersion": "apps/v1",
+   "kind": "StatefulSet",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "persistentVolumeClaimRetentionPolicy": {
+     "whenDeleted": "Retain",
+     "whenScaled": "Retain"
+    },
+    "podManagementPolicy": "OrderedReady",
+    "replicas": 1,
+    "revisionHistoryLimit": 10,
+    "selector": {
+     "matchLabels": {
+      "a": "b"
+     }
+    },
+    "serviceName": "s",
+    "template": {
+     "metadata": {
+      "labels": {
+       "a": "b"
+      }
+     },
+     "spec": {
+      "containers": [
+       {
+        "image": "busybox",
+        "imagePullPolicy": "Always",
+        "name": "c",
+        "resources": {},
+        "terminationMessagePath": "/dev/termination-log",
+        "terminationMessagePolicy": "File"
+       }
+      ],
+      "dnsPolicy": "ClusterFirst",
+      "restartPolicy": "Always",
+      "schedulerName": "default-scheduler",
+      "securityContext": {},
+      "terminationGracePeriodSeconds": 30,
+      "volumes": [
+       {
+        "name": "v",
+        "projected": {
+         "defaultMode": 420,
+         "sources": [
+          {
+           "secret": {
+            "name": "s"
+           }
+          },
+          {
+           "configMap": {
+            "name": "c"
+           }
+          },
+          {
+           "serviceAccountToken": {
+            "expirationSeconds": 3600,
+            "path": "t"
+           }
+          }
+         ]
+        }
+       }
+      ]
+     }
+    },
+    "updateStrategy": {
+     "rollingUpdate": {
+      "partition": 0
+     },
+     "type": "RollingUpdate"
+    }
+   },
+   "status": {
+    "availableReplicas": 0,
+    "replicas": 0
+   }
+  },
+  "ok": true,
+  "valueStructs": [
+   "metadata",
+   "spec",
+   "spec.template",
+   "spec.template.metadata",
+   "spec.template.spec",
+   "spec.template.spec.volumes.0",
+   "spec.template.spec.volumes.0.projected.sources.0",
+   "spec.template.spec.volumes.0.projected.sources.1",
+   "spec.template.spec.volumes.0.projected.sources.2",
+   "spec.template.spec.containers.0",
+   "spec.template.spec.containers.0.resources",
+   "spec.updateStrategy",
+   "status"
+  ]
+ },
+ {
+  "id": "rc/volume-3",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "ReplicationController",
+   "metadata": {
+    "labels": {
+     "a": "b"
+    },
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "replicas": 1,
+    "selector": {
+     "a": "b"
+    },
+    "template": {
+     "metadata": {
+      "labels": {
+       "a": "b"
+      }
+     },
+     "spec": {
+      "containers": [
+       {
+        "image": "busybox",
+        "imagePullPolicy": "Always",
+        "name": "c",
+        "resources": {},
+        "terminationMessagePath": "/dev/termination-log",
+        "terminationMessagePolicy": "File"
+       }
+      ],
+      "dnsPolicy": "ClusterFirst",
+      "restartPolicy": "Always",
+      "schedulerName": "default-scheduler",
+      "securityContext": {},
+      "terminationGracePeriodSeconds": 30,
+      "volumes": [
+       {
+        "name": "v",
+        "projected": {
+         "defaultMode": 420,
+         "sources": [
+          {
+           "secret": {
+            "name": "s"
+           }
+          },
+          {
+           "configMap": {
+            "name": "c"
+           }
+          },
+          {
+           "serviceAccountToken": {
+            "expirationSeconds": 3600,
+            "path": "t"
+           }
+          }
+         ]
+        }
+       }
+      ]
+     }
+    }
+   },
+   "status": {
+    "replicas": 0
+   }
+  },
+  "ok": true,
+  "valueStructs": [
+   "metadata",
+   "spec",
+   "spec.template.metadata",
+   "spec.template.spec",
+   "spec.template.spec.volumes.0",
+   "spec.template.spec.volumes.0.projected.sources.0",
+   "spec.template.spec.volumes.0.projected.sources.1",
+   "spec.template.spec.volumes.0.projected.sources.2",
+   "spec.template.spec.containers.0",
+   "spec.template.spec.containers.0.resources",
+   "status"
+  ]
+ },
+ {
+  "id": "cronjob/volume-3",
+  "object": {
+   "apiVersion": "batch/v1",
+   "kind": "CronJob",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "concurrencyPolicy": "Allow",
+    "failedJobsHistoryLimit": 1,
+    "jobTemplate": {
+     "metadata": {},
+     "spec": {
+      "template": {
+       "metadata": {
+        "labels": {
+         "a": "b"
+        }
+       },
+       "spec": {
+        "containers": [
+         {
+          "image": "busybox",
+          "imagePullPolicy": "Always",
+          "name": "c",
+          "resources": {},
+          "terminationMessagePath": "/dev/termination-log",
+          "terminationMessagePolicy": "File"
+         }
+        ],
+        "dnsPolicy": "ClusterFirst",
+        "restartPolicy": "Never",
+        "schedulerName": "default-scheduler",
+        "securityContext": {},
+        "terminationGracePeriodSeconds": 30,
+        "volumes": [
+         {
+          "name": "v",
+          "projected": {
+           "defaultMode": 420,
+           "sources": [
+            {
+             "secret": {
+              "name": "s"
+             }
+            },
+            {
+             "configMap": {
+              "name": "c"
+             }
+            },
+            {
+             "serviceAccountToken": {
+              "expirationSeconds": 3600,
+              "path": "t"
+             }
+            }
+           ]
+          }
+         }
+        ]
+       }
+      }
+     }
+    },
+    "schedule": "* * * * *",
+    "successfulJobsHistoryLimit": 3,
+    "suspend": false
+   },
+   "status": {}
+  },
+  "ok": true,
+  "valueStructs": [
+   "metadata",
+   "spec",
+   "spec.jobTemplate",
+   "spec.jobTemplate.metadata",
+   "spec.jobTemplate.spec",
+   "spec.jobTemplate.spec.template",
+   "spec.jobTemplate.spec.template.metadata",
+   "spec.jobTemplate.spec.template.spec",
+   "spec.jobTemplate.spec.template.spec.volumes.0",
+   "spec.jobTemplate.spec.template.spec.volumes.0.projected.sources.0",
+   "spec.jobTemplate.spec.template.spec.volumes.0.projected.sources.1",
+   "spec.jobTemplate.spec.template.spec.volumes.0.projected.sources.2",
+   "spec.jobTemplate.spec.template.spec.containers.0",
+   "spec.jobTemplate.spec.template.spec.containers.0.resources",
+   "status"
+  ]
+ },
+ {
+  "id": "podtemplate/volume-4",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "PodTemplate",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "template": {
+    "metadata": {
+     "labels": {
+      "a": "b"
+     }
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "imagePullPolicy": "Always",
+       "name": "c",
+       "resources": {},
+       "terminationMessagePath": "/dev/termination-log",
+       "terminationMessagePolicy": "File"
+      }
+     ],
+     "dnsPolicy": "ClusterFirst",
+     "restartPolicy": "Always",
+     "schedulerName": "default-scheduler",
+     "securityContext": {},
+     "terminationGracePeriodSeconds": 30,
+     "volumes": [
+      {
+       "emptyDir": {},
+       "name": "v"
+      }
+     ]
+    }
+   }
+  },
+  "ok": true,
+  "valueStructs": [
+   "metadata",
+   "template",
+   "template.metadata",
+   "template.spec",
+   "template.spec.volumes.0",
+   "template.spec.containers.0",
+   "template.spec.containers.0.resources"
+  ]
+ },
+ {
+  "id": "statefulset/volume-4",
+  "object": {
+   "apiVersion": "apps/v1",
+   "kind": "StatefulSet",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "persistentVolumeClaimRetentionPolicy": {
+     "whenDeleted": "Retain",
+     "whenScaled": "Retain"
+    },
+    "podManagementPolicy": "OrderedReady",
+    "replicas": 1,
+    "revisionHistoryLimit": 10,
+    "selector": {
+     "matchLabels": {
+      "a": "b"
+     }
+    },
+    "serviceName": "s",
+    "template": {
+     "metadata": {
+      "labels": {
+       "a": "b"
+      }
+     },
+     "spec": {
+      "containers": [
+       {
+        "image": "busybox",
+        "imagePullPolicy": "Always",
+        "name": "c",
+        "resources": {},
+        "terminationMessagePath": "/dev/termination-log",
+        "terminationMessagePolicy": "File"
+       }
+      ],
+      "dnsPolicy": "ClusterFirst",
+      "restartPolicy": "Always",
+      "schedulerName": "default-scheduler",
+      "securityContext": {},
+      "terminationGracePeriodSeconds": 30,
+      "volumes": [
+       {
+        "emptyDir": {},
+        "name": "v"
+       }
+      ]
+     }
+    },
+    "updateStrategy": {
+     "rollingUpdate": {
+      "partition": 0
+     },
+     "type": "RollingUpdate"
+    }
+   },
+   "status": {
+    "availableReplicas": 0,
+    "replicas": 0
+   }
+  },
+  "ok": true,
+  "valueStructs": [
+   "metadata",
+   "spec",
+   "spec.template",
+   "spec.template.metadata",
+   "spec.template.spec",
+   "spec.template.spec.volumes.0",
+   "spec.template.spec.containers.0",
+   "spec.template.spec.containers.0.resources",
+   "spec.updateStrategy",
+   "status"
+  ]
+ },
+ {
+  "id": "rc/volume-4",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "ReplicationController",
+   "metadata": {
+    "labels": {
+     "a": "b"
+    },
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "replicas": 1,
+    "selector": {
+     "a": "b"
+    },
+    "template": {
+     "metadata": {
+      "labels": {
+       "a": "b"
+      }
+     },
+     "spec": {
+      "containers": [
+       {
+        "image": "busybox",
+        "imagePullPolicy": "Always",
+        "name": "c",
+        "resources": {},
+        "terminationMessagePath": "/dev/termination-log",
+        "terminationMessagePolicy": "File"
+       }
+      ],
+      "dnsPolicy": "ClusterFirst",
+      "restartPolicy": "Always",
+      "schedulerName": "default-scheduler",
+      "securityContext": {},
+      "terminationGracePeriodSeconds": 30,
+      "volumes": [
+       {
+        "emptyDir": {},
+        "name": "v"
+       }
+      ]
+     }
+    }
+   },
+   "status": {
+    "replicas": 0
+   }
+  },
+  "ok": true,
+  "valueStructs": [
+   "metadata",
+   "spec",
+   "spec.template.metadata",
+   "spec.template.spec",
+   "spec.template.spec.volumes.0",
+   "spec.template.spec.containers.0",
+   "spec.template.spec.containers.0.resources",
+   "status"
+  ]
+ },
+ {
+  "id": "cronjob/volume-4",
+  "object": {
+   "apiVersion": "batch/v1",
+   "kind": "CronJob",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "concurrencyPolicy": "Allow",
+    "failedJobsHistoryLimit": 1,
+    "jobTemplate": {
+     "metadata": {},
+     "spec": {
+      "template": {
+       "metadata": {
+        "labels": {
+         "a": "b"
+        }
+       },
+       "spec": {
+        "containers": [
+         {
+          "image": "busybox",
+          "imagePullPolicy": "Always",
+          "name": "c",
+          "resources": {},
+          "terminationMessagePath": "/dev/termination-log",
+          "terminationMessagePolicy": "File"
+         }
+        ],
+        "dnsPolicy": "ClusterFirst",
+        "restartPolicy": "Never",
+        "schedulerName": "default-scheduler",
+        "securityContext": {},
+        "terminationGracePeriodSeconds": 30,
+        "volumes": [
+         {
+          "emptyDir": {},
+          "name": "v"
+         }
+        ]
+       }
+      }
+     }
+    },
+    "schedule": "* * * * *",
+    "successfulJobsHistoryLimit": 3,
+    "suspend": false
+   },
+   "status": {}
+  },
+  "ok": true,
+  "valueStructs": [
+   "metadata",
+   "spec",
+   "spec.jobTemplate",
+   "spec.jobTemplate.metadata",
+   "spec.jobTemplate.spec",
+   "spec.jobTemplate.spec.template",
+   "spec.jobTemplate.spec.template.metadata",
+   "spec.jobTemplate.spec.template.spec",
+   "spec.jobTemplate.spec.template.spec.volumes.0",
+   "spec.jobTemplate.spec.template.spec.containers.0",
+   "spec.jobTemplate.spec.template.spec.containers.0.resources",
+   "status"
+  ]
+ },
+ {
+  "id": "podtemplate/volume-5",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "PodTemplate",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "template": {
+    "metadata": {
+     "labels": {
+      "a": "b"
+     }
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "imagePullPolicy": "Always",
+       "name": "c",
+       "resources": {},
+       "terminationMessagePath": "/dev/termination-log",
+       "terminationMessagePolicy": "File"
+      }
+     ],
+     "dnsPolicy": "ClusterFirst",
+     "restartPolicy": "Always",
+     "schedulerName": "default-scheduler",
+     "securityContext": {},
+     "terminationGracePeriodSeconds": 30,
+     "volumes": [
+      {
+       "hostPath": {
+        "path": "/x",
+        "type": ""
+       },
+       "name": "v"
+      }
+     ]
+    }
+   }
+  },
+  "ok": true,
+  "valueStructs": [
+   "metadata",
+   "template",
+   "template.metadata",
+   "template.spec",
+   "template.spec.volumes.0",
+   "template.spec.containers.0",
+   "template.spec.containers.0.resources"
+  ]
+ },
+ {
+  "id": "statefulset/volume-5",
+  "object": {
+   "apiVersion": "apps/v1",
+   "kind": "StatefulSet",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "persistentVolumeClaimRetentionPolicy": {
+     "whenDeleted": "Retain",
+     "whenScaled": "Retain"
+    },
+    "podManagementPolicy": "OrderedReady",
+    "replicas": 1,
+    "revisionHistoryLimit": 10,
+    "selector": {
+     "matchLabels": {
+      "a": "b"
+     }
+    },
+    "serviceName": "s",
+    "template": {
+     "metadata": {
+      "labels": {
+       "a": "b"
+      }
+     },
+     "spec": {
+      "containers": [
+       {
+        "image": "busybox",
+        "imagePullPolicy": "Always",
+        "name": "c",
+        "resources": {},
+        "terminationMessagePath": "/dev/termination-log",
+        "terminationMessagePolicy": "File"
+       }
+      ],
+      "dnsPolicy": "ClusterFirst",
+      "restartPolicy": "Always",
+      "schedulerName": "default-scheduler",
+      "securityContext": {},
+      "terminationGracePeriodSeconds": 30,
+      "volumes": [
+       {
+        "hostPath": {
+         "path": "/x",
+         "type": ""
+        },
+        "name": "v"
+       }
+      ]
+     }
+    },
+    "updateStrategy": {
+     "rollingUpdate": {
+      "partition": 0
+     },
+     "type": "RollingUpdate"
+    }
+   },
+   "status": {
+    "availableReplicas": 0,
+    "replicas": 0
+   }
+  },
+  "ok": true,
+  "valueStructs": [
+   "metadata",
+   "spec",
+   "spec.template",
+   "spec.template.metadata",
+   "spec.template.spec",
+   "spec.template.spec.volumes.0",
+   "spec.template.spec.containers.0",
+   "spec.template.spec.containers.0.resources",
+   "spec.updateStrategy",
+   "status"
+  ]
+ },
+ {
+  "id": "rc/volume-5",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "ReplicationController",
+   "metadata": {
+    "labels": {
+     "a": "b"
+    },
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "replicas": 1,
+    "selector": {
+     "a": "b"
+    },
+    "template": {
+     "metadata": {
+      "labels": {
+       "a": "b"
+      }
+     },
+     "spec": {
+      "containers": [
+       {
+        "image": "busybox",
+        "imagePullPolicy": "Always",
+        "name": "c",
+        "resources": {},
+        "terminationMessagePath": "/dev/termination-log",
+        "terminationMessagePolicy": "File"
+       }
+      ],
+      "dnsPolicy": "ClusterFirst",
+      "restartPolicy": "Always",
+      "schedulerName": "default-scheduler",
+      "securityContext": {},
+      "terminationGracePeriodSeconds": 30,
+      "volumes": [
+       {
+        "hostPath": {
+         "path": "/x",
+         "type": ""
+        },
+        "name": "v"
+       }
+      ]
+     }
+    }
+   },
+   "status": {
+    "replicas": 0
+   }
+  },
+  "ok": true,
+  "valueStructs": [
+   "metadata",
+   "spec",
+   "spec.template.metadata",
+   "spec.template.spec",
+   "spec.template.spec.volumes.0",
+   "spec.template.spec.containers.0",
+   "spec.template.spec.containers.0.resources",
+   "status"
+  ]
+ },
+ {
+  "id": "cronjob/volume-5",
+  "object": {
+   "apiVersion": "batch/v1",
+   "kind": "CronJob",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "concurrencyPolicy": "Allow",
+    "failedJobsHistoryLimit": 1,
+    "jobTemplate": {
+     "metadata": {},
+     "spec": {
+      "template": {
+       "metadata": {
+        "labels": {
+         "a": "b"
+        }
+       },
+       "spec": {
+        "containers": [
+         {
+          "image": "busybox",
+          "imagePullPolicy": "Always",
+          "name": "c",
+          "resources": {},
+          "terminationMessagePath": "/dev/termination-log",
+          "terminationMessagePolicy": "File"
+         }
+        ],
+        "dnsPolicy": "ClusterFirst",
+        "restartPolicy": "Never",
+        "schedulerName": "default-scheduler",
+        "securityContext": {},
+        "terminationGracePeriodSeconds": 30,
+        "volumes": [
+         {
+          "hostPath": {
+           "path": "/x",
+           "type": ""
+          },
+          "name": "v"
+         }
+        ]
+       }
+      }
+     }
+    },
+    "schedule": "* * * * *",
+    "successfulJobsHistoryLimit": 3,
+    "suspend": false
+   },
+   "status": {}
+  },
+  "ok": true,
+  "valueStructs": [
+   "metadata",
+   "spec",
+   "spec.jobTemplate",
+   "spec.jobTemplate.metadata",
+   "spec.jobTemplate.spec",
+   "spec.jobTemplate.spec.template",
+   "spec.jobTemplate.spec.template.metadata",
+   "spec.jobTemplate.spec.template.spec",
+   "spec.jobTemplate.spec.template.spec.volumes.0",
+   "spec.jobTemplate.spec.template.spec.containers.0",
+   "spec.jobTemplate.spec.template.spec.containers.0.resources",
+   "status"
+  ]
+ },
+ {
+  "id": "podtemplate/volume-6",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "PodTemplate",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "template": {
+    "metadata": {
+     "labels": {
+      "a": "b"
+     }
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "imagePullPolicy": "Always",
+       "name": "c",
+       "resources": {},
+       "terminationMessagePath": "/dev/termination-log",
+       "terminationMessagePolicy": "File"
+      }
+     ],
+     "dnsPolicy": "ClusterFirst",
+     "restartPolicy": "Always",
+     "schedulerName": "default-scheduler",
+     "securityContext": {},
+     "terminationGracePeriodSeconds": 30,
+     "volumes": [
+      {
+       "emptyDir": {},
+       "name": "v"
+      }
+     ]
+    }
+   }
+  },
+  "ok": true,
+  "valueStructs": [
+   "metadata",
+   "template",
+   "template.metadata",
+   "template.spec",
+   "template.spec.volumes.0",
+   "template.spec.containers.0",
+   "template.spec.containers.0.resources"
+  ]
+ },
+ {
+  "id": "statefulset/volume-6",
+  "object": {
+   "apiVersion": "apps/v1",
+   "kind": "StatefulSet",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "persistentVolumeClaimRetentionPolicy": {
+     "whenDeleted": "Retain",
+     "whenScaled": "Retain"
+    },
+    "podManagementPolicy": "OrderedReady",
+    "replicas": 1,
+    "revisionHistoryLimit": 10,
+    "selector": {
+     "matchLabels": {
+      "a": "b"
+     }
+    },
+    "serviceName": "s",
+    "template": {
+     "metadata": {
+      "labels": {
+       "a": "b"
+      }
+     },
+     "spec": {
+      "containers": [
+       {
+        "image": "busybox",
+        "imagePullPolicy": "Always",
+        "name": "c",
+        "resources": {},
+        "terminationMessagePath": "/dev/termination-log",
+        "terminationMessagePolicy": "File"
+       }
+      ],
+      "dnsPolicy": "ClusterFirst",
+      "restartPolicy": "Always",
+      "schedulerName": "default-scheduler",
+      "securityContext": {},
+      "terminationGracePeriodSeconds": 30,
+      "volumes": [
+       {
+        "emptyDir": {},
+        "name": "v"
+       }
+      ]
+     }
+    },
+    "updateStrategy": {
+     "rollingUpdate": {
+      "partition": 0
+     },
+     "type": "RollingUpdate"
+    }
+   },
+   "status": {
+    "availableReplicas": 0,
+    "replicas": 0
+   }
+  },
+  "ok": true,
+  "valueStructs": [
+   "metadata",
+   "spec",
+   "spec.template",
+   "spec.template.metadata",
+   "spec.template.spec",
+   "spec.template.spec.volumes.0",
+   "spec.template.spec.containers.0",
+   "spec.template.spec.containers.0.resources",
+   "spec.updateStrategy",
+   "status"
+  ]
+ },
+ {
+  "id": "rc/volume-6",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "ReplicationController",
+   "metadata": {
+    "labels": {
+     "a": "b"
+    },
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "replicas": 1,
+    "selector": {
+     "a": "b"
+    },
+    "template": {
+     "metadata": {
+      "labels": {
+       "a": "b"
+      }
+     },
+     "spec": {
+      "containers": [
+       {
+        "image": "busybox",
+        "imagePullPolicy": "Always",
+        "name": "c",
+        "resources": {},
+        "terminationMessagePath": "/dev/termination-log",
+        "terminationMessagePolicy": "File"
+       }
+      ],
+      "dnsPolicy": "ClusterFirst",
+      "restartPolicy": "Always",
+      "schedulerName": "default-scheduler",
+      "securityContext": {},
+      "terminationGracePeriodSeconds": 30,
+      "volumes": [
+       {
+        "emptyDir": {},
+        "name": "v"
+       }
+      ]
+     }
+    }
+   },
+   "status": {
+    "replicas": 0
+   }
+  },
+  "ok": true,
+  "valueStructs": [
+   "metadata",
+   "spec",
+   "spec.template.metadata",
+   "spec.template.spec",
+   "spec.template.spec.volumes.0",
+   "spec.template.spec.containers.0",
+   "spec.template.spec.containers.0.resources",
+   "status"
+  ]
+ },
+ {
+  "id": "cronjob/volume-6",
+  "object": {
+   "apiVersion": "batch/v1",
+   "kind": "CronJob",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "concurrencyPolicy": "Allow",
+    "failedJobsHistoryLimit": 1,
+    "jobTemplate": {
+     "metadata": {},
+     "spec": {
+      "template": {
+       "metadata": {
+        "labels": {
+         "a": "b"
+        }
+       },
+       "spec": {
+        "containers": [
+         {
+          "image": "busybox",
+          "imagePullPolicy": "Always",
+          "name": "c",
+          "resources": {},
+          "terminationMessagePath": "/dev/termination-log",
+          "terminationMessagePolicy": "File"
+         }
+        ],
+        "dnsPolicy": "ClusterFirst",
+        "restartPolicy": "Never",
+        "schedulerName": "default-scheduler",
+        "securityContext": {},
+        "terminationGracePeriodSeconds": 30,
+        "volumes": [
+         {
+          "emptyDir": {},
+          "name": "v"
+         }
+        ]
+       }
+      }
+     }
+    },
+    "schedule": "* * * * *",
+    "successfulJobsHistoryLimit": 3,
+    "suspend": false
+   },
+   "status": {}
+  },
+  "ok": true,
+  "valueStructs": [
+   "metadata",
+   "spec",
+   "spec.jobTemplate",
+   "spec.jobTemplate.metadata",
+   "spec.jobTemplate.spec",
+   "spec.jobTemplate.spec.template",
+   "spec.jobTemplate.spec.template.metadata",
+   "spec.jobTemplate.spec.template.spec",
+   "spec.jobTemplate.spec.template.spec.volumes.0",
+   "spec.jobTemplate.spec.template.spec.containers.0",
+   "spec.jobTemplate.spec.template.spec.containers.0.resources",
+   "status"
+  ]
+ },
+ {
+  "id": "podtemplate/volume-7",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "PodTemplate",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "template": {
+    "metadata": {
+     "labels": {
+      "a": "b"
+     }
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "imagePullPolicy": "Always",
+       "name": "c",
+       "resources": {},
+       "terminationMessagePath": "/dev/termination-log",
+       "terminationMessagePolicy": "File"
+      }
+     ],
+     "dnsPolicy": "ClusterFirst",
+     "restartPolicy": "Always",
+     "schedulerName": "default-scheduler",
+     "securityContext": {},
+     "terminationGracePeriodSeconds": 30,
+     "volumes": [
+      {
+       "iscsi": {
+        "iqn": "i",
+        "iscsiInterface": "default",
+        "lun": 0,
+        "targetPortal": "1.2.3.4"
+       },
+       "name": "v"
+      }
+     ]
+    }
+   }
+  },
+  "ok": true,
+  "valueStructs": [
+   "metadata",
+   "template",
+   "template.metadata",
+   "template.spec",
+   "template.spec.volumes.0",
+   "template.spec.containers.0",
+   "template.spec.containers.0.resources"
+  ]
+ },
+ {
+  "id": "statefulset/volume-7",
+  "object": {
+   "apiVersion": "apps/v1",
+   "kind": "StatefulSet",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "persistentVolumeClaimRetentionPolicy": {
+     "whenDeleted": "Retain",
+     "whenScaled": "Retain"
+    },
+    "podManagementPolicy": "OrderedReady",
+    "replicas": 1,
+    "revisionHistoryLimit": 10,
+    "selector": {
+     "matchLabels": {
+      "a": "b"
+     }
+    },
+    "serviceName": "s",
+    "template": {
+     "metadata": {
+      "labels": {
+       "a": "b"
+      }
+     },
+     "spec": {
+      "containers": [
+       {
+        "image": "busybox",
+        "imagePullPolicy": "Always",
+        "name": "c",
+        "resources": {},
+        "terminationMessagePath": "/dev/termination-log",
+        "terminationMessagePolicy": "File"
+       }
+      ],
+      "dnsPolicy": "ClusterFirst",
+      "restartPolicy": "Always",
+      "schedulerName": "default-scheduler",
+      "securityContext": {},
+      "terminationGracePeriodSeconds": 30,
+      "volumes": [
+       {
+        "iscsi": {
+         "iqn": "i",
+         "iscsiInterface": "default",
+         "lun": 0,
+         "targetPortal": "1.2.3.4"
+        },
+        "name": "v"
+       }
+      ]
+     }
+    },
+    "updateStrategy": {
+     "rollingUpdate": {
+      "partition": 0
+     },
+     "type": "RollingUpdate"
+    }
+   },
+   "status": {
+    "availableReplicas": 0,
+    "replicas": 0
+   }
+  },
+  "ok": true,
+  "valueStructs": [
+   "metadata",
+   "spec",
+   "spec.template",
+   "spec.template.metadata",
+   "spec.template.spec",
+   "spec.template.spec.volumes.0",
+   "spec.template.spec.containers.0",
+   "spec.template.spec.containers.0.resources",
+   "spec.updateStrategy",
+   "status"
+  ]
+ },
+ {
+  "id": "rc/volume-7",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "ReplicationController",
+   "metadata": {
+    "labels": {
+     "a": "b"
+    },
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "replicas": 1,
+    "selector": {
+     "a": "b"
+    },
+    "template": {
+     "metadata": {
+      "labels": {
+       "a": "b"
+      }
+     },
+     "spec": {
+      "containers": [
+       {
+        "image": "busybox",
+        "imagePullPolicy": "Always",
+        "name": "c",
+        "resources": {},
+        "terminationMessagePath": "/dev/termination-log",
+        "terminationMessagePolicy": "File"
+       }
+      ],
+      "dnsPolicy": "ClusterFirst",
+      "restartPolicy": "Always",
+      "schedulerName": "default-scheduler",
+      "securityContext": {},
+      "terminationGracePeriodSeconds": 30,
+      "volumes": [
+       {
+        "iscsi": {
+         "iqn": "i",
+         "iscsiInterface": "default",
+         "lun": 0,
+         "targetPortal": "1.2.3.4"
+        },
+        "name": "v"
+       }
+      ]
+     }
+    }
+   },
+   "status": {
+    "replicas": 0
+   }
+  },
+  "ok": true,
+  "valueStructs": [
+   "metadata",
+   "spec",
+   "spec.template.metadata",
+   "spec.template.spec",
+   "spec.template.spec.volumes.0",
+   "spec.template.spec.containers.0",
+   "spec.template.spec.containers.0.resources",
+   "status"
+  ]
+ },
+ {
+  "id": "cronjob/volume-7",
+  "object": {
+   "apiVersion": "batch/v1",
+   "kind": "CronJob",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "concurrencyPolicy": "Allow",
+    "failedJobsHistoryLimit": 1,
+    "jobTemplate": {
+     "metadata": {},
+     "spec": {
+      "template": {
+       "metadata": {
+        "labels": {
+         "a": "b"
+        }
+       },
+       "spec": {
+        "containers": [
+         {
+          "image": "busybox",
+          "imagePullPolicy": "Always",
+          "name": "c",
+          "resources": {},
+          "terminationMessagePath": "/dev/termination-log",
+          "terminationMessagePolicy": "File"
+         }
+        ],
+        "dnsPolicy": "ClusterFirst",
+        "restartPolicy": "Never",
+        "schedulerName": "default-scheduler",
+        "securityContext": {},
+        "terminationGracePeriodSeconds": 30,
+        "volumes": [
+         {
+          "iscsi": {
+           "iqn": "i",
+           "iscsiInterface": "default",
+           "lun": 0,
+           "targetPortal": "1.2.3.4"
+          },
+          "name": "v"
+         }
+        ]
+       }
+      }
+     }
+    },
+    "schedule": "* * * * *",
+    "successfulJobsHistoryLimit": 3,
+    "suspend": false
+   },
+   "status": {}
+  },
+  "ok": true,
+  "valueStructs": [
+   "metadata",
+   "spec",
+   "spec.jobTemplate",
+   "spec.jobTemplate.metadata",
+   "spec.jobTemplate.spec",
+   "spec.jobTemplate.spec.template",
+   "spec.jobTemplate.spec.template.metadata",
+   "spec.jobTemplate.spec.template.spec",
+   "spec.jobTemplate.spec.template.spec.volumes.0",
+   "spec.jobTemplate.spec.template.spec.containers.0",
+   "spec.jobTemplate.spec.template.spec.containers.0.resources",
+   "status"
+  ]
+ },
+ {
+  "id": "podtemplate/volume-8",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "PodTemplate",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "template": {
+    "metadata": {
+     "labels": {
+      "a": "b"
+     }
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "imagePullPolicy": "Always",
+       "name": "c",
+       "resources": {},
+       "terminationMessagePath": "/dev/termination-log",
+       "terminationMessagePolicy": "File"
+      }
+     ],
+     "dnsPolicy": "ClusterFirst",
+     "restartPolicy": "Always",
+     "schedulerName": "default-scheduler",
+     "securityContext": {},
+     "terminationGracePeriodSeconds": 30,
+     "volumes": [
+      {
+       "name": "v",
+       "rbd": {
+        "image": "i",
+        "keyring": "/etc/ceph/keyring",
+        "monitors": [
+         "m"
+        ],
+        "pool": "rbd",
+        "user": "admin"
+       }
+      }
+     ]
+    }
+   }
+  },
+  "ok": true,
+  "valueStructs": [
+   "metadata",
+   "template",
+   "template.metadata",
+   "template.spec",
+   "template.spec.volumes.0",
+   "template.spec.containers.0",
+   "template.spec.containers.0.resources"
+  ]
+ },
+ {
+  "id": "statefulset/volume-8",
+  "object": {
+   "apiVersion": "apps/v1",
+   "kind": "StatefulSet",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "persistentVolumeClaimRetentionPolicy": {
+     "whenDeleted": "Retain",
+     "whenScaled": "Retain"
+    },
+    "podManagementPolicy": "OrderedReady",
+    "replicas": 1,
+    "revisionHistoryLimit": 10,
+    "selector": {
+     "matchLabels": {
+      "a": "b"
+     }
+    },
+    "serviceName": "s",
+    "template": {
+     "metadata": {
+      "labels": {
+       "a": "b"
+      }
+     },
+     "spec": {
+      "containers": [
+       {
+        "image": "busybox",
+        "imagePullPolicy": "Always",
+        "name": "c",
+        "resources": {},
+        "terminationMessagePath": "/dev/termination-log",
+        "terminationMessagePolicy": "File"
+       }
+      ],
+      "dnsPolicy": "ClusterFirst",
+      "restartPolicy": "Always",
+      "schedulerName": "default-scheduler",
+      "securityContext": {},
+      "terminationGracePeriodSeconds": 30,
+      "volumes": [
+       {
+        "name": "v",
+        "rbd": {
+         "image": "i",
+         "keyring": "/etc/ceph/keyring",
+         "monitors": [
+          "m"
+         ],
+         "pool": "rbd",
+         "user": "admin"
+        }
+       }
+      ]
+     }
+    },
+    "updateStrategy": {
+     "rollingUpdate": {
+      "partition": 0
+     },
+     "type": "RollingUpdate"
+    }
+   },
+   "status": {
+    "availableReplicas": 0,
+    "replicas": 0
+   }
+  },
+  "ok": true,
+  "valueStructs": [
+   "metadata",
+   "spec",
+   "spec.template",
+   "spec.template.metadata",
+   "spec.template.spec",
+   "spec.template.spec.volumes.0",
+   "spec.template.spec.containers.0",
+   "spec.template.spec.containers.0.resources",
+   "spec.updateStrategy",
+   "status"
+  ]
+ },
+ {
+  "id": "rc/volume-8",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "ReplicationController",
+   "metadata": {
+    "labels": {
+     "a": "b"
+    },
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "replicas": 1,
+    "selector": {
+     "a": "b"
+    },
+    "template": {
+     "metadata": {
+      "labels": {
+       "a": "b"
+      }
+     },
+     "spec": {
+      "containers": [
+       {
+        "image": "busybox",
+        "imagePullPolicy": "Always",
+        "name": "c",
+        "resources": {},
+        "terminationMessagePath": "/dev/termination-log",
+        "terminationMessagePolicy": "File"
+       }
+      ],
+      "dnsPolicy": "ClusterFirst",
+      "restartPolicy": "Always",
+      "schedulerName": "default-scheduler",
+      "securityContext": {},
+      "terminationGracePeriodSeconds": 30,
+      "volumes": [
+       {
+        "name": "v",
+        "rbd": {
+         "image": "i",
+         "keyring": "/etc/ceph/keyring",
+         "monitors": [
+          "m"
+         ],
+         "pool": "rbd",
+         "user": "admin"
+        }
+       }
+      ]
+     }
+    }
+   },
+   "status": {
+    "replicas": 0
+   }
+  },
+  "ok": true,
+  "valueStructs": [
+   "metadata",
+   "spec",
+   "spec.template.metadata",
+   "spec.template.spec",
+   "spec.template.spec.volumes.0",
+   "spec.template.spec.containers.0",
+   "spec.template.spec.containers.0.resources",
+   "status"
+  ]
+ },
+ {
+  "id": "cronjob/volume-8",
+  "object": {
+   "apiVersion": "batch/v1",
+   "kind": "CronJob",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "concurrencyPolicy": "Allow",
+    "failedJobsHistoryLimit": 1,
+    "jobTemplate": {
+     "metadata": {},
+     "spec": {
+      "template": {
+       "metadata": {
+        "labels": {
+         "a": "b"
+        }
+       },
+       "spec": {
+        "containers": [
+         {
+          "image": "busybox",
+          "imagePullPolicy": "Always",
+          "name": "c",
+          "resources": {},
+          "terminationMessagePath": "/dev/termination-log",
+          "terminationMessagePolicy": "File"
+         }
+        ],
+        "dnsPolicy": "ClusterFirst",
+        "restartPolicy": "Never",
+        "schedulerName": "default-scheduler",
+        "securityContext": {},
+        "terminationGracePeriodSeconds": 30,
+        "volumes": [
+         {
+          "name": "v",
+          "rbd": {
+           "image": "i",
+           "keyring": "/etc/ceph/keyring",
+           "monitors": [
+            "m"
+           ],
+           "pool": "rbd",
+           "user": "admin"
+          }
+         }
+        ]
+       }
+      }
+     }
+    },
+    "schedule": "* * * * *",
+    "successfulJobsHistoryLimit": 3,
+    "suspend": false
+   },
+   "status": {}
+  },
+  "ok": true,
+  "valueStructs": [
+   "metadata",
+   "spec",
+   "spec.jobTemplate",
+   "spec.jobTemplate.metadata",
+   "spec.jobTemplate.spec",
+   "spec.jobTemplate.spec.template",
+   "spec.jobTemplate.spec.template.metadata",
+   "spec.jobTemplate.spec.template.spec",
+   "spec.jobTemplate.spec.template.spec.volumes.0",
+   "spec.jobTemplate.spec.template.spec.containers.0",
+   "spec.jobTemplate.spec.template.spec.containers.0.resources",
+   "status"
+  ]
+ },
+ {
+  "id": "podtemplate/volume-9",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "PodTemplate",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "template": {
+    "metadata": {
+     "labels": {
+      "a": "b"
+     }
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "imagePullPolicy": "Always",
+       "name": "c",
+       "resources": {},
+       "terminationMessagePath": "/dev/termination-log",
+       "terminationMessagePolicy": "File"
+      }
+     ],
+     "dnsPolicy": "ClusterFirst",
+     "restartPolicy": "Always",
+     "schedulerName": "default-scheduler",
+     "securityContext": {},
+     "terminationGracePeriodSeconds": 30,
+     "volumes": [
+      {
+       "azureDisk": {
+        "cachingMode": "ReadWrite",
+        "diskName": "d",
+        "diskURI": "u",
+        "fsType": "ext4",
+        "kind": "Shared",
+        "readOnly": false
+       },
+       "name": "v"
+      }
+     ]
+    }
+   }
+  },
+  "ok": true,
+  "valueStructs": [
+   "metadata",
+   "template",
+   "template.metadata",
+   "template.spec",
+   "template.spec.volumes.0",
+   "template.spec.containers.0",
+   "template.spec.containers.0.resources"
+  ]
+ },
+ {
+  "id": "statefulset/volume-9",
+  "object": {
+   "apiVersion": "apps/v1",
+   "kind": "StatefulSet",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "persistentVolumeClaimRetentionPolicy": {
+     "whenDeleted": "Retain",
+     "whenScaled": "Retain"
+    },
+    "podManagementPolicy": "OrderedReady",
+    "replicas": 1,
+    "revisionHistoryLimit": 10,
+    "selector": {
+     "matchLabels": {
+      "a": "b"
+     }
+    },
+    "serviceName": "s",
+    "template": {
+     "metadata": {
+      "labels": {
+       "a": "b"
+      }
+     },
+     "spec": {
+      "containers": [
+       {
+        "image": "busybox",
+        "imagePullPolicy": "Always",
+        "name": "c",
+        "resources": {},
+        "terminationMessagePath": "/dev/termination-log",
+        "terminationMessagePolicy": "File"
+       }
+      ],
+      "dnsPolicy": "ClusterFirst",
+      "restartPolicy": "Always",
+      "schedulerName": "default-scheduler",
+      "securityContext": {},
+      "terminationGracePeriodSeconds": 30,
+      "volumes": [
+       {
+        "azureDisk": {
+         "cachingMode": "ReadWrite",
+         "diskName": "d",
+         "diskURI": "u",
+         "fsType": "ext4",
+         "kind": "Shared",
+         "readOnly": false
+        },
+        "name": "v"
+       }
+      ]
+     }
+    },
+    "updateStrategy": {
+     "rollingUpdate": {
+      "partition": 0
+     },
+     "type": "RollingUpdate"
+    }
+   },
+   "status": {
+    "availableReplicas": 0,
+    "replicas": 0
+   }
+  },
+  "ok": true,
+  "valueStructs": [
+   "metadata",
+   "spec",
+   "spec.template",
+   "spec.template.metadata",
+   "spec.template.spec",
+   "spec.template.spec.volumes.0",
+   "spec.template.spec.containers.0",
+   "spec.template.spec.containers.0.resources",
+   "spec.updateStrategy",
+   "status"
+  ]
+ },
+ {
+  "id": "rc/volume-9",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "ReplicationController",
+   "metadata": {
+    "labels": {
+     "a": "b"
+    },
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "replicas": 1,
+    "selector": {
+     "a": "b"
+    },
+    "template": {
+     "metadata": {
+      "labels": {
+       "a": "b"
+      }
+     },
+     "spec": {
+      "containers": [
+       {
+        "image": "busybox",
+        "imagePullPolicy": "Always",
+        "name": "c",
+        "resources": {},
+        "terminationMessagePath": "/dev/termination-log",
+        "terminationMessagePolicy": "File"
+       }
+      ],
+      "dnsPolicy": "ClusterFirst",
+      "restartPolicy": "Always",
+      "schedulerName": "default-scheduler",
+      "securityContext": {},
+      "terminationGracePeriodSeconds": 30,
+      "volumes": [
+       {
+        "azureDisk": {
+         "cachingMode": "ReadWrite",
+         "diskName": "d",
+         "diskURI": "u",
+         "fsType": "ext4",
+         "kind": "Shared",
+         "readOnly": false
+        },
+        "name": "v"
+       }
+      ]
+     }
+    }
+   },
+   "status": {
+    "replicas": 0
+   }
+  },
+  "ok": true,
+  "valueStructs": [
+   "metadata",
+   "spec",
+   "spec.template.metadata",
+   "spec.template.spec",
+   "spec.template.spec.volumes.0",
+   "spec.template.spec.containers.0",
+   "spec.template.spec.containers.0.resources",
+   "status"
+  ]
+ },
+ {
+  "id": "cronjob/volume-9",
+  "object": {
+   "apiVersion": "batch/v1",
+   "kind": "CronJob",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "concurrencyPolicy": "Allow",
+    "failedJobsHistoryLimit": 1,
+    "jobTemplate": {
+     "metadata": {},
+     "spec": {
+      "template": {
+       "metadata": {
+        "labels": {
+         "a": "b"
+        }
+       },
+       "spec": {
+        "containers": [
+         {
+          "image": "busybox",
+          "imagePullPolicy": "Always",
+          "name": "c",
+          "resources": {},
+          "terminationMessagePath": "/dev/termination-log",
+          "terminationMessagePolicy": "File"
+         }
+        ],
+        "dnsPolicy": "ClusterFirst",
+        "restartPolicy": "Never",
+        "schedulerName": "default-scheduler",
+        "securityContext": {},
+        "terminationGracePeriodSeconds": 30,
+        "volumes": [
+         {
+          "azureDisk": {
+           "cachingMode": "ReadWrite",
+           "diskName": "d",
+           "diskURI": "u",
+           "fsType": "ext4",
+           "kind": "Shared",
+           "readOnly": false
+          },
+          "name": "v"
+         }
+        ]
+       }
+      }
+     }
+    },
+    "schedule": "* * * * *",
+    "successfulJobsHistoryLimit": 3,
+    "suspend": false
+   },
+   "status": {}
+  },
+  "ok": true,
+  "valueStructs": [
+   "metadata",
+   "spec",
+   "spec.jobTemplate",
+   "spec.jobTemplate.metadata",
+   "spec.jobTemplate.spec",
+   "spec.jobTemplate.spec.template",
+   "spec.jobTemplate.spec.template.metadata",
+   "spec.jobTemplate.spec.template.spec",
+   "spec.jobTemplate.spec.template.spec.volumes.0",
+   "spec.jobTemplate.spec.template.spec.containers.0",
+   "spec.jobTemplate.spec.template.spec.containers.0.resources",
+   "status"
+  ]
+ },
+ {
+  "id": "podtemplate/volume-10",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "PodTemplate",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "template": {
+    "metadata": {
+     "labels": {
+      "a": "b"
+     }
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "imagePullPolicy": "Always",
+       "name": "c",
+       "resources": {},
+       "terminationMessagePath": "/dev/termination-log",
+       "terminationMessagePolicy": "File"
+      }
+     ],
+     "dnsPolicy": "ClusterFirst",
+     "restartPolicy": "Always",
+     "schedulerName": "default-scheduler",
+     "securityContext": {},
+     "terminationGracePeriodSeconds": 30,
+     "volumes": [
+      {
+       "name": "v",
+       "scaleIO": {
+        "fsType": "xfs",
+        "gateway": "g",
+        "secretRef": {
+         "name": "n"
+        },
+        "storageMode": "ThinProvisioned",
+        "system": "s"
+       }
+      }
+     ]
+    }
+   }
+  },
+  "ok": true,
+  "valueStructs": [
+   "metadata",
+   "template",
+   "template.metadata",
+   "template.spec",
+   "template.spec.volumes.0",
+   "template.spec.containers.0",
+   "template.spec.containers.0.resources"
+  ]
+ },
+ {
+  "id": "statefulset/volume-10",
+  "object": {
+   "apiVersion": "apps/v1",
+   "kind": "StatefulSet",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "persistentVolumeClaimRetentionPolicy": {
+     "whenDeleted": "Retain",
+     "whenScaled": "Retain"
+    },
+    "podManagementPolicy": "OrderedReady",
+    "replicas": 1,
+    "revisionHistoryLimit": 10,
+    "selector": {
+     "matchLabels": {
+      "a": "b"
+     }
+    },
+    "serviceName": "s",
+    "template": {
+     "metadata": {
+      "labels": {
+       "a": "b"
+      }
+     },
+     "spec": {
+      "containers": [
+       {
+        "image": "busybox",
+        "imagePullPolicy": "Always",
+        "name": "c",
+        "resources": {},
+        "terminationMessagePath": "/dev/termination-log",
+        "terminationMessagePolicy": "File"
+       }
+      ],
+      "dnsPolicy": "ClusterFirst",
+      "restartPolicy": "Always",
+      "schedulerName": "default-scheduler",
+      "securityContext": {},
+      "terminationGracePeriodSeconds": 30,
+      "volumes": [
+       {
+        "name": "v",
+        "scaleIO": {
+         "fsType": "xfs",
+         "gateway": "g",
+         "secretRef": {
+          "name": "n"
+         },
+         "storageMode": "ThinProvisioned",
+         "system": "s"
+        }
+       }
+      ]
+     }
+    },
+    "updateStrategy": {
+     "rollingUpdate": {
+      "partition": 0
+     },
+     "type": "RollingUpdate"
+    }
+   },
+   "status": {
+    "availableReplicas": 0,
+    "replicas": 0
+   }
+  },
+  "ok": true,
+  "valueStructs": [
+   "metadata",
+   "spec",
+   "spec.template",
+   "spec.template.metadata",
+   "spec.template.spec",
+   "spec.template.spec.volumes.0",
+   "spec.template.spec.containers.0",
+   "spec.template.spec.containers.0.resources",
+   "spec.updateStrategy",
+   "status"
+  ]
+ },
+ {
+  "id": "rc/volume-10",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "ReplicationController",
+   "metadata": {
+    "labels": {
+     "a": "b"
+    },
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "replicas": 1,
+    "selector": {
+     "a": "b"
+    },
+    "template": {
+     "metadata": {
+      "labels": {
+       "a": "b"
+      }
+     },
+     "spec": {
+      "containers": [
+       {
+        "image": "busybox",
+        "imagePullPolicy": "Always",
+        "name": "c",
+        "resources": {},
+        "terminationMessagePath": "/dev/termination-log",
+        "terminationMessagePolicy": "File"
+       }
+      ],
+      "dnsPolicy": "ClusterFirst",
+      "restartPolicy": "Always",
+      "schedulerName": "default-scheduler",
+      "securityContext": {},
+      "terminationGracePeriodSeconds": 30,
+      "volumes": [
+       {
+        "name": "v",
+        "scaleIO": {
+         "fsType": "xfs",
+         "gateway": "g",
+         "secretRef": {
+          "name": "n"
+         },
+         "storageMode": "ThinProvisioned",
+         "system": "s"
+        }
+       }
+      ]
+     }
+    }
+   },
+   "status": {
+    "replicas": 0
+   }
+  },
+  "ok": true,
+  "valueStructs": [
+   "metadata",
+   "spec",
+   "spec.template.metadata",
+   "spec.template.spec",
+   "spec.template.spec.volumes.0",
+   "spec.template.spec.containers.0",
+   "spec.template.spec.containers.0.resources",
+   "status"
+  ]
+ },
+ {
+  "id": "cronjob/volume-10",
+  "object": {
+   "apiVersion": "batch/v1",
+   "kind": "CronJob",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "concurrencyPolicy": "Allow",
+    "failedJobsHistoryLimit": 1,
+    "jobTemplate": {
+     "metadata": {},
+     "spec": {
+      "template": {
+       "metadata": {
+        "labels": {
+         "a": "b"
+        }
+       },
+       "spec": {
+        "containers": [
+         {
+          "image": "busybox",
+          "imagePullPolicy": "Always",
+          "name": "c",
+          "resources": {},
+          "terminationMessagePath": "/dev/termination-log",
+          "terminationMessagePolicy": "File"
+         }
+        ],
+        "dnsPolicy": "ClusterFirst",
+        "restartPolicy": "Never",
+        "schedulerName": "default-scheduler",
+        "securityContext": {},
+        "terminationGracePeriodSeconds": 30,
+        "volumes": [
+         {
+          "name": "v",
+          "scaleIO": {
+           "fsType": "xfs",
+           "gateway": "g",
+           "secretRef": {
+            "name": "n"
+           },
+           "storageMode": "ThinProvisioned",
+           "system": "s"
+          }
+         }
+        ]
+       }
+      }
+     }
+    },
+    "schedule": "* * * * *",
+    "successfulJobsHistoryLimit": 3,
+    "suspend": false
+   },
+   "status": {}
+  },
+  "ok": true,
+  "valueStructs": [
+   "metadata",
+   "spec",
+   "spec.jobTemplate",
+   "spec.jobTemplate.metadata",
+   "spec.jobTemplate.spec",
+   "spec.jobTemplate.spec.template",
+   "spec.jobTemplate.spec.template.metadata",
+   "spec.jobTemplate.spec.template.spec",
+   "spec.jobTemplate.spec.template.spec.volumes.0",
+   "spec.jobTemplate.spec.template.spec.containers.0",
+   "spec.jobTemplate.spec.template.spec.containers.0.resources",
+   "status"
+  ]
+ },
+ {
+  "id": "podtemplate/volume-11",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "PodTemplate",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "template": {
+    "metadata": {
+     "labels": {
+      "a": "b"
+     }
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "imagePullPolicy": "Always",
+       "name": "c",
+       "resources": {},
+       "terminationMessagePath": "/dev/termination-log",
+       "terminationMessagePolicy": "File"
+      }
+     ],
+     "dnsPolicy": "ClusterFirst",
+     "restartPolicy": "Always",
+     "schedulerName": "default-scheduler",
+     "securityContext": {},
+     "terminationGracePeriodSeconds": 30,
+     "volumes": [
+      {
+       "ephemeral": {
+        "volumeClaimTemplate": {
+         "metadata": {},
+         "spec": {
+          "resources": {
+           "requests": {
+            "storage": "1Gi"
+           }
+          },
+          "volumeMode": "Filesystem"
+         }
+        }
+       },
+       "name": "v"
+      }
+     ]
+    }
+   }
+  },
+  "ok": true,
+  "valueStructs": [
+   "metadata",
+   "template",
+   "template.metadata",
+   "template.spec",
+   "template.spec.volumes.0",
+   "template.spec.volumes.0.ephemeral.volumeClaimTemplate.metadata",
+   "template.spec.volumes.0.ephemeral.volumeClaimTemplate.spec",
+   "template.spec.volumes.0.ephemeral.volumeClaimTemplate.spec.resources",
+   "template.spec.containers.0",
+   "template.spec.containers.0.resources"
+  ]
+ },
+ {
+  "id": "statefulset/volume-11",
+  "object": {
+   "apiVersion": "apps/v1",
+   "kind": "StatefulSet",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "persistentVolumeClaimRetentionPolicy": {
+     "whenDeleted": "Retain",
+     "whenScaled": "Retain"
+    },
+    "podManagementPolicy": "OrderedReady",
+    "replicas": 1,
+    "revisionHistoryLimit": 10,
+    "selector": {
+     "matchLabels": {
+      "a": "b"
+     }
+    },
+    "serviceName": "s",
+    "template": {
+     "metadata": {
+      "labels": {
+       "a": "b"
+      }
+     },
+     "spec": {
+      "containers": [
+       {
+        "image": "busybox",
+        "imagePullPolicy": "Always",
+        "name": "c",
+        "resources": {},
+        "terminationMessagePath": "/dev/termination-log",
+        "terminationMessagePolicy": "File"
+       }
+      ],
+      "dnsPolicy": "ClusterFirst",
+      "restartPolicy": "Always",
+      "schedulerName": "default-scheduler",
+      "securityContext": {},
+      "terminationGracePeriodSeconds": 30,
+      "volumes": [
+       {
+        "ephemeral": {
+         "volumeClaimTemplate": {
+          "metadata": {},
+          "spec": {
+           "resources": {
+            "requests": {
+             "storage": "1Gi"
+            }
+           },
+           "volumeMode": "Filesystem"
+          }
+         }
+        },
+        "name": "v"
+       }
+      ]
+     }
+    },
+    "updateStrategy": {
+     "rollingUpdate": {
+      "partition": 0
+     },
+     "type": "RollingUpdate"
+    }
+   },
+   "status": {
+    "availableReplicas": 0,
+    "replicas": 0
+   }
+  },
+  "ok": true,
+  "valueStructs": [
+   "metadata",
+   "spec",
+   "spec.template",
+   "spec.template.metadata",
+   "spec.template.spec",
+   "spec.template.spec.volumes.0",
+   "spec.template.spec.volumes.0.ephemeral.volumeClaimTemplate.metadata",
+   "spec.template.spec.volumes.0.ephemeral.volumeClaimTemplate.spec",
+   "spec.template.spec.volumes.0.ephemeral.volumeClaimTemplate.spec.resources",
+   "spec.template.spec.containers.0",
+   "spec.template.spec.containers.0.resources",
+   "spec.updateStrategy",
+   "status"
+  ]
+ },
+ {
+  "id": "rc/volume-11",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "ReplicationController",
+   "metadata": {
+    "labels": {
+     "a": "b"
+    },
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "replicas": 1,
+    "selector": {
+     "a": "b"
+    },
+    "template": {
+     "metadata": {
+      "labels": {
+       "a": "b"
+      }
+     },
+     "spec": {
+      "containers": [
+       {
+        "image": "busybox",
+        "imagePullPolicy": "Always",
+        "name": "c",
+        "resources": {},
+        "terminationMessagePath": "/dev/termination-log",
+        "terminationMessagePolicy": "File"
+       }
+      ],
+      "dnsPolicy": "ClusterFirst",
+      "restartPolicy": "Always",
+      "schedulerName": "default-scheduler",
+      "securityContext": {},
+      "terminationGracePeriodSeconds": 30,
+      "volumes": [
+       {
+        "ephemeral": {
+         "volumeClaimTemplate": {
+          "metadata": {},
+          "spec": {
+           "resources": {
+            "requests": {
+             "storage": "1Gi"
+            }
+           },
+           "volumeMode": "Filesystem"
+          }
+         }
+        },
+        "name": "v"
+       }
+      ]
+     }
+    }
+   },
+   "status": {
+    "replicas": 0
+   }
+  },
+  "ok": true,
+  "valueStructs": [
+   "metadata",
+   "spec",
+   "spec.template.metadata",
+   "spec.template.spec",
+   "spec.template.spec.volumes.0",
+   "spec.template.spec.volumes.0.ephemeral.volumeClaimTemplate.metadata",
+   "spec.template.spec.volumes.0.ephemeral.volumeClaimTemplate.spec",
+   "spec.template.spec.volumes.0.ephemeral.volumeClaimTemplate.spec.resources",
+   "spec.template.spec.containers.0",
+   "spec.template.spec.containers.0.resources",
+   "status"
+  ]
+ },
+ {
+  "id": "cronjob/volume-11",
+  "object": {
+   "apiVersion": "batch/v1",
+   "kind": "CronJob",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "concurrencyPolicy": "Allow",
+    "failedJobsHistoryLimit": 1,
+    "jobTemplate": {
+     "metadata": {},
+     "spec": {
+      "template": {
+       "metadata": {
+        "labels": {
+         "a": "b"
+        }
+       },
+       "spec": {
+        "containers": [
+         {
+          "image": "busybox",
+          "imagePullPolicy": "Always",
+          "name": "c",
+          "resources": {},
+          "terminationMessagePath": "/dev/termination-log",
+          "terminationMessagePolicy": "File"
+         }
+        ],
+        "dnsPolicy": "ClusterFirst",
+        "restartPolicy": "Never",
+        "schedulerName": "default-scheduler",
+        "securityContext": {},
+        "terminationGracePeriodSeconds": 30,
+        "volumes": [
+         {
+          "ephemeral": {
+           "volumeClaimTemplate": {
+            "metadata": {},
+            "spec": {
+             "resources": {
+              "requests": {
+               "storage": "1Gi"
+              }
+             },
+             "volumeMode": "Filesystem"
+            }
+           }
+          },
+          "name": "v"
+         }
+        ]
+       }
+      }
+     }
+    },
+    "schedule": "* * * * *",
+    "successfulJobsHistoryLimit": 3,
+    "suspend": false
+   },
+   "status": {}
+  },
+  "ok": true,
+  "valueStructs": [
+   "metadata",
+   "spec",
+   "spec.jobTemplate",
+   "spec.jobTemplate.metadata",
+   "spec.jobTemplate.spec",
+   "spec.jobTemplate.spec.template",
+   "spec.jobTemplate.spec.template.metadata",
+   "spec.jobTemplate.spec.template.spec",
+   "spec.jobTemplate.spec.template.spec.volumes.0",
+   "spec.jobTemplate.spec.template.spec.volumes.0.ephemeral.volumeClaimTemplate.metadata",
+   "spec.jobTemplate.spec.template.spec.volumes.0.ephemeral.volumeClaimTemplate.spec",
+   "spec.jobTemplate.spec.template.spec.volumes.0.ephemeral.volumeClaimTemplate.spec.resources",
+   "spec.jobTemplate.spec.template.spec.containers.0",
+   "spec.jobTemplate.spec.template.spec.containers.0.resources",
+   "status"
+  ]
+ },
+ {
+  "id": "podtemplate/volume-12",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "PodTemplate",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "template": {
+    "metadata": {
+     "labels": {
+      "a": "b"
+     }
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "imagePullPolicy": "Always",
+       "name": "c",
+       "resources": {},
+       "terminationMessagePath": "/dev/termination-log",
+       "terminationMessagePolicy": "File"
+      }
+     ],
+     "dnsPolicy": "ClusterFirst",
+     "restartPolicy": "Always",
+     "schedulerName": "default-scheduler",
+     "securityContext": {},
+     "terminationGracePeriodSeconds": 30,
+     "volumes": [
+      {
+       "image": {
+        "pullPolicy": "Always",
+        "reference": "r"
+       },
+       "name": "v"
+      }
+     ]
+    }
+   }
+  },
+  "ok": true,
+  "valueStructs": [
+   "metadata",
+   "template",
+   "template.metadata",
+   "template.spec",
+   "template.spec.volumes.0",
+   "template.spec.containers.0",
+   "template.spec.containers.0.resources"
+  ]
+ },
+ {
+  "id": "statefulset/volume-12",
+  "object": {
+   "apiVersion": "apps/v1",
+   "kind": "StatefulSet",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "persistentVolumeClaimRetentionPolicy": {
+     "whenDeleted": "Retain",
+     "whenScaled": "Retain"
+    },
+    "podManagementPolicy": "OrderedReady",
+    "replicas": 1,
+    "revisionHistoryLimit": 10,
+    "selector": {
+     "matchLabels": {
+      "a": "b"
+     }
+    },
+    "serviceName": "s",
+    "template": {
+     "metadata": {
+      "labels": {
+       "a": "b"
+      }
+     },
+     "spec": {
+      "containers": [
+       {
+        "image": "busybox",
+        "imagePullPolicy": "Always",
+        "name": "c",
+        "resources": {},
+        "terminationMessagePath": "/dev/termination-log",
+        "terminationMessagePolicy": "File"
+       }
+      ],
+      "dnsPolicy": "ClusterFirst",
+      "restartPolicy": "Always",
+      "schedulerName": "default-scheduler",
+      "securityContext": {},
+      "terminationGracePeriodSeconds": 30,
+      "volumes": [
+       {
+        "image": {
+         "pullPolicy": "Always",
+         "reference": "r"
+        },
+        "name": "v"
+       }
+      ]
+     }
+    },
+    "updateStrategy": {
+     "rollingUpdate": {
+      "partition": 0
+     },
+     "type": "RollingUpdate"
+    }
+   },
+   "status": {
+    "availableReplicas": 0,
+    "replicas": 0
+   }
+  },
+  "ok": true,
+  "valueStructs": [
+   "metadata",
+   "spec",
+   "spec.template",
+   "spec.template.metadata",
+   "spec.template.spec",
+   "spec.template.spec.volumes.0",
+   "spec.template.spec.containers.0",
+   "spec.template.spec.containers.0.resources",
+   "spec.updateStrategy",
+   "status"
+  ]
+ },
+ {
+  "id": "rc/volume-12",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "ReplicationController",
+   "metadata": {
+    "labels": {
+     "a": "b"
+    },
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "replicas": 1,
+    "selector": {
+     "a": "b"
+    },
+    "template": {
+     "metadata": {
+      "labels": {
+       "a": "b"
+      }
+     },
+     "spec": {
+      "containers": [
+       {
+        "image": "busybox",
+        "imagePullPolicy": "Always",
+        "name": "c",
+        "resources": {},
+        "terminationMessagePath": "/dev/termination-log",
+        "terminationMessagePolicy": "File"
+       }
+      ],
+      "dnsPolicy": "ClusterFirst",
+      "restartPolicy": "Always",
+      "schedulerName": "default-scheduler",
+      "securityContext": {},
+      "terminationGracePeriodSeconds": 30,
+      "volumes": [
+       {
+        "image": {
+         "pullPolicy": "Always",
+         "reference": "r"
+        },
+        "name": "v"
+       }
+      ]
+     }
+    }
+   },
+   "status": {
+    "replicas": 0
+   }
+  },
+  "ok": true,
+  "valueStructs": [
+   "metadata",
+   "spec",
+   "spec.template.metadata",
+   "spec.template.spec",
+   "spec.template.spec.volumes.0",
+   "spec.template.spec.containers.0",
+   "spec.template.spec.containers.0.resources",
+   "status"
+  ]
+ },
+ {
+  "id": "cronjob/volume-12",
+  "object": {
+   "apiVersion": "batch/v1",
+   "kind": "CronJob",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "concurrencyPolicy": "Allow",
+    "failedJobsHistoryLimit": 1,
+    "jobTemplate": {
+     "metadata": {},
+     "spec": {
+      "template": {
+       "metadata": {
+        "labels": {
+         "a": "b"
+        }
+       },
+       "spec": {
+        "containers": [
+         {
+          "image": "busybox",
+          "imagePullPolicy": "Always",
+          "name": "c",
+          "resources": {},
+          "terminationMessagePath": "/dev/termination-log",
+          "terminationMessagePolicy": "File"
+         }
+        ],
+        "dnsPolicy": "ClusterFirst",
+        "restartPolicy": "Never",
+        "schedulerName": "default-scheduler",
+        "securityContext": {},
+        "terminationGracePeriodSeconds": 30,
+        "volumes": [
+         {
+          "image": {
+           "pullPolicy": "Always",
+           "reference": "r"
+          },
+          "name": "v"
+         }
+        ]
+       }
+      }
+     }
+    },
+    "schedule": "* * * * *",
+    "successfulJobsHistoryLimit": 3,
+    "suspend": false
+   },
+   "status": {}
+  },
+  "ok": true,
+  "valueStructs": [
+   "metadata",
+   "spec",
+   "spec.jobTemplate",
+   "spec.jobTemplate.metadata",
+   "spec.jobTemplate.spec",
+   "spec.jobTemplate.spec.template",
+   "spec.jobTemplate.spec.template.metadata",
+   "spec.jobTemplate.spec.template.spec",
+   "spec.jobTemplate.spec.template.spec.volumes.0",
+   "spec.jobTemplate.spec.template.spec.containers.0",
+   "spec.jobTemplate.spec.template.spec.containers.0.resources",
+   "status"
+  ]
+ },
+ {
+  "id": "podtemplate/volume-13",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "PodTemplate",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "template": {
+    "metadata": {
+     "labels": {
+      "a": "b"
+     }
+    },
+    "spec": {
+     "containers": [
+      {
+       "image": "busybox",
+       "imagePullPolicy": "Always",
+       "name": "c",
+       "resources": {},
+       "terminationMessagePath": "/dev/termination-log",
+       "terminationMessagePolicy": "File"
+      }
+     ],
+     "dnsPolicy": "ClusterFirst",
+     "restartPolicy": "Always",
+     "schedulerName": "default-scheduler",
+     "securityContext": {},
+     "terminationGracePeriodSeconds": 30,
+     "volumes": [
+      {
+       "name": "v",
+       "nfs": {
+        "path": "/p",
+        "server": "s"
+       }
+      }
+     ]
+    }
+   }
+  },
+  "ok": true,
+  "valueStructs": [
+   "metadata",
+   "template",
+   "template.metadata",
+   "template.spec",
+   "template.spec.volumes.0",
+   "template.spec.containers.0",
+   "template.spec.containers.0.resources"
+  ]
+ },
+ {
+  "id": "statefulset/volume-13",
+  "object": {
+   "apiVersion": "apps/v1",
+   "kind": "StatefulSet",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "persistentVolumeClaimRetentionPolicy": {
+     "whenDeleted": "Retain",
+     "whenScaled": "Retain"
+    },
+    "podManagementPolicy": "OrderedReady",
+    "replicas": 1,
+    "revisionHistoryLimit": 10,
+    "selector": {
+     "matchLabels": {
+      "a": "b"
+     }
+    },
+    "serviceName": "s",
+    "template": {
+     "metadata": {
+      "labels": {
+       "a": "b"
+      }
+     },
+     "spec": {
+      "containers": [
+       {
+        "image": "busybox",
+        "imagePullPolicy": "Always",
+        "name": "c",
+        "resources": {},
+        "terminationMessagePath": "/dev/termination-log",
+        "terminationMessagePolicy": "File"
+       }
+      ],
+      "dnsPolicy": "ClusterFirst",
+      "restartPolicy": "Always",
+      "schedulerName": "default-scheduler",
+      "securityContext": {},
+      "terminationGracePeriodSeconds": 30,
+      "volumes": [
+       {
+        "name": "v",
+        "nfs": {
+         "path": "/p",
+         "server": "s"
+        }
+       }
+      ]
+     }
+    },
+    "updateStrategy": {
+     "rollingUpdate": {
+      "partition": 0
+     },
+     "type": "RollingUpdate"
+    }
+   },
+   "status": {
+    "availableReplicas": 0,
+    "replicas": 0
+   }
+  },
+  "ok": true,
+  "valueStructs": [
+   "metadata",
+   "spec",
+   "spec.template",
+   "spec.template.metadata",
+   "spec.template.spec",
+   "spec.template.spec.volumes.0",
+   "spec.template.spec.containers.0",
+   "spec.template.spec.containers.0.resources",
+   "spec.updateStrategy",
+   "status"
+  ]
+ },
+ {
+  "id": "rc/volume-13",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "ReplicationController",
+   "metadata": {
+    "labels": {
+     "a": "b"
+    },
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "replicas": 1,
+    "selector": {
+     "a": "b"
+    },
+    "template": {
+     "metadata": {
+      "labels": {
+       "a": "b"
+      }
+     },
+     "spec": {
+      "containers": [
+       {
+        "image": "busybox",
+        "imagePullPolicy": "Always",
+        "name": "c",
+        "resources": {},
+        "terminationMessagePath": "/dev/termination-log",
+        "terminationMessagePolicy": "File"
+       }
+      ],
+      "dnsPolicy": "ClusterFirst",
+      "restartPolicy": "Always",
+      "schedulerName": "default-scheduler",
+      "securityContext": {},
+      "terminationGracePeriodSeconds": 30,
+      "volumes": [
+       {
+        "name": "v",
+        "nfs": {
+         "path": "/p",
+         "server": "s"
+        }
+       }
+      ]
+     }
+    }
+   },
+   "status": {
+    "replicas": 0
+   }
+  },
+  "ok": true,
+  "valueStructs": [
+   "metadata",
+   "spec",
+   "spec.template.metadata",
+   "spec.template.spec",
+   "spec.template.spec.volumes.0",
+   "spec.template.spec.containers.0",
+   "spec.template.spec.containers.0.resources",
+   "status"
+  ]
+ },
+ {
+  "id": "cronjob/volume-13",
+  "object": {
+   "apiVersion": "batch/v1",
+   "kind": "CronJob",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "concurrencyPolicy": "Allow",
+    "failedJobsHistoryLimit": 1,
+    "jobTemplate": {
+     "metadata": {},
+     "spec": {
+      "template": {
+       "metadata": {
+        "labels": {
+         "a": "b"
+        }
+       },
+       "spec": {
+        "containers": [
+         {
+          "image": "busybox",
+          "imagePullPolicy": "Always",
+          "name": "c",
+          "resources": {},
+          "terminationMessagePath": "/dev/termination-log",
+          "terminationMessagePolicy": "File"
+         }
+        ],
+        "dnsPolicy": "ClusterFirst",
+        "restartPolicy": "Never",
+        "schedulerName": "default-scheduler",
+        "securityContext": {},
+        "terminationGracePeriodSeconds": 30,
+        "volumes": [
+         {
+          "name": "v",
+          "nfs": {
+           "path": "/p",
+           "server": "s"
+          }
+         }
+        ]
+       }
+      }
+     }
+    },
+    "schedule": "* * * * *",
+    "successfulJobsHistoryLimit": 3,
+    "suspend": false
+   },
+   "status": {}
+  },
+  "ok": true,
+  "valueStructs": [
+   "metadata",
+   "spec",
+   "spec.jobTemplate",
+   "spec.jobTemplate.metadata",
+   "spec.jobTemplate.spec",
+   "spec.jobTemplate.spec.template",
+   "spec.jobTemplate.spec.template.metadata",
+   "spec.jobTemplate.spec.template.spec",
+   "spec.jobTemplate.spec.template.spec.volumes.0",
+   "spec.jobTemplate.spec.template.spec.containers.0",
+   "spec.jobTemplate.spec.template.spec.containers.0.resources",
+   "status"
+  ]
+ },
+ {
+  "id": "ingressclass/no-params",
+  "object": {
+   "apiVersion": "networking.k8s.io/v1",
+   "kind": "IngressClass",
+   "metadata": {
+    "name": "x"
+   },
+   "spec": {
+    "controller": "example.com/c"
+   }
+  },
+  "ok": true,
+  "valueStructs": [
+   "metadata",
+   "spec"
+  ]
+ },
+ {
+  "id": "ingressclass/params-no-scope",
+  "object": {
+   "apiVersion": "networking.k8s.io/v1",
+   "kind": "IngressClass",
+   "metadata": {
+    "name": "x"
+   },
+   "spec": {
+    "controller": "example.com/c",
+    "parameters": {
+     "kind": "K",
+     "name": "n",
+     "scope": "Cluster"
+    }
+   }
+  },
+  "ok": true,
+  "valueStructs": [
+   "metadata",
+   "spec"
+  ]
+ },
+ {
+  "id": "ingressclass/params-empty-scope",
+  "object": {
+   "apiVersion": "networking.k8s.io/v1",
+   "kind": "IngressClass",
+   "metadata": {
+    "name": "x"
+   },
+   "spec": {
+    "controller": "example.com/c",
+    "parameters": {
+     "kind": "K",
+     "name": "n",
+     "scope": ""
+    }
+   }
+  },
+  "ok": true,
+  "valueStructs": [
+   "metadata",
+   "spec"
+  ]
+ },
+ {
+  "id": "ingressclass/params-namespace",
+  "object": {
+   "apiVersion": "networking.k8s.io/v1",
+   "kind": "IngressClass",
+   "metadata": {
+    "name": "x"
+   },
+   "spec": {
+    "controller": "example.com/c",
+    "parameters": {
+     "kind": "K",
+     "name": "n",
+     "namespace": "ns",
+     "scope": "Namespace"
+    }
+   }
+  },
+  "ok": true,
+  "valueStructs": [
+   "metadata",
+   "spec"
+  ]
+ },
+ {
+  "id": "ingressclass/params-empty",
+  "object": {
+   "apiVersion": "networking.k8s.io/v1",
+   "kind": "IngressClass",
+   "metadata": {
+    "name": "x"
+   },
+   "spec": {
+    "controller": "example.com/c",
+    "parameters": {
+     "kind": "",
+     "name": "",
+     "scope": "Cluster"
+    }
+   }
+  },
+  "ok": true,
+  "valueStructs": [
+   "metadata",
+   "spec"
+  ]
+ },
+ {
+  "id": "ingressclass/no-spec",
+  "object": {
+   "apiVersion": "networking.k8s.io/v1",
+   "kind": "IngressClass",
+   "metadata": {
+    "name": "x"
+   },
+   "spec": {}
+  },
+  "ok": true,
+  "valueStructs": [
+   "metadata",
+   "spec"
+  ]
+ },
+ {
+  "id": "servicecidr/minimal",
+  "object": {
+   "apiVersion": "networking.k8s.io/v1",
+   "kind": "ServiceCIDR",
+   "metadata": {
+    "name": "x"
+   },
+   "spec": {
+    "cidrs": [
+     "10.96.0.0/24"
+    ]
+   },
+   "status": {}
+  },
+  "ok": true,
+  "valueStructs": [
+   "metadata",
+   "spec",
+   "status"
+  ]
+ },
+ {
+  "id": "servicecidr/empty",
+  "object": {
+   "apiVersion": "networking.k8s.io/v1",
+   "kind": "ServiceCIDR",
+   "metadata": {
+    "name": "x"
+   },
+   "spec": {},
+   "status": {}
+  },
+  "ok": true,
+  "valueStructs": [
+   "metadata",
+   "spec",
+   "status"
+  ]
+ },
+ {
+  "id": "ipaddress/minimal",
+  "object": {
+   "apiVersion": "networking.k8s.io/v1",
+   "kind": "IPAddress",
+   "metadata": {
+    "name": "10.96.0.1"
+   },
+   "spec": {
+    "parentRef": {
+     "name": "s",
+     "namespace": "default",
+     "resource": "services"
+    }
+   }
+  },
+  "ok": true,
+  "valueStructs": [
+   "metadata",
+   "spec"
+  ]
+ },
+ {
+  "id": "controllerrevision/minimal",
+  "object": {
+   "apiVersion": "apps/v1",
+   "data": null,
+   "kind": "ControllerRevision",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "revision": 1
+  },
+  "ok": true,
+  "valueStructs": [
+   "metadata"
+  ]
+ },
+ {
+  "id": "controllerrevision/data",
+  "object": {
+   "apiVersion": "apps/v1",
+   "data": {
+    "spec": {
+     "template": {
+      "$patch": "replace"
+     }
+    }
+   },
+   "kind": "ControllerRevision",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "revision": 2
+  },
+  "ok": true,
+  "valueStructs": [
+   "metadata"
+  ]
+ },
+ {
+  "id": "event/minimal",
+  "object": {
+   "apiVersion": "v1",
+   "eventTime": null,
+   "firstTimestamp": null,
+   "involvedObject": {
+    "kind": "Pod",
+    "name": "p"
+   },
+   "kind": "Event",
+   "lastTimestamp": null,
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "reportingComponent": "",
+   "reportingInstance": "",
+   "source": {}
+  },
+  "ok": true,
+  "valueStructs": [
+   "metadata",
+   "involvedObject",
+   "source"
+  ]
+ },
+ {
+  "id": "event/full",
+  "object": {
+   "action": "a",
+   "apiVersion": "v1",
+   "count": 1,
+   "eventTime": null,
+   "firstTimestamp": null,
+   "involvedObject": {
+    "kind": "Pod",
+    "name": "p",
+    "namespace": "default"
+   },
+   "kind": "Event",
+   "lastTimestamp": null,
+   "message": "m",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "reason": "R",
+   "reportingComponent": "example.com/c",
+   "reportingInstance": "i",
+   "series": {
+    "count": 2,
+    "lastObservedTime": null
+   },
+   "source": {
+    "component": "c"
+   },
+   "type": "Normal"
+  },
+  "ok": true,
+  "valueStructs": [
+   "metadata",
+   "involvedObject",
+   "source"
+  ]
+ },
+ {
+  "id": "ingress/default-backend",
+  "object": {
+   "apiVersion": "networking.k8s.io/v1",
+   "kind": "Ingress",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "defaultBackend": {
+     "service": {
+      "name": "s",
+      "port": {
+       "name": "http"
+      }
+     }
+    }
+   },
+   "status": {
+    "loadBalancer": {}
+   }
+  },
+  "ok": true,
+  "valueStructs": [
+   "metadata",
+   "spec",
+   "spec.defaultBackend.service.port",
+   "status",
+   "status.loadBalancer"
+  ]
+ },
+ {
+  "id": "ingress/tls-pathtype",
+  "object": {
+   "apiVersion": "networking.k8s.io/v1",
+   "kind": "Ingress",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "ingressClassName": "c",
+    "rules": [
+     {
+      "host": "a.example.com",
+      "http": {
+       "paths": [
+        {
+         "backend": {
+          "resource": {
+           "apiGroup": null,
+           "kind": "K",
+           "name": "n"
+          }
+         },
+         "path": "/",
+         "pathType": "Prefix"
+        }
+       ]
+      }
+     }
+    ],
+    "tls": [
+     {
+      "hosts": [
+       "a.example.com"
+      ]
+     }
+    ]
+   },
+   "status": {
+    "loadBalancer": {}
+   }
+  },
+  "ok": true,
+  "valueStructs": [
+   "metadata",
+   "spec",
+   "spec.tls.0",
+   "spec.rules.0",
+   "spec.rules.0.http.paths.0",
+   "spec.rules.0.http.paths.0.backend",
+   "status",
+   "status.loadBalancer"
+  ]
+ },
+ {
+  "id": "pdb/max-unavailable",
+  "object": {
+   "apiVersion": "policy/v1",
+   "kind": "PodDisruptionBudget",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "maxUnavailable": "50%",
+    "unhealthyPodEvictionPolicy": "AlwaysAllow"
+   },
+   "status": {
+    "currentHealthy": 0,
+    "desiredHealthy": 0,
+    "disruptionsAllowed": 0,
+    "expectedPods": 0
+   }
+  },
+  "ok": true,
+  "valueStructs": [
+   "metadata",
+   "spec",
+   "status"
+  ]
+ },
+ {
+  "id": "pdb/empty-spec",
+  "object": {
+   "apiVersion": "policy/v1",
+   "kind": "PodDisruptionBudget",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {},
+   "status": {
+    "currentHealthy": 0,
+    "desiredHealthy": 0,
+    "disruptionsAllowed": 0,
+    "expectedPods": 0
+   }
+  },
+  "ok": true,
+  "valueStructs": [
+   "metadata",
+   "spec",
+   "status"
+  ]
+ },
+ {
+  "id": "eps/empty-port",
+  "object": {
+   "addressType": "IPv6",
+   "apiVersion": "discovery.k8s.io/v1",
+   "endpoints": [
+    {
+     "addresses": [
+      "fd00::1"
+     ],
+     "conditions": {}
+    }
+   ],
+   "kind": "EndpointSlice",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "ports": [
+    {
+     "name": "",
+     "protocol": "TCP"
+    }
+   ]
+  },
+  "ok": true,
+  "valueStructs": [
+   "metadata",
+   "endpoints.0",
+   "endpoints.0.conditions",
+   "ports.0"
+  ]
+ },
+ {
+  "id": "eps/port-fields",
+  "object": {
+   "addressType": "IPv4",
+   "apiVersion": "discovery.k8s.io/v1",
+   "endpoints": [],
+   "kind": "EndpointSlice",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "ports": [
+    {
+     "name": "",
+     "port": 53,
+     "protocol": "UDP"
+    }
+   ]
+  },
+  "ok": true,
+  "valueStructs": [
+   "metadata",
+   "ports.0"
+  ]
  }
 ]

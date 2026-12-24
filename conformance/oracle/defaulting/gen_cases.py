@@ -257,5 +257,66 @@ for n in range(150):
     add(f"deployment/seeded-{n}", "apps/v1", "Deployment",
         {"spec": {"selector": SEL, "template": tmpl(copy.deepcopy(spec))}})
 
+# --- further kinds ----------------------------------------------------------
+# Appended at the end so the seeded cases above do not change.
+CLUSTER = {"name": "x"}
+NET = "networking.k8s.io/v1"
+
+# The volume-source and pod-template defaulters outside a Pod
+# (SetObjectDefaults_{PodTemplate,StatefulSet,ReplicationController,CronJob}).
+add("podtemplate/minimal", "v1", "PodTemplate", {"template": tmpl(podspec())})
+add("podtemplate/hostnetwork-ports", "v1", "PodTemplate", {"template": tmpl(podspec(
+    hostNetwork=True, containers=[container(ports=[{"containerPort": 8080}])]))})
+add("podtemplate/limits", "v1", "PodTemplate", {"template": tmpl(podspec(containers=[container(
+    resources={"limits": {"cpu": "1.0005"}})]))})
+for i, v in enumerate(vols):
+    add(f"podtemplate/volume-{i}", "v1", "PodTemplate", {"template": tmpl(podspec(volumes=[v]))})
+    add(f"statefulset/volume-{i}", "apps/v1", "StatefulSet", {"spec": {
+        "selector": SEL, "serviceName": "s", "template": tmpl(podspec(volumes=[v]))}})
+    add(f"rc/volume-{i}", "v1", "ReplicationController", {"spec": {"template": tmpl(podspec(volumes=[v]))}})
+    add(f"cronjob/volume-{i}", "batch/v1", "CronJob", {"spec": {"schedule": "* * * * *", "jobTemplate": {"spec": {
+        "template": tmpl(podspec(restartPolicy="Never", volumes=[v]))}}}})
+
+# SetDefaults_IngressClass.
+for label, params in {
+    "no-params": None,
+    "params-no-scope": {"kind": "K", "name": "n"},
+    "params-empty-scope": {"kind": "K", "name": "n", "scope": ""},
+    "params-namespace": {"kind": "K", "name": "n", "scope": "Namespace", "namespace": "ns"},
+    "params-empty": {},
+}.items():
+    spec = {"controller": "example.com/c"}
+    if params is not None:
+        spec["parameters"] = params
+    add(f"ingressclass/{label}", NET, "IngressClass", {"metadata": CLUSTER, "spec": spec})
+add("ingressclass/no-spec", NET, "IngressClass", {"metadata": CLUSTER})
+
+# Kinds without a defaulter: decoding must add nothing.
+add("servicecidr/minimal", NET, "ServiceCIDR", {"metadata": CLUSTER, "spec": {"cidrs": ["10.96.0.0/24"]}})
+add("servicecidr/empty", NET, "ServiceCIDR", {"metadata": CLUSTER})
+add("ipaddress/minimal", NET, "IPAddress", {"metadata": {"name": "10.96.0.1"}, "spec": {
+    "parentRef": {"resource": "services", "namespace": "default", "name": "s"}}})
+add("controllerrevision/minimal", "apps/v1", "ControllerRevision", {"revision": 1})
+add("controllerrevision/data", "apps/v1", "ControllerRevision",
+    {"revision": 2, "data": {"spec": {"template": {"$patch": "replace"}}}})
+add("event/minimal", "v1", "Event", {"involvedObject": {"kind": "Pod", "name": "p"}})
+add("event/full", "v1", "Event", {"involvedObject": {"kind": "Pod", "name": "p", "namespace": "default"},
+    "reason": "R", "message": "m", "type": "Normal", "count": 1, "source": {"component": "c"},
+    "series": {"count": 2}, "action": "a", "reportingComponent": "example.com/c", "reportingInstance": "i"})
+
+# More shapes for the kinds with a single case above.
+add("ingress/default-backend", NET, "Ingress", {"spec": {"defaultBackend": {
+    "service": {"name": "s", "port": {"name": "http"}}}}})
+add("ingress/tls-pathtype", NET, "Ingress", {"spec": {"ingressClassName": "c", "tls": [{"hosts": ["a.example.com"]}],
+    "rules": [{"host": "a.example.com", "http": {"paths": [{"path": "/", "pathType": "Prefix",
+        "backend": {"resource": {"kind": "K", "name": "n"}}}]}}]}})
+add("pdb/max-unavailable", "policy/v1", "PodDisruptionBudget", {"spec": {
+    "maxUnavailable": "50%", "unhealthyPodEvictionPolicy": "AlwaysAllow"}})
+add("pdb/empty-spec", "policy/v1", "PodDisruptionBudget", {"spec": {}})
+add("eps/empty-port", "discovery.k8s.io/v1", "EndpointSlice", {"addressType": "IPv6", "ports": [{}],
+    "endpoints": [{"addresses": ["fd00::1"], "conditions": {}}]})
+add("eps/port-fields", "discovery.k8s.io/v1", "EndpointSlice", {"addressType": "IPv4",
+    "ports": [{"name": "", "protocol": "UDP", "port": 53}], "endpoints": []})
+
 json.dump(cases, open(sys.argv[1], "w"), indent=1, sort_keys=True)
 open(sys.argv[1], "a").write("\n")

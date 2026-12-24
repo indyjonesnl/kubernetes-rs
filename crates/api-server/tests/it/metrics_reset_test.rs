@@ -67,8 +67,11 @@ async fn delete_metrics_resets_vec_metrics_when_profiling_is_enabled() {
     assert!(!b.contains("type=\"boom\""), "series survived reset: {b}");
 }
 
+/// `DefaultMetrics` is `legacyregistry.Handler()` behind `PathRecorderMux`,
+/// neither of which looks at the method: without profiling DELETE serves the
+/// metrics like any other method and resets nothing.
 #[tokio::test]
-async fn delete_metrics_is_not_routed_when_profiling_is_disabled() {
+async fn delete_metrics_does_not_reset_when_profiling_is_disabled() {
     let (app, metrics) = app(false, true);
     metrics
         .api_server
@@ -77,11 +80,25 @@ async fn delete_metrics_is_not_routed_when_profiling_is_disabled() {
         .errors_total
         .with_label_values(&["boom"])
         .inc();
-    // DefaultMetrics: GET only.
-    let (s, _) = call(&app, "DELETE").await;
-    assert_eq!(s, StatusCode::METHOD_NOT_ALLOWED);
+    for method in ["DELETE", "POST"] {
+        let (s, b) = call(&app, method).await;
+        assert_eq!(s, StatusCode::OK, "{method}");
+        assert!(b.contains(SERIES), "{method}: {b}");
+    }
     let (_, b) = call(&app, "GET").await;
     assert!(b.contains(SERIES), "{b}");
+}
+
+/// `HandlerWithReset` (component-base/metrics/http.go:77-87) resets on DELETE
+/// only; every other method serves the metrics.
+#[tokio::test]
+async fn other_methods_serve_metrics_when_profiling_is_enabled() {
+    let (app, _metrics) = app(true, true);
+    for method in ["POST", "PUT", "PATCH", "OPTIONS"] {
+        let (s, b) = call(&app, method).await;
+        assert_eq!(s, StatusCode::OK, "{method}");
+        assert_ne!(b, "metrics reset\n", "{method}");
+    }
 }
 
 #[tokio::test]

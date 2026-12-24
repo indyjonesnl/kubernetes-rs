@@ -89,6 +89,26 @@ pub fn default_token_request_spec(obj: &mut crate::resources::authentication::To
 pub fn default_host_path_volume_source(obj: &mut crate::resources::pod::HostPathVolumeSource) {
     obj.type_.get_or_insert_with(String::new);
 }
+/// `initContainerAnnotations` (pkg/apis/core/v1/conversion.go:510-515).
+const INIT_CONTAINER_ANNOTATIONS: [&str; 4] = [
+    "pod.beta.kubernetes.io/init-containers",
+    "pod.alpha.kubernetes.io/init-containers",
+    "pod.beta.kubernetes.io/init-container-statuses",
+    "pod.alpha.kubernetes.io/init-container-statuses",
+];
+
+/// `dropInitContainerAnnotations` (pkg/apis/core/v1/conversion.go:517-548):
+/// the annotations that carried init containers before they were a field.
+/// Upstream drops them when converting a Pod (:374-398) or a PodTemplateSpec
+/// (:232-254) in either direction.
+pub fn drop_init_container_annotations(metadata: &mut crate::types::ObjectMeta) {
+    if let Some(annotations) = metadata.annotations.as_mut() {
+        for key in INIT_CONTAINER_ANNOTATIONS {
+            annotations.remove(key);
+        }
+    }
+}
+
 /// `spec.serviceAccount` (`DeprecatedServiceAccount`) is an alias of
 /// `spec.serviceAccountName`.
 ///

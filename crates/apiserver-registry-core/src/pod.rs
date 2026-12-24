@@ -41,6 +41,7 @@ use kubernetes_rs_common::fieldmanager::ResetFields;
 /// requests). Upstream's codec applies them on every decode, before
 /// `ValidatePod` sees the object.
 pub fn convert_to_internal(pod: &mut Pod) {
+    kubernetes_rs_common::defaults::drop_init_container_annotations(&mut pod.metadata);
     if let Some(status) = pod.status.as_mut() {
         kubernetes_rs_apiserver_defaults::defaults::apply_pod_status_resource_defaults(status);
     }
@@ -1871,5 +1872,25 @@ fn default_pdb_status() -> kubernetes_rs_common::resources::PodDisruptionBudgetS
         observed_generation: None,
         conditions: None,
         disrupted_pods: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `Convert_v1_Pod_To_core_Pod` (pkg/apis/core/v1/conversion.go:374-381).
+    #[test]
+    fn decoding_a_pod_drops_legacy_init_container_annotations() {
+        let mut pod: Pod = serde_json::from_value(serde_json::json!({
+            "apiVersion": "v1", "kind": "Pod",
+            "metadata": {"name": "p", "annotations": {
+                "pod.beta.kubernetes.io/init-containers": "[]"
+            }},
+            "spec": {"containers": []}
+        }))
+        .unwrap();
+        convert_to_internal(&mut pod);
+        assert_eq!(pod.metadata.annotations.unwrap_or_default().len(), 0);
     }
 }

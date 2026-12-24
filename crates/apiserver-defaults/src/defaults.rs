@@ -457,6 +457,9 @@ pub fn apply_pod_defaults(spec: &mut PodSpec) {
 pub fn apply_pod_template_defaults(
     template: &mut kubernetes_rs_common::resources::PodTemplateSpec,
 ) {
+    if let Some(metadata) = template.metadata.as_mut() {
+        kubernetes_rs_common::defaults::drop_init_container_annotations(metadata);
+    }
     apply_pod_spec_defaults(&mut template.spec);
 }
 
@@ -914,6 +917,27 @@ pub fn apply_service_defaults(svc: &mut kubernetes_rs_common::resources::Service
 
 #[cfg(test)]
 mod resource_list_tests {
+    /// `dropInitContainerAnnotations` (pkg/apis/core/v1/conversion.go:517-548)
+    /// runs for `PodTemplateSpec` in both conversion directions (:232-254).
+    #[test]
+    fn pod_template_drops_legacy_init_container_annotations() {
+        let mut template: kubernetes_rs_common::resources::PodTemplateSpec =
+            serde_json::from_value(serde_json::json!({
+                "metadata": {"annotations": {
+                    "pod.beta.kubernetes.io/init-containers": "[]",
+                    "pod.alpha.kubernetes.io/init-containers": "[]",
+                    "pod.beta.kubernetes.io/init-container-statuses": "[]",
+                    "pod.alpha.kubernetes.io/init-container-statuses": "[]",
+                    "keep": "me"
+                }},
+                "spec": {"containers": []}
+            }))
+            .unwrap();
+        super::apply_pod_template_defaults(&mut template);
+        let annotations = template.metadata.unwrap().annotations.unwrap();
+        assert_eq!(annotations.keys().collect::<Vec<_>>(), ["keep"]);
+    }
+
     use super::*;
     use std::collections::HashMap;
 

@@ -2393,6 +2393,40 @@ impl ApiClient {
         self.decode_response(response).await
     }
 
+    /// POST `body` as it is and return the response bytes (`rawhttp.RawPost`).
+    pub async fn post_raw(&self, path: &str, body: Vec<u8>) -> Result<Vec<u8>> {
+        let url = format!("{}{}", self.base_url, path);
+        self.limiter.wait().await?;
+        let mut request = self
+            .with_accept(self.client.post(&url))
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .body(body);
+        request = self.with_user_agent(request);
+        request = self.with_auth(request).await?;
+
+        let response = self
+            .send_retrying(request)
+            .await
+            .context("Failed to send POST request")?;
+
+        if !response.status().is_success() {
+            let status = response.status();
+            let retry_after = error_meta(&response, &self.content);
+            let body = error_body(response).await;
+            return Err(format_status_error(
+                status,
+                &reqwest::Method::POST,
+                &body,
+                retry_after,
+            ));
+        }
+        Ok(response
+            .bytes()
+            .await
+            .context("Failed to read response body")?
+            .to_vec())
+    }
+
     /// DELETE with query parameters and optional JSON body (for DeleteOptions).
     /// Returns the response status code (useful for checking 404 on wait-polling).
     pub async fn delete_with_options(

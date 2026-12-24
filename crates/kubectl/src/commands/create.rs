@@ -1535,27 +1535,8 @@ pub async fn execute(client: &ApiClient, a: &CreateFileArgs, out: &mut dyn Write
         ),
         _ => None,
     };
-    // One source at a time, so that a failure can name it
-    // (`cmdutil.AddSourceToErr`). `-k` is a single source.
-    let sources = match &a.kustomize {
-        Some(dir) => vec![dir.clone()],
-        None => collect_files(&a.files, a.recursive)?,
-    };
     let mut errs = Vec::new();
-    let mut objects = Vec::new();
-    for source in sources {
-        let one = [source.clone()];
-        let selection = Selection {
-            filenames: if a.kustomize.is_some() {
-                &a.files
-            } else {
-                &one
-            },
-            ..selection
-        };
-        let read = read_objects(&selection, &mut errs)?;
-        objects.extend(read.into_iter().map(|o| (source.clone(), o)));
-    }
+    let objects = read_sources(a, &mut errs)?;
 
     // `--dry-run=client` also maps each object, as the builder does.
     let mut mapper = RestMapper::from_server(client).await?;
@@ -1591,6 +1572,38 @@ pub async fn execute(client: &ApiClient, a: &CreateFileArgs, out: &mut dyn Write
         anyhow::bail!("no objects passed to create");
     }
     aggregate(errs).map_or(Ok(()), Err)
+}
+
+/// The objects of `-f`/`-k`, each with the source it came from: one source at
+/// a time, so that a failure can name it (`cmdutil.AddSourceToErr`). `-k` is a
+/// single source.
+pub(crate) fn read_sources(
+    a: &CreateFileArgs,
+    errs: &mut Vec<anyhow::Error>,
+) -> Result<Vec<(String, Value)>> {
+    let sources = match &a.kustomize {
+        Some(dir) => vec![dir.clone()],
+        None => collect_files(&a.files, a.recursive)?,
+    };
+    let mut objects = Vec::new();
+    for source in sources {
+        let one = [source.clone()];
+        let selection = Selection {
+            namespace: &a.namespace,
+            enforce_namespace: a.enforce_namespace,
+            filenames: if a.kustomize.is_some() {
+                &a.files
+            } else {
+                &one
+            },
+            recursive: a.recursive,
+            kustomize: a.kustomize.as_deref(),
+            ..Selection::default()
+        };
+        let read = read_objects(&selection, errs)?;
+        objects.extend(read.into_iter().map(|o| (source.clone(), o)));
+    }
+    Ok(objects)
 }
 
 /// The completed options one object is created with.

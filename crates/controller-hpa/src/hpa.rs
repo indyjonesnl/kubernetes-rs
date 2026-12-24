@@ -1,4 +1,5 @@
 use crate::hpa_events::{metric_failure, metric_name};
+use crate::hpa_monitor::{self, Action, ErrorKind};
 use crate::hpa_pod_grouping as grp_defaults;
 use anyhow::Result;
 use chrono::Utc;
@@ -81,6 +82,7 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
                 Arc::new(FakeMetricsClient::new())
             }
         };
+        hpa_monitor::register_metrics();
         Self {
             workers: CONCURRENT_HPA_SYNCS,
             recorder: EventRecorder::new(Arc::clone(&storage)),
@@ -127,6 +129,7 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
 
     /// Test/explicit constructor — inject any MetricsClient.
     pub fn with_metrics_client(storage: Arc<S>, metrics_client: Arc<dyn MetricsClient>) -> Self {
+        hpa_monitor::register_metrics();
         Self {
             workers: CONCURRENT_HPA_SYNCS,
             recorder: EventRecorder::new(Arc::clone(&storage)),
@@ -311,7 +314,20 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
         Ok(())
     }
 
+    /// One `reconcileAutoscaler`, observed as its deferred
+    /// `ObserveReconciliationResult` does (horizontal.go:761-773).
     async fn reconcile_hpa(&self, hpa: &HorizontalPodAutoscaler) -> Result<()> {
+        let start = std::time::Instant::now();
+        let mut outcome = Outcome::default();
+        let result = self.sync_hpa(hpa, &mut outcome).await;
+        if result.is_err() && outcome.error == ErrorKind::None {
+            outcome.error = ErrorKind::Internal;
+        }
+        hpa_monitor::observe_reconciliation(outcome.action, outcome.error, start.elapsed());
+        result
+    }
+
+    async fn sync_hpa(&self, hpa: &HorizontalPodAutoscaler, outcome: &mut Outcome) -> Result<()> {
         let namespace = hpa.metadata.namespace.as_deref().unwrap_or("default");
         debug!("Reconciling HPA: {}/{}", namespace, hpa.metadata.name);
 
@@ -325,14 +341,27 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
             hpa.spec.max_replicas
         );
 
-        // 1. Get current replica count from target resource
-        let current_replicas = match self.get_current_replicas(namespace, target_ref).await {
+        // 1. Get current replica count from target resource. An apiVersion
+        // `schema.ParseGroupVersion` refuses is `errSpec` (horizontal.go:786-789).
+        let api_version = target_ref.api_version.as_deref().unwrap_or_default();
+        let scale = if api_version.matches('/').count() > 1 {
+            outcome.error = ErrorKind::Spec;
+            Err(anyhow::anyhow!(
+                "unexpected GroupVersion string: {api_version}"
+            ))
+        } else {
+            self.get_current_replicas(namespace, target_ref).await
+        };
+        let current_replicas = match scale {
             Ok(replicas) => replicas,
             Err(e) => {
                 warn!(
                     "Failed to get current replicas for HPA {}/{}: {}",
                     namespace, hpa.metadata.name, e
                 );
+                if outcome.error == ErrorKind::None {
+                    outcome.error = ErrorKind::Internal;
+                }
                 self.record_hpa_event(hpa, EventType::Warning, "FailedGetScale", &e.to_string())
                     .await;
                 // Update status with error condition
@@ -353,7 +382,7 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
 
         // 2. Calculate desired replica count based on metrics
         let (desired_replicas, metric_statuses, rescale_reason) = match self
-            .compute_desired_replicas(hpa, current_replicas, namespace)
+            .compute_desired_replicas(hpa, current_replicas, namespace, &mut outcome.error)
             .await
         {
             Ok(v) => v,
@@ -369,6 +398,9 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
                     &e.to_string(),
                 )
                 .await;
+                // All the metrics failing is wrapped with `%v`, so it is not
+                // `errSpec` any more (horizontal.go:866).
+                outcome.error = ErrorKind::Internal;
                 // Update status with error condition
                 self.update_hpa_status_with_error(
                     hpa,
@@ -396,6 +428,7 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
                 .scale_target(namespace, target_ref, desired_replicas)
                 .await
             {
+                outcome.error = ErrorKind::Internal;
                 error!(
                     "Failed to scale target for HPA {}/{}: {}",
                     namespace, hpa.metadata.name, e
@@ -412,6 +445,7 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
                 return Ok(());
             }
 
+            outcome.action = Action::between(current_replicas, desired_replicas);
             self.record_hpa_event(
                 hpa,
                 EventType::Normal,
@@ -433,6 +467,8 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
                 );
             }
         }
+
+        hpa_monitor::observe_desired_replicas(namespace, &hpa.metadata.name, desired_replicas);
 
         // 4. Update HPA status
         self.update_hpa_status_success(hpa, current_replicas, desired_replicas, metric_statuses)
@@ -713,18 +749,20 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
         namespace: &str,
     ) -> Result<(i32, Vec<MetricStatus>)> {
         let (desired, statuses, _) = self
-            .compute_desired_replicas(hpa, current_replicas, namespace)
+            .compute_desired_replicas(hpa, current_replicas, namespace, &mut ErrorKind::None)
             .await?;
         Ok((desired, statuses))
     }
 
     /// [`Self::calculate_desired_replicas`] plus `rescaleReason`
-    /// (horizontal.go:823-900).
+    /// (horizontal.go:823-900). `partial_error` is set when some metrics failed
+    /// but the others still decide.
     async fn compute_desired_replicas(
         &self,
         hpa: &HorizontalPodAutoscaler,
         current_replicas: i32,
         namespace: &str,
+        partial_error: &mut ErrorKind,
     ) -> Result<(i32, Vec<MetricStatus>, String)> {
         let min_replicas = hpa.spec.min_replicas.unwrap_or(1);
         let max_replicas = hpa.spec.max_replicas;
@@ -779,10 +817,26 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
         let mut invalid = 0;
         let mut first_error = None;
         for (i, metric) in metrics.iter().enumerate() {
-            match self
+            // `computeReplicasForMetric`'s deferred
+            // `ObserveMetricComputationResult` (horizontal.go:445-463).
+            let start = std::time::Instant::now();
+            let computed = self
                 .calculate_replicas_for_metric(metric, current_replicas, namespace, hpa)
-                .await
-            {
+                .await;
+            let (action, error) = match &computed {
+                Ok((proposal, _)) => {
+                    let current = hpa.status.as_ref().map_or(0, |s| s.current_replicas);
+                    (Action::between(current, *proposal), ErrorKind::None)
+                }
+                Err(_) => (Action::None, metric_error_kind(metric)),
+            };
+            hpa_monitor::observe_metric_computation(
+                action,
+                error,
+                start.elapsed(),
+                &metric.metric_type,
+            );
+            match computed {
                 Ok((desired, status)) => {
                     if proposal == 0 || desired > proposal {
                         proposal = desired;
@@ -795,6 +849,9 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
                     self.record_hpa_event(hpa, EventType::Warning, reason, &message)
                         .await;
                     invalid += 1;
+                    // The first error is wrapped with `%v` (horizontal.go:348),
+                    // so the reconcile never sees `errSpec`.
+                    *partial_error = ErrorKind::Internal;
                     first_error.get_or_insert_with(|| {
                         if prefix.is_empty() {
                             anyhow::anyhow!("{message}")
@@ -1492,5 +1549,21 @@ fn milli_value(value: Option<i64>, average_value: Option<i64>) -> MetricValueSta
         value: value.map(format_milli_quantity),
         average_value: average_value.map(format_milli_quantity),
         average_utilization: None,
+    }
+}
+
+/// What one reconcile did, as the `action` and `error` labels.
+#[derive(Default)]
+struct Outcome {
+    action: Action,
+    error: ErrorKind,
+}
+
+/// `errSpec` marks a metric source type the controller does not know
+/// (horizontal.go:504); every other failure is internal.
+fn metric_error_kind(metric: &MetricSpec) -> ErrorKind {
+    match metric.metric_type.as_str() {
+        "Object" | "Pods" | "External" | "Resource" | "ContainerResource" => ErrorKind::Internal,
+        _ => ErrorKind::Spec,
     }
 }

@@ -241,6 +241,11 @@ pub struct Args {
     #[arg(long, allow_negative_numbers = true)]
     pub kube_api_burst: Option<i32>,
 
+    /// `--kube-api-content-type` (options.go:483): content type of requests
+    /// sent to the api-server; overrides `contentType` (default protobuf).
+    #[arg(long)]
+    pub kube_api_content_type: Option<String>,
+
     /// `--event-qps` (options.go:424): QPS to limit event creations; overrides
     /// `eventRecordQPS` (default 50, 0 means client-go's 5).
     #[arg(long, allow_negative_numbers = true)]
@@ -783,6 +788,11 @@ pub async fn run_cli() -> Result<()> {
         },
     };
 
+    let (accept_content_types, content_type) = config::client_content_types(
+        args.kube_api_content_type.as_deref(),
+        config_file.as_ref().and_then(|c| c.content_type.as_deref()),
+    );
+
     // fileCheckFrequency from the config file (None => upstream default 20s).
     let file_check_frequency = config_file.as_ref().and_then(|c| c.file_check_frequency);
     // httpCheckFrequency / staticPodURL / staticPodURLHeader (kubelet.go:366-391).
@@ -1044,7 +1054,10 @@ pub async fn run_cli() -> Result<()> {
             // `rest.SetKubernetesDefaults`: the component's default User-Agent.
             .with_default_user_agent(
                 kubernetes_rs_common::compatibility::default_kubernetes_user_agent(),
-            ))
+            )
+            // `kubeClientConfigOverrides` (server.go:1179-1184): all three
+            // clients are built from the one config.
+            .with_content_config(&accept_content_types, &content_type))
         };
         let client = Arc::new(make_client()?.with_client_go_rate_limit(
             f64::from(limits.kube_api_qps),

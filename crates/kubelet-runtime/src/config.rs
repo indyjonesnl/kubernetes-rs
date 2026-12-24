@@ -625,6 +625,16 @@ pub struct KubeletConfiguration {
     )]
     pub kube_api_burst: Option<i32>,
 
+    /// `contentType` (v1beta1/types.go:527): content type of requests sent to
+    /// the api-server. Unset or empty defaults to protobuf
+    /// (v1beta1/defaults.go:217-219).
+    #[serde(
+        default,
+        rename = "contentType",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub content_type: Option<String>,
+
     /// `imagePullCredentialsVerificationPolicy` (kubelet/apis/config/types.go:170,
     /// KubeletEnsureSecretPulledImages gate): one of `NeverVerify`,
     /// `NeverVerifyPreloadedImages`, `NeverVerifyAllowlistedImages`,
@@ -979,6 +989,26 @@ pub const DEFAULT_KUBE_API_QPS: i32 = 50;
 /// `KubeAPIBurst` default (v1beta1/defaults.go:223-225).
 pub const DEFAULT_KUBE_API_BURST: i32 = 100;
 
+/// `runtime.ContentTypeProtobuf`.
+const CONTENT_TYPE_PROTOBUF: &str = "application/vnd.kubernetes.protobuf";
+
+/// The `AcceptContentTypes` and `ContentType` of the kubelet's api-server
+/// clients: an explicit `--kube-api-content-type` wins over the file's
+/// `contentType`, which defaults to protobuf; then `setContentTypeForClient`
+/// (`cmd/kubelet/app/server.go:1184-1198`). An empty result leaves the
+/// client's own defaults (JSON); an unknown type fails on the first request.
+pub fn client_content_types(flag: Option<&str>, file: Option<&str>) -> (String, String) {
+    let content_type = flag
+        .or(file.filter(|t| !t.is_empty()))
+        .unwrap_or(CONTENT_TYPE_PROTOBUF);
+    let accept = if content_type == CONTENT_TYPE_PROTOBUF {
+        format!("{CONTENT_TYPE_PROTOBUF},application/json")
+    } else {
+        String::new()
+    };
+    (accept, content_type.to_string())
+}
+
 /// The four client connection limits after flags, file and defaults are
 /// resolved (`cmd/kubelet/app/server.go:685-735, 1092-1098`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1235,6 +1265,7 @@ impl Default for KubeletConfiguration {
             event_burst: None,
             kube_api_qps: None,
             kube_api_burst: None,
+            content_type: None,
             image_pull_credentials_verification_policy: None,
             preloaded_images_verification_allowlist: None,
             server_tls_bootstrap: false,

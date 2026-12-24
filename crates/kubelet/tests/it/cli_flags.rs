@@ -43,6 +43,49 @@ mod feature_gates_flag_tests {
         assert!(Args::try_parse_from(["kubelet", "--node-name", "n"]).is_err());
     }
 
+    /// `--kube-api-content-type` (options.go:483) over `contentType`, default
+    /// protobuf (v1beta1/defaults.go:217-219), then `setContentTypeForClient`
+    /// (server.go:1184-1198).
+    #[test]
+    fn kube_api_content_type_flag_overrides_the_config_file() {
+        use kubernetes_rs_kubelet_runtime::config::{client_content_types, KubeletConfiguration};
+
+        let resolve = |argv: &[&str], yaml: &str| {
+            let mut v = vec!["kubelet"];
+            v.extend_from_slice(argv);
+            let args = Args::try_parse_from(v).unwrap();
+            let file: KubeletConfiguration = serde_yaml::from_str(yaml).unwrap();
+            client_content_types(
+                args.kube_api_content_type.as_deref(),
+                file.content_type.as_deref(),
+            )
+        };
+        let protobuf = "application/vnd.kubernetes.protobuf";
+        let base = "apiVersion: kubelet.config.k8s.io/v1beta1\nkind: KubeletConfiguration\n";
+        let json_file = format!("{base}contentType: application/json\n");
+        let empty_file = format!("{base}contentType: \"\"\n");
+
+        for file in [base, &empty_file] {
+            assert_eq!(
+                resolve(&[], file),
+                (format!("{protobuf},application/json"), protobuf.to_string())
+            );
+        }
+        assert_eq!(
+            resolve(&[], &json_file),
+            (String::new(), "application/json".to_string())
+        );
+        assert_eq!(
+            resolve(&["--kube-api-content-type=application/yaml"], &json_file),
+            (String::new(), "application/yaml".to_string())
+        );
+        // An empty flag value leaves the client's own defaults.
+        assert_eq!(
+            resolve(&["--kube-api-content-type="], base),
+            (String::new(), String::new())
+        );
+    }
+
     /// `--node-labels` (options.go:110) is a `ConfigurationMap`: the comma form
     /// and the repeated flag both accumulate into the same label map.
     #[test]

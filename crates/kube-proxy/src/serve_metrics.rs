@@ -9,7 +9,7 @@
 mod configz;
 mod exposition;
 mod health;
-mod profiling;
+use kubernetes_rs_common::debug_routes as profiling;
 
 pub use configz::ConfigRegistry;
 pub use exposition::{kube_proxy_metrics, register_metrics, set_to_current_time, KubeProxyMetrics};

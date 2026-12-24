@@ -946,3 +946,42 @@ fn root_ca_file_must_hold_a_certificate() {
         assert!(err.starts_with("error parsing root-ca-file at "), "{err}");
     }
 }
+
+mod debug_routes_tests {
+    use super::*;
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode};
+    use tower::ServiceExt;
+
+    async fn flags_index(args: &[&str]) -> StatusCode {
+        let argv: Vec<&str> = std::iter::once("controller-manager")
+            .chain(args.iter().copied())
+            .collect();
+        let cmd = <Args as clap::CommandFactory>::command();
+        let flags = kubernetes_rs_common::flagz::flags_from_clap(
+            &cmd,
+            &cmd.clone().get_matches_from(argv.clone()),
+        );
+        let app = secure_app(
+            Args::try_parse_from(argv).unwrap().profiling,
+            controllers::metrics_handler(),
+            kubernetes_rs_common::compatibility::EffectiveVersion::from_string("1.35", "", "")
+                .unwrap(),
+            flags,
+            kubernetes_rs_middleware::healthz::MutableHealthzHandler::new(Vec::new()),
+        );
+        let request = Request::get("/debug/flags").body(Body::empty()).unwrap();
+        app.oneshot(request).await.unwrap().status()
+    }
+
+    /// `NewBaseHandler` (controller-manager/app/serve.go): `--profiling`,
+    /// true by default, installs `/debug/flags/`.
+    #[tokio::test]
+    async fn debug_flags_are_served_unless_profiling_is_off() {
+        assert_eq!(flags_index(&[]).await, StatusCode::OK);
+        assert_eq!(
+            flags_index(&["--profiling=false"]).await,
+            StatusCode::NOT_FOUND
+        );
+    }
+}

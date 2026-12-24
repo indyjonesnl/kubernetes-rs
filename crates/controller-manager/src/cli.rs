@@ -600,8 +600,8 @@ pub struct Args {
     #[command(flatten)]
     pub sync_period_volume_flags: crate::flags_sync_period_volume::SyncPeriodVolumeFlags,
 
-    /// Upstream `--profiling` (`controller-manager/options/debugging.go:46`).
-    /// Accepted for argv compatibility; no pprof handlers are served.
+    /// Upstream `--profiling` (`controller-manager/options/debugging.go:46`),
+    /// true by default: serve `/debug/pprof/` and `/debug/flags/v`.
     #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
     pub profiling: Option<bool>,
 
@@ -745,7 +745,6 @@ impl Args {
     /// Names of accepted-but-unimplemented upstream flags that were given.
     pub fn ignored_upstream_flags(&self) -> Vec<&'static str> {
         let given = [
-            (self.profiling == Some(true), "--profiling"),
             (
                 self.contention_profiling == Some(true),
                 "--contention-profiling",
@@ -890,34 +889,31 @@ pub fn aggregate_errors(errs: &[String]) -> String {
     }
 }
 
-/// Serve `GET /metrics`, `/healthz`, `/statusz` and `/flagz` over the secure
-/// port behind the authentication and authorization filters, as
-/// `cmd/kube-controller-manager/app/controllermanager.go:195-240` does:
-/// `BuildHandlerChain(unsecuredMux, &c.Authorization, &c.Authentication)`.
-/// Like upstream there is no insecure port, and a failure to set up secure
-/// serving is fatal.
-///
-/// `healthz` holds the leader-election watchdog (when leader election is on)
-/// and receives the per-controller checks; it is installed before the statusz handler, whose listed paths include
-/// `/healthz`. The watchdog is served before the elector exists and reports
-/// healthy until it is wired in (healthzadaptor.go:45-56).
-pub async fn serve_secure(
-    args: &Args,
+/// The routes of the secure port's mux (`NewBaseHandler` and
+/// `controllermanager.go:214-234`), before the authn/authz filters.
+pub fn secure_app(
+    profiling: Option<bool>,
     metrics: axum::routing::MethodRouter,
     effective_version: kubernetes_rs_common::compatibility::EffectiveVersion,
     flags: kubernetes_rs_common::flagz::NamedFlagSetsReader,
     healthz: Arc<MutableHealthzHandler>,
-) -> Result<()> {
-    let component = component_secure_serving(args);
-    let errs = component.validate();
-    if !errs.is_empty() {
-        anyhow::bail!("{}", aggregate_errors(&errs));
-    }
+) -> axum::Router {
     let app = axum::Router::new().route("/metrics", metrics);
     // `healthz.InstallHandler` (controllermanager.go:217): `/healthz` on the
     // mux, before `/metrics`, `/flagz` and `/statusz` are added. With no
     // checks yet the handler installs the ping fallback, as upstream.
     let app = healthz.install(app);
+    // `NewBaseHandler` (controller-manager/app/serve.go): `--profiling`, true
+    // by default (options/debugging.go:35), installs `/debug/pprof/` and
+    // `/debug/flags/v`, both unlisted.
+    let app = if profiling.unwrap_or(true) {
+        kubernetes_rs_common::debug_routes::install_debug_handlers(
+            app,
+            Arc::new(kubernetes_rs_common::debug_routes::glog_setter),
+        )
+    } else {
+        app
+    };
     // `slis.SLIMetricsWithReset{}.Install(unsecuredMux)` (controllermanager.go:218).
     let app = kubernetes_rs_middleware::slis::install(app);
     // `flagz.Install` behind the `ComponentFlagz` gate
@@ -944,11 +940,36 @@ pub async fn serve_secure(
     ) {
         listed_paths.push("/flagz".to_string());
     }
-    let app =
-        kubernetes_rs_common::statusz::install_if_enabled(app, "kube-controller-manager", || {
-            kubernetes_rs_common::statusz::Registry::new(Some(effective_version))
-                .with_listed_paths(listed_paths)
-        });
+    kubernetes_rs_common::statusz::install_if_enabled(app, "kube-controller-manager", || {
+        kubernetes_rs_common::statusz::Registry::new(Some(effective_version))
+            .with_listed_paths(listed_paths)
+    })
+}
+
+/// Serve `GET /metrics`, `/healthz`, `/statusz` and `/flagz` over the secure
+/// port behind the authentication and authorization filters, as
+/// `cmd/kube-controller-manager/app/controllermanager.go:195-240` does:
+/// `BuildHandlerChain(unsecuredMux, &c.Authorization, &c.Authentication)`.
+/// Like upstream there is no insecure port, and a failure to set up secure
+/// serving is fatal.
+///
+/// `healthz` holds the leader-election watchdog (when leader election is on)
+/// and receives the per-controller checks; it is installed before the statusz handler, whose listed paths include
+/// `/healthz`. The watchdog is served before the elector exists and reports
+/// healthy until it is wired in (healthzadaptor.go:45-56).
+pub async fn serve_secure(
+    args: &Args,
+    metrics: axum::routing::MethodRouter,
+    effective_version: kubernetes_rs_common::compatibility::EffectiveVersion,
+    flags: kubernetes_rs_common::flagz::NamedFlagSetsReader,
+    healthz: Arc<MutableHealthzHandler>,
+) -> Result<()> {
+    let component = component_secure_serving(args);
+    let errs = component.validate();
+    if !errs.is_empty() {
+        anyhow::bail!("{}", aggregate_errors(&errs));
+    }
+    let app = secure_app(args.profiling, metrics, effective_version, flags, healthz);
     component
         .serve(app)
         .await

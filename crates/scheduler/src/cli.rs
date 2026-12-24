@@ -628,7 +628,9 @@ fn parse_unschedulable_duration(value: &str) -> Result<std::time::Duration, Stri
 /// The scheduler command line, run to completion (see [`main_blocking`]).
 pub async fn run_cli() -> Result<()> {
     let cmd = <Args as clap::CommandFactory>::command();
-    let matches = cmd.clone().get_matches();
+    let matches = cmd
+        .clone()
+        .get_matches_from(kubernetes_rs_common::command_line::args_os(&cmd));
     let flags = kubernetes_rs_common::flagz::flags_from_clap(&cmd, &matches);
     let args = <Args as clap::FromArgMatches>::from_arg_matches(&matches)
         .map_err(|e| e.exit())

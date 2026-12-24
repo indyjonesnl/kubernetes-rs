@@ -1233,7 +1233,9 @@ pub async fn run_cli() -> Result<()> {
     // `options.Flags` / `ParsedFlags` -> `flagz.NamedFlagSetsReader`
     // (cmd/kube-controller-manager/app/options/options.go:535-539).
     let cmd = <Args as clap::CommandFactory>::command();
-    let matches = cmd.clone().get_matches();
+    let matches = cmd
+        .clone()
+        .get_matches_from(kubernetes_rs_common::command_line::args_os(&cmd));
     let flags = kubernetes_rs_common::flagz::flags_from_clap(&cmd, &matches);
     let args = <Args as clap::FromArgMatches>::from_arg_matches(&matches)
         .map_err(|e| e.exit())

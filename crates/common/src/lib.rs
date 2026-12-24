@@ -10,6 +10,8 @@ pub mod build_info;
 pub mod cancellation;
 pub mod capabilities;
 pub mod clusterauthenticationtrust;
+#[cfg(feature = "clap-support")]
+pub mod command_line;
 pub mod compat_version_metrics;
 pub mod compatibility;
 pub mod component_metrics;

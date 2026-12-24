@@ -45,7 +45,7 @@ pub struct ConcurrentSyncsFlags {
     pub concurrent_namespace_syncs: i32,
 
     /// `--concurrent_rc_syncs` (options/replicationcontroller.go:36). Default 5.
-    #[arg(long = "concurrent_rc_syncs", default_value_t = 5)]
+    #[arg(long = "concurrent-rc-syncs", default_value_t = 5)]
     pub concurrent_rc_syncs: i32,
 
     /// `--concurrent-replicaset-syncs` (options/replicasetcontroller.go:36). Default 5.

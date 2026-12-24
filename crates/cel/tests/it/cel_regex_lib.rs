@@ -4,6 +4,12 @@
 //! comments and `library/regex_test.go`.
 
 use kubernetes_rs_cel::cel::{CELContext, CELEvaluator};
+use kubernetes_rs_cel::cel_checker_shadow::{compile_rule, RuleCompilation, SelfScope};
+use kubernetes_rs_cel::cel_env::ExpectedOutput;
+use kubernetes_rs_cel::cel_regex::program_failure;
+use kubernetes_rs_cel::cel_schema_types::schema_decl_type;
+use kubernetes_rs_cel::cel_versions::{EnvSet, EnvType};
+use kubernetes_rs_common::feature_gates::Version;
 
 fn eval(expr: &str) -> Result<bool, String> {
     CELEvaluator::new()
@@ -229,4 +235,57 @@ fn unicode_marks_follow_go_unicode_15() {
         eval(r"'\U0001171E'.find('\\P{Mc}') == '\U0001171E'"),
         Ok(true)
     );
+}
+
+/// `cel.OptimizeRegex` (`library/regex.go` `ProgramOptions`) compiles a
+/// constant pattern when the program is built.
+#[test]
+fn an_invalid_constant_pattern_fails_program_creation() {
+    for expr in [
+        "'a'.find('(') == ''",
+        "'a'.findAll('(').size() == 0",
+        "['a'].all(x, x.findAll('(', 1).size() == 0)",
+        "{'a': 'b'}.?a.orValue('').find('(') == ''",
+        "[[?optional.none()], ['a']].size() > 0 && 'a'.find('(') == ''",
+    ] {
+        assert_eq!(
+            program_failure(expr).as_deref(),
+            Some("program instantiation failed: error parsing regexp: missing closing ): `(`"),
+            "{expr}"
+        );
+    }
+    for expr in [
+        "'a'.find('a+') == 'a'",
+        "['('].all(p, 'a'.find(p) == '')",
+        "find('(') == ''",
+    ] {
+        assert_eq!(program_failure(expr), None, "{expr}");
+    }
+}
+
+/// `compileRule` (compilation.go:241-244, :274-277).
+#[test]
+fn crd_rules_report_the_instantiation_failure() {
+    let scope = SelfScope {
+        decl: schema_decl_type(
+            &serde_json::from_value(serde_json::json!({"type": "string"})).unwrap(),
+            true,
+        )
+        .unwrap(),
+        optional_old_self: false,
+    };
+    let env = EnvSet::must_base_env_set(Version::major_minor(1, 35));
+    for (expected, expr, prefix) in [
+        (ExpectedOutput::Bool, "self.find('(') == ''", "program"),
+        (
+            ExpectedOutput::String,
+            "self.find('(')",
+            "messageExpression",
+        ),
+    ] {
+        let got = compile_rule(expr, &env, EnvType::NewExpressions, &scope, expected);
+        let want =
+            format!("{prefix} instantiation failed: error parsing regexp: missing closing ): `(`");
+        assert_eq!(got, RuleCompilation::Failed(want), "{expr}");
+    }
 }

@@ -7,6 +7,7 @@
 use std::sync::Arc;
 
 use kubernetes_rs_cel::cel_mutation_types::{observe_expression, PolicyExpression};
+use kubernetes_rs_cel::cel_regex::{compile_field_error, program_failure};
 use kubernetes_rs_cel::cel_versions::{self, EnvSet, EnvType};
 use kubernetes_rs_common::resources::admission_webhook::MatchCondition;
 use kubernetes_rs_common::resources::{
@@ -22,7 +23,7 @@ use kubernetes_rs_validation::webhookconfiguration::{
     validate_validating_webhook_configuration, validate_validating_webhook_configuration_update,
     PreexistingExpressions,
 };
-use kubernetes_rs_validation_base::field::{Error, ErrorList, Path};
+use kubernetes_rs_validation_base::field::{ErrorList, Path};
 
 use kubernetes_rs_apiserver_registry::generic::Store;
 use kubernetes_rs_apiserver_registry::rest::{
@@ -73,7 +74,8 @@ pub fn match_condition_compile_errors_in<'a>(
             };
             let probe = compile_failure(expression)
                 .or_else(|| output_type_failure(expression, ExpectedOutput::Bool))
-                .or_else(|| cel_versions::compile_failure(expression, env_set, env_type));
+                .or_else(|| cel_versions::compile_failure(expression, env_set, env_type))
+                .or_else(|| program_failure(expression));
             let path = Path::new("webhooks")
                 .index(i)
                 .child("matchConditions")
@@ -98,7 +100,7 @@ pub fn match_condition_compile_errors_in<'a>(
                 &probe,
             );
             if let Some(detail) = probe {
-                errs.push(Error::invalid(&path, expression.to_string(), detail));
+                errs.push(compile_field_error(&path, expression, detail));
             }
         }
     }

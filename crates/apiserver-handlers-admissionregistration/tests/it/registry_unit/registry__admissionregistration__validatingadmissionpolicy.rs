@@ -324,6 +324,21 @@ mod expression_compile_tests {
         );
     }
 
+    /// `env.Program` fails on a constant pattern that does not compile
+    /// (`cel/library/regex.go` `FindRegexOptimization`), and `compile.go:216`
+    /// makes that an internal error.
+    #[test]
+    fn rejects_a_constant_regex_that_does_not_compile() {
+        let expression = "object.metadata.name.find('(') == ''";
+        let m = msgs(&policy(
+            json!({"validations": [{"expression": expression}]}),
+        ));
+        assert!(
+            m.contains("spec.validations[0].expression: Internal error: program instantiation failed: error parsing regexp: missing closing ): `(`"),
+            "{m}"
+        );
+    }
+
     /// `ValidationCondition.ReturnTypes` is `[bool]` (interface.go:46-48).
     #[test]
     fn rejects_a_non_bool_validation_expression() {

@@ -423,6 +423,14 @@ pub fn compile_rule(
     let Some(scoped) = c.scoped else {
         return RuleCompilation::Failed("cost estimation failed: no scope".to_string());
     };
+    // `ruleEnv.Program` (:234-244, :268-277) precedes the cost estimate.
+    if let Some(e) = crate::cel_regex::constant_pattern_error(&c.expr) {
+        let prefix = match expected {
+            ExpectedOutput::Bool => crate::cel_regex::PROGRAM_FAILED,
+            _ => "messageExpression instantiation failed: ",
+        };
+        return RuleCompilation::Failed(format!("{prefix}{e}"));
+    }
     let sizes = crate::cel_crd_cost::SchemaSizeEstimator::new(scoped);
     let est = checker::library_cost::kubernetes_cost(&c.ast, &c.expr, Some(&sizes));
     // `UsesOldSelf` (compilation.go:227-232): the checker's reference map.

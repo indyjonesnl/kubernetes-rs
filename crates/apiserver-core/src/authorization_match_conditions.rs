@@ -114,6 +114,11 @@ impl CelMatcher {
                 errs.push(FieldError::invalid(&path, c.expression.as_str(), e));
                 continue;
             }
+            // `env.Program` (compile.go:161-164).
+            if let Some(e) = kubernetes_rs_cel::cel_regex::program_failure(&c.expression) {
+                errs.push(FieldError::internal(&path, e));
+                continue;
+            }
             expressions.push(c.expression.clone());
         }
         if expressions.is_empty() {

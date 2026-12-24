@@ -752,8 +752,59 @@ fn build_sandbox_config(
             cgroup_parent,
             security_context: Some(sandbox_security_context(pod)),
             sysctls: sysctls(pod),
-            ..Default::default()
+            resources: Some(sandbox_resources(pod)),
+            overhead: Some(overhead_resources(pod)),
         }),
+        ..Default::default()
+    }
+}
+
+/// `calculateSandboxResources` (kuberuntime_sandbox_linux.go:48-68): the pod's
+/// requests and limits without its overhead.
+fn sandbox_resources(pod: &Pod) -> v1::LinuxContainerResources {
+    let mut bare = pod.clone();
+    if let Some(spec) = bare.spec.as_mut() {
+        spec.overhead = None;
+    }
+    let requests = kubernetes_rs_common::quota::pod_requests(&bare);
+    let limits = kubernetes_rs_common::quota::pod_limits(&bare);
+    let cpu_limit = limits.get("cpu").map_or(0, |q| q.milli_value() as i64);
+    calculate_pod_linux_resources(
+        requests.get("cpu").map(|q| q.milli_value() as i64),
+        cpu_limit,
+        limits.get("memory").map_or(0, |q| q.value() as i64),
+    )
+}
+
+/// `convertOverheadToLinuxResources` (kuberuntime_sandbox_linux.go:33-46):
+/// overhead counts as both request and limit, and is empty without one.
+fn overhead_resources(pod: &Pod) -> v1::LinuxContainerResources {
+    let Some(overhead) = pod.spec.as_ref().and_then(|s| s.overhead.as_ref()) else {
+        return Default::default();
+    };
+    let cpu = overhead
+        .get("cpu")
+        .and_then(|q| parse_cpu_millicores(q))
+        .unwrap_or(0);
+    let memory = overhead
+        .get("memory")
+        .and_then(|q| parse_memory_bytes(q))
+        .unwrap_or(0);
+    calculate_pod_linux_resources(Some(cpu), cpu, memory)
+}
+
+/// `calculateLinuxResources` (kuberuntime_container_linux.go:274-312) for the
+/// sandbox and its overhead. The CFS period is set even with no CPU limit.
+fn calculate_pod_linux_resources(
+    cpu_request: Option<i64>,
+    cpu_limit: i64,
+    memory_limit: i64,
+) -> v1::LinuxContainerResources {
+    v1::LinuxContainerResources {
+        cpu_shares: milli_cpu_to_shares(cpu_request.unwrap_or(cpu_limit)),
+        cpu_period: QUOTA_PERIOD,
+        cpu_quota: milli_cpu_to_quota(cpu_limit, QUOTA_PERIOD),
+        memory_limit_in_bytes: memory_limit,
         ..Default::default()
     }
 }

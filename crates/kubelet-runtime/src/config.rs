@@ -85,6 +85,71 @@ pub struct MemorySwapConfiguration {
 /// `DefaultMemoryThrottlingFactor` (v1beta1/defaults.go:44).
 pub const DEFAULT_MEMORY_THROTTLING_FACTOR: f64 = 0.9;
 
+const CONFIG_API_VERSION: &str = "kubelet.config.k8s.io/v1beta1";
+const CONFIG_KIND: &str = "KubeletConfiguration";
+
+fn read_yaml(path: &Path) -> Result<serde_json::Value> {
+    let contents = std::fs::read_to_string(path)
+        .with_context(|| format!("Failed to read config file: {path:?}"))?;
+    serde_yaml::from_str(&contents)
+        .with_context(|| format!("Failed to parse config file: {path:?}"))
+}
+
+/// The `*.conf` files under `dir`, in `filepath.WalkDir` order.
+fn find_drop_ins(dir: &Path, found: &mut Vec<PathBuf>) -> std::io::Result<()> {
+    let mut entries = std::fs::read_dir(dir)?.collect::<std::io::Result<Vec<_>>>()?;
+    entries.sort_by_key(|e| e.file_name());
+    for entry in entries {
+        if entry.file_type()?.is_dir() {
+            find_drop_ins(&entry.path(), found)?;
+        } else if entry.file_name().to_string_lossy().ends_with(".conf") {
+            found.push(entry.path());
+        }
+    }
+    Ok(())
+}
+
+/// The GroupVersionKind a drop-in must name (server.go:345-354).
+fn check_drop_in_kind(config: &serde_json::Value) -> Result<()> {
+    let field = |name: &str| {
+        config
+            .get(name)
+            .and_then(|v| v.as_str())
+            .filter(|v| !v.is_empty())
+    };
+    let Some(kind) = field("kind") else {
+        anyhow::bail!("Object 'Kind' is missing");
+    };
+    let Some(api_version) = field("apiVersion") else {
+        anyhow::bail!("Object 'apiVersion' is missing");
+    };
+    if api_version != CONFIG_API_VERSION || kind != CONFIG_KIND {
+        anyhow::bail!("unknown apiVersion/kind: {api_version}, Kind={kind}");
+    }
+    Ok(())
+}
+
+/// RFC 7386, as `jsonpatch.MergePatch`: objects merge by key, `null` removes,
+/// anything else replaces.
+fn json_merge_patch(target: &mut serde_json::Value, patch: serde_json::Value) {
+    let serde_json::Value::Object(patch) = patch else {
+        *target = patch;
+        return;
+    };
+    if !target.is_object() {
+        *target = serde_json::Value::Object(Default::default());
+    }
+    if let Some(target) = target.as_object_mut() {
+        for (key, value) in patch {
+            if value.is_null() {
+                target.remove(&key);
+            } else {
+                json_merge_patch(target.entry(key).or_insert(serde_json::Value::Null), value);
+            }
+        }
+    }
+}
+
 /// KubeletConfiguration contains the configuration for the Kubelet
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1693,15 +1758,57 @@ impl KubeletConfiguration {
         let contents = std::fs::read_to_string(path.as_ref())
             .with_context(|| format!("Failed to read config file: {:?}", path.as_ref()))?;
 
-        let mut config: KubeletConfiguration = serde_yaml::from_str(&contents)
+        let config: KubeletConfiguration = serde_yaml::from_str(&contents)
             .with_context(|| format!("Failed to parse config file: {:?}", path.as_ref()))?;
-        // v1beta1/defaults.go:113-115: the file's `registryBurst: 0` is
-        // defaulted here, before the flags are applied
-        // (kubeletConfigFlagPrecedence), so `--registry-burst=0` stays 0.
-        if config.registry_burst == Some(0) {
-            config.registry_burst = None;
+        Ok(config.defaulted())
+    }
+
+    /// Decode `--config` (or, without one, the flag defaults) with the
+    /// `--config-dir` drop-ins merged over it, unvalidated like
+    /// [`Self::parse_file`]. `mergeKubeletConfigurations`
+    /// (cmd/kubelet/app/server.go:318-404): every `*.conf` file under `dir`, in
+    /// lexical walk order, is applied as a JSON merge patch.
+    pub fn parse_with_drop_ins<P: AsRef<Path>>(base: Option<&Path>, dir: P) -> Result<Self> {
+        let mut merged = match base {
+            Some(path) => read_yaml(path)?,
+            // `applyLegacyDefaults` (options.go:211-221): what the flag-built
+            // configuration holds where the file's defaults differ.
+            None => serde_json::json!({
+                "apiVersion": CONFIG_API_VERSION,
+                "kind": CONFIG_KIND,
+                "authentication": {
+                    "anonymous": {"enabled": true},
+                    "webhook": {"enabled": false},
+                },
+                "authorization": {"mode": "AlwaysAllow"},
+            }),
+        };
+        let mut drop_ins = Vec::new();
+        find_drop_ins(dir.as_ref(), &mut drop_ins).with_context(|| {
+            format!(
+                "failed to walk through kubelet dropin directory {:?}",
+                dir.as_ref()
+            )
+        })?;
+        for path in drop_ins {
+            let patch = read_yaml(&path)?;
+            check_drop_in_kind(&patch)
+                .with_context(|| format!("failed to load kubelet dropin file, path: {path:?}"))?;
+            json_merge_patch(&mut merged, patch);
         }
-        Ok(config)
+        let config: KubeletConfiguration =
+            serde_json::from_value(merged).context("failed to unmarshal merged configuration")?;
+        Ok(config.defaulted())
+    }
+
+    /// v1beta1/defaults.go:113-115: the file's `registryBurst: 0` is
+    /// defaulted when it is decoded, before the flags are applied
+    /// (kubeletConfigFlagPrecedence), so `--registry-burst=0` stays 0.
+    fn defaulted(mut self) -> Self {
+        if self.registry_burst == Some(0) {
+            self.registry_burst = None;
+        }
+        self
     }
 
     /// Validate the configuration

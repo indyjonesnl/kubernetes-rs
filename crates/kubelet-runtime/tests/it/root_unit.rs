@@ -5,6 +5,7 @@ mod allocation_resize;
 mod allocation_state;
 mod client_connection_limits;
 mod config;
+mod config_dir;
 mod credentialprovider;
 mod credentialprovider_plugin;
 mod credentialprovider_plugin_sa_cachekey;

@@ -643,6 +643,41 @@ mod fake_cri_tests {
         assert!(fake.sandboxes().is_empty() && fake.containers().is_empty());
     }
 
+    /// `wasGracePeriodShortened` (pod_workers.go:991-995): the running stop is
+    /// cancelled and issued again with the shorter period.
+    #[tokio::test]
+    async fn a_shortened_grace_period_restarts_the_running_stop() {
+        let fake = FakeCri::new();
+        let (mut cri, rt, _tmp) = setup_client(&fake).await;
+        let p = pod("ns", "web-0", "uid-1");
+        run_pod_with_container(&mut cri, &p).await;
+        fake.block_rpc("StopContainer");
+        rt.grace_periods.effective(&p, Some(30));
+
+        let shorten = async {
+            let calls = |n: usize| {
+                let fake = fake.clone();
+                async move {
+                    while fake.stop_timeouts().len() < n {
+                        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                    }
+                }
+            };
+            calls(1).await;
+            rt.grace_periods.effective(&p, Some(5));
+            calls(2).await;
+            fake.release_rpc("StopContainer");
+        };
+        let (stopped, ()) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            tokio::join!(rt.terminate_pod_for(&p, 30), shorten)
+        })
+        .await
+        .expect("the stop is not restarted");
+        assert!(stopped.unwrap().is_some());
+        assert_eq!(fake.stop_timeouts(), vec![30, 5]);
+        assert!(fake.sandboxes().is_empty());
+    }
+
     /// The id of the (single) sandbox the fake holds for a pod UID.
     async fn sandbox_id_for_uid(cri: &mut CriClient, uid: &str) -> String {
         let filter = v1::PodSandboxFilter {

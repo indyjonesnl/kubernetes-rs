@@ -306,6 +306,25 @@ fn keep_terminated_statuses(statuses: &mut [ContainerStatus], old: Option<&PodSt
     }
 }
 
+/// The part of `UpdatePod` (pod_workers.go:920-931) a pod update needs on
+/// arrival: while a pod terminates, a shorter `deletionGracePeriodSeconds`
+/// shortens its period at once. The pod's worker is busy in the stop, so it
+/// cannot read the update itself.
+pub fn record_pod_update_grace(
+    pod_states: &Mutex<HashMap<String, PodWorkerState>>,
+    periods: &crate::lifecycle::PodGracePeriods,
+    pod: &Pod,
+) {
+    if pod.metadata.deletion_timestamp.is_some()
+        && matches!(
+            pod_states.lock().unwrap().get(&pod.metadata.uid),
+            Some(PodWorkerState::TerminatingPod)
+        )
+    {
+        periods.effective(pod, None);
+    }
+}
+
 /// `podWorkers.ShouldPodRuntimeBeRemoved` (pod_workers.go:697-706): the worker
 /// has terminated the pod. With the arguments of [`pod_content_removable`].
 pub fn pod_runtime_removable(state: Option<&PodWorkerState>, pod: Option<&Pod>) -> bool {
@@ -1471,6 +1490,7 @@ impl Kubelet {
             },
         )
         .map_err(|e| anyhow::anyhow!("initializing the allocation manager: {e}"))?;
+        let grace_periods = runtime.grace_periods.clone();
         let kubelet = Self {
             hostname: node_name.clone(),
             node_name,
@@ -1516,7 +1536,7 @@ impl Kubelet {
             metrics_port,
             pod_manifest_path: None,
             sandbox_changed: Default::default(),
-            grace_periods: Default::default(),
+            grace_periods,
             node_status_update_frequency: Duration::from_secs(10),
             kernel_memcg_notification: false,
             threshold_notifiers: Default::default(),
@@ -2550,6 +2570,8 @@ impl Kubelet {
         // the pod manager before the pod's worker is woken.
         let watch_pod_cache = self.pod_cache.clone();
         let watch_cert_manager = self.pod_certificate_manager.clone();
+        let watch_pod_states = self.pod_states.clone();
+        let watch_grace_periods = self.grace_periods.clone();
         tokio::spawn(async move {
             let prefix = build_prefix("pods", None);
             loop {
@@ -2571,6 +2593,11 @@ impl Kubelet {
                                             .and_then(|s| s.node_name.as_deref())
                                             == Some(node_name.as_str());
                                         if on_node {
+                                            record_pod_update_grace(
+                                                &watch_pod_states,
+                                                &watch_grace_periods,
+                                                &typed,
+                                            );
                                             watch_pod_cache.handle_pod_update(
                                                 typed,
                                                 watch_cert_manager.as_ref(),
@@ -3809,6 +3836,8 @@ impl Kubelet {
         for pod in &node_pods {
             let pod_name = &pod.metadata.name;
             let namespace = pod.metadata.namespace.as_deref().unwrap_or("default");
+            // An update the watch missed.
+            record_pod_update_grace(&self.pod_states, &self.grace_periods, pod);
 
             // Signal existing worker or create a new one. Workers are keyed
             // by the namespace-qualified full name (`GetPodFullName`), so

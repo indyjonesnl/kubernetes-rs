@@ -6,6 +6,7 @@
 //! (util/deployment_util.go). Events are not recorded yet.
 
 use crate::deployment::DeploymentController;
+use crate::deployment_rollback::rollback_to;
 use crate::deployment_util::{
     get_replica_set_fraction, get_replica_set_proportion, max_surge, set_replicas_annotations,
     DESIRED_REPLICAS_ANNOTATION, MAX_REPLICAS_ANNOTATION, REVISION_ANNOTATION,
@@ -14,16 +15,6 @@ use kubernetes_rs_common::resources::{Deployment, EventType, ReplicaSet};
 use kubernetes_rs_storage::{build_key, Storage};
 use std::cmp::Ordering;
 use tracing::info;
-
-/// `getRollbackTo` (rollback.go): whether a rollback is requested.
-fn rollback_requested(deployment: &Deployment) -> bool {
-    deployment
-        .metadata
-        .annotations
-        .as_ref()
-        .and_then(|a| a.get("deprecated.deployment.rollback.to"))
-        .is_some_and(|revision| revision.parse::<i64>().is_ok())
-}
 
 /// `getNonNegativeInt32FromAnnotationVerbose`.
 fn replicas_annotation(rs: &ReplicaSet, name: &str) -> Option<i32> {
@@ -87,7 +78,7 @@ impl<S: Storage + 'static> DeploymentController<S> {
             .collect();
         self.scale(deployment, new_rs, &old).await?;
 
-        if deployment.spec.paused.unwrap_or(false) && !rollback_requested(deployment) {
+        if deployment.spec.paused.unwrap_or(false) && rollback_to(deployment).is_none() {
             self.cleanup_deployment(deployment, &old).await?;
         }
 

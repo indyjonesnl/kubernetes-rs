@@ -312,6 +312,11 @@ const ANNOTATIONS_TO_SKIP: [&str; 6] = [
     "deprecated.deployment.rollback.to",
 ];
 
+/// `skipCopyAnnotation`.
+pub(crate) fn skipped_annotation(key: &str) -> bool {
+    ANNOTATIONS_TO_SKIP.contains(&key)
+}
+
 /// `SetNewReplicaSetAnnotations`: copy the Deployment's annotations and raise
 /// the revision to `new_revision`, recording the one it replaces. The replica
 /// counts are set only on a ReplicaSet about to be created (`!exists`).
@@ -325,7 +330,7 @@ pub fn set_new_replica_set_annotations(
     let annotations = rs.metadata.annotations.get_or_insert_with(Default::default);
     let mut changed = false;
     for (key, value) in deployment.metadata.annotations.iter().flatten() {
-        if !ANNOTATIONS_TO_SKIP.contains(&key.as_str()) && annotations.get(key) != Some(value) {
+        if !skipped_annotation(key) && annotations.get(key) != Some(value) {
             annotations.insert(key.clone(), value.clone());
             changed = true;
         }

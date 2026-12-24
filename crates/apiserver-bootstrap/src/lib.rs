@@ -7,6 +7,8 @@ use std::sync::Arc;
 use std::time::Duration;
 use tracing::{info, warn};
 
+pub mod apf_ensurer;
+
 pub const CLUSTER_ADMIN_ROLE_KEY: &str = "/registry/clusterroles/cluster-admin";
 pub const CLUSTER_ADMIN_BINDING_KEY: &str = "/registry/clusterrolebindings/cluster-admin";
 

@@ -1718,6 +1718,24 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
         }
     }
 
+    /// `skipPodSchedule` (schedule_one.go:399-419): no cycle for a pod that is
+    /// being deleted, or that was assumed after an update had re-queued it.
+    async fn skip_pod_schedule(&self, pod: &Pod) -> bool {
+        let ns = pod.metadata.namespace.as_deref().unwrap_or_default();
+        let name = &pod.metadata.name;
+        if pod.metadata.deletion_timestamp.is_some() {
+            let message = format!("skip schedule deleting pod: {ns}/{name}");
+            self.emit_pod_event(pod, EventType::Warning, "FailedScheduling", &message)
+                .await;
+            debug!(pod = %format!("{ns}/{name}"), "Skip schedule deleting pod");
+            return true;
+        }
+        self.cache.is_assumed_pod(pod).unwrap_or_else(|e| {
+            error!(error = %e, pod = %format!("{ns}/{name}"), "Failed to check whether pod is assumed");
+            false
+        })
+    }
+
     /// Try to schedule a single pod by its queue key (pods/{ns}/{name}).
     /// K8s schedules one pod per cycle in scheduleOne().
     pub async fn try_schedule_pod(
@@ -1766,6 +1784,9 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
         // check above; upstream logs and drops the pod if it does.
         if let Err(e) = self.profile_for(&pod) {
             error!(error = %e, pod = key, "Error occurred");
+            return Ok(ScheduleOutcome::Done);
+        }
+        if self.skip_pod_schedule(&pod).await {
             return Ok(ScheduleOutcome::Done);
         }
 

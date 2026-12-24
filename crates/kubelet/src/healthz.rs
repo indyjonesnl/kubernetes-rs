@@ -175,3 +175,20 @@ pub fn install_path_handler(path: &str, checks: Vec<HealthChecker>) -> Router {
     }
     router
 }
+
+/// The kubelet's localhost healthz server (cmd/kubelet/app/server.go:905-914):
+/// `healthz.InstallHandler(mux)` without checks serves `ping` only, and a
+/// failed listen is retried every 5s (`wait.Until`).
+pub async fn serve(address: String, port: u16) {
+    loop {
+        let app = install_path_handler("/healthz", vec![HealthChecker::ping()]);
+        let served = match tokio::net::TcpListener::bind((address.as_str(), port)).await {
+            Ok(listener) => axum::serve(listener, app).await,
+            Err(e) => Err(e),
+        };
+        if let Err(e) = served {
+            tracing::error!("Failed to start healthz server: {e}");
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+    }
+}

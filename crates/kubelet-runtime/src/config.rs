@@ -410,6 +410,16 @@ pub struct KubeletConfiguration {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enable_debugging_handlers: Option<bool>,
 
+    /// `healthzPort`: port of the localhost healthz endpoint; 0 disables it.
+    /// Unset is 10248 (v1beta1/defaults.go:125-127).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub healthz_port: Option<i32>,
+
+    /// `healthzBindAddress`; unset or empty is `127.0.0.1`
+    /// (v1beta1/defaults.go:128-130).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub healthz_bind_address: Option<String>,
+
     /// `enableSystemLogHandler` (nil defaults to true, defaults.go:280-282).
     /// Serves `/logs/`; only honoured when `enableDebuggingHandlers` is on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1189,6 +1199,8 @@ impl Default for KubeletConfiguration {
             log_level: None,
             cluster_service_cidr: None,
             enable_debugging_handlers: None,
+            healthz_port: None,
+            healthz_bind_address: None,
             enable_profiling_handler: None,
             enable_contention_profiling: None,
             enable_debug_flags_handler: None,
@@ -1663,6 +1675,14 @@ impl KubeletConfiguration {
                 "invalid configuration: nodeLeaseDurationSeconds must be greater than 0"
                     .to_string(),
             );
+        }
+        // validation.go:78-80.
+        if let Some(port) = self.healthz_port {
+            if port != 0 && !(1..=65535).contains(&port) {
+                errs.push(format!(
+                    "invalid configuration: healthzPort (--healthz-port) {port} must be between 1 and 65535, inclusive"
+                ));
+            }
         }
         // Validate paths exist if specified
         if let Some(root_dir) = &self.root_dir {

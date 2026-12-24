@@ -134,6 +134,16 @@ pub struct Args {
     #[arg(long)]
     pub metrics_port: Option<u16>,
 
+    /// The port of the localhost healthz endpoint, 0 to disable (upstream
+    /// `--healthz-port`, default 10248).
+    #[arg(long, allow_negative_numbers = true)]
+    pub healthz_port: Option<i32>,
+
+    /// The IP address for the healthz server to serve on (upstream
+    /// `--healthz-bind-address`, default `127.0.0.1`).
+    #[arg(long)]
+    pub healthz_bind_address: Option<std::net::IpAddr>,
+
     /// IP address (or dual-stack pair "v4,v6") of the node (upstream
     /// `--node-ip`). Unspecified (`0.0.0.0`/`::`) selects the address family
     /// only. Parsed with `ParseNodeIPArgument` semantics.
@@ -600,8 +610,36 @@ pub fn load_config_file(args: &Args, path: &str) -> Result<KubeletConfiguration>
         config.run_once = v;
     }
     apply_image_pull_flags(args, &mut config);
+    apply_healthz_flags(args, &mut config);
     config.validate()?;
     Ok(config)
+}
+
+/// The healthz half of `kubeletConfigFlagPrecedence` (server.go:408-431).
+fn apply_healthz_flags(args: &Args, config: &mut KubeletConfiguration) {
+    if let Some(v) = args.healthz_port {
+        config.healthz_port = Some(v);
+    }
+    if let Some(v) = args.healthz_bind_address {
+        config.healthz_bind_address = Some(v.to_string());
+    }
+}
+
+/// Where the localhost healthz server listens: the flags over the config file
+/// over the v1beta1 defaults (defaults.go:125-130). `None` when the port is 0
+/// (server.go:905).
+pub fn healthz_listen_address(
+    args: &Args,
+    config: Option<&KubeletConfiguration>,
+) -> Option<(String, u16)> {
+    let mut merged = config.cloned().unwrap_or_default();
+    apply_healthz_flags(args, &mut merged);
+    let port = u16::try_from(merged.healthz_port.unwrap_or(10248)).ok()?;
+    let address = merged
+        .healthz_bind_address
+        .filter(|a| !a.is_empty())
+        .unwrap_or_else(|| "127.0.0.1".to_string());
+    (port != 0).then_some((address, port))
 }
 
 /// The image-pull half of `kubeletConfigFlagPrecedence` (server.go:408-431):
@@ -680,12 +718,13 @@ pub async fn run_cli() -> Result<()> {
         // ValidateKubeletConfiguration (validation.go:153-155) rejects it, with
         // or without a config file: run the same validation on the flag-built
         // default config rather than an early exit.
-        if let Some(v) = args.runonce {
-            KubeletConfiguration {
-                run_once: v,
+        if args.runonce.is_some() || args.healthz_port.is_some() {
+            let mut flags = KubeletConfiguration {
+                run_once: args.runonce.unwrap_or_default(),
                 ..Default::default()
-            }
-            .validate()?;
+            };
+            apply_healthz_flags(&args, &mut flags);
+            flags.validate()?;
         }
         None
     };
@@ -902,6 +941,7 @@ pub async fn run_cli() -> Result<()> {
         .as_ref()
         .is_none_or(|c| c.debug_flags_handler_enabled());
 
+    let healthz_address = healthz_listen_address(&args, config_file.as_ref());
     let dns_settings = resolve_dns_settings(&args, config_file.as_ref());
     let logging_args = args.logging.clone();
     let runtime_config = RuntimeConfig::build(
@@ -1323,6 +1363,10 @@ pub async fn run_cli() -> Result<()> {
         .unwrap_or_default();
     // server.go InitializeTLS: parse (and fail startup) before serving.
     let tls_policy = serving_tls::tls_policy(&tls_cipher_suites, &tls_min_version)?;
+    // server.go:905-914: the plain-HTTP healthz server, apart from the API port.
+    if let Some((address, port)) = healthz_address {
+        tokio::spawn(crate::healthz::serve(address, port));
+    }
     tokio::spawn(async move {
         let _keep_auth_stop = _auth_stop_tx;
         let app = server::build_server_router(

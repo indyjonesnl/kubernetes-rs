@@ -437,10 +437,12 @@ pub async fn serve_listener(
     shutdown_timeout: std::time::Duration,
     http2_max_streams_per_connection: i32,
 ) -> std::io::Result<()> {
-    use kubernetes_rs_middleware::secure_serving::serve::{accept_loop, ServeHandle};
+    use kubernetes_rs_middleware::secure_serving::serve::{
+        accept_loop, configure_http_server, ServeHandle,
+    };
     let mut builder =
         hyper_util::server::conn::auto::Builder::new(hyper_util::rt::TokioExecutor::new());
-    cli::tune_http2(&mut builder, http2_max_streams_per_connection);
+    configure_http_server(&mut builder, false, http2_max_streams_per_connection);
     let handle = ServeHandle::new();
     let stopper = tokio::spawn({
         let handle = handle.clone();

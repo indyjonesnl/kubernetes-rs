@@ -32,10 +32,8 @@ use std::sync::Arc;
 // Helpers
 // ---------------------------------------------------------------------------
 
-fn setup() -> Arc<MemoryStorage> {
-    let storage = Arc::new(MemoryStorage::new());
-    storage.clear();
-    storage
+async fn setup() -> Arc<MemoryStorage> {
+    storage_with_node().await
 }
 
 fn pod_labels() -> HashMap<String, String> {
@@ -54,6 +52,7 @@ fn ready_pod(name: &str, ns: &str, ip: &str) -> Pod {
             .with_namespace(ns)
             .with_labels(pod_labels()),
         spec: Some(PodSpec {
+            node_name: Some("node-1".to_string()),
             containers: vec![Container {
                 name: "c".to_string(),
                 image: "registry.k8s.io/e2e-test-images/agnhost:2.55".to_string(),
@@ -202,7 +201,7 @@ async fn get_service(storage: &Arc<MemoryStorage>, ns: &str, name: &str) -> Serv
 /// a ClusterIP so the allocation must happen from scratch.
 #[tokio::test]
 async fn services_change_type_externalname_to_nodeport() {
-    let storage = setup();
+    let storage = setup().await;
 
     // Phase 1: create as ExternalName.
     let ext = externalname_service("type-change-ext-np", "ns-tc1", "example.com");
@@ -266,7 +265,7 @@ async fn services_change_type_externalname_to_nodeport() {
 /// be set and the service must NOT be treated as NodePort/LB.
 #[tokio::test]
 async fn services_change_type_clusterip_to_externalname() {
-    let storage = setup();
+    let storage = setup().await;
 
     // Phase 1: ClusterIP service.
     let svc = clusterip_service("type-change-cip-ext", "ns-tc2");
@@ -314,7 +313,7 @@ async fn services_change_type_clusterip_to_externalname() {
 /// ClusterIP on the next reconcile and must NOT allocate a NodePort.
 #[tokio::test]
 async fn services_change_type_externalname_to_clusterip() {
-    let storage = setup();
+    let storage = setup().await;
 
     let ext = externalname_service("type-change-ext-cip", "ns-tc3", "example.com");
     create_service(&storage, &ext).await;
@@ -359,7 +358,7 @@ async fn services_change_type_externalname_to_clusterip() {
 /// the NodePort allocations (clear node_port from ports) and set externalName.
 #[tokio::test]
 async fn services_change_type_nodeport_to_externalname() {
-    let storage = setup();
+    let storage = setup().await;
 
     let np = nodeport_service("type-change-np-ext", "ns-tc4");
     create_service(&storage, &np).await;
@@ -420,7 +419,7 @@ async fn services_change_type_nodeport_to_externalname() {
 /// subsequently produces the correct `.spec` shape.
 #[tokio::test]
 async fn services_service_status_lifecycle_spec_shape() {
-    let storage = setup();
+    let storage = setup().await;
 
     let np = nodeport_service("lifecycle-svc", "ns-sl1");
     create_service(&storage, &np).await;
@@ -468,7 +467,7 @@ async fn services_service_status_lifecycle_spec_shape() {
 /// pod's address when the pod's labels match the Service's selector.
 #[tokio::test]
 async fn services_serve_basic_endpoint_from_pods() {
-    let storage = setup();
+    let storage = setup().await;
 
     let svc = clusterip_service("basic-ep", "ns-ep1");
     create_service(&storage, &svc).await;
@@ -507,7 +506,7 @@ async fn services_serve_basic_endpoint_from_pods() {
 /// subsets (not missing entirely).
 #[tokio::test]
 async fn endpoints_controller_create_empty_endpoints_when_selector_matches_no_pods() {
-    let storage = setup();
+    let storage = setup().await;
 
     let svc = clusterip_service("no-match-ep", "ns-ep2");
     create_service(&storage, &svc).await;
@@ -545,7 +544,7 @@ async fn endpoints_controller_create_empty_endpoints_when_selector_matches_no_po
 /// Two ready pods that match the selector must both appear in Endpoints.
 #[tokio::test]
 async fn endpoints_controller_creates_endpoints_for_matching_pods() {
-    let storage = setup();
+    let storage = setup().await;
 
     let svc = clusterip_service("match-ep", "ns-ep3");
     create_service(&storage, &svc).await;
@@ -589,7 +588,7 @@ async fn endpoints_controller_creates_endpoints_for_matching_pods() {
 /// re-added.
 #[tokio::test]
 async fn endpoints_lifecycle_create_delete_recreate() {
-    let storage = setup();
+    let storage = setup().await;
     let svc = clusterip_service("ep-lifecycle", "ns-lc1");
     create_service(&storage, &svc).await;
     create_pod(&storage, &ready_pod("p1", "ns-lc1", "10.62.0.1")).await;
@@ -663,7 +662,7 @@ async fn endpoints_lifecycle_create_delete_recreate() {
 /// Phase 3: user deletes the Endpoints. The mirror EndpointSlice must vanish.
 #[tokio::test]
 async fn endpointslicemirroring_create_update_delete() {
-    let storage = setup();
+    let storage = setup().await;
 
     // Service without a selector (user-managed Endpoints).
     let mut svc = clusterip_service("mirror-svc", "ns-mir1");
@@ -815,7 +814,7 @@ async fn endpointslicemirroring_create_update_delete() {
 /// NOT deduplicate them — they are distinct L4 service entries.
 #[tokio::test]
 async fn services_serve_endpoints_same_port_different_protocols() {
-    let storage = setup();
+    let storage = setup().await;
 
     let mut sel = HashMap::new();
     sel.insert("app".to_string(), "echo".to_string());
@@ -898,7 +897,7 @@ async fn services_serve_endpoints_same_port_different_protocols() {
 /// (cross-namespace) must return both.
 #[tokio::test]
 async fn services_find_from_listing_all_namespaces() {
-    let storage = setup();
+    let storage = setup().await;
 
     let svc_a = clusterip_service("svc-a", "ns-list-a");
     let svc_b = clusterip_service("svc-b", "ns-list-b");
@@ -921,7 +920,7 @@ async fn services_find_from_listing_all_namespaces() {
 /// empty list. The storage layer must not retain stale entries.
 #[tokio::test]
 async fn services_delete_collection() {
-    let storage = setup();
+    let storage = setup().await;
 
     for i in 1..=3u8 {
         let name = format!("del-svc-{}", i);
@@ -968,7 +967,7 @@ async fn services_delete_collection() {
 /// network concern and is stubbed below.
 #[tokio::test]
 async fn services_create_functioning_nodeport_service_spec() {
-    let storage = setup();
+    let storage = setup().await;
 
     let np = nodeport_service("functioning-np", "ns-fnp1");
     create_service(&storage, &np).await;
@@ -1062,3 +1061,22 @@ async fn proxy_valid_responses_for_pod_and_service_connectivity() {}
 #[tokio::test]
 #[ignore = "GAP: needs live network — /proxy subresource requires running api-server + live pod HTTP backend"]
 async fn proxy_through_service_and_pod_connectivity() {}
+
+/// The Node the fixtures' pods run on: a pod whose Node does not exist is not
+/// an endpoint (reconciler.go:212-224).
+async fn storage_with_node() -> std::sync::Arc<kubernetes_rs_storage::MemoryStorage> {
+    use kubernetes_rs_storage::Storage as _;
+    let storage = std::sync::Arc::new(kubernetes_rs_storage::MemoryStorage::new());
+    let node: kubernetes_rs_common::resources::Node = serde_json::from_value(serde_json::json!({
+        "apiVersion": "v1", "kind": "Node", "metadata": {"name": "node-1"}
+    }))
+    .unwrap();
+    storage
+        .create(
+            &kubernetes_rs_storage::build_key("nodes", None, "node-1"),
+            &node,
+        )
+        .await
+        .unwrap();
+    storage
+}

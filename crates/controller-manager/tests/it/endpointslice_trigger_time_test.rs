@@ -61,7 +61,7 @@ async fn annotation(storage: &Arc<MemoryStorage>) -> Option<String> {
 /// (endpointslice_controller_test.go:1309, trigger_time_tracker.go:117-120).
 #[tokio::test]
 async fn created_slice_carries_service_creation_time() {
-    let storage = Arc::new(MemoryStorage::new());
+    let storage = storage_with_node().await;
     fixture(&storage).await;
     let c = EndpointSliceController::new(storage.clone());
     c.reconcile_all().await.unwrap();
@@ -75,7 +75,7 @@ async fn created_slice_carries_service_creation_time() {
 /// slice (tracker state persists across syncs, controller.go:443).
 #[tokio::test]
 async fn updated_slice_carries_pod_ready_transition_time() {
-    let storage = Arc::new(MemoryStorage::new());
+    let storage = storage_with_node().await;
     fixture(&storage).await;
     let c = EndpointSliceController::new(storage.clone());
     c.reconcile_all().await.unwrap();
@@ -101,7 +101,7 @@ async fn updated_slice_carries_pod_ready_transition_time() {
 /// (utils.go:194-195).
 #[tokio::test]
 async fn update_without_new_trigger_time_clears_annotation() {
-    let storage = Arc::new(MemoryStorage::new());
+    let storage = storage_with_node().await;
     fixture(&storage).await;
     let c = EndpointSliceController::new(storage.clone());
     c.reconcile_all().await.unwrap();
@@ -116,4 +116,23 @@ async fn update_without_new_trigger_time_clears_annotation() {
     let all = slices(&storage).await;
     assert_eq!(all[0].endpoints.len(), 2);
     assert_eq!(annotation(&storage).await, None);
+}
+
+/// The Node the fixtures' pods run on: a pod whose Node does not exist is not
+/// an endpoint (reconciler.go:212-224).
+async fn storage_with_node() -> std::sync::Arc<kubernetes_rs_storage::MemoryStorage> {
+    use kubernetes_rs_storage::Storage as _;
+    let storage = std::sync::Arc::new(kubernetes_rs_storage::MemoryStorage::new());
+    let node: kubernetes_rs_common::resources::Node = serde_json::from_value(serde_json::json!({
+        "apiVersion": "v1", "kind": "Node", "metadata": {"name": "node-1"}
+    }))
+    .unwrap();
+    storage
+        .create(
+            &kubernetes_rs_storage::build_key("nodes", None, "node-1"),
+            &node,
+        )
+        .await
+        .unwrap();
+    storage
 }

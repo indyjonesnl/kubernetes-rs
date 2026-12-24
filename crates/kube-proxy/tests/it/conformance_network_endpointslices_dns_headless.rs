@@ -35,8 +35,8 @@ use std::sync::Arc;
 // Test fixtures
 // ---------------------------------------------------------------------------
 
-fn setup() -> Arc<MemoryStorage> {
-    Arc::new(MemoryStorage::new())
+async fn setup() -> Arc<MemoryStorage> {
+    storage_with_node().await
 }
 
 fn pod(name: &str, ns: &str, ip: &str, ready: bool) -> Pod {
@@ -49,6 +49,7 @@ fn pod(name: &str, ns: &str, ip: &str, ready: bool) -> Pod {
         },
         metadata: ObjectMeta::new(name).with_namespace(ns).with_labels(labels),
         spec: Some(PodSpec {
+            node_name: Some("node-1".to_string()),
             containers: vec![Container {
                 name: "c".to_string(),
                 image: "registry.k8s.io/e2e-test-images/agnhost:2.55".to_string(),
@@ -305,7 +306,7 @@ async fn read_slices_for(storage: &Arc<MemoryStorage>, ns: &str, svc: &str) -> V
 /// Sonobuoy (Round 160, 2026-04-26): PASS
 #[tokio::test]
 async fn endpointslice_should_create_empty_slice_when_selector_matches_no_pods() {
-    let storage = setup();
+    let storage = setup().await;
     let svc = service("no-matches", "ns1", 80);
     create(&storage, "services", "ns1", "no-matches", &svc).await;
 
@@ -329,7 +330,7 @@ async fn endpointslice_should_create_empty_slice_when_selector_matches_no_pods()
 /// Sonobuoy (Round 160, 2026-04-26): PASS
 #[tokio::test]
 async fn endpointslice_should_populate_slice_with_ready_pods() {
-    let storage = setup();
+    let storage = setup().await;
     let svc = service("echo", "ns2", 80);
     create(&storage, "services", "ns2", "echo", &svc).await;
     create(
@@ -371,7 +372,7 @@ async fn endpointslice_should_populate_slice_with_ready_pods() {
 /// Sonobuoy (Round 160): PASS
 #[tokio::test]
 async fn endpointslice_should_mark_not_ready_pod_as_not_ready() {
-    let storage = setup();
+    let storage = setup().await;
     let svc = service("echo", "ns3", 80);
     create(&storage, "services", "ns3", "echo", &svc).await;
     create(
@@ -403,7 +404,7 @@ async fn endpointslice_should_mark_not_ready_pod_as_not_ready() {
 /// Sonobuoy (Round 160, 2026-04-26): PASS
 #[tokio::test]
 async fn endpointslice_should_carry_multiple_named_ports() {
-    let storage = setup();
+    let storage = setup().await;
     let mut svc = service("multi", "ns4", 80);
     svc.spec.ports = vec![
         ServicePort {
@@ -461,7 +462,7 @@ async fn endpointslice_should_carry_multiple_named_ports() {
 /// Sonobuoy (Round 160, 2026-04-26): PASS
 #[tokio::test]
 async fn endpointslice_should_carry_multiple_endpoint_ips() {
-    let storage = setup();
+    let storage = setup().await;
     let svc = service("scaleout", "ns5", 80);
     create(&storage, "services", "ns5", "scaleout", &svc).await;
     for (i, ip) in ["10.4.0.1", "10.4.0.2", "10.4.0.3", "10.4.0.4"]
@@ -500,7 +501,7 @@ async fn endpointslice_should_carry_multiple_endpoint_ips() {
 /// Sonobuoy (Round 160, 2026-04-26): PASS
 #[tokio::test]
 async fn endpointslice_should_label_with_service_name() {
-    let storage = setup();
+    let storage = setup().await;
     let svc = service("labeled", "ns6", 80);
     create(&storage, "services", "ns6", "labeled", &svc).await;
     create(
@@ -535,7 +536,7 @@ async fn endpointslice_should_label_with_service_name() {
 /// Sonobuoy (Round 160): PASS
 #[tokio::test]
 async fn endpointslice_should_carry_managed_by_label() {
-    let storage = setup();
+    let storage = setup().await;
     let svc = service("managed", "ns7", 80);
     create(&storage, "services", "ns7", "managed", &svc).await;
     create(
@@ -570,7 +571,7 @@ async fn endpointslice_should_carry_managed_by_label() {
 /// Sonobuoy (Round 160): PASS
 #[tokio::test]
 async fn endpointslice_should_have_service_owner_reference() {
-    let storage = setup();
+    let storage = setup().await;
     let mut svc = service("owned", "ns8", 80);
     svc.metadata.uid = "svc-uid-1".to_string();
     create(&storage, "services", "ns8", "owned", &svc).await;
@@ -603,7 +604,7 @@ async fn endpointslice_should_have_service_owner_reference() {
 /// Sonobuoy (Round 160): PASS
 #[tokio::test]
 async fn endpointslice_endpoint_should_carry_pod_target_ref() {
-    let storage = setup();
+    let storage = setup().await;
     let svc = service("ref", "ns9", 80);
     create(&storage, "services", "ns9", "ref", &svc).await;
     let mut p = pod("p1", "ns9", "10.8.0.1", true);
@@ -629,7 +630,7 @@ async fn endpointslice_endpoint_should_carry_pod_target_ref() {
 /// Sonobuoy (Round 160): PASS
 #[tokio::test]
 async fn endpointslice_should_evict_endpoint_when_pod_deleted() {
-    let storage = setup();
+    let storage = setup().await;
     let svc = service("churn", "nsA", 80);
     create(&storage, "services", "nsA", "churn", &svc).await;
     create(
@@ -674,7 +675,7 @@ async fn endpointslice_should_evict_endpoint_when_pod_deleted() {
 /// Sonobuoy (Round 160): PASS
 #[tokio::test]
 async fn endpointslice_should_skip_terminal_phase_pods() {
-    let storage = setup();
+    let storage = setup().await;
     let svc = service("phase", "nsB", 80);
     create(&storage, "services", "nsB", "phase", &svc).await;
     let mut p1 = pod("p1", "nsB", "10.10.0.1", true);
@@ -709,7 +710,7 @@ async fn endpointslice_should_skip_terminal_phase_pods() {
 /// Sonobuoy (Round 160): PASS
 #[tokio::test]
 async fn endpointslice_should_mark_terminating_pods_as_not_ready() {
-    let storage = setup();
+    let storage = setup().await;
     let svc = service("graceful", "nsC", 80);
     create(&storage, "services", "nsC", "graceful", &svc).await;
     let mut terminating = pod("p1", "nsC", "10.11.0.1", true);
@@ -761,7 +762,7 @@ async fn endpointslice_should_mark_terminating_pods_as_not_ready() {
 /// Sonobuoy (Round 160): PASS
 #[tokio::test]
 async fn endpointslice_should_flip_endpoint_ready_on_pod_state_change() {
-    let storage = setup();
+    let storage = setup().await;
     let svc = service("flip", "nsD", 80);
     create(&storage, "services", "nsD", "flip", &svc).await;
     create(
@@ -824,7 +825,7 @@ async fn endpointslice_should_flip_endpoint_ready_on_pod_state_change() {
 /// Sonobuoy (Round 160): PASS
 #[tokio::test]
 async fn endpoints_v1_should_populate_subsets_for_matching_pods() {
-    let storage = setup();
+    let storage = setup().await;
     let svc = service("legacy", "lns", 80);
     create(&storage, "services", "lns", "legacy", &svc).await;
     create(
@@ -869,7 +870,7 @@ async fn endpoints_v1_should_populate_subsets_for_matching_pods() {
 /// Sonobuoy (Round 160): PASS
 #[tokio::test]
 async fn endpoints_v1_should_separate_ready_from_not_ready_addresses() {
-    let storage = setup();
+    let storage = setup().await;
     let svc = service("split", "lns2", 80);
     create(&storage, "services", "lns2", "split", &svc).await;
     create(
@@ -920,7 +921,7 @@ async fn endpoints_v1_should_separate_ready_from_not_ready_addresses() {
 /// Sonobuoy (Round 160): PASS
 #[tokio::test]
 async fn endpoints_v1_without_selector_should_be_mirrored_to_endpointslice() {
-    let storage = setup();
+    let storage = setup().await;
     // Service WITHOUT selector — kube-controller-manager does not reconcile it;
     // the mirroring controller mirrors any user-managed Endpoints object.
     let mut svc = service("no-selector", "mns", 80);
@@ -990,7 +991,7 @@ async fn endpoints_v1_without_selector_should_be_mirrored_to_endpointslice() {
 /// Sonobuoy (Round 160, 2026-04-26): PASS
 #[tokio::test]
 async fn dns_should_provide_a_record_for_cluster_ip_service() {
-    let storage = setup();
+    let storage = setup().await;
     let svc = service("regular", "dns1", 80);
     create(&storage, "services", "dns1", "regular", &svc).await;
     create(
@@ -1024,7 +1025,7 @@ async fn dns_should_provide_a_record_for_cluster_ip_service() {
 /// Sonobuoy (Round 160, 2026-04-26): PASS
 #[tokio::test]
 async fn dns_should_provide_a_record_per_endpoint_for_headless_service() {
-    let storage = setup();
+    let storage = setup().await;
     let svc = headless_service("headless", "dns2", 80);
     create(&storage, "services", "dns2", "headless", &svc).await;
     create(
@@ -1068,7 +1069,7 @@ async fn dns_should_provide_a_record_per_endpoint_for_headless_service() {
 /// Sonobuoy (Round 160): PASS
 #[tokio::test]
 async fn dns_should_exclude_not_ready_endpoints_from_headless_a_records() {
-    let storage = setup();
+    let storage = setup().await;
     let svc = headless_service("ready-only", "dns3", 80);
     create(&storage, "services", "dns3", "ready-only", &svc).await;
     create(
@@ -1110,7 +1111,7 @@ async fn dns_should_exclude_not_ready_endpoints_from_headless_a_records() {
 /// Sonobuoy (Round 160, 2026-04-26): PASS
 #[tokio::test]
 async fn dns_should_provide_pod_a_record_for_hostname() {
-    let storage = setup();
+    let storage = setup().await;
     let svc = headless_service("subdom", "dns4", 80);
     create(&storage, "services", "dns4", "subdom", &svc).await;
     let mut p = pod("p1", "dns4", "10.33.0.1", true);
@@ -1142,7 +1143,7 @@ async fn dns_should_provide_pod_a_record_for_hostname() {
 /// Sonobuoy (Round 160, 2026-04-26): PASS
 #[tokio::test]
 async fn dns_should_provide_pod_a_record_with_dashed_ip_fallback() {
-    let storage = setup();
+    let storage = setup().await;
     let svc = headless_service("fallback", "dns5", 80);
     create(&storage, "services", "dns5", "fallback", &svc).await;
     create(
@@ -1177,7 +1178,7 @@ async fn dns_should_provide_pod_a_record_with_dashed_ip_fallback() {
 /// Sonobuoy (Round 160, 2026-04-26): PASS
 #[tokio::test]
 async fn dns_should_build_srv_record_for_named_service_port() {
-    let storage = setup();
+    let storage = setup().await;
     let svc = service("srv", "dns6", 80);
     create(&storage, "services", "dns6", "srv", &svc).await;
     create(
@@ -1208,7 +1209,7 @@ async fn dns_should_build_srv_record_for_named_service_port() {
 /// Sonobuoy (Round 160, 2026-04-26): PASS
 #[tokio::test]
 async fn dns_should_build_srv_records_per_endpoint_for_headless_service() {
-    let storage = setup();
+    let storage = setup().await;
     let svc = headless_service("hsrv", "dns7", 80);
     create(&storage, "services", "dns7", "hsrv", &svc).await;
     let mut p1 = pod("p1", "dns7", "10.36.0.1", true);
@@ -1243,7 +1244,7 @@ async fn dns_should_build_srv_records_per_endpoint_for_headless_service() {
 /// Sonobuoy (Round 160): PASS
 #[tokio::test]
 async fn dns_should_skip_srv_records_for_unnamed_ports() {
-    let storage = setup();
+    let storage = setup().await;
     let mut svc = service("noname", "dns8", 80);
     svc.spec.ports[0].name = None;
     create(&storage, "services", "dns8", "noname", &svc).await;
@@ -1272,7 +1273,7 @@ async fn dns_should_skip_srv_records_for_unnamed_ports() {
 /// Sonobuoy (Round 160): PASS
 #[tokio::test]
 async fn dns_headless_with_no_ready_endpoints_yields_no_a_records() {
-    let storage = setup();
+    let storage = setup().await;
     let svc = headless_service("empty", "dns9", 80);
     create(&storage, "services", "dns9", "empty", &svc).await;
     create(
@@ -1300,7 +1301,7 @@ async fn dns_headless_with_no_ready_endpoints_yields_no_a_records() {
 /// Sonobuoy (Round 160, 2026-04-26): PASS
 #[tokio::test]
 async fn dns_externalname_service_should_not_emit_a_records() {
-    let storage = setup();
+    let storage = setup().await;
     let mut svc = service("ext", "dnsA", 80);
     svc.spec.service_type = Some(ServiceType::ExternalName);
     svc.spec.cluster_ip = None;
@@ -1341,7 +1342,7 @@ async fn dns_externalname_service_should_not_emit_a_records() {
 /// Sonobuoy (Round 160): PASS
 #[tokio::test]
 async fn endpoints_controller_should_add_address_when_new_pod_becomes_ready() {
-    let storage = setup();
+    let storage = setup().await;
     let svc = service("grow", "uns1", 80);
     create(&storage, "services", "uns1", "grow", &svc).await;
     create(
@@ -1386,7 +1387,7 @@ async fn endpoints_controller_should_add_address_when_new_pod_becomes_ready() {
 /// Sonobuoy (Round 160): PASS
 #[tokio::test]
 async fn endpoints_controller_should_drop_address_when_pod_becomes_not_ready() {
-    let storage = setup();
+    let storage = setup().await;
     let svc = service("drop", "uns2", 80);
     create(&storage, "services", "uns2", "drop", &svc).await;
     create(
@@ -1441,7 +1442,7 @@ async fn endpoints_controller_should_drop_address_when_pod_becomes_not_ready() {
 /// Sonobuoy (Round 160): PASS
 #[tokio::test]
 async fn endpoints_controller_should_remove_address_when_pod_deleted() {
-    let storage = setup();
+    let storage = setup().await;
     let svc = service("gone", "uns3", 80);
     create(&storage, "services", "uns3", "gone", &svc).await;
     create(
@@ -1497,7 +1498,7 @@ async fn endpoints_controller_should_remove_address_when_pod_deleted() {
 /// Sonobuoy (Round 160): PASS
 #[tokio::test]
 async fn kube_proxy_should_group_endpointslices_by_service_name_label() {
-    let storage = setup();
+    let storage = setup().await;
     let svc = service("kp", "kpns", 80);
     create(&storage, "services", "kpns", "kp", &svc).await;
     create(
@@ -1556,7 +1557,7 @@ async fn kube_proxy_should_group_endpointslices_by_service_name_label() {
 /// Sonobuoy (Round 160): PASS
 #[tokio::test]
 async fn kube_proxy_should_skip_not_ready_endpoints_in_backend_set() {
-    let storage = setup();
+    let storage = setup().await;
     // Build the EndpointSlice by hand to control the ready flag without
     // depending on controller reconcile order.
     let mut labels = HashMap::new();
@@ -1637,7 +1638,7 @@ async fn kube_proxy_should_skip_not_ready_endpoints_in_backend_set() {
 /// Sonobuoy (Round 160): PASS
 #[tokio::test]
 async fn kube_proxy_should_treat_nil_conditions_as_ready() {
-    let storage = setup();
+    let storage = setup().await;
     let mut labels = HashMap::new();
     labels.insert("kubernetes.io/service-name".to_string(), "nc".to_string());
     let slice = EndpointSlice {
@@ -1678,4 +1679,23 @@ async fn kube_proxy_should_treat_nil_conditions_as_ready() {
         .flat_map(|e| e.addresses.iter().cloned())
         .collect();
     assert_eq!(backends, vec!["10.52.0.1".to_string()]);
+}
+
+/// The Node the fixtures' pods run on: a pod whose Node does not exist is not
+/// an endpoint (reconciler.go:212-224).
+async fn storage_with_node() -> std::sync::Arc<kubernetes_rs_storage::MemoryStorage> {
+    use kubernetes_rs_storage::Storage as _;
+    let storage = std::sync::Arc::new(kubernetes_rs_storage::MemoryStorage::new());
+    let node: kubernetes_rs_common::resources::Node = serde_json::from_value(serde_json::json!({
+        "apiVersion": "v1", "kind": "Node", "metadata": {"name": "node-1"}
+    }))
+    .unwrap();
+    storage
+        .create(
+            &kubernetes_rs_storage::build_key("nodes", None, "node-1"),
+            &node,
+        )
+        .await
+        .unwrap();
+    storage
 }

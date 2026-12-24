@@ -75,6 +75,7 @@ fn pod(name: &str, pod_ips: &[&str]) -> Pod {
             .with_namespace("default")
             .with_labels(HashMap::from([("app".to_string(), "test".to_string())])),
         spec: Some(PodSpec {
+            node_name: Some("node-1".to_string()),
             containers: vec![Container {
                 name: "c".to_string(),
                 ..Default::default()
@@ -189,7 +190,7 @@ fn is_generated_from(name: &str, prefix: &str) -> bool {
 /// is an endpoint of both, with the address of that family.
 #[tokio::test]
 async fn dual_stack_service_gets_a_slice_per_address_type() {
-    let storage = Arc::new(MemoryStorage::new());
+    let storage = storage_with_node().await;
     let controller = EndpointSliceController::new(Arc::clone(&storage));
     let svc = service(
         Some(vec![IPFamily::IPv4, IPFamily::IPv6]),
@@ -242,7 +243,7 @@ async fn dual_stack_service_gets_a_slice_per_address_type() {
 /// An IPv6-only Service gets no IPv4 slice, and only the IPv6 addresses.
 #[tokio::test]
 async fn ipv6_only_service_gets_only_an_ipv6_slice() {
-    let storage = Arc::new(MemoryStorage::new());
+    let storage = storage_with_node().await;
     let controller = EndpointSliceController::new(Arc::clone(&storage));
     let svc = service(Some(vec![IPFamily::IPv6]), Some("fd00:10::1"));
     storage
@@ -268,7 +269,7 @@ async fn ipv6_only_service_gets_only_an_ipv6_slice() {
 /// A single-stack IPv4 Service ignores the IPv6 address of a dual-stack pod.
 #[tokio::test]
 async fn single_stack_ipv4_service_ignores_ipv6_pod_addresses() {
-    let storage = Arc::new(MemoryStorage::new());
+    let storage = storage_with_node().await;
     let controller = EndpointSliceController::new(Arc::clone(&storage));
     let svc = service(Some(vec![IPFamily::IPv4]), Some("10.96.0.10"));
     storage
@@ -294,7 +295,7 @@ async fn single_stack_ipv4_service_ignores_ipv6_pod_addresses() {
 /// A pod with no address of a family is not an endpoint of that family's slice.
 #[tokio::test]
 async fn a_pod_without_an_address_of_the_type_is_not_an_endpoint() {
-    let storage = Arc::new(MemoryStorage::new());
+    let storage = storage_with_node().await;
     let controller = EndpointSliceController::new(Arc::clone(&storage));
     let svc = service(
         Some(vec![IPFamily::IPv4, IPFamily::IPv6]),
@@ -332,7 +333,7 @@ async fn a_pod_without_an_address_of_the_type_is_not_an_endpoint() {
 /// deletes the slices of an address type the Service no longer supports).
 #[tokio::test]
 async fn dropping_a_family_deletes_its_slices() {
-    let storage = Arc::new(MemoryStorage::new());
+    let storage = storage_with_node().await;
     let controller = EndpointSliceController::new(Arc::clone(&storage));
     let mut svc = service(
         Some(vec![IPFamily::IPv4, IPFamily::IPv6]),
@@ -363,7 +364,7 @@ async fn dropping_a_family_deletes_its_slices() {
 /// Re-reconciling does not rename or duplicate slices.
 #[tokio::test]
 async fn reconciling_twice_is_stable() {
-    let storage = Arc::new(MemoryStorage::new());
+    let storage = storage_with_node().await;
     let controller = EndpointSliceController::new(Arc::clone(&storage));
     let svc = service(
         Some(vec![IPFamily::IPv4, IPFamily::IPv6]),
@@ -400,7 +401,7 @@ async fn reconciling_twice_is_stable() {
 /// so `foo`'s IPv6 slice cannot take the name of `foo-ipv6`'s IPv4 slice.
 #[tokio::test]
 async fn services_with_overlapping_names_keep_their_own_slices() {
-    let storage = Arc::new(MemoryStorage::new());
+    let storage = storage_with_node().await;
     let controller = EndpointSliceController::new(Arc::clone(&storage));
     storage
         .create(
@@ -445,7 +446,7 @@ async fn services_with_overlapping_names_keep_their_own_slices() {
 /// (`finalize`, reconciler.go:413-437).
 #[tokio::test]
 async fn an_owned_slice_is_reused_and_recycled() {
-    let storage = Arc::new(MemoryStorage::new());
+    let storage = storage_with_node().await;
     let controller = EndpointSliceController::new(Arc::clone(&storage));
     let mut svc = service(Some(vec![IPFamily::IPv4]), Some("10.96.0.10"));
     storage
@@ -474,7 +475,7 @@ async fn an_owned_slice_is_reused_and_recycled() {
 /// `finalize`: a Service pending deletion gets no new slices.
 #[tokio::test]
 async fn a_service_pending_deletion_gets_no_new_slices() {
-    let storage = Arc::new(MemoryStorage::new());
+    let storage = storage_with_node().await;
     let controller = EndpointSliceController::new(Arc::clone(&storage));
     let mut svc = service(Some(vec![IPFamily::IPv4]), Some("10.96.0.10"));
     svc.metadata.deletion_timestamp = Some(chrono::Utc::now());
@@ -493,4 +494,23 @@ async fn a_service_pending_deletion_gets_no_new_slices() {
     controller.reconcile_service(&svc).await.unwrap();
 
     assert!(slices(&storage).await.is_empty());
+}
+
+/// The Node the fixtures' pods run on: a pod whose Node does not exist is not
+/// an endpoint (reconciler.go:212-224).
+async fn storage_with_node() -> std::sync::Arc<kubernetes_rs_storage::MemoryStorage> {
+    use kubernetes_rs_storage::Storage as _;
+    let storage = std::sync::Arc::new(kubernetes_rs_storage::MemoryStorage::new());
+    let node: kubernetes_rs_common::resources::Node = serde_json::from_value(serde_json::json!({
+        "apiVersion": "v1", "kind": "Node", "metadata": {"name": "node-1"}
+    }))
+    .unwrap();
+    storage
+        .create(
+            &kubernetes_rs_storage::build_key("nodes", None, "node-1"),
+            &node,
+        )
+        .await
+        .unwrap();
+    storage
 }

@@ -52,7 +52,4 @@ Fixed (small, upstream-derived):
 - The plugins' request guards (`shouldIgnore` on resource/subresource, Handles
   operations): the Rust plugin helpers take an already-decoded pod/node/service.
   `alwayspullimages` mirrors the chain's `is_update_with_no_new_images` skip.
-- `limitranger.pod` compares acceptance and container resources only: Go also
-  sets the `kubernetes.io/limit-ranger` annotation and returns every violation
-  message, which the Rust bool-returning function cannot express (#4998).
 - Quantities beyond int64 (Go saturates in `requestLimitEnforcedValues`).

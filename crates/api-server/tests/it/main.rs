@@ -139,6 +139,7 @@ mod fieldmanager_typed_apply_test;
 mod fieldref_apiversion_default_before_validate_test;
 mod filter_latency_router_test;
 mod finalizer_drain_guard_test;
+mod flag_word_separators;
 mod flowcontrol_store_test;
 mod flowschema_watch_from_list_rv_test;
 mod gc_orphan_deployment_flow_test;

@@ -738,7 +738,9 @@ pub async fn run_cli() -> Result<()> {
     spawn_stop_signal_handler(stop.clone());
     // `fs.Changed` for the legacy authorization flags needs the raw matches.
     let cmd = <Args as clap::CommandFactory>::command();
-    let matches = cmd.clone().get_matches();
+    let matches = cmd
+        .clone()
+        .get_matches_from(kubernetes_rs_common::command_line::args_os(&cmd));
     // `s.Flagz = flagz.NamedFlagSetsReader{FlagSets: namedFlagSets}`
     // (cmd/kube-apiserver/app/server.go:131-134).
     zpages::set_flagz_reader(kubernetes_rs_common::flagz::flags_from_clap(&cmd, &matches));

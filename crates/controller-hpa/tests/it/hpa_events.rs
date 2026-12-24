@@ -1,5 +1,6 @@
 //! `eventRecorder` of pkg/controller/podautoscaler/horizontal.go.
 
+use crate::pods::{readings, seed_pods};
 use kubernetes_rs_common::resources::{
     ContainerResourceMetricSource, CrossVersionObjectReference, Deployment, DeploymentSpec, Event,
     HorizontalPodAutoscaler, HorizontalPodAutoscalerSpec, MetricSpec, MetricTarget,
@@ -87,10 +88,11 @@ async fn events_for(
         .await
         .unwrap();
 
+    seed_pods(&storage, replicas as usize).await;
     let mut fake = FakeMetricsClient::new();
     if let Some(cpu) = cpu {
-        let info = FakeMetricsClient::pods_info(&[("web-a", i64::from(cpu), Some(cpu))]);
-        fake.resource.insert("cpu".to_string(), info);
+        fake.resource
+            .insert("cpu".to_string(), readings(i64::from(cpu)));
     }
     HorizontalPodAutoscalerController::with_metrics_client(storage.clone(), Arc::new(fake))
         .reconcile_all()

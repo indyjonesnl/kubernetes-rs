@@ -16,10 +16,7 @@ mod tests {
 
     fn metrics(names: &[&str]) -> PodMetricsInfo {
         kubernetes_rs_controller_hpa::hpa_metrics_client::FakeMetricsClient::pods_info(
-            &names
-                .iter()
-                .map(|n| (*n, 0i64, Some(50)))
-                .collect::<Vec<_>>(),
+            &names.iter().map(|n| (*n, 0i64)).collect::<Vec<_>>(),
         )
     }
 
@@ -50,6 +47,17 @@ mod tests {
         DateTime::from_timestamp(1_000_000, 0).unwrap()
     }
 
+    fn cpu_groups(pods: &[Pod], metrics: &PodMetricsInfo) -> PodGroups {
+        group_pods(
+            pods,
+            metrics,
+            "cpu",
+            now(),
+            cpu_initialization_period(),
+            initial_readiness_delay(),
+        )
+    }
+
     #[test]
     fn just_started_unready_pods_excluded() {
         // Running but Ready=False and started 10s ago (within cpuInit) → excluded.
@@ -58,17 +66,9 @@ mod tests {
             pod("p2", Phase::Running, Some("False"), Duration::seconds(10)),
         ];
         let m = metrics(&["p1", "p2"]);
-        let ready = ready_cpu_pods(
-            &pods,
-            &m,
-            now(),
-            cpu_initialization_period(),
-            initial_readiness_delay(),
-        );
-        assert!(
-            ready.is_empty(),
-            "cold-start unready pods must be excluded: {ready:?}"
-        );
+        let ready = cpu_groups(&pods, &m);
+        assert_eq!(ready.ready_pod_count, 0);
+        assert_eq!(ready.unready.len(), 2);
     }
 
     #[test]
@@ -81,15 +81,8 @@ mod tests {
             Duration::minutes(10),
         )];
         let m = metrics(&["p1"]);
-        let ready = ready_cpu_pods(
-            &pods,
-            &m,
-            now(),
-            cpu_initialization_period(),
-            initial_readiness_delay(),
-        );
-        assert_eq!(ready.len(), 1);
-        assert!(ready.contains("p1"));
+        let ready = cpu_groups(&pods, &m);
+        assert_eq!(ready.ready_pod_count, 1);
     }
 
     #[test]
@@ -104,19 +97,12 @@ mod tests {
                 Duration::minutes(10),
             ),
         ];
-        // only "pending"/"failed" have... actually seed metric only for nometric? no:
         let m = metrics(&["pending", "failed"]); // "nometric" intentionally absent
-        let ready = ready_cpu_pods(
-            &pods,
-            &m,
-            now(),
-            cpu_initialization_period(),
-            initial_readiness_delay(),
-        );
-        assert!(
-            ready.is_empty(),
-            "pending/failed/missing all excluded: {ready:?}"
-        );
+        let ready = cpu_groups(&pods, &m);
+        assert_eq!(ready.ready_pod_count, 0);
+        assert_eq!(ready.unready, HashSet::from(["pending".to_string()]));
+        assert_eq!(ready.ignored, HashSet::from(["failed".to_string()]));
+        assert_eq!(ready.missing, HashSet::from(["nometric".to_string()]));
     }
 
     #[test]
@@ -130,22 +116,10 @@ mod tests {
             Duration::minutes(1),
         )];
         let mut m = metrics(&["p1"]);
-        let ready = ready_cpu_pods(
-            &pods,
-            &m,
-            now(),
-            cpu_initialization_period(),
-            initial_readiness_delay(),
-        );
-        assert!(ready.contains("p1"), "short window: counted");
+        let ready = cpu_groups(&pods, &m);
+        assert_eq!(ready.ready_pod_count, 1, "short window: counted");
         m.get_mut("p1").unwrap().window = std::time::Duration::from_secs(100 * 365 * 86400);
-        let ready = ready_cpu_pods(
-            &pods,
-            &m,
-            now(),
-            cpu_initialization_period(),
-            initial_readiness_delay(),
-        );
-        assert!(ready.is_empty(), "long per-sample window: excluded");
+        let ready = cpu_groups(&pods, &m);
+        assert_eq!(ready.ready_pod_count, 0, "long per-sample window: excluded");
     }
 }

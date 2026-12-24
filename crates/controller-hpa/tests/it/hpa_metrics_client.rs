@@ -20,7 +20,7 @@ mod tests {
         let mut fake = FakeMetricsClient::new();
         fake.pods.insert(
             "requests-per-second".into(),
-            FakeMetricsClient::pods_info(&[("p1", 200, None), ("p2", 200, None)]),
+            FakeMetricsClient::pods_info(&[("p1", 200), ("p2", 200)]),
         );
         let sel = LabelSelector::default();
         let (info, _) = fake
@@ -55,14 +55,14 @@ mod tests {
         let mut fake = FakeMetricsClient::new();
         fake.resource.insert(
             "cpu/app".to_string(),
-            FakeMetricsClient::pods_info(&[("p1", 50, Some(75))]),
+            FakeMetricsClient::pods_info(&[("p1", 50)]),
         );
         let sel = LabelSelector::default();
         let info = fake
             .get_container_resource_metric("cpu", "app", "default", &sel)
             .await
             .unwrap();
-        assert_eq!(info["p1"].utilization, Some(75));
+        assert_eq!(info["p1"].value, 50);
         // Missing container -> error.
         assert!(fake
             .get_container_resource_metric("cpu", "missing", "default", &sel)
@@ -178,6 +178,50 @@ mod tests {
             api_client: None,
         })
         .unwrap()
+    }
+
+    /// `GetResourceMetric` (metrics/client.go:60-148): the pod selector goes on
+    /// the wire, and `getPodMetrics` leaves out a pod with a container that
+    /// lacks the resource, while `getContainerMetrics` only needs the named one.
+    #[tokio::test]
+    async fn resource_metrics_leave_out_pods_lacking_the_resource() {
+        let body = serde_json::json!({"items": [
+            {"metadata": {"name": "p1"}, "timestamp": "2026-01-02T03:04:05Z", "window": "30s",
+             "containers": [{"name": "a", "usage": {"cpu": "100m"}},
+                            {"name": "b", "usage": {"cpu": "50m"}}]},
+            {"metadata": {"name": "p2"}, "timestamp": "2026-01-02T03:04:05Z", "window": "30s",
+             "containers": [{"name": "a", "usage": {"cpu": "10m"}},
+                            {"name": "b", "usage": {}}]},
+        ]});
+        let (url, seen) = stub_api_server(vec![(
+            "/apis/metrics.k8s.io/v1beta1/namespaces/ns/pods",
+            body,
+        )])
+        .await;
+        let client = client_for(url);
+        let selector = LabelSelector {
+            match_labels: Some(HashMap::from([("app".to_string(), "web".to_string())])),
+            match_expressions: None,
+        };
+        let info = client
+            .get_resource_metric("cpu", "ns", &selector)
+            .await
+            .unwrap();
+        assert_eq!(info.keys().collect::<Vec<_>>(), ["p1"]);
+        assert_eq!(info["p1"].value, 150);
+        assert_eq!(info["p1"].window, std::time::Duration::from_secs(30));
+        assert_eq!(
+            info["p1"].timestamp.to_rfc3339(),
+            "2026-01-02T03:04:05+00:00"
+        );
+        assert_eq!(seen.lock().unwrap()[0].1["labelSelector"], "app=web");
+
+        let info = client
+            .get_container_resource_metric("cpu", "a", "ns", &selector)
+            .await
+            .unwrap();
+        assert_eq!(info.len(), 2);
+        assert_eq!(info["p2"].value, 10);
     }
 
     /// With the component's client, a metrics request carries that client's

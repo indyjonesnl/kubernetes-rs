@@ -11,9 +11,9 @@ use kubernetes_rs_storage::{
 };
 
 use crate::job_metrics::{
-    JOBS_FINISHED_TOTAL, JOB_FINISHED_INDEXES_TOTAL, JOB_PODS_CREATION_TOTAL,
-    JOB_PODS_FINISHED_TOTAL, JOB_SYNCS_TOTAL, JOB_SYNC_DURATION_SECONDS,
-    POD_FAILURES_HANDLED_BY_FAILURE_POLICY_TOTAL,
+    JOBS_BY_EXTERNAL_CONTROLLER_TOTAL, JOBS_FINISHED_TOTAL, JOB_FINISHED_INDEXES_TOTAL,
+    JOB_PODS_CREATION_TOTAL, JOB_PODS_FINISHED_TOTAL, JOB_SYNCS_TOTAL, JOB_SYNC_DURATION_SECONDS,
+    POD_FAILURES_HANDLED_BY_FAILURE_POLICY_TOTAL, TERMINATED_PODS_TRACKING_FINALIZER_TOTAL,
 };
 use kubernetes_rs_controller_support::controller_utils::{is_pod_ready, sort_active_pods};
 use kubernetes_rs_controller_support::expectations::ControllerExpectations;
@@ -40,6 +40,9 @@ use tracing::{debug, error, info, warn};
 /// pkg/controller/job/job_controller.go:268-270). Upstream also starts one
 /// `orphanWorker` per worker (:272): see `orphan_queue` / `orphan_worker`.
 const CONCURRENT_JOB_SYNCS: usize = 5;
+
+/// `batch.JobControllerName`.
+const JOB_CONTROLLER_NAME: &str = "kubernetes.io/job-controller";
 
 /// `MaxPodCreateDeletePerSync` (`job_controller.go:79`): "the maximum number of
 /// pods that can be created or deleted in a single sync call". Without it
@@ -83,6 +86,9 @@ pub struct JobController<S: Storage> {
     /// `:630-641`) so the shared informer task never blocks on storage round
     /// trips; `orphan_worker` does the work and requeues rate-limited on error.
     pub orphan_queue: WorkQueue,
+    /// UIDs of the externally managed Jobs already counted by
+    /// `jobs_by_external_controller_total`.
+    external_jobs: std::sync::Mutex<HashSet<String>>,
     /// Workers draining the queue (`--concurrent-*-syncs`).
     workers: usize,
 }
@@ -500,6 +506,13 @@ impl<S: Storage + 'static> PodEventTarget for JobController<S> {
             .add(format!("{namespace}/{pod_name}"))
             .await;
     }
+
+    fn finished_tracked_pod(&self, added: bool) {
+        let event = if added { "add" } else { "delete" };
+        TERMINATED_PODS_TRACKING_FINALIZER_TOTAL
+            .with_label_values(&[event])
+            .inc();
+    }
 }
 
 impl<S: Storage + 'static> JobController<S> {
@@ -526,6 +539,7 @@ impl<S: Storage + 'static> JobController<S> {
             requeue_delays: std::sync::Mutex::new(HashMap::new()),
             backoff_store: BackoffStore::default(),
             orphan_queue: WorkQueue::named("job_orphan_pod"),
+            external_jobs: Default::default(),
         }
     }
 
@@ -1205,10 +1219,19 @@ impl<S: Storage + 'static> JobController<S> {
                     event = watch.next() => {
                         match event {
                             Some(Ok(ev)) => {
-                                if let kubernetes_rs_storage::WatchEvent::Deleted(_, prev) = &ev {
-                                    if let Ok(job) = serde_json::from_str::<Job>(prev) {
-                                        self.release_orphans_of_deleted_job(&job).await;
+                                match &ev {
+                                    kubernetes_rs_storage::WatchEvent::Added(_, value) => {
+                                        if let Ok(job) = serde_json::from_str::<Job>(value) {
+                                            self.observe_job_added(&job);
+                                        }
                                     }
+                                    kubernetes_rs_storage::WatchEvent::Deleted(_, prev) => {
+                                        if let Ok(job) = serde_json::from_str::<Job>(prev) {
+                                            self.external_jobs.lock().unwrap().remove(&job.metadata.uid);
+                                            self.release_orphans_of_deleted_job(&job).await;
+                                        }
+                                    }
+                                    kubernetes_rs_storage::WatchEvent::Modified(..) => {}
                                 }
                                 let key = extract_key(&ev);
                                 queue.add(key).await;
@@ -1309,6 +1332,7 @@ impl<S: Storage + 'static> JobController<S> {
         match self.storage.list::<Job>("/registry/jobs/").await {
             Ok(items) => {
                 for item in &items {
+                    self.observe_job_added(item);
                     let key = {
                         let ns = item.metadata.namespace.as_deref().unwrap_or("");
                         format!("jobs/{}/{}", ns, item.metadata.name)
@@ -1319,6 +1343,26 @@ impl<S: Storage + 'static> JobController<S> {
             Err(e) => {
                 error!("Failed to list jobs for enqueue: {}", e);
             }
+        }
+    }
+
+    /// `addJob` (job_controller.go:490-499) counts a Job managed by an
+    /// external controller (`managedByExternalController`). The list and the
+    /// watch both report a Job, so it is counted the first time it is seen.
+    fn observe_job_added(&self, job: &Job) {
+        let Some(manager) = job.spec.managed_by.as_deref() else {
+            return;
+        };
+        if manager != JOB_CONTROLLER_NAME
+            && self
+                .external_jobs
+                .lock()
+                .unwrap()
+                .insert(job.metadata.uid.clone())
+        {
+            JOBS_BY_EXTERNAL_CONTROLLER_TOTAL
+                .with_label_values(&[manager])
+                .inc();
         }
     }
 
@@ -1442,7 +1486,7 @@ impl<S: Storage + 'static> JobController<S> {
                         .spec
                         .managed_by
                         .as_deref()
-                        .is_some_and(|m| m != "kubernetes.io/job-controller")
+                        .is_some_and(|m| m != JOB_CONTROLLER_NAME)
                     {
                         return Ok(());
                     }
@@ -1548,7 +1592,6 @@ impl<S: Storage + 'static> JobController<S> {
         // in-tree controller must not act on it — no pod creation, no status
         // mutation. K8s ref: pkg/controller/job/job_controller.go syncJob
         // early-returns when controllerName != JobControllerName.
-        const JOB_CONTROLLER_NAME: &str = "kubernetes.io/job-controller";
         if let Some(managed_by) = job.spec.managed_by.as_deref() {
             if managed_by != JOB_CONTROLLER_NAME {
                 debug!(

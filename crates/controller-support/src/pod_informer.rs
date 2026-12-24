@@ -30,6 +30,7 @@ use crate::controller_utils::is_pod_ready;
 use crate::job_tracking::has_job_tracking_finalizer;
 use futures::StreamExt;
 use kubernetes_rs_common::resources::Pod;
+use kubernetes_rs_common::types::Phase;
 use kubernetes_rs_storage::{build_prefix, Storage, WatchEvent, WorkQueue};
 use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
@@ -95,6 +96,10 @@ pub enum PodEffect {
     /// `enqueueOrphanPod(pod, false)`: a pod without a controller still holds
     /// the Job tracking finalizer (:344-347, :417-420, :458-462).
     ReleaseOrphan,
+    /// `recordFinishedPodWithTrackingFinalizer` (tracking_utils.go:135-148):
+    /// a finished pod holding the Job tracking finalizer appeared (`added`) or
+    /// stopped being one, whoever owns it.
+    FinishedTrackedPod { added: bool },
 }
 
 /// What a pod event means for the controllers' expectations and queue: the
@@ -124,6 +129,8 @@ struct KnownPod {
     uid: String,
     /// `hasJobTrackingFinalizer(pod)`.
     tracking_finalizer: bool,
+    /// `isFinishedPodWithTrackingFinalizer(pod)`.
+    finished_tracked: bool,
 }
 
 /// Pod key ("namespace/name") to what the handlers read of it.
@@ -168,7 +175,16 @@ fn known_of(pod: &Pod) -> KnownPod {
         terminating: pod.metadata.deletion_timestamp.is_some(),
         uid: pod.metadata.uid.clone(),
         tracking_finalizer: has_job_tracking_finalizer(pod),
+        finished_tracked: is_finished_tracked(pod),
     }
+}
+
+/// `isFinishedPodWithTrackingFinalizer` (tracking_utils.go:150-155).
+fn is_finished_tracked(pod: &Pod) -> bool {
+    matches!(
+        pod.status.as_ref().and_then(|s| s.phase.as_ref()),
+        Some(Phase::Failed | Phase::Succeeded)
+    ) && has_job_tracking_finalizer(pod)
 }
 
 /// "namespace/name" from a storage key `[/]registry/pods/<ns>/<name>` or
@@ -223,6 +239,14 @@ impl PodInformerCache {
         let cur = known_of(pod);
         let old = known.insert(pod_key.to_string(), known_of(pod));
         let mut effects = Vec::new();
+
+        // `addPod` and `updatePod` record this before anything else
+        // (job_controller.go:321, :364).
+        if cur.finished_tracked != old.as_ref().is_some_and(|o| o.finished_tracked) {
+            effects.push(PodEffect::FinishedTrackedPod {
+                added: cur.finished_tracked,
+            });
+        }
 
         let Some(old) = old else {
             // `addPod` (:418-455).
@@ -359,12 +383,16 @@ impl PodInformerCache {
                 (None, Some(k)) => (k.controller, k.uid, k.tracking_finalizer),
                 (None, None) => (None, String::new(), false),
             };
-            return Some(PodObservation {
-                pod_key,
-                effects: delete_pod(controller, &uid, has_finalizer, true)
-                    .into_iter()
-                    .collect(),
-            });
+            // `deletePod(..., final)` (job_controller.go:436-438); a
+            // tombstone that is not the pod records nothing.
+            let effects = pod
+                .as_ref()
+                .is_some_and(is_finished_tracked)
+                .then_some(PodEffect::FinishedTrackedPod { added: false })
+                .into_iter()
+                .chain(delete_pod(controller, &uid, has_finalizer, true))
+                .collect();
+            return Some(PodObservation { pod_key, effects });
         }
 
         let effects = Self::handle_present(&mut known, &pod_key, &pod?);
@@ -382,19 +410,23 @@ impl PodInformerCache {
             .iter()
             .filter_map(|(pod_key, k)| {
                 let effect = if k.terminating {
-                    delete_pod(k.controller.clone(), &k.uid, k.tracking_finalizer, false)?
+                    delete_pod(k.controller.clone(), &k.uid, k.tracking_finalizer, false)
                 } else if let Some(controller) = k.controller.clone() {
-                    PodEffect::ObserveCreation(controller)
-                } else if k.tracking_finalizer {
+                    Some(PodEffect::ObserveCreation(controller))
+                } else {
                     // `addPod` of an orphan holding the Job tracking
                     // finalizer (job_controller.go:344-347).
-                    PodEffect::ReleaseOrphan
-                } else {
-                    return None;
+                    k.tracking_finalizer.then_some(PodEffect::ReleaseOrphan)
                 };
-                Some(PodObservation {
+                let effects: Vec<PodEffect> = k
+                    .finished_tracked
+                    .then_some(PodEffect::FinishedTrackedPod { added: true })
+                    .into_iter()
+                    .chain(effect)
+                    .collect();
+                (!effects.is_empty()).then(|| PodObservation {
                     pod_key: pod_key.clone(),
-                    effects: vec![effect],
+                    effects,
                 })
             })
             .collect()
@@ -521,6 +553,10 @@ pub trait PodEventTarget: Sync {
     fn orphan_pod(&self, _namespace: &str, _pod_name: &str) -> impl Future<Output = ()> + Send {
         async {}
     }
+
+    /// The Job controller's `terminated_pods_tracking_finalizer_total`
+    /// (tracking_utils.go:135-148).
+    fn finished_tracked_pod(&self, _added: bool) {}
 }
 
 /// Run the effects of one observation against `target`.
@@ -629,6 +665,7 @@ pub async fn apply_pod_observation<T: PodEventTarget>(
                 }
             }
             PodEffect::ReleaseOrphan => target.orphan_pod(namespace, pod_name).await,
+            PodEffect::FinishedTrackedPod { added } => target.finished_tracked_pod(*added),
             PodEffect::EnqueueMatching(labels) => {
                 for name in target.pod_controllers(namespace, labels).await {
                     add(enqueue(&name)).await;

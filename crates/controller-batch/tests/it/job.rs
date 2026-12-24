@@ -3781,6 +3781,92 @@ mod tests {
         keys
     }
 
+    fn tracked(event: &str) -> u64 {
+        job_metric(
+            "terminated_pods_tracking_finalizer_total",
+            &[("event", event)],
+        )
+    }
+
+    /// `TestRecordFinishedPodWithTrackingFinalizer` (tracking_utils_test.go),
+    /// through `addPod`/`updatePod`/`deletePod` (job_controller.go:321, :364,
+    /// :436-438).
+    #[tokio::test]
+    async fn pod_events_count_finished_pods_gaining_and_losing_the_finalizer() {
+        use kubernetes_rs_storage::WatchEvent::{Added, Deleted, Modified};
+        let (_storage, controller) = controller_with_job(make_job("tf", "default", 1, 1)).await;
+        let queue = WorkQueue::new();
+        let mut pod = make_pod("tf-a", "default", Phase::Running, "tf", "job-uid-1");
+        pod.metadata.resource_version = Some("1".into());
+        deliver(&controller, &queue, pod_event(Added, &pod)).await;
+        assert_eq!((tracked("add"), tracked("delete")), (0, 0));
+
+        pod.status.as_mut().unwrap().phase = Some(Phase::Succeeded);
+        pod.metadata.resource_version = Some("2".into());
+        deliver(&controller, &queue, pod_event(Modified, &pod)).await;
+        assert_eq!((tracked("add"), tracked("delete")), (1, 0));
+
+        pod.metadata.finalizers = None;
+        pod.metadata.resource_version = Some("3".into());
+        deliver(&controller, &queue, pod_event(Modified, &pod)).await;
+        assert_eq!((tracked("add"), tracked("delete")), (1, 1));
+
+        // A pod first seen finished is an add; its final delete takes it out.
+        let mut failed = make_pod("tf-b", "default", Phase::Failed, "tf", "job-uid-1");
+        failed.metadata.resource_version = Some("4".into());
+        deliver(&controller, &queue, pod_event(Added, &failed)).await;
+        assert_eq!((tracked("add"), tracked("delete")), (2, 1));
+        deliver(&controller, &queue, pod_event(Deleted, &failed)).await;
+        assert_eq!((tracked("add"), tracked("delete")), (2, 2));
+    }
+
+    /// `addJob` (job_controller.go:490-499): a Job managed by another
+    /// controller is counted once, when it is first seen.
+    #[tokio::test]
+    async fn an_externally_managed_job_is_counted_once() {
+        let storage = Arc::new(MemoryStorage::new());
+        let mut job = make_job("ext", "default", 1, 1);
+        job.spec.managed_by = Some("example.com/other".to_string());
+        storage
+            .create(&build_key("jobs", Some("default"), "ext"), &job)
+            .await
+            .unwrap();
+        let mut own = make_job("own", "default", 1, 1);
+        own.metadata.uid = "job-uid-own".to_string();
+        own.spec.managed_by = Some("kubernetes.io/job-controller".to_string());
+        storage
+            .create(&build_key("jobs", Some("default"), "own"), &own)
+            .await
+            .unwrap();
+        let running = tokio::spawn(Arc::new(JobController::new(storage.clone())).run());
+
+        let external = [("controller_name", "example.com/other")];
+        let count = || job_metric("jobs_by_external_controller_total", &external);
+        for _ in 0..50 {
+            if count() > 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        // An update and a resync are not adds.
+        job.metadata.labels = Some(HashMap::from([("a".to_string(), "b".to_string())]));
+        storage
+            .update(&build_key("jobs", Some("default"), "ext"), &job)
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(5500)).await;
+        running.abort();
+
+        assert_eq!(count(), 1);
+        assert_eq!(
+            job_metric(
+                "jobs_by_external_controller_total",
+                &[("controller_name", "kubernetes.io/job-controller")]
+            ),
+            0
+        );
+    }
+
     async fn controller_with_job(job: Job) -> (Arc<MemoryStorage>, JobController<MemoryStorage>) {
         let storage = Arc::new(MemoryStorage::new());
         storage

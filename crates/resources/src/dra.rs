@@ -218,7 +218,11 @@ pub struct DeviceToleration {
     /// has an explicit `case toleration.Effect == "": // Optional in a
     /// toleration` (`validation.go:1428-1433`) — and a closed Rust enum has no
     /// member for `""`, so the absent case is an `Option`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "empty_string_as_none"
+    )]
     pub effect: Option<DeviceTaintEffect>,
 
     /// Operator represents a key's relationship to the value
@@ -985,7 +989,11 @@ pub struct DeviceTaint {
     /// `Required`. A closed Rust enum has no member for `""` — and `None` is a
     /// real upstream effect, not the absent case — so the absent case is an
     /// `Option`, reported as `Required` by the same rule.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "empty_string_as_none"
+    )]
     pub effect: Option<DeviceTaintEffect>,
 
     /// TimeAdded represents when the taint was added

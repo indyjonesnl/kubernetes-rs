@@ -583,6 +583,9 @@ mod sar_approval {
             kubernetes_rs_controller_manager::ControllerManagerConfig {
                 node_lifecycle: Default::default(),
                 sync_interval: 3600,
+                hpa: Default::default(),
+                node_eviction: Default::default(),
+                attach_detach: Default::default(),
                 endpoints: Default::default(),
                 endpointslice: Default::default(),
                 endpointslice_mirroring: Default::default(),
@@ -634,6 +637,9 @@ mod sar_approval {
         kubernetes_rs_controller_manager::ControllerManagerConfig {
             node_lifecycle: Default::default(),
             sync_interval: 3600,
+            hpa: Default::default(),
+            node_eviction: Default::default(),
+            attach_detach: Default::default(),
             endpoints: Default::default(),
             endpointslice: Default::default(),
             endpointslice_mirroring: Default::default(),

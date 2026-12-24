@@ -693,6 +693,46 @@ mod api_mode_opt_in_controller_tests {
         assert!(c.token_cleaner_controller);
         assert!(c.selinux_warning_controller);
     }
+
+    /// The HPA, node eviction and attach/detach flags must reach the library
+    /// config too (each option struct's `ApplyTo`,
+    /// cmd/kube-controller-manager/app/options/{hpacontroller,
+    /// nodelifecyclecontroller,attachdetachcontroller}.go).
+    #[test]
+    fn api_mode_config_carries_hpa_eviction_and_attach_detach_flags() {
+        let args = Args::try_parse_from([
+            "controller-manager",
+            "--kubeconfig",
+            "/dev/null",
+            "--horizontal-pod-autoscaler-tolerance=0.2",
+            "--horizontal-pod-autoscaler-sync-period=30s",
+            "--horizontal-pod-autoscaler-downscale-stabilization=1m",
+            "--horizontal-pod-autoscaler-cpu-initialization-period=2m",
+            "--horizontal-pod-autoscaler-initial-readiness-delay=10s",
+            "--node-eviction-rate=0.5",
+            "--secondary-node-eviction-rate=0.25",
+            "--large-cluster-size-threshold=7",
+            "--unhealthy-zone-threshold=0.75",
+            "--attach-detach-max-wait-for-unmount-seconds=42",
+            "--attach-detach-reconcile-sync-period=2m",
+            "--disable-attach-detach-reconcile-sync",
+            "--disable-force-detach-on-timeout",
+        ])
+        .unwrap();
+        let c = api_mode_config(&args, None, None, false).unwrap();
+        let secs = std::time::Duration::from_secs;
+        assert_eq!(c.hpa.tolerance, 0.2);
+        assert_eq!(c.hpa.sync_period, secs(30));
+        assert_eq!(c.hpa.downscale_stabilization, secs(60));
+        assert_eq!(c.hpa.cpu_initialization_period, secs(120));
+        assert_eq!(c.hpa.initial_readiness_delay, secs(10));
+        assert_eq!(c.node_eviction.eviction_limiter_qps, 0.5);
+        assert_eq!(c.node_eviction.secondary_eviction_limiter_qps, 0.25);
+        assert_eq!(c.node_eviction.large_cluster_threshold, 7);
+        assert_eq!(c.node_eviction.unhealthy_zone_threshold, 0.75);
+        assert_eq!(c.attach_detach.max_wait_for_unmount_seconds, 42);
+        assert_eq!(c.attach_detach.flags, args.attach_detach_flags);
+    }
 }
 
 mod attach_detach_flag_tests {

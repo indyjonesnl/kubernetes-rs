@@ -15,9 +15,10 @@ pub const DISCOVERY_BURST: f64 = 300.0;
 /// The discovery client's own rest config copy (`config.Burst =
 /// f.discoveryBurst; config.QPS = f.discoveryQPS`, config_flags.go:299-300):
 /// a separate token bucket, so discovery is not throttled by (nor throttles)
-/// the command's client.
+/// the command's client. The bucket lasts as long as that client's
+/// configuration, so rebuilding the mapper does not refill it.
 pub fn discovery_client(client: &ApiClient) -> ApiClient {
-    client.with_independent_rate_limit(DISCOVERY_QPS, DISCOVERY_BURST)
+    client.with_rate_limiter(client.discovery_limiter(DISCOVERY_QPS, DISCOVERY_BURST))
 }
 
 /// A resolved mapping from a resource (by any of its names) to the

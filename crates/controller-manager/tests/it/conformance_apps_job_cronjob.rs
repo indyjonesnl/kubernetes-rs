@@ -230,6 +230,46 @@ async fn set_pod_phase(storage: &Arc<MemoryStorage>, namespace: &str, pod: &Pod,
     storage.update(&pod_key, &p).await.unwrap();
 }
 
+/// Fail `pod` with a container finish time past the 10s failure backoff.
+/// Without one, `getFinishedTime` (pkg/controller/job/backoff_utils.go) takes
+/// the creation time, and the backoff then depends on which of the two pods
+/// was created in the later second.
+async fn fail_pod_a_minute_ago(storage: &Arc<MemoryStorage>, pod: &Pod) {
+    let mut p = pod.clone();
+    p.status = Some(PodStatus {
+        phase: Some(Phase::Failed),
+        container_statuses: Some(vec![ContainerStatus {
+            name: "task".to_string(),
+            state: Some(ContainerState {
+                terminated: Some(ContainerStateTerminated {
+                    exit_code: 1,
+                    finished_at: Some(
+                        (chrono::Utc::now() - chrono::Duration::seconds(60)).to_rfc3339(),
+                    ),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+            ready: false,
+            restart_count: 0,
+            last_state: None,
+            image: None,
+            image_id: None,
+            container_id: None,
+            started: None,
+            allocated_resources: None,
+            resources: None,
+            volume_mounts: None,
+            user: None,
+            allocated_resources_status: None,
+            stop_signal: None,
+        }]),
+        ..Default::default()
+    });
+    let key = build_key("pods", Some("default"), &pod.metadata.name);
+    storage.update(&key, &p).await.unwrap();
+}
+
 async fn complete_job(storage: &Arc<MemoryStorage>, namespace: &str, name: &str) {
     // Mark a Job's status as Complete so the CronJob controller no longer
     // counts it among `active`. Useful for tests where we want to exercise
@@ -430,7 +470,7 @@ async fn job_should_complete_when_tasks_sometimes_fail_without_local_restart() {
     // First batch: one fails, one succeeds.
     let pods: Vec<Pod> = storage.list("/registry/pods/default/").await.unwrap();
     assert_eq!(pods.len(), 2);
-    set_pod_phase(&storage, "default", &pods[0], Phase::Failed).await;
+    fail_pod_a_minute_ago(&storage, &pods[0]).await;
     set_pod_phase(&storage, "default", &pods[1], Phase::Succeeded).await;
 
     // Second reconcile: controller must create a replacement pod for the

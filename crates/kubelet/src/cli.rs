@@ -53,7 +53,6 @@ use tracing::{info, warn};
 #[derive(Parser, Debug)]
 #[command(name = "kubernetes-rs-kubelet")]
 #[command(about = "kubernetes-rs Kubelet - Node agent that manages containers", long_about = None)]
-#[command(version)]
 pub struct Args {
     /// Comma-separated `Gate=bool` pairs, e.g. `StorageCapacityScoring=true`
     /// (upstream `--feature-gates`, component-base featuregate `Set`).
@@ -149,6 +148,9 @@ pub struct Args {
     /// `--logging-format`, `--log-flush-frequency`, `--log-*`).
     #[command(flatten)]
     pub logging: kubernetes_rs_logging::LoggingArgs,
+
+    #[command(flatten)]
+    pub version: kubernetes_rs_logging::VersionArgs,
 
     /// Sync interval in seconds
     #[arg(long)]
@@ -905,6 +907,7 @@ pub async fn run_cli() -> Result<()> {
     let args = <Args as clap::FromArgMatches>::from_arg_matches(&matches)
         .map_err(|e| e.exit())
         .unwrap();
+    args.version.print_and_exit_if_requested();
     apply_feature_gates(&args)?;
     // cmd/kubelet/app/server.go:270-275: once the feature gates are applied,
     // the flagz reader exists only when ComponentFlagz is enabled.

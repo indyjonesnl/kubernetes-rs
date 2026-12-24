@@ -36,7 +36,6 @@ static ALLOC: mimalloc::MiMalloc = mimalloc::MiMalloc;
 #[derive(Parser, Debug)]
 #[command(name = "kubernetes-rs")]
 #[command(about = "kubernetes-rs — all-in-one Kubernetes in a single binary")]
-#[command(version)]
 struct Args {
     /// Comma-separated `[component:]Gate=bool` pairs, e.g.
     /// `StorageCapacityScoring=true` or `kube:StorageCapacityScoring=true`;
@@ -209,6 +208,9 @@ struct Args {
 
     #[command(flatten)]
     logging: kubernetes_rs_logging::LoggingArgs,
+
+    #[command(flatten)]
+    version: kubernetes_rs_logging::VersionArgs,
 
     /// Allow privileged containers and Windows HostProcess pods (the embedded
     /// kube-apiserver's `--allow-privileged`, options.go:107, default false).
@@ -756,6 +758,7 @@ async fn async_main() -> Result<()> {
     let mut args = <Args as clap::FromArgMatches>::from_arg_matches(&matches)
         .map_err(|e| e.exit())
         .unwrap();
+    args.version.print_and_exit_if_requested();
     args.authorization.mark_legacy_flags_set(&matches);
     // Before anything is built (cmd/kube-apiserver/app/server.go:72): a signal
     // that arrives during startup goes through the graceful termination.

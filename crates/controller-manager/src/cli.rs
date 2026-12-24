@@ -299,6 +299,9 @@ pub struct Args {
     #[command(flatten)]
     pub metrics: kubernetes_rs_common::metrics_options::MetricsOptions,
 
+    #[command(flatten)]
+    pub version: kubernetes_rs_logging::VersionArgs,
+
     /// Controller sync interval in seconds
     #[arg(long, default_value = "5")]
     pub sync_interval: u64,
@@ -1239,6 +1242,7 @@ pub async fn run_cli() -> Result<()> {
     let args = <Args as clap::FromArgMatches>::from_arg_matches(&matches)
         .map_err(|e| e.exit())
         .unwrap();
+    args.version.print_and_exit_if_requested();
     let effective_version = apply_feature_gates(&args)?;
 
     let _log_flush = kubernetes_rs_logging::init_from_flags(

@@ -122,6 +122,9 @@ struct Args {
     #[command(flatten)]
     logging: kubernetes_rs_logging::LoggingArgs,
 
+    #[command(flatten)]
+    version: kubernetes_rs_logging::VersionArgs,
+
     /// Sync interval in seconds
     #[arg(long, default_value = "1")]
     sync_interval: u64,
@@ -783,6 +786,7 @@ async fn main() -> Result<()> {
     let mut args = <Args as clap::FromArgMatches>::from_arg_matches(&matches)
         .map_err(|e| e.exit())
         .unwrap();
+    args.version.print_and_exit_if_requested();
     if args.config.is_some() {
         apply_config_file(&mut args)?;
     } else {

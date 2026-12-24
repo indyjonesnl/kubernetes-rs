@@ -184,6 +184,32 @@ pub fn parse_version(s: &str) -> Result<ParsedVersion, String> {
     parse(s, true).or_else(|_| parse(s, false))
 }
 
+/// The `--version=vX.Y.Z` override (`dynamicGitVersion`).
+static DYNAMIC_GIT_VERSION: std::sync::RwLock<Option<String>> = std::sync::RwLock::new(None);
+
+/// `version.SetDynamicVersion` (component-base/version/dynamic.go): override
+/// the reported GitVersion. It must be a semantic version with the
+/// major/minor/patch of the built-in one.
+pub fn set_dynamic_version(dynamic: &str) -> Result<(), String> {
+    const DEFAULT: &str = GIT_VERSION;
+    if dynamic.is_empty() {
+        return Err("version must not be empty".to_string());
+    }
+    if dynamic != DEFAULT {
+        let runtime = parse(dynamic, true)?;
+        if runtime.components != parse(DEFAULT, true)?.components {
+            return Err(format!(
+                "version {dynamic:?} must match major/minor/patch of default version {DEFAULT:?}"
+            ));
+        }
+    }
+    *DYNAMIC_GIT_VERSION.write().unwrap() = Some(dynamic.to_string());
+    Ok(())
+}
+
+/// The built-in `gitVersion` (component-base/version/base.go).
+const GIT_VERSION: &str = "v1.35.0";
+
 /// `version.ParseGeneric` (version.go:137-139).
 pub fn parse_generic(s: &str) -> Result<ParsedVersion, String> {
     parse(s, false)
@@ -360,11 +386,15 @@ pub struct VersionInfo {
 
 /// `baseversion.Get()` (component-base/version/base.go): the build-stamped
 /// info. kubernetes-rs stamps these as constants.
-pub(crate) fn base_version_get() -> VersionInfo {
+pub fn base_version_get() -> VersionInfo {
     VersionInfo {
         major: "1".to_string(),
         minor: "35".to_string(),
-        git_version: "v1.35.0".to_string(),
+        git_version: DYNAMIC_GIT_VERSION
+            .read()
+            .unwrap()
+            .clone()
+            .unwrap_or_else(|| GIT_VERSION.to_string()),
         git_commit: "kubernetes-rs-v0.1.0".to_string(),
         git_tree_state: "clean".to_string(),
         build_date: "2026-03-10T00:00:00Z".to_string(),

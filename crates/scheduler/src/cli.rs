@@ -52,6 +52,9 @@ pub struct Args {
     #[command(flatten)]
     pub metrics: kubernetes_rs_common::metrics_options::MetricsOptions,
 
+    #[command(flatten)]
+    pub version: kubernetes_rs_logging::VersionArgs,
+
     /// Comma-separated `[component:]Gate=bool` pairs, e.g.
     /// `StorageCapacityScoring=true` or `kube:StorageCapacityScoring=true`;
     /// may be repeated (upstream `--feature-gates`,
@@ -633,6 +636,7 @@ pub async fn run_cli() -> Result<()> {
     let args = <Args as clap::FromArgMatches>::from_arg_matches(&matches)
         .map_err(|e| e.exit())
         .unwrap();
+    args.version.print_and_exit_if_requested();
 
     // `ComponentGlobalsRegistry.Set()` (cmd/kube-scheduler/app/server.go:105) then
     // options `Validate` (compatibility/registry.go:430-451).

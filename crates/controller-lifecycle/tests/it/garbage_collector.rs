@@ -472,6 +472,49 @@ mod tests {
         );
     }
 
+    /// `--concurrent-gc-syncs=0` starts no worker upstream
+    /// (`GarbageCollector.Run`), so nothing is collected.
+    #[tokio::test]
+    async fn zero_workers_collect_nothing() {
+        use kubernetes_rs_common::resources::Pod;
+        use kubernetes_rs_common::types::TypeMeta;
+
+        let storage = Arc::new(MemoryStorage::new());
+        let gc = GarbageCollector::new(storage.clone()).with_workers(0);
+
+        let mut m = ObjectMeta::new("orphan-pod");
+        m.namespace = Some("default".to_string());
+        m.owner_references = Some(vec![OwnerReference {
+            api_version: "apps/v1".to_string(),
+            kind: "ReplicaSet".to_string(),
+            name: "missing-rs".to_string(),
+            uid: "missing-rs-uid-never-existed".to_string(),
+            controller: Some(true),
+            block_owner_deletion: Some(true),
+        }]);
+        let pod = Pod {
+            type_meta: TypeMeta {
+                kind: "Pod".to_string(),
+                api_version: "v1".to_string(),
+            },
+            metadata: m,
+            spec: None,
+            status: None,
+        };
+        storage
+            .create("/registry/pods/default/orphan-pod", &pod)
+            .await
+            .unwrap();
+
+        gc.scan_and_collect().await.unwrap();
+
+        let pods: Vec<Pod> = storage
+            .list("/registry/pods/default/")
+            .await
+            .unwrap_or_default();
+        assert_eq!(pods.len(), 1, "no worker, so no deletion");
+    }
+
     /// One GC scan must drain a whole ownership CHAIN, not one level of it.
     ///
     /// `[sig-api-machinery] Garbage collector should not be blocked by

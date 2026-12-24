@@ -230,11 +230,22 @@ pub struct GarbageCollector<S: Storage> {
     /// so a regression back to a serial loop is a test failure.
     dependent_ops_inflight: Arc<std::sync::atomic::AtomicUsize>,
     dependent_ops_peak: Arc<std::sync::atomic::AtomicUsize>,
+    /// Workers draining the queue (`--concurrent-*-syncs`).
+    workers: usize,
+}
+
+impl<S: Storage> GarbageCollector<S> {
+    /// Set the worker count of `run`.
+    pub fn with_workers(mut self, workers: usize) -> Self {
+        self.workers = workers;
+        self
+    }
 }
 
 impl<S: Storage + 'static> GarbageCollector<S> {
     pub fn new(storage: Arc<S>) -> Self {
         Self {
+            workers: GC_CONCURRENT_SYNCS,
             storage,
             scan_interval: Duration::from_secs(5),
             max_scan_interval: Duration::from_secs(60),
@@ -273,6 +284,12 @@ impl<S: Storage + 'static> GarbageCollector<S> {
     /// analogue of upstream GC's workqueue rate-limiter.
     pub async fn run(&self) {
         info!("Starting Garbage Collector");
+        // `GarbageCollector.Run` starts `for i := 0; i < workers; i++`
+        // (pkg/controller/garbagecollector/garbagecollector.go): with no worker
+        // nothing is ever collected.
+        if self.workers == 0 {
+            return std::future::pending().await;
+        }
         let base = self.scan_interval;
         let max = self.max_scan_interval;
         let mut interval = base;
@@ -387,6 +404,9 @@ impl<S: Storage + 'static> GarbageCollector<S> {
     /// any work (found orphans to delete, or resources pending deletion). The
     /// adaptive `run` loop uses this to decide whether to back off.
     async fn scan_and_collect_inner(&self) -> kubernetes_rs_common::Result<bool> {
+        if self.workers == 0 {
+            return Ok(false);
+        }
         debug!("Running garbage collection scan");
 
         // Get all resources from storage
@@ -940,7 +960,7 @@ impl<S: Storage + 'static> GarbageCollector<S> {
         use futures::future::join_all;
         use std::sync::atomic::Ordering;
 
-        let semaphore = Arc::new(tokio::sync::Semaphore::new(GC_CONCURRENT_SYNCS));
+        let semaphore = Arc::new(tokio::sync::Semaphore::new(self.workers));
         let mut tasks = Vec::with_capacity(ops.len());
 
         for op in ops {

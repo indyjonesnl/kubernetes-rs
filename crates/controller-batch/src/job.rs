@@ -78,6 +78,16 @@ pub struct JobController<S: Storage> {
     /// `:630-641`) so the shared informer task never blocks on storage round
     /// trips; `orphan_worker` does the work and requeues rate-limited on error.
     pub orphan_queue: WorkQueue,
+    /// Workers draining the queue (`--concurrent-*-syncs`).
+    workers: usize,
+}
+
+impl<S: Storage> JobController<S> {
+    /// Set the worker count of `run`.
+    pub fn with_workers(mut self, workers: usize) -> Self {
+        self.workers = workers;
+        self
+    }
 }
 
 /// `SyncJobBatchPeriod` (`job_controller.go:64`).
@@ -500,6 +510,7 @@ impl<S: Storage + 'static> JobController<S> {
     /// job_controller.go:172).
     pub fn with_pod_informer(storage: Arc<S>, pod_informer: Arc<SharedPodInformer<S>>) -> Self {
         Self {
+            workers: CONCURRENT_JOB_SYNCS,
             recorder: EventRecorder::new(storage.clone()),
             storage,
             pod_informer,
@@ -1108,7 +1119,7 @@ impl<S: Storage + 'static> JobController<S> {
         let queue = WorkQueue::named("job");
 
         // Upstream starts `workers` goroutines over one queue (job_controller.go:268-270).
-        spawn_workers(CONCURRENT_JOB_SYNCS, &queue, |worker_queue| {
+        spawn_workers(self.workers, &queue, |worker_queue| {
             let worker_self = Arc::clone(&self);
             async move {
                 worker_self.worker(worker_queue).await;
@@ -1116,7 +1127,7 @@ impl<S: Storage + 'static> JobController<S> {
         });
 
         // Upstream starts one `orphanWorker` per sync worker (:272).
-        spawn_workers(CONCURRENT_JOB_SYNCS, &self.orphan_queue, |orphan_queue| {
+        spawn_workers(self.workers, &self.orphan_queue, |orphan_queue| {
             let worker_self = Arc::clone(&self);
             async move {
                 worker_self.orphan_worker(orphan_queue).await;

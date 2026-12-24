@@ -66,6 +66,16 @@ pub struct StatefulSetController<S: Storage> {
     /// `podInformer.Informer().AddEventHandler`).
     pub pod_informer: Arc<SharedPodInformer<S>>,
     pub(crate) recorder: EventRecorder<S>,
+    /// Workers draining the queue (`--concurrent-*-syncs`).
+    workers: usize,
+}
+
+impl<S: Storage> StatefulSetController<S> {
+    /// Set the worker count of `run`.
+    pub fn with_workers(mut self, workers: usize) -> Self {
+        self.workers = workers;
+        self
+    }
 }
 
 impl<S: Storage + 'static> StatefulSetController<S> {
@@ -81,6 +91,7 @@ impl<S: Storage + 'static> StatefulSetController<S> {
     /// informer the binary shares between controllers.
     pub fn with_pod_informer(storage: Arc<S>, pod_informer: Arc<SharedPodInformer<S>>) -> Self {
         Self {
+            workers: CONCURRENT_STATEFULSET_SYNCS,
             recorder: EventRecorder::new(storage.clone()),
             storage,
             pod_informer,
@@ -94,7 +105,7 @@ impl<S: Storage + 'static> StatefulSetController<S> {
         let queue = WorkQueue::named("statefulset");
 
         // Upstream starts `workers` goroutines over one queue (stateful_set.go:193-196).
-        spawn_workers(CONCURRENT_STATEFULSET_SYNCS, &queue, |worker_queue| {
+        spawn_workers(self.workers, &queue, |worker_queue| {
             let worker_self = Arc::clone(&self);
             async move {
                 worker_self.worker(worker_queue).await;

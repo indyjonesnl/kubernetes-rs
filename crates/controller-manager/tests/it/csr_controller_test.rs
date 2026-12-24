@@ -608,6 +608,7 @@ mod sar_approval {
                 enable_garbage_collector: true,
                 csr_sar_reviewer: Some(Arc::new(Counting(calls.clone()))),
                 use_service_account_credentials: false,
+                concurrent_syncs: Default::default(),
                 csr_signing: Default::default(),
             },
         );
@@ -661,6 +662,7 @@ mod sar_approval {
             enable_garbage_collector: true,
             csr_sar_reviewer: Some(Arc::new(Fixed(true))),
             use_service_account_credentials: false,
+            concurrent_syncs: Default::default(),
             csr_signing,
         }
     }

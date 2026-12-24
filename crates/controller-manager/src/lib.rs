@@ -59,6 +59,7 @@ use controllers::{
     volume_expansion::VolumeExpansionController,
     vpa::VerticalPodAutoscalerController,
 };
+use flags_concurrent_syncs::workers;
 use kubernetes_rs_client::http::ApiClient;
 use kubernetes_rs_middleware::healthz::MutableHealthzHandler;
 use kubernetes_rs_storage::{Storage, StorageBackend};
@@ -276,6 +277,8 @@ pub struct ControllerManagerConfig {
     /// CSR signing/approving configuration (`--cluster-signing-*`,
     /// `--controllers` roles); see [`flags_csr_signing::CsrSigningConfig`].
     pub csr_signing: flags_csr_signing::CsrSigningConfig,
+    /// `--concurrent-*-syncs`: each controller's worker count.
+    pub concurrent_syncs: flags_concurrent_syncs::ConcurrentSyncsFlags,
 }
 
 /// Run the controller-manager against a storage backend directly (all-in-one
@@ -503,8 +506,10 @@ where
     // No leader election in all-in-one mode — single instance
     // Spawn all controllers
     if let Some(s) = client("Deployment", "Deployment controller") {
+        let deployment_workers = workers(config.concurrent_syncs.concurrent_deployment_syncs);
         handles.push(tokio::spawn(async move {
-            let c = Arc::new(DeploymentController::new(s, interval));
+            let c =
+                Arc::new(DeploymentController::new(s, interval).with_workers(deployment_workers));
             if let Err(e) = c.run().await {
                 error!("Deployment controller error: {}", e);
             }
@@ -512,8 +517,11 @@ where
     }
 
     if let Some(s) = client("ReplicationController", "ReplicationController controller") {
+        let rc_workers = workers(config.concurrent_syncs.concurrent_rc_syncs);
         handles.push(tokio::spawn(async move {
-            let c = Arc::new(ReplicationControllerController::new(s, interval));
+            let c = Arc::new(
+                ReplicationControllerController::new(s, interval).with_workers(rc_workers),
+            );
             if let Err(e) = c.run().await {
                 error!("ReplicationController controller error: {}", e);
             }
@@ -521,8 +529,10 @@ where
     }
 
     if let Some(s) = client("ReplicaSet", "ReplicaSet controller") {
+        let replicaset_workers = workers(config.concurrent_syncs.concurrent_replicaset_syncs);
         handles.push(tokio::spawn(async move {
-            let c = Arc::new(ReplicaSetController::new(s, interval));
+            let c =
+                Arc::new(ReplicaSetController::new(s, interval).with_workers(replicaset_workers));
             if let Err(e) = c.run().await {
                 error!("ReplicaSet controller error: {}", e);
             }
@@ -530,8 +540,9 @@ where
     }
 
     if let Some(s) = client("StatefulSet", "StatefulSet controller") {
+        let statefulset_workers = workers(config.concurrent_syncs.concurrent_statefulset_syncs);
         handles.push(tokio::spawn(async move {
-            let c = Arc::new(StatefulSetController::new(s));
+            let c = Arc::new(StatefulSetController::new(s).with_workers(statefulset_workers));
             if let Err(e) = c.run().await {
                 error!("StatefulSet controller error: {}", e);
             }
@@ -539,8 +550,9 @@ where
     }
 
     if let Some(s) = client("DaemonSet", "DaemonSet controller") {
+        let daemonset_workers = workers(config.concurrent_syncs.concurrent_daemonset_syncs);
         handles.push(tokio::spawn(async move {
-            let c = Arc::new(DaemonSetController::new(s));
+            let c = Arc::new(DaemonSetController::new(s).with_workers(daemonset_workers));
             if let Err(e) = c.run().await {
                 error!("DaemonSet controller error: {}", e);
             }
@@ -548,8 +560,9 @@ where
     }
 
     if let Some(s) = client("Job", "Job controller") {
+        let job_workers = workers(config.concurrent_syncs.concurrent_job_syncs);
         handles.push(tokio::spawn(async move {
-            let c = Arc::new(JobController::new(s));
+            let c = Arc::new(JobController::new(s).with_workers(job_workers));
             if let Err(e) = c.run().await {
                 error!("Job controller error: {}", e);
             }
@@ -557,8 +570,9 @@ where
     }
 
     if let Some(s) = client("CronJob", "CronJob controller") {
+        let cron_job_workers = workers(config.concurrent_syncs.concurrent_cron_job_syncs);
         handles.push(tokio::spawn(async move {
-            let c = Arc::new(CronJobController::new(s));
+            let c = Arc::new(CronJobController::new(s).with_workers(cron_job_workers));
             if let Err(e) = c.run().await {
                 error!("CronJob controller error: {}", e);
             }
@@ -763,8 +777,10 @@ where
     }
 
     if let Some(s) = client("ResourceQuota", "ResourceQuota controller") {
+        let resource_quota_workers =
+            workers(config.concurrent_syncs.concurrent_resource_quota_syncs);
         handles.push(tokio::spawn(async move {
-            let c = Arc::new(ResourceQuotaController::new(s));
+            let c = Arc::new(ResourceQuotaController::new(s).with_workers(resource_quota_workers));
             if let Err(e) = c.run().await {
                 error!("ResourceQuota controller error: {}", e);
             }
@@ -773,14 +789,20 @@ where
 
     if config.enable_garbage_collector {
         if let Some(s) = client("GarbageCollector", "Garbage Collector") {
+            let gc_workers = workers(config.concurrent_syncs.concurrent_gc_syncs);
             handles.push(tokio::spawn(async move {
-                let c = GarbageCollector::new(s);
+                let c = GarbageCollector::new(s).with_workers(gc_workers);
                 c.run().await;
             }));
         }
     }
 
     if let Some(s) = client("HorizontalPodAutoscaler", "HPA controller") {
+        let horizontal_pod_autoscaler_workers = workers(
+            config
+                .concurrent_syncs
+                .concurrent_horizontal_pod_autoscaler_syncs,
+        );
         let hpa = config.hpa;
         handles.push(tokio::spawn(async move {
             let c = Arc::new(
@@ -791,7 +813,8 @@ where
                         hpa.downscale_stabilization,
                         hpa.cpu_initialization_period,
                         hpa.initial_readiness_delay,
-                    ),
+                    )
+                    .with_workers(horizontal_pod_autoscaler_workers),
             );
             if let Err(e) = c.run().await {
                 error!("HPA controller error: {}", e);
@@ -815,8 +838,12 @@ where
     }
 
     if let Some(s) = client("TTL", "TTL after finished controller") {
+        let ttl_after_finished_workers =
+            workers(config.concurrent_syncs.concurrent_ttl_after_finished_syncs);
         handles.push(tokio::spawn(async move {
-            let c = Arc::new(TTLAfterFinishedController::new(s));
+            let c = Arc::new(
+                TTLAfterFinishedController::new(s).with_workers(ttl_after_finished_workers),
+            );
             if let Err(e) = c.run().await {
                 error!("TTL after finished controller error: {}", e);
             }
@@ -885,13 +912,15 @@ where
         && selector.is_enabled("DeviceTaintEviction controller")
     {
         let s = storage_for("DeviceTaintEviction");
+        let device_taint_workers = workers(
+            config
+                .concurrent_syncs
+                .concurrent_device_taint_eviction_syncs,
+        );
         handles.push(tokio::spawn(async move {
             let c =
                 Arc::new(controllers::device_taint_eviction::DeviceTaintEvictionController::new(s));
-            if let Err(e) = c
-                .run(controllers::device_taint_eviction::DEFAULT_CONCURRENT_SYNCS)
-                .await
-            {
+            if let Err(e) = c.run(device_taint_workers).await {
                 error!("DeviceTaintEviction controller error: {}", e);
             }
         }));
@@ -988,8 +1017,16 @@ where
         "ValidatingAdmissionPolicyStatus",
         "ValidatingAdmissionPolicy status controller",
     ) {
+        let validating_admission_policy_status_workers = workers(
+            config
+                .concurrent_syncs
+                .concurrent_validating_admission_policy_status_syncs,
+        );
         handles.push(tokio::spawn(async move {
-            let c = Arc::new(controllers::vap_status::VapStatusController::new(s));
+            let c = Arc::new(
+                controllers::vap_status::VapStatusController::new(s)
+                    .with_workers(validating_admission_policy_status_workers),
+            );
             if let Err(e) = c.run().await {
                 error!("ValidatingAdmissionPolicy status controller error: {}", e);
             }
@@ -997,8 +1034,9 @@ where
     }
 
     if let Some(s) = client(NAMESPACE_CONTROLLER_CLIENT, "Namespace controller") {
+        let namespace_workers = workers(config.concurrent_syncs.concurrent_namespace_syncs);
         handles.push(tokio::spawn(async move {
-            let c = Arc::new(NamespaceController::new(s));
+            let c = Arc::new(NamespaceController::new(s).with_workers(namespace_workers));
             if let Err(e) = c.run().await {
                 error!("Namespace controller error: {}", e);
             }

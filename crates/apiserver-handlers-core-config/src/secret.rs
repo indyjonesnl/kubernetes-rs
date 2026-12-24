@@ -94,7 +94,7 @@ fn scope(state: &ApiServerState) -> RequestScope<Secret> {
         store: Box::new(kubernetes_rs_apiserver_registry_core::secret::new_store(
             state.storage.clone(),
         )),
-        apply: Some(kubernetes_rs_apiserver_registry::ssa::apply_secret),
+        apply: Some(kubernetes_rs_apiserver_registry::ssa::apply_legacy::<Secret>),
         convert_to_internal: Some(
             kubernetes_rs_apiserver_registry_core::secret::convert_to_internal,
         ),

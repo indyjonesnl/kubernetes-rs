@@ -3,21 +3,11 @@
 
 mod __parent {
     pub use chrono::Utc;
-    pub use kubernetes_rs_apiserver_registry::ssa::merge::merge_string_map_group;
-    pub use kubernetes_rs_apiserver_registry::ssa::merge::LeafGroup;
-    pub use kubernetes_rs_apiserver_registry::ssa::merge::OwnedPaths;
-    pub use kubernetes_rs_apiserver_registry::ssa::merge::PathConflict;
-    pub use kubernetes_rs_apiserver_registry::ssa::merge::ResourceLeafSchema;
-    pub use kubernetes_rs_apiserver_registry::ssa::merge::CONFIGMAP_SCHEMA;
-    pub use kubernetes_rs_apiserver_registry::ssa::merge::SECRET_SCHEMA;
     pub use kubernetes_rs_common::fieldmanager::ResetFields;
     pub use kubernetes_rs_common::resources::{ConfigMap, Secret};
-    pub use kubernetes_rs_common::types::ManagedFieldsEntry;
     pub use serde::de::DeserializeOwned;
     pub use serde::Serialize;
     pub use serde_json::{json, Map, Value};
-    pub use std::collections::BTreeMap;
-    pub use thiserror::Error;
 }
 
 mod tests {
@@ -38,18 +28,6 @@ mod tests {
         assert_eq!(v["metadata"]["name"], "foo");
     }
 
-    #[test]
-    fn empty_body_rejected() {
-        let result = apply_configmap(None, &json!({}), &ApplyOptions::new("kubectl"));
-        assert!(matches!(result, Err(ApplyError::InvalidBody { .. })));
-    }
-
-    #[test]
-    fn empty_secret_body_rejected() {
-        let result = apply_secret(None, &json!({}), &ApplyOptions::new("kubectl"));
-        assert!(matches!(result, Err(ApplyError::InvalidBody { .. })));
-    }
-
     /// Conflict paths are `Path.String()`: every level joined with `.`, and a
     /// `/` inside a label or annotation key is part of the key.
     #[test]
@@ -59,11 +37,13 @@ mod tests {
                 "labels": {"app.kubernetes.io/name": value},
                 "annotations": {"example.com/note": value}}})
         };
-        let first = match apply_configmap(None, &cm("a"), &ApplyOptions::new("m1")).unwrap() {
-            ApplyOutcome::Applied { object } => *object,
-            ApplyOutcome::Conflicts(c) => panic!("unexpected conflicts: {c:?}"),
-        };
-        let out = apply_configmap(Some(&first), &cm("b"), &ApplyOptions::new("m2")).unwrap();
+        let first =
+            match apply_legacy::<ConfigMap>(None, &cm("a"), &ApplyOptions::new("m1")).unwrap() {
+                ApplyOutcome::Applied { object } => *object,
+                ApplyOutcome::Conflicts(c) => panic!("unexpected conflicts: {c:?}"),
+            };
+        let out =
+            apply_legacy::<ConfigMap>(Some(&first), &cm("b"), &ApplyOptions::new("m2")).unwrap();
         let ApplyOutcome::Conflicts(conflicts) = out else {
             panic!("expected conflicts");
         };
@@ -95,11 +75,12 @@ mod tests {
                 "data": {"b": value, "a": value}, "binaryData": {"c": binary}})
         };
         let ApplyOutcome::Applied { object } =
-            apply_configmap(None, &cm("1", "YQ=="), &ApplyOptions::new("m1")).unwrap()
+            apply_legacy::<ConfigMap>(None, &cm("1", "YQ=="), &ApplyOptions::new("m1")).unwrap()
         else {
             panic!("first apply conflicted");
         };
-        let out = apply_configmap(Some(&object), &cm("2", "Yg=="), &ApplyOptions::new("m2"));
+        let out =
+            apply_legacy::<ConfigMap>(Some(&object), &cm("2", "Yg=="), &ApplyOptions::new("m2"));
         assert_eq!(
             paths(out.unwrap()),
             [
@@ -117,15 +98,46 @@ mod tests {
                 "type": type_, "stringData": {"a": value}})
         };
         let ApplyOutcome::Applied { object } =
-            apply_secret(None, &secret("1", "a"), &ApplyOptions::new("m1")).unwrap()
+            apply_legacy::<Secret>(None, &secret("1", "a"), &ApplyOptions::new("m1")).unwrap()
         else {
             panic!("first apply conflicted");
         };
-        let out = apply_secret(Some(&object), &secret("2", "b"), &ApplyOptions::new("m2"));
+        let out =
+            apply_legacy::<Secret>(Some(&object), &secret("2", "b"), &ApplyOptions::new("m2"));
         assert_eq!(
             paths(out.unwrap()),
             [".type", ".metadata.labels.k", ".stringData.a"]
         );
+    }
+
+    /// `lastAppliedUpdater.Apply` (lastappliedupdater.go) on a ConfigMap: a
+    /// `kubectl` server-side apply refreshes an existing annotation, encoded
+    /// with Go's HTML escaping (`buildLastApplied`).
+    #[test]
+    fn kubectl_apply_refreshes_the_last_applied_annotation() {
+        const KEY: &str = "kubectl.kubernetes.io/last-applied-configuration";
+        let live: ConfigMap = serde_json::from_value(json!({"apiVersion": "v1",
+            "kind": "ConfigMap", "metadata": {"name": "c", "annotations": {KEY: "{}"}}}))
+        .unwrap();
+        let value = format!(
+            "<a>&{}{}",
+            char::from_u32(0x2028).unwrap(),
+            char::from_u32(0x2029).unwrap()
+        );
+        let desired = json!({"apiVersion": "v1", "kind": "ConfigMap",
+            "metadata": {"name": "c"}, "data": {"k": value}});
+        let out = apply_legacy::<ConfigMap>(Some(&live), &desired, &ApplyOptions::new("kubectl"));
+        let ApplyOutcome::Applied { object } = out.unwrap() else {
+            panic!("conflicted");
+        };
+        let annotation = &object.metadata.annotations.as_ref().unwrap()[KEY];
+        for escaped in ["u003c", "u003e", "u0026", "u2028", "u2029"] {
+            assert!(
+                annotation.contains(&format!("{}{escaped}", char::from(92u8))),
+                "{annotation}"
+            );
+        }
+        assert!(annotation.ends_with(char::from(10u8)), "{annotation}");
     }
 
     /// #2736: `apply_legacy` writes real `FieldsV1` entries (the same

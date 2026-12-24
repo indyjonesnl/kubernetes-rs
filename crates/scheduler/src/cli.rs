@@ -50,6 +50,10 @@ pub struct Args {
     #[command(flatten)]
     pub logging: kubernetes_rs_logging::LoggingArgs,
 
+    /// `--show-hidden-metrics-for-version`, `--disabled-metrics`.
+    #[command(flatten)]
+    pub metrics: kubernetes_rs_common::metrics_options::MetricsOptions,
+
     /// Comma-separated `[component:]Gate=bool` pairs, e.g.
     /// `StorageCapacityScoring=true` or `kube:StorageCapacityScoring=true`;
     /// may be repeated (upstream `--feature-gates`,
@@ -642,6 +646,12 @@ pub async fn run_cli() -> Result<()> {
     // logging flags against them (cmd/kube-scheduler/app/server.go).
     let _log_flush =
         kubernetes_rs_logging::init_from_flags("scheduler", &args.log_level, &args.logging)?;
+    // `o.Metrics.Validate()` / `Apply()` (cmd/kube-scheduler/app/options).
+    let errs = args.metrics.validate();
+    if !errs.is_empty() {
+        anyhow::bail!("{}", aggregate_errors(&errs));
+    }
+    args.metrics.apply();
     // `ComponentGlobalsRegistry.AddMetrics()` (cmd/kube-scheduler/app/server.go:165;
     // component-base/compatibility/registry.go:123-131): record `version_info`.
     kubernetes_rs_common::compat_version_metrics::add_metrics(

@@ -21,7 +21,9 @@ async fn handle(method: Method) -> Response {
     }
     let mut buf = Vec::new();
     let encoder = TextEncoder::new();
-    match encoder.encode(&kubernetes_rs_common::slis::registry().gather(), &mut buf) {
+    let families = kubernetes_rs_common::slis::registry().gather();
+    let families = kubernetes_rs_common::metrics_options::enabled_families(&families);
+    match encoder.encode(&families, &mut buf) {
         Ok(()) => (
             [(header::CONTENT_TYPE, encoder.format_type().to_string())],
             buf,

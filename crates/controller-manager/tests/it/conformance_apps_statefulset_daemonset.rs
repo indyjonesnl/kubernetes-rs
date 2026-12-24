@@ -297,7 +297,13 @@ async fn statefulset_should_perform_rolling_updates_and_rollbacks_of_template_mo
     let mut ss = make_statefulset("ss-roll", ns, 2);
     ss.spec.update_strategy = Some(StatefulSetUpdateStrategy {
         strategy_type: Some("RollingUpdate".to_string()),
-        rolling_update: None,
+        // Defaulted by the api-server (`SetDefaults_StatefulSet`).
+        rolling_update: Some(
+            kubernetes_rs_common::resources::workloads::RollingUpdateStatefulSetStrategy {
+                partition: Some(0),
+                max_unavailable: None,
+            },
+        ),
     });
     let key = build_key("statefulsets", Some(ns), "ss-roll");
     storage.create(&key, &ss).await.unwrap();

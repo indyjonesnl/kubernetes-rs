@@ -3,11 +3,11 @@
 //! only `ServiceAccountName` (pkg/apis/core/v1/conversion.go:349-372).
 
 use kubernetes_rs_common::resources::{
-    ControllerRevision, DaemonSet, Deployment, PodTemplateSpec, ReplicaSet,
+    ControllerRevision, DaemonSet, Deployment, ReplicaSet, StatefulSet,
 };
 use kubernetes_rs_controller_apps::daemonset::DaemonSetController;
 use kubernetes_rs_controller_apps::deployment::DeploymentController;
-use kubernetes_rs_controller_apps::statefulset::StatefulSetController;
+use kubernetes_rs_controller_apps::stateful_set_revisions::get_patch;
 use kubernetes_rs_storage::{build_key, build_prefix, memory::MemoryStorage, Storage};
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -95,8 +95,14 @@ async fn the_alias_does_not_move_a_daemonset_hash() {
 #[test]
 fn the_alias_does_not_move_a_statefulset_revision() {
     let revision = |alias| {
-        let t: PodTemplateSpec = serde_json::from_value(template(alias)).unwrap();
-        StatefulSetController::<MemoryStorage>::compute_revision(&t)
+        let set: StatefulSet = serde_json::from_value(json!({
+            "apiVersion": "apps/v1", "kind": "StatefulSet",
+            "metadata": {"name": "web", "namespace": "default"},
+            "spec": {"serviceName": "web", "selector": {"matchLabels": {"app": "web"}},
+                     "template": template(alias)}
+        }))
+        .unwrap();
+        get_patch(&set).unwrap()
     };
     assert_eq!(revision(false), revision(true));
 }

@@ -29,9 +29,10 @@ mod tests {
         RollingUpdateStatefulSetStrategy, StatefulSetUpdateStrategy,
     };
     use kubernetes_rs_common::resources::{
-        Container, PodCondition, PodSpec, PodTemplateSpec, StatefulSetSpec,
+        Container, ControllerRevision, PodCondition, PodSpec, PodTemplateSpec, StatefulSetSpec,
     };
     use kubernetes_rs_common::types::LabelSelector;
+    use kubernetes_rs_controller_apps::stateful_set_revisions::get_patch;
     use kubernetes_rs_controller_apps::statefulset::*;
     use kubernetes_rs_storage::MemoryStorage;
     use std::collections::HashMap;
@@ -54,55 +55,67 @@ mod tests {
         assert_eq!(ordinal, 5);
     }
 
-    /// Verify compute_revision is deterministic even with HashMap-backed labels
+    /// `newRevision` -> `getPatch`: only `spec.template`, replaced whole, so
+    /// an identical template gives the identical revision data.
     #[test]
-    fn test_compute_revision_deterministic() {
-        let mut labels = HashMap::new();
-        labels.insert("app".to_string(), "web".to_string());
-        labels.insert("version".to_string(), "v1".to_string());
-        labels.insert("tier".to_string(), "frontend".to_string());
-
-        let template = PodTemplateSpec {
-            metadata: Some(ObjectMeta::new("").with_labels(labels.clone())),
-            spec: PodSpec {
-                containers: vec![test_container("nginx", "nginx:1.19")],
-                ..Default::default()
-            },
-        };
-
-        // Compute multiple times — must always produce the same result
-        let rev1 = StatefulSetController::<MemoryStorage>::compute_revision(&template);
-        let rev2 = StatefulSetController::<MemoryStorage>::compute_revision(&template);
-        let rev3 = StatefulSetController::<MemoryStorage>::compute_revision(&template);
-        assert_eq!(rev1, rev2, "Revision should be deterministic across calls");
-        assert_eq!(rev2, rev3, "Revision should be deterministic across calls");
+    fn test_revision_patch_follows_the_template() {
+        let mut set = make_statefulset("web", "default", 1, "nginx:1.19");
+        let patch = get_patch(&set).unwrap();
+        assert_eq!(patch["spec"]["template"]["$patch"], "replace");
+        assert_eq!(patch.as_object().unwrap().len(), 1);
+        assert_eq!(patch["spec"].as_object().unwrap().len(), 1);
+        assert_eq!(patch, get_patch(&set).unwrap());
+        set.spec.template.spec.containers[0].image = "nginx:1.20".to_string();
+        assert_ne!(patch, get_patch(&set).unwrap());
     }
 
-    /// Verify compute_revision changes when image changes
-    #[test]
-    fn test_compute_revision_changes_on_image_change() {
-        let mut labels = HashMap::new();
-        labels.insert("app".to_string(), "web".to_string());
+    /// `getStatefulSetRevisions`: revisions are numbered, a rollback renumbers
+    /// the equal one, and `truncateHistory` keeps the live ones.
+    #[tokio::test]
+    async fn test_revision_history_is_numbered_and_truncated() {
+        let storage = Arc::new(MemoryStorage::new());
+        let controller = StatefulSetController::new(storage.clone());
+        let key = build_key("statefulsets", Some("default"), "web-hist");
+        let mut set = make_statefulset("web-hist", "default", 0, "nginx:1");
+        set.spec.revision_history_limit = Some(0);
+        storage.create(&key, &set).await.unwrap();
 
-        let template_v1 = PodTemplateSpec {
-            metadata: Some(ObjectMeta::new("").with_labels(labels.clone())),
-            spec: PodSpec {
-                containers: vec![test_container("nginx", "nginx:1.19")],
-                ..Default::default()
-            },
+        let revisions = || async {
+            storage
+                .list::<ControllerRevision>(&build_prefix("controllerrevisions", Some("default")))
+                .await
+                .unwrap()
         };
+        let mut set: StatefulSet = storage.get(&key).await.unwrap();
+        controller.reconcile(&mut set).await.unwrap();
+        assert_eq!(revisions().await.len(), 1);
+        assert_eq!(revisions().await[0].revision, 1);
 
-        let template_v2 = PodTemplateSpec {
-            metadata: Some(ObjectMeta::new("").with_labels(labels.clone())),
-            spec: PodSpec {
-                containers: vec![test_container("nginx", "nginx:1.20")],
-                ..Default::default()
-            },
-        };
+        // With no pods the update is complete only once status says so; the
+        // old revision is current until then and must survive.
+        let mut set: StatefulSet = storage.get(&key).await.unwrap();
+        set.spec.template.spec.containers[0].image = "nginx:2".to_string();
+        storage.update(&key, &set).await.unwrap();
+        let mut set: StatefulSet = storage.get(&key).await.unwrap();
+        controller.reconcile(&mut set).await.unwrap();
+        let mut numbers: Vec<i64> = revisions().await.iter().map(|r| r.revision).collect();
+        numbers.sort_unstable();
+        assert_eq!(numbers, vec![1, 2]);
+        let status = storage
+            .get::<StatefulSet>(&key)
+            .await
+            .unwrap()
+            .status
+            .unwrap();
+        assert_eq!(status.current_revision, status.update_revision);
+        assert_eq!(status.collision_count, Some(0));
 
-        let rev1 = StatefulSetController::<MemoryStorage>::compute_revision(&template_v1);
-        let rev2 = StatefulSetController::<MemoryStorage>::compute_revision(&template_v2);
-        assert_ne!(rev1, rev2, "Revision should change when image changes");
+        // The first revision is no longer live and the limit is 0.
+        let mut set: StatefulSet = storage.get(&key).await.unwrap();
+        controller.reconcile(&mut set).await.unwrap();
+        let left = revisions().await;
+        assert_eq!(left.len(), 1, "{left:?}");
+        assert_eq!(left[0].revision, 2);
     }
 
     fn test_container(name: &str, image: &str) -> Container {
@@ -1016,6 +1029,96 @@ mod tests {
             status.current_revision, status.update_revision,
             "With partition, currentRevision should not equal updateRevision"
         );
+    }
+
+    /// `newVersionedStatefulSetPod` (stateful_set_utils.go:531-533) checks the
+    /// strategy type only in the nil-`rollingUpdate` half of its condition
+    /// (`&&` binds before `||`), so a partition applies whatever the type.
+    #[tokio::test]
+    async fn test_recreated_pod_below_partition_ignores_strategy_type() {
+        let storage = Arc::new(MemoryStorage::new());
+        let controller = StatefulSetController::new(storage.clone());
+        let ns = "default";
+        let key = build_key("statefulsets", Some(ns), "web-od");
+        let pod_key = |i: i32| build_key("pods", Some(ns), &format!("web-od-{i}"));
+        storage
+            .create(&key, &make_statefulset("web-od", ns, 2, "nginx:1"))
+            .await
+            .unwrap();
+        let mut set: StatefulSet = storage.get(&key).await.unwrap();
+        controller.reconcile(&mut set).await.unwrap();
+
+        let mut set: StatefulSet = storage.get(&key).await.unwrap();
+        set.spec.template.spec.containers[0].image = "nginx:2".to_string();
+        set.spec.update_strategy = Some(StatefulSetUpdateStrategy {
+            strategy_type: Some("OnDelete".to_string()),
+            rolling_update: Some(RollingUpdateStatefulSetStrategy {
+                partition: Some(1),
+                max_unavailable: None,
+            }),
+        });
+        storage.update(&key, &set).await.unwrap();
+        for i in 0..2 {
+            storage.delete(&pod_key(i)).await.unwrap();
+        }
+        let mut set: StatefulSet = storage.get(&key).await.unwrap();
+        controller.reconcile(&mut set).await.unwrap();
+
+        let pod: Pod = storage.get(&pod_key(0)).await.unwrap();
+        assert_eq!(pod.spec.unwrap().containers[0].image, "nginx:1");
+        let pod: Pod = storage.get(&pod_key(1)).await.unwrap();
+        assert_eq!(pod.spec.unwrap().containers[0].image, "nginx:2");
+    }
+
+    /// `completeRollingUpdate` compares `status.Replicas`, which counts a
+    /// terminating pod: the current revision must not advance over one.
+    #[tokio::test]
+    async fn test_rollout_does_not_complete_over_a_terminating_pod() {
+        let storage = Arc::new(MemoryStorage::new());
+        let controller = StatefulSetController::new(storage.clone());
+        let ns = "default";
+        let key = build_key("statefulsets", Some(ns), "web-term");
+        let pod_key = |name: &str| build_key("pods", Some(ns), name);
+        storage
+            .create(&key, &make_statefulset("web-term", ns, 1, "nginx:1"))
+            .await
+            .unwrap();
+        let reconcile = || async {
+            let mut set: StatefulSet = storage.get(&key).await.unwrap();
+            controller.reconcile(&mut set).await.unwrap();
+            storage
+                .get::<StatefulSet>(&key)
+                .await
+                .unwrap()
+                .status
+                .unwrap()
+        };
+        reconcile().await;
+        make_pod_ready(&storage, ns, "web-term-0").await;
+        reconcile().await;
+
+        let mut set: StatefulSet = storage.get(&key).await.unwrap();
+        set.spec.template.spec.containers[0].image = "nginx:2".to_string();
+        storage.update(&key, &set).await.unwrap();
+        reconcile().await;
+        simulate_kubelet_cleanup(&storage, ns).await;
+        reconcile().await;
+        make_pod_ready(&storage, ns, "web-term-0").await;
+
+        let mut extra: Pod = storage.get(&pod_key("web-term-0")).await.unwrap();
+        extra.metadata.name = "web-term-1".to_string();
+        extra.metadata.uid = "extra".to_string();
+        extra.metadata.deletion_timestamp = Some(chrono::Utc::now());
+        storage
+            .create(&pod_key("web-term-1"), &extra)
+            .await
+            .unwrap();
+        let status = reconcile().await;
+        assert_ne!(status.current_revision, status.update_revision);
+
+        storage.delete(&pod_key("web-term-1")).await.unwrap();
+        let status = reconcile().await;
+        assert_eq!(status.current_revision, status.update_revision);
     }
 
     /// Test that scale-down sets deletionTimestamp instead of direct delete.

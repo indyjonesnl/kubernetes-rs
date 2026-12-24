@@ -16,6 +16,7 @@ pub mod deployment_util;
 pub mod pod_control;
 pub mod replicaset;
 pub mod replicationcontroller;
+pub mod stateful_set_revisions;
 pub mod stateful_set_utils;
 pub mod statefulset;
 mod statefulset_events;

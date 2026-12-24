@@ -20,7 +20,6 @@ kubernetes-rs-storage = { path = "../storage", features = ["api-client"] }
 rand = "0.9"
 serde.workspace = true
 serde_json.workspace = true
-sha2 = "0.10"
 tokio.workspace = true
 tracing.workspace = true
 uuid.workspace = true

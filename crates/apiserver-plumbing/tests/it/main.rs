@@ -4,6 +4,7 @@ mod bootstrap_token_authn_test;
 mod bootstrap_token_wiring;
 mod negotiated_error_layer_test;
 mod negotiated_error_test;
+mod oidc_egress_test;
 mod oidc_es512_test;
 mod oidc_jwks_refresh_test;
 mod root_unit;

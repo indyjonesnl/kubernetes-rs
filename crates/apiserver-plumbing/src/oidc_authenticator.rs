@@ -21,10 +21,12 @@
 //! the `JwkSet` and served through [`KeySource::p521_keys`].
 
 use async_trait::async_trait;
-use axum::http::{header, HeaderMap};
+use axum::http::{header, HeaderMap, Method, StatusCode};
 use base64::Engine;
 use jsonwebtoken::jwk::JwkSet;
 use jsonwebtoken::{Algorithm, DecodingKey, Validation};
+use kubernetes_rs_apiserver_core::egress_http::{tls_client_config, EgressHttpClient};
+use kubernetes_rs_apiserver_core::egress_selector::{Dialer, EgressSelector, EgressType};
 use kubernetes_rs_common::auth::UserInfo;
 use kubernetes_rs_middleware::secure_serving::authn::{AuthResult, Response, TokenAuthenticator};
 use serde_json::Value;
@@ -32,6 +34,29 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 use tokio::sync::{Mutex, OnceCell};
+
+/// The dialer of `issuer.egressSelectorType` (oidc.go:312-327 and
+/// `egressLookupForType` :473-487). `egress_selector` is `None` without
+/// `--egress-selector-config-file` (upstream's nil `EgressLookup`). Opt-in
+/// configuration: a type with no selection is an error, not the default dialer.
+pub fn egress_dialer(
+    selector_type: &str,
+    egress_selector: Option<&EgressSelector>,
+) -> Result<Option<Dialer>, String> {
+    let egress_type = match selector_type {
+        "" => return Ok(None),
+        "controlplane" => EgressType::ControlPlane,
+        "cluster" => EgressType::Cluster,
+        other => return Err(format!("oidc: unknown egress selector type {other:?}")),
+    };
+    let selector = egress_selector.ok_or_else(|| {
+        format!("oidc: egress lookup required with egress selector type {selector_type:?}")
+    })?;
+    selector
+        .lookup(egress_type)
+        .map(Some)
+        .ok_or_else(|| format!("oidc: egress lookup for {selector_type:?} is not configured"))
+}
 
 /// `AllValidSigningAlgorithms` (oidc.go:242-257).
 pub const ALL_VALID_SIGNING_ALGORITHMS: [&str; 9] = [
@@ -249,7 +274,7 @@ impl KeySource for StaticKeys {
 pub struct DiscoveryKeys {
     issuer: String,
     discovery_url: Option<String>,
-    client: reqwest::Client,
+    client: IssuerClient,
     /// `NewProvider` discovers once; only the keys are synced afterwards.
     jwks_uri: OnceCell<String>,
     state: std::sync::Mutex<KeyState>,
@@ -350,28 +375,138 @@ fn fresh_until(headers: &HeaderMap, now: SystemTime) -> Option<SystemTime> {
     now.checked_add((age / 10).min(Duration::from_secs(24 * 60 * 60)))
 }
 
-/// The issuer HTTP client: 30s timeout and the issuer CA bundle.
-fn http_client(ca_pem: Option<&[u8]>) -> Result<reqwest::Client, String> {
-    let mut b = reqwest::Client::builder().timeout(Duration::from_secs(30));
-    if let Some(pem) = ca_pem {
-        let certs = reqwest::Certificate::from_pem_bundle(pem)
-            .map_err(|e| format!("oidc: invalid CA bundle: {e}"))?;
-        for c in certs {
-            b = b.add_root_certificate(c);
+/// `client.Timeout` of the issuer client (oidc.go:345).
+const ISSUER_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// The redirects `http.Client` follows before giving up (`defaultCheckRedirect`).
+const MAX_REDIRECTS: usize = 10;
+
+/// The `http.Client` of every request to an issuer (oidc.go:301-346): provider
+/// discovery, keys and distributed claims.
+#[derive(Clone)]
+enum IssuerClient {
+    Direct(reqwest::Client),
+    /// `issuer.egressSelectorType`: the transport's `DialContext` is the
+    /// egress dialer.
+    Egress(Box<EgressHttpClient>),
+}
+
+struct IssuerResponse {
+    status: StatusCode,
+    headers: HeaderMap,
+    body: bytes::Bytes,
+}
+
+impl IssuerClient {
+    fn new(ca_pem: Option<&[u8]>, dialer: Option<Dialer>) -> Result<Self, String> {
+        let invalid_ca = |e: String| format!("oidc: invalid CA bundle: {e}");
+        if let Some(dialer) = dialer {
+            let tls =
+                tls_client_config(ca_pem, false, None).map_err(|e| invalid_ca(e.to_string()))?;
+            let client = EgressHttpClient::new(dialer, tls, ISSUER_TIMEOUT);
+            return Ok(Self::Egress(Box::new(client)));
+        }
+        let mut b = reqwest::Client::builder().timeout(ISSUER_TIMEOUT);
+        if let Some(pem) = ca_pem {
+            let certs = reqwest::Certificate::from_pem_bundle(pem)
+                .map_err(|e| invalid_ca(e.to_string()))?;
+            for c in certs {
+                b = b.add_root_certificate(c);
+            }
+        }
+        b.build().map(Self::Direct).map_err(|e| e.to_string())
+    }
+
+    /// GET `url`, with `bearer` as the authorization when given. Redirects are
+    /// followed as `http.Client` does.
+    async fn get(&self, url: &str, bearer: Option<&str>) -> Result<IssuerResponse, String> {
+        let authorization = bearer.map(|t| format!("Bearer {t}"));
+        match self {
+            Self::Direct(client) => {
+                let mut req = client.get(url);
+                if let Some(a) = authorization {
+                    req = req.header(header::AUTHORIZATION, a);
+                }
+                let resp = req.send().await.map_err(|e| e.to_string())?;
+                Ok(IssuerResponse {
+                    status: resp.status(),
+                    headers: resp.headers().clone(),
+                    body: resp.bytes().await.map_err(|e| e.to_string())?,
+                })
+            }
+            Self::Egress(client) => egress_get(client, url, authorization).await,
         }
     }
-    b.build().map_err(|e| e.to_string())
+}
+
+/// `EgressHttpClient` does not follow redirects itself.
+async fn egress_get(
+    client: &EgressHttpClient,
+    url: &str,
+    authorization: Option<String>,
+) -> Result<IssuerResponse, String> {
+    let first = url::Url::parse(url).map_err(|e| e.to_string())?;
+    let mut next = first.clone();
+    for _ in 0..=MAX_REDIRECTS {
+        // `shouldCopyHeaderOnRedirect`: credentials stay with the first host
+        // and its subdomains.
+        let same_host = next.host_str() == first.host_str()
+            || next
+                .host_str()
+                .zip(first.host_str())
+                .is_some_and(|(n, f)| n.ends_with(&format!(".{f}")));
+        let headers: Vec<(&str, String)> = authorization
+            .iter()
+            .filter(|_| same_host)
+            .map(|a| ("authorization", a.clone()))
+            .collect();
+        let resp = client
+            .send(Method::GET, next.as_str(), &headers, Vec::new())
+            .await
+            .map_err(|e| e.to_string())?;
+        let status = StatusCode::from_u16(resp.status).map_err(|e| e.to_string())?;
+        let location = resp
+            .headers
+            .get(header::LOCATION)
+            .and_then(|v| v.to_str().ok());
+        match (status.as_u16(), location) {
+            (301..=303 | 307 | 308, Some(location)) => {
+                next = next.join(location).map_err(|e| e.to_string())?;
+            }
+            _ => {
+                return Ok(IssuerResponse {
+                    status,
+                    headers: resp.headers,
+                    body: resp.body,
+                })
+            }
+        }
+    }
+    Err(format!("stopped after {MAX_REDIRECTS} redirects"))
+}
+
+/// A successful GET of `url`, or why not.
+async fn get_ok(client: &IssuerClient, url: &str) -> Result<IssuerResponse, String> {
+    let resp = client.get(url, None).await?;
+    if resp.status.is_client_error() || resp.status.is_server_error() {
+        return Err(resp.status.to_string());
+    }
+    Ok(resp)
 }
 
 impl DiscoveryKeys {
     pub fn new(issuer: &str, ca_pem: Option<&[u8]>) -> Result<Self, String> {
-        Ok(Self {
+        Ok(Self::with_client(issuer, IssuerClient::new(ca_pem, None)?))
+    }
+
+    fn with_client(issuer: &str, client: IssuerClient) -> Self {
+        Self {
             issuer: issuer.to_string(),
             discovery_url: None,
-            client: http_client(ca_pem)?,
+            client,
             jwks_uri: OnceCell::new(),
             state: Default::default(),
-        })
+        }
     }
 
     /// `discoveryURLRoundTripper` (oidc.go:587-605): only the provider
@@ -387,15 +522,10 @@ impl DiscoveryKeys {
             let issuer = self.issuer.trim_end_matches('/');
             format!("{issuer}/.well-known/openid-configuration")
         });
-        let doc: Value = self
-            .client
-            .get(&url)
-            .send()
+        let resp = get_ok(&self.client, &url)
             .await
-            .and_then(|r| r.error_for_status())
-            .map_err(|e| format!("oidc: discovery {url}: {e}"))?
-            .json()
-            .await
+            .map_err(|e| format!("oidc: discovery {url}: {e}"))?;
+        let doc: Value = serde_json::from_slice(&resp.body)
             .map_err(|e| format!("oidc: parse discovery document: {e}"))?;
         // `oidc.NewProvider`: the document's issuer must equal the configured one.
         if doc["issuer"].as_str() != Some(self.issuer.as_str()) {
@@ -414,17 +544,11 @@ impl DiscoveryKeys {
     /// `updateKeys` (jwks.go:188-235).
     async fn update_keys(&self) -> Result<(Keys, SystemTime), String> {
         let jwks_uri = self.jwks_uri.get_or_try_init(|| self.discover()).await?;
-        let resp = self
-            .client
-            .get(jwks_uri)
-            .send()
+        let resp = get_ok(&self.client, jwks_uri)
             .await
-            .and_then(|r| r.error_for_status())
             .map_err(|e| format!("oidc: get keys {jwks_uri}: {e}"))?;
-        let expiry = keys_expiry(resp.headers(), SystemTime::now());
-        let doc = resp
-            .json::<Value>()
-            .await
+        let expiry = keys_expiry(&resp.headers, SystemTime::now());
+        let doc: Value = serde_json::from_slice(&resp.body)
             .map_err(|e| format!("oidc: failed to decode keys: {e}"))?;
         Ok((split_jwks(&doc), expiry))
     }
@@ -490,7 +614,7 @@ pub struct OidcAuthenticator {
     /// per-call activation (variables) is built per evaluation.
     programs: HashMap<String, Result<kubernetes_rs_cel::cel_struct::CompiledExpression, String>>,
     /// `claimResolver.client`: the HTTP client for distributed claim endpoints.
-    http: Result<reqwest::Client, String>,
+    http: Result<IssuerClient, String>,
     /// `claimResolver.verifierPerIssuer`: keys per distributed-claim issuer.
     resolver_keys: Mutex<std::collections::HashMap<String, Arc<dyn KeySource>>>,
 }
@@ -518,7 +642,7 @@ impl OidcAuthenticator {
         let programs = exprs
             .map(|e| (e.clone(), kubernetes_rs_cel::cel_struct::compile(e)))
             .collect();
-        let http = http_client(opts.ca_pem.as_deref());
+        let http = IssuerClient::new(opts.ca_pem.as_deref(), None);
         Self {
             opts,
             keys,
@@ -605,7 +729,9 @@ impl OidcAuthenticator {
         if let Some(k) = m.get(iss) {
             return Ok(k.clone());
         }
-        let k: Arc<dyn KeySource> = Arc::new(DiscoveryKeys::new(iss, self.opts.ca_pem.as_deref())?);
+        // The resolver's provider uses the authenticator's client (oidc.go
+        // `claimResolver.Verifier`).
+        let k: Arc<dyn KeySource> = Arc::new(DiscoveryKeys::with_client(iss, self.http.clone()?));
         m.insert(iss.to_string(), k.clone());
         Ok(k)
     }
@@ -614,27 +740,34 @@ impl OidcAuthenticator {
     /// token as bearer when there is one; any 2xx (up to `StatusIMUsed`) is ok.
     async fn claim_jwt(&self, url: &str, access_token: &str) -> Result<String, String> {
         let client = self.http.as_ref().map_err(|e| e.clone())?;
-        let mut req = client.get(url);
-        if !access_token.is_empty() {
-            req = req.header("Authorization", format!("Bearer {access_token}"));
-        }
-        let resp = req.send().await.map_err(|e| e.to_string())?;
-        let status = resp.status();
-        if !(200..=226).contains(&status.as_u16()) {
+        let bearer = Some(access_token).filter(|t| !t.is_empty());
+        let resp = client.get(url, bearer).await?;
+        if !(200..=226).contains(&resp.status.as_u16()) {
             return Err(format!(
-                "error while getting distributed claim JWT: {status}"
+                "error while getting distributed claim JWT: {}",
+                resp.status
             ));
         }
-        resp.text()
-            .await
+        String::from_utf8(resp.body.to_vec())
             .map_err(|_| "could not decode distributed claim response".to_string())
+    }
+
+    /// [`Self::from_options`] dialing the issuer through `dialer`.
+    pub fn from_options_with_dialer(
+        opts: OidcOptions,
+        dialer: Option<Dialer>,
+    ) -> Result<Self, String> {
+        let client = IssuerClient::new(opts.ca_pem.as_deref(), dialer)?;
+        let keys = DiscoveryKeys::with_client(&opts.issuer_url, client.clone())
+            .with_discovery_url(opts.discovery_url.clone());
+        let mut authenticator = Self::new(opts, Arc::new(keys));
+        authenticator.http = Ok(client);
+        Ok(authenticator)
     }
 
     /// The discovery-backed authenticator `--oidc-*` builds.
     pub fn from_options(opts: OidcOptions) -> Result<Self, String> {
-        let keys = DiscoveryKeys::new(&opts.issuer_url, opts.ca_pem.as_deref())?
-            .with_discovery_url(opts.discovery_url.clone());
-        Ok(Self::new(opts, Arc::new(keys)))
+        Self::from_options_with_dialer(opts, None)
     }
 
     /// Evaluate the precompiled `expr` with `var` bound to `val` (`claims` or

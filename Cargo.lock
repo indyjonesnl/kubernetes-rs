@@ -3606,6 +3606,7 @@ dependencies = [
  "async-trait",
  "chrono",
  "futures",
+ "kubernetes-rs-client",
  "kubernetes-rs-common",
  "kubernetes-rs-controller-core",
  "kubernetes-rs-discovery",

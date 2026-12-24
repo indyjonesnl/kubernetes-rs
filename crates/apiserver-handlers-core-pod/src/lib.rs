@@ -8,4 +8,5 @@ pub mod pod;
 pub mod pod_subresources;
 pub mod proxy;
 pub mod routes;
+pub mod service_location;
 pub mod watches;

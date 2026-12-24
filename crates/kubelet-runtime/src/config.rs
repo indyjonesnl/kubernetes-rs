@@ -434,6 +434,20 @@ pub struct KubeletConfiguration {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub authentication: Option<KubeletAuthentication>,
 
+    /// `enableServer` (types.go:111-114): the secured kubelet server. Unset
+    /// is true (v1beta1/defaults.go:74-76).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enable_server: Option<bool>,
+
+    /// `tlsCertFile` (types.go:159-172): serving certificate of the kubelet
+    /// server; with `tlsPrivateKeyFile` empty too, a self-signed pair is used.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tls_cert_file: Option<String>,
+
+    /// `tlsPrivateKeyFile` (types.go:173-176): key for `tlsCertFile`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tls_private_key_file: Option<String>,
+
     /// `tlsCipherSuites` (types.go:130-133): allowed TLS 1.2 cipher suites for
     /// the kubelet server, Go names (`TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1153,6 +1167,47 @@ pub fn validate_client_connection(
     errs
 }
 
+/// [`KubeletConfiguration::resolve_relative_paths`]'s fields in a raw document.
+const PATH_FIELD_POINTERS: [&str; 5] = [
+    "/authentication/x509/clientCAFile",
+    "/tlsCertFile",
+    "/tlsPrivateKeyFile",
+    "/resolvConf",
+    "/volumePluginDir",
+];
+
+/// The directory relative paths are resolved against: that of the absolute,
+/// cleaned config file name (`loadConfigFile`, server.go, `filepath.Abs`).
+fn config_dir_of(file: &Path) -> Result<PathBuf> {
+    let file = std::path::absolute(file)
+        .with_context(|| format!("Failed to make config file path absolute: {file:?}"))?;
+    let mut dir = clean_path(&file);
+    dir.pop();
+    Ok(dir)
+}
+
+fn resolve_relative_path(path: &mut String, root: &Path) {
+    if !path.is_empty() && !Path::new(path.as_str()).is_absolute() {
+        *path = clean_path(&root.join(path.as_str())).display().to_string();
+    }
+}
+
+/// Go's `filepath.Clean` for an absolute path: `.` and `..` are removed
+/// lexically.
+fn clean_path(path: &Path) -> PathBuf {
+    let mut cleaned = PathBuf::new();
+    for component in path.components() {
+        match component {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                cleaned.pop();
+            }
+            other => cleaned.push(other),
+        }
+    }
+    cleaned
+}
+
 fn nonzero_or(v: Option<std::time::Duration>, default_secs: u64) -> std::time::Duration {
     v.filter(|d| !d.is_zero())
         .unwrap_or(std::time::Duration::from_secs(default_secs))
@@ -1322,6 +1377,9 @@ impl Default for KubeletConfiguration {
             cpu_cfs_quota_period: None,
             authentication: None,
             authorization: None,
+            enable_server: None,
+            tls_cert_file: None,
+            tls_private_key_file: None,
             tls_cipher_suites: None,
             tls_min_version: None,
             crash_loop_backoff: None,
@@ -1758,9 +1816,29 @@ impl KubeletConfiguration {
         let contents = std::fs::read_to_string(path.as_ref())
             .with_context(|| format!("Failed to read config file: {:?}", path.as_ref()))?;
 
-        let config: KubeletConfiguration = serde_yaml::from_str(&contents)
+        let mut config: KubeletConfiguration = serde_yaml::from_str(&contents)
             .with_context(|| format!("Failed to parse config file: {:?}", path.as_ref()))?;
+        config.resolve_relative_paths(&config_dir_of(path.as_ref())?);
         Ok(config.defaulted())
+    }
+
+    /// `resolveRelativePaths` (configfiles.go:82) over the fields of
+    /// `KubeletConfigurationPathRefs` (helpers.go:22-31) decoded here.
+    fn resolve_relative_paths(&mut self, root: &Path) {
+        let client_ca = self
+            .authentication
+            .as_mut()
+            .and_then(|a| a.x509.client_ca_file.as_mut());
+        [
+            client_ca,
+            self.tls_cert_file.as_mut(),
+            self.tls_private_key_file.as_mut(),
+            self.resolv_conf.as_mut(),
+            self.volume_plugin_dir.as_mut(),
+        ]
+        .into_iter()
+        .flatten()
+        .for_each(|path| resolve_relative_path(path, root));
     }
 
     /// Decode `--config` (or, without one, the flag defaults) with the
@@ -1770,7 +1848,17 @@ impl KubeletConfiguration {
     /// lexical walk order, is applied as a JSON merge patch.
     pub fn parse_with_drop_ins<P: AsRef<Path>>(base: Option<&Path>, dir: P) -> Result<Self> {
         let mut merged = match base {
-            Some(path) => read_yaml(path)?,
+            // Only the main file's paths are resolved; a drop-in's are taken
+            // as written (server.go:318-404).
+            Some(path) => {
+                let mut base = read_yaml(path)?;
+                for pointer in PATH_FIELD_POINTERS {
+                    if let Some(serde_json::Value::String(value)) = base.pointer_mut(pointer) {
+                        resolve_relative_path(value, &config_dir_of(path)?);
+                    }
+                }
+                base
+            }
             // `applyLegacyDefaults` (options.go:211-221): what the flag-built
             // configuration holds where the file's defaults differ.
             None => serde_json::json!({

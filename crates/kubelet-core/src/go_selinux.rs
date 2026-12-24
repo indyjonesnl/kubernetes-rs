@@ -86,6 +86,10 @@ fn current_label() -> String {
 /// (`pkg/kubelet/kubeletconfig/defaults.go:31`).
 pub const KUBELET_CONTAINERS_SHARED_SELINUX_LABEL: &str = "system_u:object_r:container_file_t:s0";
 
+/// `kubeletconfig.KubeletPluginsDirSELinuxLabel`
+/// (`pkg/kubelet/kubeletconfig/defaults.go:30`).
+pub const KUBELET_PLUGINS_DIR_SELINUX_LABEL: &str = "system_u:object_r:container_file_t:s0";
+
 /// `selinux.SetFileLabel` (`selinux_linux.go` `setFileLabel`): `setxattr` of
 /// `security.selinux`, retried on `EINTR`.
 pub fn set_file_label(path: &str, label: &str) -> std::io::Result<()> {

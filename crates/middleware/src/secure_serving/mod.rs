@@ -94,6 +94,14 @@ impl ComponentSecureServing {
     /// is on) and serve `handler` behind the `BuildHandlerChain` filters.
     /// `Ok(None)` when `--secure-port=0` turned serving off.
     pub async fn serve(mut self, handler: Router) -> Result<Option<serve::ServerHandle>, String> {
+        let Some(info) = self.bind()? else {
+            return Ok(None);
+        };
+        self.serve_bound(info, handler).await.map(Some)
+    }
+
+    /// The first half of [`Self::serve`]: the certificate and the listener.
+    pub fn bind(&mut self) -> Result<Option<serve::SecureServingInfo>, String> {
         self.secure_serving
             .maybe_default_with_self_signed_certs(
                 "localhost",
@@ -101,9 +109,16 @@ impl ComponentSecureServing {
                 &["127.0.0.1".parse().expect("literal address")],
             )
             .map_err(|e| format!("error creating self-signed certificates: {e}"))?;
-        let Some(mut info) = self.secure_serving.apply_to()? else {
-            return Ok(None);
-        };
+        self.secure_serving.apply_to()
+    }
+
+    /// The second half: delegated authentication and authorization, then serve
+    /// on the listener [`Self::bind`] opened.
+    pub async fn serve_bound(
+        self,
+        mut info: serve::SecureServingInfo,
+        handler: Router,
+    ) -> Result<serve::ServerHandle, String> {
         let authentication = self.authentication.apply_to(Some(&mut info)).await?;
         let authorization = self.authorization.apply_to().await?;
         let handler = filters::build_handler_chain(
@@ -114,6 +129,6 @@ impl ComponentSecureServing {
         if let Ok(addr) = info.local_addr() {
             tracing::info!("Serving securely on {addr}");
         }
-        serve::serve(handler, info).map(Some)
+        serve::serve(handler, info)
     }
 }

@@ -1,4 +1,5 @@
 use crate::commands::diff::omit_managed_fields;
+use crate::printers::go_template::GoTemplatePrinter;
 use anyhow::{Context, Result};
 use chrono::Utc;
 use futures::StreamExt;
@@ -8,6 +9,7 @@ use kubernetes_rs_common::resources::{
     Pod, Service, StatefulSet,
 };
 use serde::Serialize;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum OutputFormat {
@@ -24,11 +26,118 @@ pub enum OutputFormat {
     /// `-o custom-columns-file=<file>` (`NewCustomColumnsPrinterFromTemplate`);
     /// holds the template text read from the file.
     CustomColumnsFile(String),
+    /// `-o go-template[-file]=` and its `template[file]` aliases.
+    GoTemplate(Box<GoTemplatePrinter>),
+}
+
+/// `--allow-missing-template-keys`, read by the JSONPath and Go template
+/// printers (genericclioptions/{jsonpath,template}_flags.go).
+static ALLOW_MISSING_TEMPLATE_KEYS: AtomicBool = AtomicBool::new(true);
+
+pub fn set_allow_missing_template_keys(allow: bool) {
+    ALLOW_MISSING_TEMPLATE_KEYS.store(allow, Ordering::Relaxed);
+}
+
+fn allow_missing_template_keys() -> bool {
+    ALLOW_MISSING_TEMPLATE_KEYS.load(Ordering::Relaxed)
+}
+
+/// The formats of `GoTemplatePrintFlags` (template_flags.go:30-35).
+pub const TEMPLATE_FORMATS: [&str; 4] = [
+    "go-template",
+    "go-template-file",
+    "template",
+    "templatefile",
+];
+
+/// The formats whose printers read `--template` (get_flags.go: the go-template,
+/// JSONPath and custom-columns flags share the argument).
+const TEMPLATE_ARGUMENT_FORMATS: [&str; 9] = [
+    "go-template",
+    "go-template-file",
+    "template",
+    "templatefile",
+    "jsonpath",
+    "jsonpath-as-json",
+    "jsonpath-file",
+    "custom-columns",
+    "custom-columns-file",
+];
+
+/// `get`'s `--template`: without `-o` it implies `go-template`, and a bare
+/// template format takes its value from it. Upstream matches no printer for
+/// `-o <format>=<template>` together with `--template`: the value is only split
+/// off the format when `--template` is empty (template_flags.go `ToPrinter`).
+pub fn template_output(output: Option<String>, template: Option<String>) -> Result<Option<String>> {
+    let Some(template) = template.filter(|t| !t.is_empty()) else {
+        return Ok(output);
+    };
+    let Some(format) = output.as_deref().filter(|f| !f.is_empty()) else {
+        return Ok(Some(format!("go-template={template}")));
+    };
+    if TEMPLATE_ARGUMENT_FORMATS.contains(&format) {
+        return Ok(Some(format!("{format}={template}")));
+    }
+    if format
+        .split_once('=')
+        .is_some_and(|(name, _)| TEMPLATE_ARGUMENT_FORMATS.contains(&name))
+    {
+        anyhow::bail!(
+            "unable to match a printer suitable for the output format {format:?}, allowed formats are: {},json,name,wide,yaml",
+            TEMPLATE_ARGUMENT_FORMATS.join(",")
+        );
+    }
+    Ok(output)
+}
+
+/// `GoTemplatePrintFlags.ToPrinter` for `<format>[=<template or file>]`.
+fn go_template_format(output: &str) -> Option<Result<OutputFormat>> {
+    let (format, value) = output.split_once('=').unwrap_or((output, ""));
+    if !TEMPLATE_FORMATS.contains(&format) {
+        return None;
+    }
+    Some(go_template_printer(format, value))
+}
+
+fn go_template_printer(format: &str, value: &str) -> Result<OutputFormat> {
+    if value.is_empty() {
+        anyhow::bail!("template format specified but no template given");
+    }
+    let template = if matches!(format, "templatefile" | "go-template-file") {
+        std::fs::read_to_string(value)
+            .map_err(|e| anyhow::anyhow!("error reading --template {value}, {e}"))?
+    } else {
+        value.to_string()
+    };
+    let printer = GoTemplatePrinter::new(&template)
+        .map_err(|e| anyhow::anyhow!("error parsing template {template}, {e}"))?
+        .allow_missing_keys(allow_missing_template_keys());
+    Ok(OutputFormat::GoTemplate(Box::new(printer)))
+}
+
+/// `GoTemplatePrinter.PrintObj` into `out`; a failed execution still writes
+/// what upstream writes before returning the error.
+pub(crate) fn write_go_template(
+    out: &mut dyn std::io::Write,
+    printer: &GoTemplatePrinter,
+    value: &serde_json::Value,
+) -> Result<()> {
+    match printer.execute(value) {
+        Ok(text) => Ok(out.write_all(text.as_bytes())?),
+        Err(e) => {
+            out.write_all(e.output.as_bytes())?;
+            out.flush()?;
+            Err(anyhow::anyhow!(e.message))
+        }
+    }
 }
 
 impl OutputFormat {
     #[allow(clippy::should_implement_trait)]
     pub fn from_str(s: &str) -> Result<Self> {
+        if let Some(format) = go_template_format(s) {
+            return format;
+        }
         match s {
             "json" => Ok(Self::Json),
             "yaml" => Ok(Self::Yaml),
@@ -54,7 +163,7 @@ impl OutputFormat {
                 Ok(Self::JsonPath(expr.trim().to_string()))
             }
             _ => anyhow::bail!(
-                "Unknown output format: {}. Supported formats: json, yaml, wide, name, custom-columns=<spec>, custom-columns-file=<file>, jsonpath=<expr>",
+                "Unknown output format: {}. Supported formats: json, yaml, wide, name, custom-columns=<spec>, custom-columns-file=<file>, jsonpath=<expr>, go-template=<template>, go-template-file=<file>",
                 s
             ),
         }
@@ -111,6 +220,13 @@ pub fn format_output<T: Serialize>(resource: &T, format: &OutputFormat) -> Resul
             let result = evaluate_jsonpath_with(&value, expr, true)?;
             print!("{}", result);
         }
+        OutputFormat::GoTemplate(printer) => {
+            write_go_template(
+                &mut std::io::stdout(),
+                printer,
+                &serde_json::to_value(resource)?,
+            )?;
+        }
         OutputFormat::Name => {
             // Print kind/name format
             let value = serde_json::to_value(resource)?;
@@ -136,8 +252,8 @@ pub fn format_output<T: Serialize>(resource: &T, format: &OutputFormat) -> Resul
 /// client-go executor (`printers::jsonpath::JsonPath`).
 ///
 /// Mirrors `JSONPathPrinter.PrintObj` (cli-runtime/pkg/printers/jsonpath.go)
-/// with `AllowMissingKeys(true)`, kubectl's `--allow-missing-template-keys`
-/// default (genericclioptions/jsonpath_flags.go).
+/// with `AllowMissingKeys` from `--allow-missing-template-keys`
+/// (genericclioptions/jsonpath_flags.go).
 pub fn evaluate_jsonpath(value: &serde_json::Value, expr: &str) -> Result<String> {
     evaluate_jsonpath_with(value, expr, false)
 }
@@ -150,7 +266,7 @@ pub fn evaluate_jsonpath_with(
     as_json: bool,
 ) -> Result<String> {
     let mut jp = crate::printers::jsonpath::JsonPath::new("kubectl")
-        .allow_missing_keys(true)
+        .allow_missing_keys(allow_missing_template_keys())
         .enable_json_output(as_json);
     jp.parse(expr)
         .map_err(|e| anyhow::anyhow!("error parsing jsonpath {}, {}", expr, e))?;

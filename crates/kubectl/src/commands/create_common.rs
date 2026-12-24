@@ -171,12 +171,15 @@ pub fn print_obj(obj: &Value, output: &str, dry_run: DryRunStrategy) -> Result<S
 }
 
 /// `PrintFlags.ToPrinter` for `create`'s `-o`, which `Complete` calls before
-/// anything is sent: an unknown format must not create an object first. Go
-/// templates are not ported (#5332).
+/// anything is sent: an unknown format must not create an object first.
 pub fn create_printer(output: &str) -> Result<Option<OutputFormat>> {
     let lower = output.to_lowercase();
     if matches!(lower.as_str(), "" | "json" | "yaml" | "name") {
         return printer(Some(&lower));
+    }
+    let format = output.split_once('=').map_or(output, |(f, _)| f);
+    if crate::commands::get::TEMPLATE_FORMATS.contains(&format) {
+        return printer(Some(output));
     }
     let jsonpath = ["jsonpath=", "jsonpath-as-json=", "jsonpath-file="];
     if jsonpath.iter().any(|p| output.starts_with(p)) {
@@ -194,7 +197,7 @@ pub fn create_printer(output: &str) -> Result<Option<OutputFormat>> {
         return Ok(format);
     }
     anyhow::bail!(
-        "unable to match a printer suitable for the output format \"{output}\", allowed formats are: json,jsonpath,jsonpath-as-json,jsonpath-file,name,yaml"
+        "unable to match a printer suitable for the output format \"{output}\", allowed formats are: go-template,go-template-file,json,jsonpath,jsonpath-as-json,jsonpath-file,name,template,templatefile,yaml"
     )
 }
 
@@ -214,6 +217,17 @@ pub fn print_obj_with_operation(obj: &Value, output: &str, operation: &str) -> R
         }
         "name" => print_name(obj, ""),
         "" => print_name(obj, operation),
+        _ if output
+            .split_once('=')
+            .is_some_and(|(f, _)| crate::commands::get::TEMPLATE_FORMATS.contains(&f)) =>
+        {
+            let OutputFormat::GoTemplate(printer) = OutputFormat::from_str(output)? else {
+                anyhow::bail!("not a template format: {output}");
+            };
+            let mut out = Vec::new();
+            crate::commands::get::write_go_template(&mut out, &printer, obj)?;
+            Ok(String::from_utf8_lossy(&out).into_owned())
+        }
         other => anyhow::bail!(
             "unable to match a printer suitable for the output format \"{other}\", allowed formats are: json,yaml,name"
         ),

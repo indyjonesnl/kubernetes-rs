@@ -57,6 +57,7 @@ mod get_watch_events;
 mod get_watch_name;
 mod get_watch_printers;
 mod go_filepath;
+mod go_template;
 mod info_commands_tests;
 mod kc_unit;
 mod label_wiring;

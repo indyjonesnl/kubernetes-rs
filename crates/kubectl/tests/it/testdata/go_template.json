@@ -1,0 +1,308 @@
+{
+ "cases": [
+  {
+   "template": "{{range .items}}{{.metadata.name}}{{\"\\n\"}}{{end}}",
+   "output": "a\nb\n"
+  },
+  {
+   "template": "{{.kind}} {{.missing}} {{.missing.deeper}} {{(index .items 0).spec.nothing}}",
+   "output": "List <no value> <no value> <no value>"
+  },
+  {
+   "template": "{{(index .items 0).metadata.labels}} {{(index .items 0).spec}}",
+   "output": "map[app:web z:1] map[big:1000000 empty:[] nothing:<nil> paused:false ratio:1.5 replicas:3]"
+  },
+  {
+   "template": "{{index .items 0 \"metadata\" \"labels\" \"app\"}} {{index .items 1 \"metadata\" \"labels\"}}",
+   "output": "web <no value>"
+  },
+  {
+   "template": "{{with index .items 0}}{{.spec.replicas}} {{.spec.ratio}} {{.spec.big}}{{end}}",
+   "output": "3 1.5 1000000"
+  },
+  {
+   "template": "{{range $i, $v := .items -}}\n  {{$i}}={{$v.metadata.name}};\n{{- end}}",
+   "output": "0=a;1=b;"
+  },
+  {
+   "template": "{{range $k, $v := (index .items 0).metadata.labels}}{{$k}}:{{$v}},{{end}}",
+   "output": "app:web,z:1,"
+  },
+  {
+   "template": "{{if .nope}}y{{else if eq .kind \"List\"}}list{{else}}n{{end}}",
+   "output": "list"
+  },
+  {
+   "template": "{{with .nope}}y{{else with .kind}}{{.}}{{end}}",
+   "output": "List"
+  },
+  {
+   "template": "{{range .items}}{{if eq .spec.replicas 0}}{{continue}}{{end}}{{.metadata.name}}{{break}}{{end}}",
+   "output": "a"
+  },
+  {
+   "template": "{{range (index .items 0).spec.empty}}x{{else}}none{{end}}",
+   "output": "none"
+  },
+  {
+   "template": "{{range 3}}{{.}}{{end}}",
+   "output": "012"
+  },
+  {
+   "template": "{{$x := 1}}{{range .items}}{{$x = .metadata.name}}{{end}}{{$x}}",
+   "output": "b"
+  },
+  {
+   "template": "{{len .items}} {{len .kind}} {{slice .kind 1 3}} {{index .kind 0}}",
+   "output": "2 4 is 76"
+  },
+  {
+   "template": "{{and 1 0 \"x\"}} {{and 1 2}} {{or 0 \"\" \"y\" 3}} {{or 0 false}} {{not .items}}",
+   "output": "0 2 y false false"
+  },
+  {
+   "template": "{{eq .kind \"a\" \"List\"}} {{ne 1 2}} {{lt 1 2}} {{le 2 2}} {{gt \"b\" \"a\"}} {{ge 1.5 2.5}} {{eq .nope nil}}",
+   "output": "true true true true true false true"
+  },
+  {
+   "template": "{{print 1 2 \"a\" \"b\" 3 .nope}}|{{println \"a\" 1}}|",
+   "output": "1 2ab3 <nil>|a 1\n|"
+  },
+  {
+   "template": "{{printf \"%s-%d|%5.2f|%-4s|%04d|%q|%v|%+d|%x %X\" .kind 7 3.14159 \"ab\" 42 \"a\\tb\" .items 5 255 \"hi\"}}",
+   "output": "List-7| 3.14|ab  |0042|\"a\\tb\"|[map[data:map[user:aHVudGVy] metadata:map[labels:map[app:web z:1] name:a] spec:map[big:1000000 empty:[] nothing:<nil> paused:false ratio:1.5 replicas:3]] map[metadata:map[name:b] spec:map[replicas:0]]]|+5|ff 6869"
+  },
+  {
+   "template": "{{printf \"%d %s %t\" \"x\" 3 1}} {{printf \"%s\"}} {{printf \"x\" 1}} {{printf \"%*d|%-*d|%.*f\" 4 1 4 2 1 2.55}} {{printf \"%%\"}}",
+   "output": "%!d(string=x) %!s(int=3) %!t(int=1) %!s(MISSING) x%!(EXTRA int=1)    1|2   |2.5 %"
+  },
+  {
+   "template": "{{printf \"%g %g %g %e %.3g %v\" 1000000.0 0.00001 123456.5 1234.5678 1234.5678 100000000.5}}",
+   "output": "1e+06 1e-05 123456.5 1.234568e+03 1.23e+03 1.000000005e+08"
+  },
+  {
+   "template": "{{printf \"%T %T %T %T\" .kind .items (index .items 0).spec.big 1.0}} {{printf \"%#x %o %b %c\" 255 8 5 65}}",
+   "output": "string []interface {} int64 float64 0xff 10 101 A"
+  },
+  {
+   "template": "{{.items | len}} {{.kind | printf \"%s!\"}}",
+   "output": "2 List!"
+  },
+  {
+   "template": "{{(index .items 0).data.user | base64decode}}",
+   "output": "hunter"
+  },
+  {
+   "template": "{{exists . \"items\" 0 \"metadata\"}} {{exists . \"items\" 5}} {{exists . \"nope\"}} {{exists .items 0 \"spec\" \"nothing\"}}",
+   "output": "true false false false"
+  },
+  {
+   "template": "{{html \"<a href='x'>&\\\"\"}} {{js \"<a='b'>\\n\"}} {{urlquery \"a b&c=d/é\"}} {{html .nope}}",
+   "output": "&lt;a href=&#39;x&#39;&gt;&amp;&#34; \\u003Ca\\u003D\\'b\\'\\u003E\\u000A a+b%26c%3Dd%2F%C3%A9 &lt;no value&gt;"
+  },
+  {
+   "template": "{{define \"n\"}}<{{.metadata.name}}>{{end}}{{range .items}}{{template \"n\" .}}{{end}}{{block \"b\" .kind}}[{{.}}]{{end}}",
+   "output": "<a><b>[List]"
+  },
+  {
+   "template": "a {{- /* comment */ -}} b {{ \"c\" -}} d {{- 'x'}} {{ 0x1F }} {{ -3 }} {{ 1e3 }} {{ true }} {{ .kind | print }} {{ $.kind }}",
+   "output": "ab cd120 31 -3 1000 true List List"
+  },
+  {
+   "template": "{{`raw\\n`}} {{\"q\\u00e9\\x41\"}}",
+   "output": "raw\\n qéA"
+  },
+  {
+   "template": "{{.kind.foo}}",
+   "output": "",
+   "error": "template: output:1:7: executing \"output\" at <.kind.foo>: can't evaluate field foo in type interface {}"
+  },
+  {
+   "template": "x{{(index .items 0).spec.nothing.foo}}",
+   "output": "x",
+   "error": "template: output:1:17: executing \"output\" at <0>: nil pointer evaluating interface {}.foo"
+  },
+  {
+   "template": "{{index .items 9}}",
+   "output": "",
+   "error": "template: output:1:2: executing \"output\" at <index .items 9>: error calling index: index out of range: 9"
+  },
+  {
+   "template": "{{index .nope 0}}",
+   "output": "",
+   "error": "template: output:1:2: executing \"output\" at <index .nope 0>: error calling index: index of untyped nil"
+  },
+  {
+   "template": "{{range .kind}}{{end}}",
+   "output": "",
+   "error": "template: output:1:8: executing \"output\" at <.kind>: range can't iterate over List"
+  },
+  {
+   "template": "{{template \"nope\"}}",
+   "output": "",
+   "error": "template: output:1:11: executing \"output\" at <{{template \"nope\"}}>: template \"nope\" not defined"
+  },
+  {
+   "template": "{{base64decode \"!!\"}}",
+   "output": "",
+   "error": "template: output:1:2: executing \"output\" at <base64decode \"!!\">: error calling base64decode: base64 decode failed: illegal base64 data at input byte 0"
+  },
+  {
+   "template": "{{base64decode .items}}",
+   "output": "",
+   "error": "template: output:1:15: executing \"output\" at <.items>: wrong type for value; expected string; got []interface {}"
+  },
+  {
+   "template": "{{base64decode 1}}",
+   "output": "",
+   "error": "template: output:1:15: executing \"output\" at <1>: expected string; found 1"
+  },
+  {
+   "template": "{{lt 1 \"a\"}}",
+   "output": "",
+   "error": "template: output:1:2: executing \"output\" at <lt 1 \"a\">: error calling lt: incompatible types for comparison"
+  },
+  {
+   "template": "{{eq 1 1.5}}",
+   "output": "",
+   "error": "template: output:1:2: executing \"output\" at <eq 1 1.5>: error calling eq: incompatible types for comparison"
+  },
+  {
+   "template": "{{len 3}}",
+   "output": "",
+   "error": "template: output:1:2: executing \"output\" at <len 3>: error calling len: len of type int"
+  },
+  {
+   "template": "{{not 1 2}}",
+   "output": "",
+   "error": "template: output:1:2: executing \"output\" at <not>: wrong number of args for not: want 1 got 2"
+  },
+  {
+   "template": "{{eq}}",
+   "output": "",
+   "error": "template: output:1:2: executing \"output\" at <eq>: wrong number of args for eq: want at least 1 got 0"
+  },
+  {
+   "template": "line1\n  {{.items.foo.bar}}",
+   "output": "line1\n  ",
+   "error": "template: output:2:10: executing \"output\" at <.items.foo.bar>: can't evaluate field foo in type interface {}"
+  },
+  {
+   "template": "{{$x := .}}{{$x.kind.a.b}}",
+   "output": "",
+   "error": "template: output:1:15: executing \"output\" at <$x.kind.a.b>: can't evaluate field a in type interface {}"
+  },
+  {
+   "template": "{{",
+   "output": "",
+   "error": "template: output:1: unclosed action"
+  },
+  {
+   "template": "{{end}}",
+   "output": "",
+   "error": "template: output:1: unexpected {{end}}"
+  },
+  {
+   "template": "{{if}}{{end}}",
+   "output": "",
+   "error": "template: output:1: missing value for if"
+  },
+  {
+   "template": "{{range .items}}",
+   "output": "",
+   "error": "template: output:1: unexpected EOF"
+  },
+  {
+   "template": "{{nofunc}}",
+   "output": "",
+   "error": "template: output:1: function \"nofunc\" not defined"
+  },
+  {
+   "template": "{{$y}}",
+   "output": "",
+   "error": "template: output:1: undefined variable \"$y\""
+  },
+  {
+   "template": "{{.a | 1}}",
+   "output": "",
+   "error": "template: output:1: non executable command in pipeline stage 2"
+  },
+  {
+   "template": "{{break}}",
+   "output": "",
+   "error": "template: output:1: {{break}} outside {{range}}"
+  },
+  {
+   "template": "{{ \"abc }}",
+   "output": "",
+   "error": "template: output:1: unterminated quoted string"
+  },
+  {
+   "template": "{{ (1 }}",
+   "output": "",
+   "error": "template: output:1: unclosed left paren"
+  },
+  {
+   "template": "{{ else }}",
+   "output": "",
+   "error": "template: output:1: unexpected {{else}}"
+  },
+  {
+   "template": "{{.kind}}{{.missing}}",
+   "strict": true,
+   "output": "List",
+   "error": "template: output:1:11: executing \"output\" at <.missing>: map has no entry for key \"missing\""
+  },
+  {
+   "template": "{{.missing.deeper}}",
+   "strict": true,
+   "output": "",
+   "error": "template: output:1:10: executing \"output\" at <.missing.deeper>: map has no entry for key \"missing\""
+  },
+  {
+   "template": "{{(index .items 0).metadata.labels.none}}",
+   "strict": true,
+   "output": "",
+   "error": "template: output:1:16: executing \"output\" at <0>: map has no entry for key \"none\""
+  },
+  {
+   "template": "{{index (index .items 0).metadata.labels \"none\"}}",
+   "strict": true,
+   "output": "<no value>"
+  }
+ ],
+ "data": {
+  "apiVersion": "v1",
+  "kind": "List",
+  "items": [
+   {
+    "metadata": {
+     "name": "a",
+     "labels": {
+      "z": "1",
+      "app": "web"
+     }
+    },
+    "spec": {
+     "replicas": 3,
+     "ratio": 1.5,
+     "big": 1000000,
+     "paused": false,
+     "nothing": null,
+     "empty": []
+    },
+    "data": {
+     "user": "aHVudGVy"
+    }
+   },
+   {
+    "metadata": {
+     "name": "b"
+    },
+    "spec": {
+     "replicas": 0
+    }
+   }
+  ]
+ }
+}

@@ -199,6 +199,9 @@ impl Printer {
                     writeln!(out, "{kind}{group}/{name}")?;
                 }
             }
+            OutputFormat::GoTemplate(printer) => {
+                crate::commands::get::write_go_template(&mut *out, printer, &list)?
+            }
             OutputFormat::JsonPath(e) => write!(out, "{}", evaluate_jsonpath(&list, e)?)?,
             OutputFormat::JsonPathAsJson(e) => {
                 write!(out, "{}", evaluate_jsonpath_with(&list, e, true)?)?

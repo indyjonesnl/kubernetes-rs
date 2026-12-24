@@ -25,6 +25,7 @@ mod etcd_list_paginated;
 mod etcd_prefix_clean;
 mod etcd_prefix_live;
 mod etcd_unix_socket;
+mod etcd_watch_decode_error;
 mod event_bus_integration;
 mod event_handler_test;
 mod horizontalpodautoscaler_handler_test;

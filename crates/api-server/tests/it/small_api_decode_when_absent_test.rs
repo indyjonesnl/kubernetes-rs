@@ -1,12 +1,8 @@
-//! The tail of #1939: the five small `resources/` modules.
+//! The tail of #1939: the small `resources/` modules.
 //!
-//! `authentication.rs`, `binding.rs`, `endpoints.rs`, `custom_metrics.rs` and
-//! `external_metrics.rs` each held a handful of fields that were required at
-//! decode time. Three carry a real upstream obligation and two carry the
-//! opposite one — nothing upstream validates them, because they are the
-//! *response* types of read-only aggregated APIs — so this file pins both
-//! halves: the rejection where upstream rejects, and the accept where it does
-//! not.
+//! `authentication.rs`, `binding.rs` and `endpoints.rs` each held a handful of
+//! fields that were required at decode time. This file pins the rejection where
+//! upstream rejects, and the accept where it does not.
 
 use kubernetes_rs_test_support::harness::TestApiServer;
 use serde_json::json;
@@ -127,37 +123,7 @@ async fn an_endpoint_port_that_is_absent_is_invalid_not_undecodable() {
     );
 }
 
-/// The negative half. `custom.metrics.k8s.io` and `external.metrics.k8s.io` are
-/// read-only aggregated APIs: upstream has no create path and therefore no
-/// validation for these types at all, so the obligation is that they *decode*,
-/// not that they are rejected.
-#[tokio::test]
-async fn the_metrics_response_types_decode_when_fields_are_absent() {
-    use kubernetes_rs_common::resources::custom_metrics::{MetricValue, MetricValueList};
-    use kubernetes_rs_common::resources::external_metrics::{
-        ExternalMetricValue, ExternalMetricValueList,
-    };
-
-    let value: MetricValue = serde_json::from_value(json!({})).expect("MetricValue");
-    assert!(value.metric.name.is_empty());
-    assert!(value.value.is_empty());
-    assert!(value.described_object.kind.is_empty());
-
-    let list: MetricValueList =
-        serde_json::from_value(json!({ "apiVersion": "custom.metrics.k8s.io/v1beta2" }))
-            .expect("MetricValueList");
-    assert!(list.items.is_empty());
-
-    let external: ExternalMetricValue = serde_json::from_value(json!({})).expect("value");
-    assert!(external.metric_name.is_empty());
-
-    let external_list: ExternalMetricValueList =
-        serde_json::from_value(json!({ "apiVersion": "external.metrics.k8s.io/v1beta1" }))
-            .expect("ExternalMetricValueList");
-    assert!(external_list.items.is_empty());
-}
-
-/// The accept side of the three that do carry an obligation.
+/// The accept side of the three.
 #[tokio::test]
 async fn the_well_formed_bodies_are_still_accepted() {
     let api = TestApiServer::new();

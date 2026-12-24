@@ -410,6 +410,14 @@ fn omit_managed_fields_for(format: &OutputFormat, show: bool) -> bool {
     !show && matches!(format, OutputFormat::Json | OutputFormat::Yaml)
 }
 
+/// Objects that are printed and then not watched: `Result.Watch`
+/// (cli-runtime/pkg/resource/result.go:223-239) takes one source holding one
+/// object, and get.go `watch` prints what `r.Object()` returned before asking.
+struct Refused {
+    objects: Vec<serde_json::Value>,
+    error: String,
+}
+
 /// Watch resources by streaming newline-delimited JSON from the API
 #[allow(clippy::too_many_arguments)]
 async fn watch_resources(
@@ -423,6 +431,8 @@ async fn watch_resources(
     kind: &str,
     output: Option<&str>,
     no_headers: bool,
+    // Several objects: print these instead of listing, then fail.
+    mut refused: Option<Refused>,
 ) -> Result<()> {
     use crate::printers::custom_columns::CustomColumnsPrinter;
     let list_kind = "unknown";
@@ -504,7 +514,9 @@ async fn watch_resources(
     // `meta.NewAccessor().ResourceVersion(obj)` (get.go:650): the list rv as-is.
     let mut rv = String::new();
     let mut cont = String::new();
-    if let Some(name) = name {
+    if let Some(refused) = &mut refused {
+        initial = std::mem::take(&mut refused.objects);
+    } else if let Some(name) = name {
         // `watch`: get the object itself, then `WatchSingle` it from
         // resourceVersion 0 (get.go, resource/helper.go).
         initial.push(
@@ -515,7 +527,7 @@ async fn watch_resources(
         );
         rv = "0".to_string();
     }
-    while name.is_none() {
+    while name.is_none() && refused.is_none() {
         let path = crate::ops::with_continue(&list_base, &cont);
         let list: serde_json::Value = client
             .get::<serde_json::Value>(&path)
@@ -574,6 +586,9 @@ async fn watch_resources(
         }
     }
     flush(&mut rows);
+    if let Some(refused) = refused {
+        anyhow::bail!(refused.error);
+    }
 
     let mut print_event = |event_type: &str, object: &serde_json::Value| -> Result<()> {
         let kind = object
@@ -1092,6 +1107,20 @@ pub async fn execute_enhanced_with(
         .await?;
     }
 
+    // `FilterByLabelSelector` over what `RetrieveLatest` returned, for `-f`
+    // only (builder.go:1158-1164). A server-side Table has no labels, so
+    // upstream prints none of them with a selector either.
+    let file_filter = match selector
+        .map(str::trim)
+        .filter(|s| from_files && !s.is_empty())
+    {
+        Some(sel) => Some(
+            kubernetes_rs_common::label_selector::LabelSelector::parse(sel).map_err(|e| {
+                anyhow::anyhow!("the provided selector \"{sel}\" is not valid: {e}")
+            })?,
+        ),
+        None => None,
+    };
     if watch || extras.watch_only {
         // get.go watch(): `SingleResourceType`, and `Result.Watch` takes one
         // source.
@@ -1099,30 +1128,58 @@ pub async fn execute_enhanced_with(
         if let Some(e) = crate::resource_builder::aggregate(errs) {
             return Err(e);
         }
+        if let Some(filter) = &file_filter {
+            let mut selected = Vec::new();
+            for request in resolved {
+                match current_objects(client, std::slice::from_ref(&request), all_namespaces).await
+                {
+                    Ok(objects) if objects.iter().all(|o| filter.matches_resource(o)) => {
+                        selected.push(request)
+                    }
+                    Ok(_) => {}
+                    Err(e)
+                        if ignore_not_found
+                            && kubernetes_rs_client::api_status::is_not_found(&e) => {}
+                    Err(e) => return Err(e),
+                }
+            }
+            resolved = selected;
+        }
         let Some(first) = resolved.first() else {
             return Ok(());
         };
         let (mapping, name) = (&first.mapping, &first.name);
-        // `Result.Watch` (result.go:223-239) over the sources of `-f`.
-        if from_files && sources != 1 {
-            anyhow::bail!(
-                "error: you may only watch a single resource or type of resource at a time"
-            );
-        }
-        if from_files && resolved.len() > 1 {
-            anyhow::bail!(
-                "error: watch is only supported on individual resources and resource collections - {} resources were found",
-                resolved.len()
-            );
-        }
-        if resolved.iter().any(|r| !same_gvk(&r.mapping, mapping)) {
+        // `SingleResourceType` (builder.go `resourceMappings`) is about the
+        // resource arguments, not the kinds of the manifests.
+        if !from_files && resolved.iter().any(|r| !same_gvk(&r.mapping, mapping)) {
             anyhow::bail!("error: you may only specify a single resource type");
         }
-        if resolved.len() > 1 {
-            anyhow::bail!(
-                "error: you may only watch a single resource or type of resource at a time"
-            );
-        }
+        // `Result.Watch` (result.go:223-239): one source holding one object.
+        // Each name argument and each manifest is a source.
+        let one_source =
+            "error: you may only watch a single resource or type of resource at a time";
+        let refusal = if (from_files && sources != 1) || (!from_files && resolved.len() > 1) {
+            Some(one_source.to_string())
+        } else if resolved.len() > 1 {
+            Some(format!(
+                "error: watch is only supported on individual resources and resource collections - {} resources were found",
+                resolved.len()
+            ))
+        } else {
+            None
+        };
+        let refused = match refusal {
+            None => None,
+            Some(error) => match current_objects(client, &resolved, all_namespaces).await {
+                Ok(objects) => Some(Refused { objects, error }),
+                Err(e)
+                    if ignore_not_found && kubernetes_rs_client::api_status::is_not_found(&e) =>
+                {
+                    return Ok(());
+                }
+                Err(e) => return Err(e),
+            },
+        };
         let kind = if mapping.group.is_empty() {
             mapping.kind.clone()
         } else {
@@ -1141,6 +1198,7 @@ pub async fn execute_enhanced_with(
             &kind,
             output,
             no_headers,
+            refused,
         )
         .await
         {
@@ -1161,20 +1219,6 @@ pub async fn execute_enhanced_with(
     let single_file = sources == 1 && !extras.filenames.iter().any(|f| f == "-");
     let single_implied = resolved.len() == 1 && (single_file || (!expanded && named));
     let mut fetched: Vec<(crate::discovery::ResourceMapping, Fetched)> = Vec::new();
-    // `FilterByLabelSelector` over what `RetrieveLatest` returned, for `-f`
-    // only (builder.go:1158-1164). A server-side Table has no labels, so
-    // upstream prints none of them with a selector either.
-    let file_filter = match selector
-        .map(str::trim)
-        .filter(|s| from_files && !s.is_empty())
-    {
-        Some(sel) => Some(
-            kubernetes_rs_common::label_selector::LabelSelector::parse(sel).map_err(|e| {
-                anyhow::anyhow!("the provided selector \"{sel}\" is not valid: {e}")
-            })?,
-        ),
-        None => None,
-    };
     for Request {
         mapping,
         name,
@@ -1285,6 +1329,33 @@ pub async fn execute_enhanced_with(
     }
 
     crate::resource_builder::aggregate(errs).map_or(Ok(()), Err)
+}
+
+/// `r.Object()` over several requests: every object as it is now.
+async fn current_objects(
+    client: &ApiClient,
+    requests: &[Request],
+    all_namespaces: bool,
+) -> Result<Vec<serde_json::Value>> {
+    let mut objects = Vec::new();
+    for r in requests {
+        if let Some(local) = &r.local {
+            objects.push(local.clone());
+            continue;
+        }
+        let list_path = crate::ops::list_path(&r.mapping, r.namespace.as_deref(), all_namespaces);
+        let path = match &r.name {
+            Some(name) => format!("{list_path}/{name}"),
+            None => list_path,
+        };
+        let mut object: serde_json::Value =
+            client.get(&path).await.map_err(crate::ops::map_get_error)?;
+        match object.get_mut("items").and_then(|i| i.as_array_mut()) {
+            Some(items) if r.name.is_none() => objects.append(items),
+            _ => objects.push(object),
+        }
+    }
+    Ok(objects)
 }
 
 /// One `resource.Info` still to be fetched.

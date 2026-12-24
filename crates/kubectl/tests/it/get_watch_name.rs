@@ -18,6 +18,7 @@ fn respond(request: &str) -> String {
         "/api" => r#"{"apiVersion":"apidiscovery.k8s.io/v2","kind":"APIGroupDiscoveryList","items":[{"metadata":{"name":""},"versions":[{"version":"v1","resources":[{"resource":"pods","scope":"Namespaced","responseKind":{"group":"","version":"v1","kind":"Pod"},"singularResource":"pod","verbs":["get","list","watch"]},{"resource":"services","scope":"Namespaced","responseKind":{"group":"","version":"v1","kind":"Service"},"singularResource":"service","verbs":["get","list","watch"]}]}]}]}"#.to_string(),
         "/apis" => r#"{"apiVersion":"apidiscovery.k8s.io/v2","kind":"APIGroupDiscoveryList","items":[]}"#.to_string(),
         "/api/v1/namespaces/default/pods/foo" => r#"{"kind":"Pod","apiVersion":"v1","metadata":{"name":"foo","resourceVersion":"7"},"status":{"phase":"Pending"}}"#.to_string(),
+        "/api/v1/namespaces/default/pods/bar" => r#"{"kind":"Pod","apiVersion":"v1","metadata":{"name":"bar","resourceVersion":"8"},"status":{"phase":"Running"}}"#.to_string(),
         _ => r#"{"kind":"PodList","apiVersion":"v1","metadata":{"resourceVersion":"1"},"items":[{"metadata":{"name":"other"}}]}"#.to_string(),
     }
 }
@@ -112,4 +113,22 @@ fn what_cannot_be_watched_is_refused() {
         assert!(!ok, "{args:?}");
         assert!(stderr.contains(message), "{args:?}: {stderr}");
     }
+}
+
+/// get.go `watch` prints every current object before `Result.Watch` refuses
+/// several of them.
+#[test]
+fn several_objects_are_printed_then_refused() {
+    let refused = "you may only watch a single resource or type of resource at a time";
+    let (ok, stdout, stderr, requests) = run(&["pod", "foo", "bar", "--watch", "-o", PHASE]);
+    assert!(!ok);
+    assert_eq!(stdout, "foo=Pending\nbar=Running\n");
+    assert!(stderr.contains(refused), "{stderr}");
+    assert!(!requests.iter().any(|r| r.contains("watch=true")));
+
+    // `--watch-only` prints none of them.
+    let (ok, stdout, stderr, _) = run(&["pod", "foo", "bar", "--watch-only", "-o", PHASE]);
+    assert!(!ok);
+    assert_eq!(stdout, "");
+    assert!(stderr.contains(refused), "{stderr}");
 }

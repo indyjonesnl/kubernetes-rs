@@ -146,10 +146,6 @@ fn malformed_arguments_are_rejected_before_any_request_prints() {
             &["pod/a", "-l", "x=y"][..],
             "selectors and the all flag cannot be used when passing resource/name arguments",
         ),
-        (
-            &["pods", "a", "b", "-w"][..],
-            "you may only watch a single resource or type of resource at a time",
-        ),
     ] {
         let (ok, out, err) = get(args);
         assert!(!ok, "{args:?}: {out}{err}");

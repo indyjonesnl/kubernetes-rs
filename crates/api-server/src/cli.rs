@@ -167,6 +167,10 @@ pub struct Args {
     #[command(flatten)]
     pub upstream: upstream_flags::UpstreamCompatArgs,
 
+    /// `s.Metrics.AddFlags` (pkg/controlplane/apiserver/options/options.go).
+    #[command(flatten)]
+    pub metrics: kubernetes_rs_common::metrics_options::MetricsOptions,
+
     /// Enable TLS/HTTPS
     #[arg(long)]
     pub tls: bool,
@@ -747,6 +751,13 @@ pub async fn run_cli() -> Result<()> {
         eprintln!("{msg}");
     }
     args.upstream.validate()?;
+    // `s.Metrics.Validate()` (pkg/controlplane/apiserver/options/validation.go)
+    // and `Apply()`.
+    let errs = args.metrics.validate();
+    if !errs.is_empty() {
+        anyhow::bail!("{}", errs.join(", "));
+    }
+    args.metrics.apply();
     validate_shutdown_options(&args)?;
     // `--tls-min-version` / `--tls-cipher-suites` (serving.go:186-193): a bad
     // value stops startup; a good one constrains every serving listener.

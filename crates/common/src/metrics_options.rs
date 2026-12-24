@@ -5,10 +5,25 @@
 use prometheus::{proto::MetricFamily, IntCounter};
 use std::borrow::Cow;
 use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, RwLock};
 
 /// `disabledMetrics` (registry.go:38), process-wide as upstream's.
 static DISABLED: LazyLock<RwLock<BTreeSet<String>>> = LazyLock::new(Default::default);
+
+/// The api-server metrics this port serves that are hidden at this binary
+/// version (`shouldHide`, registry.go:76-112). All are ALPHA, so hidden from
+/// the version that deprecated them: 1.27 (endpoints/metrics/metrics.go:116-122),
+/// 1.30 and 1.31 (util/flowcontrol/metrics/metrics.go:234-274). The STABLE
+/// `apiserver_storage_objects`, deprecated in 1.34, stays until 1.37.
+const HIDDEN_DEPRECATED: [&str; 3] = [
+    "apiserver_flowcontrol_request_concurrency_in_use",
+    "apiserver_flowcontrol_request_concurrency_limit",
+    "apiserver_request_slo_duration_seconds",
+];
+
+/// `showHidden` (registry.go:40), set by `SetShowHidden`.
+static SHOW_HIDDEN: AtomicBool = AtomicBool::new(false);
 
 /// `disabledMetricsTotal` (registry.go:48-54).
 static DISABLED_TOTAL: LazyLock<IntCounter> = LazyLock::new(|| {
@@ -59,10 +74,12 @@ impl MetricsOptions {
         )]
     }
 
-    /// `Options.Apply`. This port hides no deprecated metric, so showing
-    /// hidden ones changes nothing.
+    /// `Options.Apply`.
     pub fn apply(&self) {
         LazyLock::force(&DISABLED_TOTAL);
+        if !self.show_hidden_metrics_for_version.is_empty() {
+            SHOW_HIDDEN.store(true, Ordering::Relaxed);
+        }
         for name in &self.disabled_metrics {
             set_disabled_metric(name);
         }
@@ -78,21 +95,19 @@ pub fn set_disabled_metric(name: &str) {
     DISABLED_TOTAL.inc();
 }
 
-/// `families` without the disabled ones. Upstream never registers a disabled
-/// metric (metric.go:98-113); leaving it out of the exposition is the same to a
-/// scraper.
+/// `families` without the disabled and the hidden ones. Upstream never
+/// registers either (metric.go:98-113); leaving them out of the exposition is
+/// the same to a scraper.
 pub fn enabled_families(families: &[MetricFamily]) -> Cow<'_, [MetricFamily]> {
     let disabled = DISABLED.read().unwrap_or_else(|e| e.into_inner());
-    if disabled.is_empty() {
+    let show_hidden = SHOW_HIDDEN.load(Ordering::Relaxed);
+    let exposed = |f: &MetricFamily| {
+        !disabled.contains(f.name()) && (show_hidden || !HIDDEN_DEPRECATED.contains(&f.name()))
+    };
+    if families.iter().all(exposed) {
         return Cow::Borrowed(families);
     }
-    Cow::Owned(
-        families
-            .iter()
-            .filter(|f| !disabled.contains(f.name()))
-            .cloned()
-            .collect(),
-    )
+    Cow::Owned(families.iter().filter(|f| exposed(f)).cloned().collect())
 }
 
 #[cfg(test)]
@@ -121,6 +136,29 @@ mod tests {
         assert!(!body.contains("metrics_options_off_total"), "{body}");
         assert!(body.contains("metrics_options_on_total"), "{body}");
         assert!(DISABLED_TOTAL.get() >= 1);
+    }
+
+    /// `shouldHide` (registry.go:76-112): an ALPHA metric is hidden from the
+    /// version that deprecates it, a STABLE one three minors later.
+    #[test]
+    fn hidden_deprecated_metrics_need_the_flag() {
+        let families = [
+            counter_family("apiserver_flowcontrol_request_concurrency_limit"),
+            counter_family("apiserver_storage_objects"),
+        ];
+        let names = || {
+            enabled_families(&families)
+                .iter()
+                .map(|f| f.name().to_string())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names(), ["apiserver_storage_objects"]);
+        MetricsOptions {
+            show_hidden_metrics_for_version: "1.34".to_string(),
+            ..Default::default()
+        }
+        .apply();
+        assert_eq!(names().len(), 2);
     }
 
     /// `validateShowHiddenMetricsVersion`: only the previous minor.

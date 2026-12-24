@@ -39,8 +39,10 @@ impl Drop for DoneGuard {
 /// after a streamed (watch) body has been written, so `done` runs when the
 /// response body is finished or dropped (client gone), not when the handler
 /// returns the response head.
-fn guard_response(resp: Response, wg: Arc<dyn RequestWaitGroup>) -> Response {
-    let guard = DoneGuard(wg);
+///
+/// The caller makes the guard right after `Add`, before it awaits the handler:
+/// a client that goes away drops that future, and the guard still runs `done`.
+fn guard_response(resp: Response, guard: DoneGuard) -> Response {
     let (parts, body) = resp.into_parts();
     let body = body.map_frame(move |frame| {
         let _alive = &guard;
@@ -212,7 +214,9 @@ pub async fn with_wait_group(state: WaitGroupState, req: Request, next: Next) ->
         }
         return wait_group_retry_after_response();
     }
-    guard_response(next.run(req).await, state.wg.clone())
+    // `defer wg.Done()` (waitgroup.go:85)
+    let guard = DoneGuard(state.wg.clone());
+    guard_response(next.run(req).await, guard)
 }
 
 /// `apirequest.ServerShutdownSignal`.
@@ -251,7 +255,9 @@ pub async fn with_watch_termination_during_shutdown(
     if state.wg.add(1).is_err() {
         return wait_group_retry_after_response();
     }
+    // `defer wg.Done()` (watch_termination.go:59)
+    let guard = DoneGuard(state.wg.clone());
     req.extensions_mut()
         .insert(ServerShutdownSignalExt(state.termination.clone()));
-    guard_response(next.run(req).await, state.wg.clone())
+    guard_response(next.run(req).await, guard)
 }

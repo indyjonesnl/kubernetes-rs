@@ -46,7 +46,7 @@ fn scope(state: &ApiServerState) -> RequestScope<ConfigMap> {
         store: Box::new(kubernetes_rs_apiserver_registry_core::configmap::new_store(
             state.storage.clone(),
         )),
-        apply: Some(kubernetes_rs_apiserver_registry::ssa::apply_configmap),
+        apply: Some(kubernetes_rs_apiserver_registry::ssa::apply_legacy::<ConfigMap>),
         // ConfigMap has no defaulter and no conversion logic.
         convert_to_internal: None,
         patch_conversion: None,

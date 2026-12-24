@@ -8,13 +8,13 @@
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use kubernetes_rs_common::leaderelection::HealthzAdaptor;
 use kubernetes_rs_common::leaderelection::{
     ElectionConfig, LeaderCallbacks, LeaderElectionRecord, LeaderElector, Observed, ResourceLock,
 };
 use kubernetes_rs_common::Error;
 use kubernetes_rs_common::Result;
-use kubernetes_rs_controller_manager::healthz::{LeaderElectionWatchdog, HEALTHZ_WATCHDOG_TIMEOUT};
-use kubernetes_rs_middleware::healthz::HealthChecker;
+use kubernetes_rs_controller_manager::healthz::HEALTHZ_WATCHDOG_TIMEOUT;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -91,19 +91,19 @@ fn elector_at(identity: &str, now: DateTime<Utc>, observed: DateTime<Utc>) -> Le
 
 #[test]
 fn watchdog_reports_leader_election_name() {
-    let watchdog = LeaderElectionWatchdog::new(HEALTHZ_WATCHDOG_TIMEOUT);
+    let watchdog = HealthzAdaptor::new(HEALTHZ_WATCHDOG_TIMEOUT);
     assert_eq!(watchdog.name(), "leaderElection");
 }
 
 #[test]
 fn watchdog_with_no_elector_is_healthy() {
-    let watchdog = LeaderElectionWatchdog::new(HEALTHZ_WATCHDOG_TIMEOUT);
+    let watchdog = HealthzAdaptor::new(HEALTHZ_WATCHDOG_TIMEOUT);
     assert!(watchdog.check().is_ok());
 }
 
 #[test]
 fn watchdog_with_default_timeout_is_healthy() {
-    let watchdog = LeaderElectionWatchdog::default();
+    let watchdog = HealthzAdaptor::new(HEALTHZ_WATCHDOG_TIMEOUT);
     assert_eq!(watchdog.name(), "leaderElection");
     assert!(watchdog.check().is_ok());
 }
@@ -114,8 +114,9 @@ fn watchdog_healthy_when_not_leader() {
     let now = Utc::now();
     let elector = elector_at("test", now, now - chrono::Duration::seconds(3600));
     elector.observed.lock().unwrap().record.holder_identity = "someone-else".to_string();
-    let watchdog = LeaderElectionWatchdog::new(HEALTHZ_WATCHDOG_TIMEOUT);
-    watchdog.set_elector(Arc::new(elector));
+    let watchdog = HealthzAdaptor::new(HEALTHZ_WATCHDOG_TIMEOUT);
+    let held = Arc::new(elector);
+    watchdog.set_leader_election(&held);
     assert!(watchdog.check().is_ok());
 }
 
@@ -123,8 +124,9 @@ fn watchdog_healthy_when_not_leader() {
 fn watchdog_healthy_for_fresh_record() {
     let now = Utc::now();
     let elector = elector_at("test", now, now - chrono::Duration::seconds(10));
-    let watchdog = LeaderElectionWatchdog::new(HEALTHZ_WATCHDOG_TIMEOUT);
-    watchdog.set_elector(Arc::new(elector));
+    let watchdog = HealthzAdaptor::new(HEALTHZ_WATCHDOG_TIMEOUT);
+    let held = Arc::new(elector);
+    watchdog.set_leader_election(&held);
     assert!(watchdog.check().is_ok());
 }
 
@@ -133,9 +135,10 @@ fn watchdog_fails_for_stale_record() {
     let now = Utc::now();
     // lease 15s + timeout 20s => anything older than 35s fails.
     let elector = elector_at("test", now, now - chrono::Duration::seconds(40));
-    let watchdog = LeaderElectionWatchdog::new(HEALTHZ_WATCHDOG_TIMEOUT);
-    watchdog.set_elector(Arc::new(elector));
-    let err = watchdog.check().unwrap_err();
+    let watchdog = HealthzAdaptor::new(HEALTHZ_WATCHDOG_TIMEOUT);
+    let held = Arc::new(elector);
+    watchdog.set_leader_election(&held);
+    let err = watchdog.check().unwrap_err().to_string();
     assert!(
         err.contains("failed election to renew leadership on lease"),
         "unexpected message: {err}"
@@ -151,8 +154,9 @@ fn watchdog_boundary_at_lease_plus_timeout_is_healthy() {
     let now = Utc::now();
     // Exactly 35s old == lease(15) + timeout(20): not over the limit.
     let elector = elector_at("test", now, now - chrono::Duration::seconds(35));
-    let watchdog = LeaderElectionWatchdog::new(HEALTHZ_WATCHDOG_TIMEOUT);
-    watchdog.set_elector(Arc::new(elector));
+    let watchdog = HealthzAdaptor::new(HEALTHZ_WATCHDOG_TIMEOUT);
+    let held = Arc::new(elector);
+    watchdog.set_leader_election(&held);
     assert!(watchdog.check().is_ok());
 }
 
@@ -164,11 +168,11 @@ fn watchdog_overwritten_elector_is_used_last() {
         now,
         now - chrono::Duration::seconds(120),
     ));
-    let watchdog = LeaderElectionWatchdog::new(HEALTHZ_WATCHDOG_TIMEOUT);
-    watchdog.set_elector(stale);
+    let watchdog = HealthzAdaptor::new(HEALTHZ_WATCHDOG_TIMEOUT);
+    watchdog.set_leader_election(&stale);
     assert!(watchdog.check().is_err());
     let fresh = Arc::new(elector_at("test", now, now - chrono::Duration::seconds(10)));
-    watchdog.set_elector(fresh);
+    watchdog.set_leader_election(&fresh);
     assert!(watchdog.check().is_ok());
 }
 
@@ -180,8 +184,9 @@ fn watchdog_uses_frozen_clock_not_wall_clock() {
         .unwrap()
         .with_timezone(&Utc);
     let fresh_at_frozen = elector_at("test", frozen, frozen - chrono::Duration::seconds(5));
-    let watchdog = LeaderElectionWatchdog::new(HEALTHZ_WATCHDOG_TIMEOUT);
-    watchdog.set_elector(Arc::new(fresh_at_frozen));
+    let watchdog = HealthzAdaptor::new(HEALTHZ_WATCHDOG_TIMEOUT);
+    let held = Arc::new(fresh_at_frozen);
+    watchdog.set_leader_election(&held);
     assert!(watchdog.check().is_ok());
 }
 

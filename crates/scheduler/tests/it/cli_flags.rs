@@ -13,9 +13,7 @@ use kubernetes_rs_middleware::healthz::{
 };
 use kubernetes_rs_middleware::lifecycle::LifecycleSignal;
 use kubernetes_rs_scheduler::cli::*;
-use kubernetes_rs_scheduler::healthz::{
-    build_healthz, healthz_paths, LeaderElectionWatchdog, HEALTHZ_WATCHDOG_TIMEOUT,
-};
+use kubernetes_rs_scheduler::healthz::{build_healthz, healthz_paths, HEALTHZ_WATCHDOG_TIMEOUT};
 use kubernetes_rs_scheduler::informer_startup::{self, Phase};
 use kubernetes_rs_scheduler::scheduler::Scheduler;
 use kubernetes_rs_scheduler::{data_plane, profile, scheduler_config};

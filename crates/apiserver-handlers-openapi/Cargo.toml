@@ -28,6 +28,7 @@ chrono.workspace = true
 httpdate = "1"
 uuid.workspace = true
 openapiv3 = "2.2.0"
+tokio = { workspace = true, features = ["sync"] }
 
 [dev-dependencies]
 serial_test = { workspace = true }

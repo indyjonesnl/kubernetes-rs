@@ -127,6 +127,9 @@ pub struct Args {
     #[command(flatten)]
     pub logging: kubernetes_rs_logging::LoggingArgs,
 
+    #[command(flatten)]
+    pub version: kubernetes_rs_logging::VersionArgs,
+
     /// JWT secret for service account tokens
     #[arg(long, default_value = "kubernetes-rs-secret-change-in-production")]
     pub jwt_secret: String,
@@ -745,6 +748,7 @@ pub async fn run_cli() -> Result<()> {
     let mut args = <Args as clap::FromArgMatches>::from_arg_matches(&matches)
         .map_err(|e| e.exit())
         .unwrap();
+    args.version.print_and_exit_if_requested();
     args.authorization.mark_legacy_flags_set(&matches);
     // pflag prints `Flag --x has been deprecated, <msg>` to stderr at parse time.
     for msg in args.upstream.deprecation_notices() {

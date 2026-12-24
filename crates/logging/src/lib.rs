@@ -15,6 +15,7 @@ pub mod filepath_match;
 pub mod flags;
 pub mod types;
 pub mod validate;
+pub mod verflag;
 
 pub use apply::{
     apply, apply_with_options, flush_and_exit, flush_logs, init_from_flags, LogFlush,
@@ -23,3 +24,4 @@ pub use apply::{
 pub use flags::LoggingArgs;
 pub use types::{LoggingConfiguration, VModuleItem};
 pub use validate::validate;
+pub use verflag::{VersionArgs, VersionValue};

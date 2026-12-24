@@ -306,15 +306,29 @@ fn keep_terminated_statuses(statuses: &mut [ContainerStatus], old: Option<&PodSt
     }
 }
 
-/// The part of `UpdatePod` (pod_workers.go:920-931) a pod update needs on
-/// arrival: while a pod terminates, a shorter `deletionGracePeriodSeconds`
-/// shortens its period at once. The pod's worker is busy in the stop, so it
-/// cannot read the update itself.
+/// The `becameTerminating` cases of `UpdatePod` an API pod can show
+/// (pod_workers.go:869-881): deleted, or in a terminal phase, whatever its
+/// `restartPolicy`.
+fn becomes_terminating(pod: &Pod) -> bool {
+    pod.metadata.deletion_timestamp.is_some()
+        || matches!(
+            pod.status.as_ref().and_then(|s| s.phase.as_ref()),
+            Some(Phase::Succeeded | Phase::Failed)
+        )
+}
+
+/// The part of `UpdatePod` (pod_workers.go:920-995) a pod update needs on
+/// arrival, as the pod's worker is busy and cannot read the update itself: a
+/// pod that became terminating cancels its running sync, and while it
+/// terminates a shorter `deletionGracePeriodSeconds` shortens its period.
 pub fn record_pod_update_grace(
     pod_states: &Mutex<HashMap<String, PodWorkerState>>,
     periods: &crate::lifecycle::PodGracePeriods,
     pod: &Pod,
 ) {
+    if becomes_terminating(pod) {
+        periods.request_termination(&pod.metadata.uid);
+    }
     if pod.metadata.deletion_timestamp.is_some()
         && matches!(
             pod_states.lock().unwrap().get(&pod.metadata.uid),
@@ -714,7 +728,7 @@ pub struct Kubelet {
     /// `PodReadyToStartContainers`.
     sandbox_changed: Mutex<HashMap<String, bool>>,
     /// `podSyncStatus.gracePeriod` of the pods in `pod_states`.
-    grace_periods: Arc<crate::lifecycle::PodGracePeriods>,
+    pub grace_periods: Arc<crate::lifecycle::PodGracePeriods>,
     /// `KubeletConfiguration.nodeStatusUpdateFrequency`: how often the
     /// heartbeat loop computes and posts NodeStatus. Upstream
     /// `Kubelet.nodeStatusUpdateFrequency` (pkg/kubelet/kubelet.go:624),
@@ -2609,14 +2623,17 @@ impl Kubelet {
                                             .and_then(|s| s.node_name.as_deref())
                                             == Some(node_name.as_str());
                                         if on_node {
+                                            // The pod manager first: a sync
+                                            // that starts after the request
+                                            // reads the new pod from it.
+                                            watch_pod_cache.handle_pod_update(
+                                                typed.clone(),
+                                                watch_cert_manager.as_ref(),
+                                            );
                                             record_pod_update_grace(
                                                 &watch_pod_states,
                                                 &watch_grace_periods,
                                                 &typed,
-                                            );
-                                            watch_pod_cache.handle_pod_update(
-                                                typed,
-                                                watch_cert_manager.as_ref(),
                                             );
                                             let _ = watch_tx_clone.try_send(key);
                                         }
@@ -2649,6 +2666,8 @@ impl Kubelet {
                                                     uid,
                                                     watch_cert_manager.as_ref(),
                                                 );
+                                                // Gone from the source: an orphan is torn down.
+                                                watch_grace_periods.request_termination(uid);
                                             }
                                             // Cache the pod spec so orphan cleanup can run preStop hooks
                                             if let Some(pod_name) = pod
@@ -3842,6 +3861,9 @@ impl Kubelet {
         // for every change the list above and the pod watch fed the cache.
         let delta = self.pod_cache.take_delta();
         for removed in &delta.removed {
+            // A removal the watch missed.
+            self.grace_periods
+                .request_termination(&removed.metadata.uid);
             self.admitted_pods
                 .lock()
                 .unwrap()
@@ -4426,6 +4448,9 @@ impl Kubelet {
                 // Drain any additional queued signals
                 while rx.try_recv().is_ok() {}
 
+                // Before the pod is read, so no cancel is missed.
+                let interrupt = kubelet.grace_periods.interruptible();
+
                 // `podWorkers.UpdatePod` (pod_workers.go:755) hands the worker the
                 // pod the pod manager holds (`UpdatePodOptions.Pod`, :82); it never lists the
                 // API. The pod cache is kept current by the pod watch
@@ -4486,17 +4511,29 @@ impl Kubelet {
                         // 120s is generous enough for container startup + probes.
                         let timeout_secs = 120u64;
                         let body = serde_json::to_vec(&*pod).unwrap_or_default().into();
-                        match tokio::time::timeout(
+                        let synced = tokio::time::timeout(
                             Duration::from_secs(timeout_secs),
                             kubernetes_rs_common::dump::with_payload(body, async {
                                 // `podWorkers.UpdatePod` hands the worker the
                                 // pod with its allocated resources (pod_workers.go:983).
                                 let allocated = kubelet.resize.allocated_pod(&pod);
-                                kubelet.sync_pod(&allocated).await
+                                kubelet
+                                    .sync_pod_until_terminating(&allocated, &interrupt)
+                                    .await
                             }),
                         )
-                        .await
-                        {
+                        .await;
+                        // A cancelled sync: the update that cancelled it has
+                        // queued the next one (pod_workers.go:1318-1320).
+                        let synced = match synced {
+                            Ok(None) => {
+                                debug!("Pod worker {}: sync cancelled, pod is terminating", name);
+                                continue;
+                            }
+                            Ok(Some(result)) => Ok(result),
+                            Err(elapsed) => Err(elapsed),
+                        };
+                        match synced {
                             Ok(Ok(())) => {
                                 // Success — clear any prior backoff
                                 backoff_until = None;
@@ -4545,6 +4582,30 @@ impl Kubelet {
             pod_workers.lock().unwrap().remove(&worker_key);
             debug!("Pod worker for {} removed", worker_key);
         });
+    }
+
+    /// `sync_pod` as the pod worker runs it; `None` when it was cancelled.
+    /// `interrupt` must have been registered before `pod` was read.
+    pub async fn sync_pod_until_terminating(
+        &self,
+        pod: &Pod,
+        interrupt: &crate::lifecycle::SyncInterrupt<'_>,
+    ) -> Option<Result<()>> {
+        let uid = pod.metadata.uid.as_str();
+        // Only a `SyncPod` is cancelled here; a terminating one restarts on a
+        // shorter grace period alone (`PodGracePeriods`).
+        let syncing = !matches!(
+            self.pod_states.lock().unwrap().get(uid),
+            Some(PodWorkerState::TerminatingPod | PodWorkerState::TerminatedPod)
+        ) && !becomes_terminating(pod);
+        if !syncing {
+            return Some(self.sync_pod(pod).await);
+        }
+        tokio::select! {
+            biased;
+            () = interrupt.requested(uid) => None,
+            result = self.sync_pod(pod) => Some(result),
+        }
     }
 
     /// The future is boxed, as are those of the other large calls: held by

@@ -593,6 +593,49 @@ pub struct PodGracePeriods {
     periods: std::sync::Mutex<std::collections::HashMap<String, i64>>,
     /// Woken when a stored period changes (`UpdatePod`'s `cancelFn`).
     changed: tokio::sync::Notify,
+    /// The open [`SyncInterrupt`]s: the UIDs whose termination was requested
+    /// since each was registered.
+    syncing: std::sync::Mutex<std::collections::HashMap<u64, std::collections::HashSet<String>>>,
+    /// The key of the next [`SyncInterrupt`].
+    next_sync: std::sync::atomic::AtomicU64,
+    /// Woken by [`PodGracePeriods::request_termination`].
+    terminating: tokio::sync::Notify,
+}
+
+/// `podSyncStatus.cancelFn` for one `SyncPod`, see
+/// [`PodGracePeriods::interruptible`].
+pub struct SyncInterrupt<'a> {
+    periods: &'a PodGracePeriods,
+    key: u64,
+}
+
+impl SyncInterrupt<'_> {
+    /// Resolves once termination of pod `uid` has been requested since this
+    /// was registered.
+    pub async fn requested(&self, uid: &str) {
+        loop {
+            let notified = self.periods.terminating.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if self
+                .periods
+                .syncing
+                .lock()
+                .unwrap()
+                .get(&self.key)
+                .is_some_and(|uids| uids.contains(uid))
+            {
+                return;
+            }
+            notified.await;
+        }
+    }
+}
+
+impl Drop for SyncInterrupt<'_> {
+    fn drop(&mut self) {
+        self.periods.syncing.lock().unwrap().remove(&self.key);
+    }
 }
 
 impl PodGracePeriods {
@@ -648,6 +691,26 @@ impl PodGracePeriods {
                 }
             }
         }
+    }
+
+    /// Register a `SyncPod` as cancellable, before reading the pod to sync:
+    /// a request that precedes this shows in the pod read, a later one is
+    /// kept until the registration is dropped.
+    pub fn interruptible(&self) -> SyncInterrupt<'_> {
+        let key = self
+            .next_sync
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.syncing.lock().unwrap().entry(key).or_default();
+        SyncInterrupt { periods: self, key }
+    }
+
+    /// Pod `uid` became terminating: cancel its running sync, if any
+    /// (`UpdatePod`, pod_workers.go:991-995, `becameTerminating`).
+    pub fn request_termination(&self, uid: &str) {
+        for uids in self.syncing.lock().unwrap().values_mut() {
+            uids.insert(uid.to_string());
+        }
+        self.terminating.notify_waiters();
     }
 
     fn current(&self, uid: &str) -> Option<i64> {

@@ -204,6 +204,38 @@ async fn external_provisioner_gets_the_claim_and_no_pv_is_created() {
     }
 }
 
+/// `provisionClaimOperationExternal` failing to save the claim counts as a
+/// failed provision operation (pv_controller.go:1841-1846, `:1604-1608`).
+#[tokio::test]
+async fn a_claim_that_cannot_be_annotated_counts_an_operation_error() {
+    let storage = setup_test().await;
+    seed_class_and_claim(&storage, "example.com/unsaved").await;
+    storage.inject_conflicts(1);
+
+    let _ = DynamicProvisionerController::new(storage.clone())
+        .reconcile_all()
+        .await;
+
+    let labels = std::collections::HashMap::from([
+        ("operation_name", "provision"),
+        ("plugin_name", "example.com/unsaved"),
+    ]);
+    let families = prometheus::gather();
+    let errors = families
+        .iter()
+        .find(|f| f.name() == "volume_operation_total_errors")
+        .expect("metric registered")
+        .get_metric()
+        .iter()
+        .find(|m| {
+            m.get_label()
+                .iter()
+                .all(|l| labels.get(l.name()) == Some(&l.value()))
+        })
+        .expect("series for the provisioner");
+    assert_eq!(errors.get_counter().value(), 1.0);
+}
+
 /// `provisionClaim` (pv_controller.go:1583-1591): an unknown `kubernetes.io/`
 /// plugin is reported on the claim as `ProvisioningFailed`.
 #[tokio::test]

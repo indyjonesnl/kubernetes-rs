@@ -15,6 +15,7 @@ use std::time::Duration;
 use tokio::time;
 use tracing::{debug, error, info};
 
+pub mod metrics;
 mod provision;
 pub use provision::HOST_PATH_PLUGIN_NAME;
 
@@ -232,6 +233,8 @@ pub struct PVBinderController<S: Storage> {
     recycler_config: Arc<crate::pv_recycler::RecyclerConfig>,
     /// `--enable-dynamic-provisioning` (`enableDynamicProvisioning`).
     enable_dynamic_provisioning: bool,
+    /// `ctrl.operationTimestamps`.
+    operation_timestamps: Arc<metrics::OperationStartTimeCache>,
 }
 
 impl<S: Storage + 'static> PVBinderController<S> {
@@ -242,6 +245,7 @@ impl<S: Storage + 'static> PVBinderController<S> {
             running_operations: Arc::default(),
             recycler_config: Arc::default(),
             enable_dynamic_provisioning: true,
+            operation_timestamps: Arc::default(),
         }
     }
 
@@ -268,6 +272,7 @@ impl<S: Storage + 'static> PVBinderController<S> {
             running_operations: Arc::clone(&self.running_operations),
             recycler_config: Arc::clone(&self.recycler_config),
             enable_dynamic_provisioning: self.enable_dynamic_provisioning,
+            operation_timestamps: Arc::clone(&self.operation_timestamps),
         }
     }
 
@@ -312,6 +317,7 @@ impl<S: Storage + 'static> PVBinderController<S> {
         use futures::StreamExt;
 
         info!("Starting PV/PVC Binder Controller");
+        metrics::register();
 
         // `claimQueue` / `volumeQueue` (pv_controller_base.go:91-92): one
         // queue per kind, each drained by its own worker (`claimWorker` /
@@ -376,6 +382,12 @@ impl<S: Storage + 'static> PVBinderController<S> {
                                         volume_queue.add(volume).await;
                                     }
                                 }
+                                if matches!(ev, kubernetes_rs_storage::WatchEvent::Deleted(..)) {
+                                    let key = extract_key(&ev);
+                                    if let Some(claim) = key.strip_prefix("persistentvolumeclaims/") {
+                                        self.claim_deleted(claim);
+                                    }
+                                }
                                 let key = extract_key(&ev);
                                 queue.add(key).await;
                             }
@@ -398,6 +410,12 @@ impl<S: Storage + 'static> PVBinderController<S> {
                                 if let kubernetes_rs_storage::WatchEvent::Deleted(_, prev) = &ev {
                                     if let Some(claim) = deleted_volume_claim_key(prev) {
                                         queue.add(claim).await;
+                                    }
+                                }
+                                if matches!(ev, kubernetes_rs_storage::WatchEvent::Deleted(..)) {
+                                    let key = extract_key(&ev);
+                                    if let Some(volume) = key.strip_prefix("persistentvolumes/") {
+                                        self.volume_deleted(volume);
                                     }
                                 }
                                 volume_queue.add(extract_key(&ev)).await;
@@ -436,6 +454,7 @@ impl<S: Storage + 'static> PVBinderController<S> {
                 .await
             {
                 Ok(resource) => {
+                    metrics::store_claim(&resource);
                     let mut resource = resource;
                     match self.bind_pvc(&mut resource).await {
                         Ok(()) => queue.forget(&key).await,
@@ -445,7 +464,10 @@ impl<S: Storage + 'static> PVBinderController<S> {
                         }
                     }
                 }
-                Err(_) => {
+                Err(e) => {
+                    if matches!(e, kubernetes_rs_common::Error::NotFound(_)) {
+                        metrics::forget_claim(&format!("{ns}/{name}"));
+                    }
                     queue.forget(&key).await;
                 }
             }
@@ -463,11 +485,12 @@ impl<S: Storage + 'static> PVBinderController<S> {
             let storage_key = build_key("persistentvolumes", None, name);
             match self.storage.get::<PersistentVolume>(&storage_key).await {
                 Ok(pv) => {
+                    metrics::store_volume(&pv);
                     if let Err(e) = self.sync_volume(pv, &claim_queue).await {
                         error!("Failed to sync PV {}: {}", name, e);
                     }
                 }
-                Err(kubernetes_rs_common::Error::NotFound(_)) => {}
+                Err(kubernetes_rs_common::Error::NotFound(_)) => metrics::forget_volume(name),
                 Err(e) => error!("Failed to get PV {}: {}", name, e),
             }
             queue.forget(&key).await;
@@ -483,6 +506,7 @@ impl<S: Storage + 'static> PVBinderController<S> {
             .await
         {
             Ok(items) => {
+                metrics::replace_volumes(&items);
                 for item in &items {
                     volume_queue
                         .add(format!("persistentvolumes/{}", item.metadata.name))
@@ -497,6 +521,7 @@ impl<S: Storage + 'static> PVBinderController<S> {
             .await
         {
             Ok(items) => {
+                metrics::replace_claims(&items);
                 for item in &items {
                     let ns = item.metadata.namespace.as_deref().unwrap_or("");
                     let key = format!("persistentvolumeclaims/{}/{}", ns, item.metadata.name);
@@ -507,6 +532,20 @@ impl<S: Storage + 'static> PVBinderController<S> {
                 error!("Failed to list persistentvolumeclaims for enqueue: {}", e);
             }
         }
+    }
+
+    /// The metrics half of `deleteVolume` (`pv_controller_base.go:228-233`):
+    /// a deletion with a start time ends here.
+    pub fn volume_deleted(&self, name: &str) {
+        metrics::forget_volume(name);
+        self.operation_timestamps.record(name, false);
+    }
+
+    /// The metrics half of `deleteClaim` (`pv_controller_base.go:280-282`);
+    /// `key` is `namespace/name`.
+    pub fn claim_deleted(&self, key: &str) {
+        metrics::forget_claim(key);
+        self.operation_timestamps.delete(key);
     }
 
     pub async fn reconcile_all(&self) -> Result<()> {
@@ -807,7 +846,15 @@ impl<S: Storage + 'static> PVBinderController<S> {
                 });
             }
             Some(PersistentVolumeReclaimPolicy::Delete) => {
-                self.delete_volume_operation(pv).await?;
+                // `:1200-1214`.
+                let name = &pv.metadata.name;
+                let plugin = self.provisioner_name_from_volume(pv).await;
+                self.operation_timestamps
+                    .add_if_not_exist(name, &plugin, "delete");
+                if let Err(e) = self.delete_volume_operation(pv).await {
+                    self.operation_timestamps.record(name, true);
+                    return Err(e);
+                }
             }
             _ => {
                 // `default:` branch (`pv_controller.go:1216-1221`).
@@ -919,6 +966,8 @@ impl<S: Storage + 'static> PVBinderController<S> {
                     &msg,
                 )
                 .await?;
+                self.operation_timestamps
+                    .record(&volume.metadata.name, true);
                 return Ok(());
             }
         }
@@ -935,6 +984,8 @@ impl<S: Storage + 'static> PVBinderController<S> {
                     &msg,
                 )
                 .await?;
+                self.operation_timestamps
+                    .record(&volume.metadata.name, true);
                 return Ok(());
             }
         }
@@ -952,6 +1003,26 @@ impl<S: Storage + 'static> PVBinderController<S> {
             volume.metadata.name
         );
         Ok(())
+    }
+
+    /// `getProvisionerNameFromVolume` (`pv_controller.go:1993-2021`).
+    async fn provisioner_name_from_volume(&self, pv: &PersistentVolume) -> String {
+        let unknown = || metrics::PLUGIN_NAME_NOT_AVAILABLE.to_string();
+        match find_deletable_plugin(pv) {
+            Err(_) => unknown(),
+            Ok(true) => HOST_PATH_PLUGIN_NAME.to_string(),
+            Ok(false) => {
+                let class = class_of(
+                    pv.spec.storage_class_name.as_deref(),
+                    pv.metadata.annotations.as_ref(),
+                );
+                let key = build_key("storageclasses", None, class);
+                match self.storage.get::<StorageClass>(&key).await {
+                    Ok(class) => external_provisioner_name(&class.provisioner),
+                    Err(_) => unknown(),
+                }
+            }
+        }
     }
 
     /// `removeDeletionProtectionFinalizer` (`pv_controller.go:1542-1572`).
@@ -1641,7 +1712,7 @@ impl<S: Storage + 'static> PVBinderController<S> {
                 "Completing pre-bound PVC {}/{} ↔ PV {} (claimRef)",
                 namespace, pvc_name, pv.metadata.name
             );
-            return self.complete_binding(pv.clone(), pvc).await;
+            return self.bind_found_volume(pv.clone(), pvc).await;
         }
 
         // `FindMatchingVolume` (component-helpers `pv_helpers.go:279-283`,
@@ -1717,11 +1788,29 @@ impl<S: Storage + 'static> PVBinderController<S> {
                 "Binding PVC {}/{} to PV {}",
                 namespace, pvc_name, pv.metadata.name
             );
-            return self.complete_binding(pv, pvc).await;
+            return self.bind_found_volume(pv, pvc).await;
         }
 
         debug!("No matching PV found for PVC {}/{}", namespace, pvc_name);
         self.sync_unbound_claim_without_volume(pvc).await
+    }
+
+    /// The "volume found" arm of `syncUnboundClaim`
+    /// (`pv_controller.go:391-408`): bind, and end the claim's provision
+    /// operation if it has one.
+    async fn bind_found_volume(
+        &self,
+        pv: PersistentVolume,
+        pvc: &mut PersistentVolumeClaim,
+    ) -> Result<()> {
+        let key = format!(
+            "{}/{}",
+            pvc.metadata.namespace.as_deref().unwrap_or_default(),
+            pvc.metadata.name
+        );
+        let bound = self.complete_binding(pv, pvc).await;
+        self.operation_timestamps.record(&key, bound.is_err());
+        bound
     }
 
     /// The `volume == nil` arm of `syncUnboundClaim`
@@ -1735,9 +1824,17 @@ impl<S: Storage + 'static> PVBinderController<S> {
         &self,
         pvc: &mut PersistentVolumeClaim,
     ) -> Result<()> {
-        if self.assign_default_storage_class(pvc).await? {
+        match self.assign_default_storage_class(pvc).await {
             // "PersistentVolumeClaim update successful, restarting claim sync"
-            return Ok(());
+            Ok(true) => {
+                metrics::record_retroactive_storage_class(true);
+                return Ok(());
+            }
+            Ok(false) => {}
+            Err(e) => {
+                metrics::record_retroactive_storage_class(false);
+                return Err(e);
+            }
         }
         let class = class_of(
             pvc.spec.storage_class_name.as_deref(),
@@ -2212,6 +2309,13 @@ pub fn bind_claim_to_volume(pvc: &mut PersistentVolumeClaim, volume_name: &str) 
 /// `storagehelpers.GetPersistentVolumeClaimClass` / `GetPersistentVolumeClass`
 /// (pv_helpers.go): `spec.storageClassName`, else the legacy beta annotation,
 /// else "".
+/// The provisioner label of a class without an in-tree plugin
+/// (`getProvisionerName`, `pv_controller.go:2029-2038`).
+fn external_provisioner_name(provisioner: &str) -> String {
+    csi_name_from_in_tree_name(provisioner)
+        .map_or_else(|| provisioner.to_string(), |name| name.to_string())
+}
+
 fn class_of<'a>(
     spec_class: Option<&'a str>,
     annotations: Option<&'a std::collections::HashMap<String, String>>,

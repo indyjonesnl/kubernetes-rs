@@ -93,6 +93,11 @@ impl<S: Storage + 'static> DynamicProvisionerController<S> {
                     csi_name.as_str()
                 }
                 Err(e) => {
+                    // `getProvisionerName` is "N/A" when the translation
+                    // fails (pv_controller.go:2029-2035).
+                    crate::controllers::pv_binder::metrics::VOLUME_OPERATION_ERRORS
+                        .with_label_values(&["N/A", "provision"])
+                        .inc();
                     let msg =
                         format!("error getting CSI name for In tree plugin {provisioner}: {e}");
                     self.record_provisioning_failed(pvc, &msg).await;
@@ -126,6 +131,11 @@ impl<S: Storage + 'static> DynamicProvisionerController<S> {
                 &pvc.metadata.name,
             );
             if let Err(e) = self.storage.update(&key, &claim).await {
+                // `provisionClaim` records the error of this operation
+                // (pv_controller.go:1604-1608).
+                crate::controllers::pv_binder::metrics::VOLUME_OPERATION_ERRORS
+                    .with_label_values(&[provisioner, "provision"])
+                    .inc();
                 let msg = format!("Error saving claim: {e}");
                 let _ = self
                     .recorder

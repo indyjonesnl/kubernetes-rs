@@ -44,6 +44,7 @@ pub mod leaderelection;
 pub mod lru_expire_cache;
 pub mod metrics_options;
 pub mod names;
+pub mod node_util;
 pub mod observability;
 pub mod pagination;
 pub mod patch;

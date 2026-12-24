@@ -11,6 +11,7 @@ pub mod linebuffer;
 pub mod localdetector;
 pub mod nfacct;
 pub mod nftables;
+pub mod node_ips;
 pub mod node_manager;
 pub mod node_net;
 pub mod nodeport_addresses;
@@ -78,6 +79,10 @@ pub struct KubeProxyConfig {
     pub pod_interface_name_prefix: String,
     /// `--masquerade-all` (`Linux.MasqueradeAll`).
     pub masquerade_all: bool,
+    /// `ipvs.excludeCIDRs` and `winkernel.sourceVip`: nothing programs them,
+    /// but the startup checks report a wrong IP family.
+    pub ipvs_exclude_cidrs: Vec<String>,
+    pub winkernel_source_vip: String,
 }
 
 impl Default for KubeProxyConfig {
@@ -100,6 +105,8 @@ impl Default for KubeProxyConfig {
             pod_bridge_interface: String::new(),
             pod_interface_name_prefix: String::new(),
             masquerade_all: false,
+            ipvs_exclude_cidrs: Vec::new(),
+            winkernel_source_vip: String::new(),
         }
     }
 }
@@ -176,7 +183,7 @@ async fn wait_for_node_pod_cidrs<S: Storage + Send + Sync>(
 /// logic runs against either a real `StorageBackend` or [`ApiStorage`].
 async fn run_proxy<S: Storage + Send + Sync + 'static>(
     storage: Arc<S>,
-    config: KubeProxyConfig,
+    mut config: KubeProxyConfig,
     diagnostics: serve_metrics::DiagnosticsOptions,
 ) -> anyhow::Result<()> {
     // validateKubeProxyIPTablesConfiguration MasqueradeBit (validation.go:94-116):
@@ -193,6 +200,34 @@ async fn run_proxy<S: Storage + Send + Sync + 'static>(
         "Starting kubernetes-rs Kube-proxy for node: {}",
         config.node_name
     );
+
+    // newProxyServer (cmd/kube-proxy/app/server.go): NewNodeManager waits for
+    // the node's IPs, then for its podCIDRs with NodeCIDR.
+    let raw_node_ips = node_ips::wait_for_node_ips(
+        storage.as_ref(),
+        &config.node_name,
+        std::time::Duration::from_secs(1),
+        std::time::Duration::from_secs(30),
+    )
+    .await;
+    // server_linux.go:getLocalDetectors; NodeCIDR needs the node's podCIDRs, which
+    // NewNodeManager waits for (node.go:100-117, 1s poll, 5m timeout).
+    let node_pod_cidrs = if config.detect_local_mode == config::LOCAL_MODE_NODE_CIDR {
+        wait_for_node_pod_cidrs(
+            storage.as_ref(),
+            &config.node_name,
+            std::time::Duration::from_secs(1),
+            std::time::Duration::from_secs(300),
+        )
+        .await?
+    } else {
+        Vec::new()
+    };
+    // detectNodeIPs, the `primary` expansion and the bad-config checks.
+    let detected = node_ips::detect_node_ips(&raw_node_ips, &config.bind_address);
+    config.nodeport_addresses =
+        node_ips::resolve_node_port_addresses(&config.nodeport_addresses, &detected);
+    node_ips::check_startup_config(&config, &diagnostics, &detected, &node_pod_cidrs)?;
 
     // options.go:374-381 / iptables/proxier.go:257-260: with --init-only, do
     // the privileged system setup (sysctls) and exit before any proxier runs.
@@ -221,19 +256,6 @@ async fn run_proxy<S: Storage + Send + Sync + 'static>(
         }
     }
 
-    // server_linux.go:getLocalDetectors; NodeCIDR needs the node's podCIDRs, which
-    // NewNodeManager waits for (node.go:100-117, 1s poll, 5m timeout).
-    let node_pod_cidrs = if config.detect_local_mode == config::LOCAL_MODE_NODE_CIDR {
-        wait_for_node_pod_cidrs(
-            storage.as_ref(),
-            &config.node_name,
-            std::time::Duration::from_secs(1),
-            std::time::Duration::from_secs(300),
-        )
-        .await?
-    } else {
-        Vec::new()
-    };
     // `NodeManager.OnNodeChange` (node.go:175-186): with `watchPodCIDRs`
     // (DetectLocalModeNodeCIDR) a PodCIDR change exits the process.
     if config.detect_local_mode == config::LOCAL_MODE_NODE_CIDR {

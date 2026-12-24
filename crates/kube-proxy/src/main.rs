@@ -761,6 +761,16 @@ fn kube_proxy_config(args: &Args) -> KubeProxyConfig {
         pod_bridge_interface: args.pod_bridge_interface.clone(),
         pod_interface_name_prefix: args.pod_interface_name_prefix.clone(),
         masquerade_all: args.masquerade_all,
+        // A config file replaces the flags; `sourceVip` has no Linux flag.
+        ipvs_exclude_cidrs: args.loaded_config.as_ref().map_or_else(
+            || args.ipvs_exclude_cidrs.clone(),
+            |c| c.ipvs.exclude_cidrs.clone(),
+        ),
+        winkernel_source_vip: args
+            .loaded_config
+            .as_ref()
+            .map(|c| c.winkernel.source_vip.clone())
+            .unwrap_or_default(),
     }
 }
 

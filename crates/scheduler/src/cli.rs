@@ -116,6 +116,20 @@ pub struct Args {
     #[arg(long, alias = "master")]
     pub api_server_url: Option<String>,
 
+    /// DEPRECATED: the maximum time a pod can stay in unschedulablePods. If a
+    /// pod stays in unschedulablePods for longer than this value, the pod will
+    /// be moved from unschedulablePods to backoffQ or activeQ (upstream
+    /// `--pod-max-in-unschedulable-pods-duration`,
+    /// cmd/kube-scheduler/app/options/deprecated.go:53). Applies with
+    /// `--config` too (options.go:266-268).
+    #[arg(
+        long,
+        default_value = "5m",
+        value_parser = parse_unschedulable_duration,
+        allow_hyphen_values = true
+    )]
+    pub pod_max_in_unschedulable_pods_duration: std::time::Duration,
+
     /// Path to a kubeconfig for API mode (client cert/CA + server URL). When
     /// given, its CA validates the api-server's TLS cert; an absent CA means the
     /// connection trusts the system roots (or, with --insecure-skip-tls-verify,
@@ -600,6 +614,13 @@ pub fn main_blocking() -> Result<()> {
         .block_on(run_cli())
 }
 
+/// A Go duration flag. A negative value flushes like zero does, since every
+/// elapsed time is longer than it.
+fn parse_unschedulable_duration(value: &str) -> Result<std::time::Duration, String> {
+    let nanos = kubernetes_rs_common::go_duration::parse_go_duration(value)?;
+    Ok(std::time::Duration::from_nanos(nanos.max(0) as u64))
+}
+
 /// The scheduler command line, run to completion (see [`main_blocking`]).
 pub async fn run_cli() -> Result<()> {
     let cmd = <Args as clap::CommandFactory>::command();
@@ -762,6 +783,9 @@ pub async fn run_cli() -> Result<()> {
     }
     let scheduler = Arc::new(
         Scheduler::new_with_profiles(storage, args.interval, profiles.clone())
+            .with_pod_max_in_unschedulable_pods_duration(
+                args.pod_max_in_unschedulable_pods_duration,
+            )
             .with_informer_stop(ctx.clone())
             .with_extenders(extenders)
             .with_handlers_synced(handlers_synced),
@@ -1195,6 +1219,9 @@ pub async fn run_api_mode(
     let backend = data_plane::ApiBackend::new(client).with_event_client(event_client);
     let scheduler = Arc::new(
         Scheduler::new_api_with_profiles(backend, args.interval, profiles.clone())
+            .with_pod_max_in_unschedulable_pods_duration(
+                args.pod_max_in_unschedulable_pods_duration,
+            )
             .with_informer_stop(ctx.clone())
             .with_extenders(extenders)
             .with_handlers_synced(handlers_synced.clone()),

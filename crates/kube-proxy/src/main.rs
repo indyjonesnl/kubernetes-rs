@@ -190,7 +190,7 @@ struct Args {
     kube_api_accept_content_types: String,
 
     /// Path to a kubeconfig for API mode (CA + server). When set, kube-proxy
-    /// reads Services/Endpoints/EndpointSlices from the api-server via
+    /// reads Services/EndpointSlices from the api-server via
     /// ApiStorage instead of storage (in-cluster compose service). When unset,
     /// the storage backend is used (all-in-one / legacy path).
     #[arg(long)]

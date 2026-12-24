@@ -679,3 +679,129 @@ async fn partial_sync_restores_only_changed_services() {
     proxy.sync().await.expect("zone change");
     assert!(read("last").contains("--to-destination 10.1.0.1:80"));
 }
+
+/// The label selector of upstream's Service and EndpointSlice informers
+/// (cmd/kube-proxy/app/server.go:563-579): what another service proxy or a
+/// headless service owns is never programmed.
+#[tokio::test]
+async fn another_proxys_services_and_slices_are_not_synced() {
+    if std::env::var_os("KUBERNETES_RS_TEST_PROXY_NAME").is_none() {
+        let directory =
+            std::env::temp_dir().join(format!("kubernetes-rs-proxy-name-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let log = directory.join("restore.log");
+        for (binary, script) in [
+            ("iptables", "#!/bin/sh\nexit 0\n".to_string()),
+            (
+                "iptables-restore",
+                format!(
+                    "#!/bin/sh\n/bin/cat >/dev/null\necho run >> {}\n",
+                    log.display()
+                ),
+            ),
+        ] {
+            let path = directory.join(binary);
+            std::fs::write(&path, script).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "proxy::failure_tests::another_proxys_services_and_slices_are_not_synced",
+                "--nocapture",
+            ])
+            .env(
+                "KUBERNETES_RS_TEST_PROXY_NAME",
+                directory.display().to_string(),
+            )
+            .env("PATH", &directory)
+            .status()
+            .unwrap();
+        std::fs::remove_dir_all(directory).unwrap();
+        assert!(status.success());
+        return;
+    }
+    let log = std::path::PathBuf::from(std::env::var("KUBERNETES_RS_TEST_PROXY_NAME").unwrap())
+        .join("restore.log");
+    let runs = || std::fs::read_to_string(&log).unwrap().lines().count();
+    let storage = Arc::new(MemoryStorage::new());
+    for (name, ip, label) in [
+        ("ours", "10.96.0.1", None),
+        (
+            "theirs",
+            "10.96.0.2",
+            Some("service.kubernetes.io/service-proxy-name"),
+        ),
+        (
+            "headless",
+            "10.96.0.3",
+            Some("service.kubernetes.io/headless"),
+        ),
+    ] {
+        let labels: std::collections::HashMap<&str, &str> =
+            label.into_iter().map(|l| (l, "x")).collect();
+        let service: Service = serde_json::from_value(serde_json::json!({
+            "apiVersion": "v1", "kind": "Service",
+            "metadata": {"name": name, "namespace": "default", "labels": labels},
+            "spec": {"clusterIP": ip, "ports": [{"port": 80}]}
+        }))
+        .unwrap();
+        storage
+            .create(&format!("/registry/services/default/{name}"), &service)
+            .await
+            .unwrap();
+    }
+    // The slice alone carries the label: its service keeps no endpoints.
+    let slice: EndpointSlice = serde_json::from_value(serde_json::json!({
+        "apiVersion": "discovery.k8s.io/v1", "kind": "EndpointSlice", "addressType": "IPv4",
+        "metadata": {"name": "ours-1", "namespace": "default", "labels": {
+            "kubernetes.io/service-name": "ours",
+            "service.kubernetes.io/service-proxy-name": "x"}},
+        "ports": [{"name": "", "port": 80, "protocol": "TCP"}],
+        "endpoints": [{"addresses": ["10.1.0.1"]}]
+    }))
+    .unwrap();
+    storage
+        .create("/registry/endpointslices/default/ours-1", &slice)
+        .await
+        .unwrap();
+    let mut proxy = KubeProxy {
+        storage: Arc::clone(&storage),
+        iptables: IptablesManager::for_testing(false).with_iptables_command("iptables"),
+        node_name: "n".into(),
+        last_sync_hash: 0,
+        force_sync: Default::default(),
+        last_full_sync: None,
+        large_cluster_mode: false,
+        last_synced: None,
+        bind_ip: None,
+        service_health_server: None,
+        conntrack: None,
+        last_udp_endpoints: None,
+    };
+    proxy.sync().await.expect("sync");
+    let synced = proxy.last_synced.as_ref().expect("synced state");
+    let names: Vec<&str> = synced
+        .services
+        .keys()
+        .map(|n| n.namespaced_name.name.as_str())
+        .collect();
+    assert_eq!(names, ["ours"]);
+    assert!(synced.endpoints.values().all(|eps| eps.is_empty()));
+
+    // The Service informer's `spec.clusterIP!=None` field selector
+    // (server.go:590-595): a headless Service without the label is not seen.
+    let restores = runs();
+    let service: Service = serde_json::from_value(serde_json::json!({
+        "apiVersion": "v1", "kind": "Service",
+        "metadata": {"name": "unlabelled-headless", "namespace": "default"},
+        "spec": {"clusterIP": "None", "ports": [{"port": 80}]}
+    }))
+    .unwrap();
+    storage
+        .create("/registry/services/default/unlabelled-headless", &service)
+        .await
+        .unwrap();
+    proxy.sync().await.expect("sync");
+    assert_eq!(runs(), restores, "nothing kube-proxy sees has changed");
+}

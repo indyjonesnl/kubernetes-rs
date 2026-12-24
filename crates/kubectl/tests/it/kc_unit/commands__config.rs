@@ -6,6 +6,7 @@ mod __parent {
     pub use kubernetes_rs_client::kubeconfig::{
         Cluster, ClusterEntry, Context, ContextEntry, KubeConfig, User, UserEntry,
     };
+    pub use kubernetes_rs_kubectl::commands::config_credentials::SetCredentialsArgs;
     pub use kubernetes_rs_kubectl::types::ConfigCommands;
     pub use std::path::PathBuf;
 }
@@ -249,16 +250,11 @@ users:
     async fn test_set_credentials_new() {
         let (_f, path) = create_test_kubeconfig();
         execute(
-            ConfigCommands::SetCredentials {
+            ConfigCommands::SetCredentials(Box::new(SetCredentialsArgs {
                 name: "new-user".to_string(),
                 token: Some("my-token".to_string()),
-                username: None,
-                password: None,
-                client_certificate: None,
-                client_key: None,
-                client_certificate_data: None,
-                client_key_data: None,
-            },
+                ..Default::default()
+            })),
             Some(path.to_str().unwrap()),
         )
         .await
@@ -680,16 +676,11 @@ users:
     async fn test_set_credentials_update_existing() {
         let (_f, path) = create_test_kubeconfig();
         execute(
-            ConfigCommands::SetCredentials {
+            ConfigCommands::SetCredentials(Box::new(SetCredentialsArgs {
                 name: "test-user".to_string(),
                 token: Some("new-token".to_string()),
-                username: None,
-                password: None,
-                client_certificate: None,
-                client_key: None,
-                client_certificate_data: None,
-                client_key_data: None,
-            },
+                ..Default::default()
+            })),
             Some(path.to_str().unwrap()),
         )
         .await
@@ -727,16 +718,14 @@ users:
     async fn test_set_credentials_with_cert_and_key() {
         let (_f, path) = create_test_kubeconfig();
         execute(
-            ConfigCommands::SetCredentials {
+            ConfigCommands::SetCredentials(Box::new(SetCredentialsArgs {
                 name: "cert-user".to_string(),
-                token: None,
                 username: Some("admin".to_string()),
                 password: Some("secret".to_string()),
                 client_certificate: Some("/path/cert.pem".to_string()),
                 client_key: Some("/path/key.pem".to_string()),
-                client_certificate_data: None,
-                client_key_data: None,
-            },
+                ..Default::default()
+            })),
             Some(path.to_str().unwrap()),
         )
         .await
@@ -770,16 +759,12 @@ users:
     async fn test_set_credentials_with_cert_data() {
         let (_f, path) = create_test_kubeconfig();
         execute(
-            ConfigCommands::SetCredentials {
+            ConfigCommands::SetCredentials(Box::new(SetCredentialsArgs {
                 name: "data-user".to_string(),
-                token: None,
-                username: None,
-                password: None,
-                client_certificate: None,
-                client_key: None,
                 client_certificate_data: Some("Y2VydC1kYXRh".to_string()),
                 client_key_data: Some("a2V5LWRhdGE=".to_string()),
-            },
+                ..Default::default()
+            })),
             Some(path.to_str().unwrap()),
         )
         .await

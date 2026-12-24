@@ -246,6 +246,20 @@ pub fn parse_pairs(
     Ok(new_pairs)
 }
 
+/// `cmdutil.ParsePairs` with `supportRemove == true`: `key=value` pairs, and
+/// the keys of `key-` arguments.
+pub fn parse_pairs_with_removals(
+    pair_args: &[String],
+    pair_type: &str,
+) -> Result<(std::collections::BTreeMap<String, String>, Vec<String>)> {
+    let (removals, pairs): (Vec<String>, Vec<String>) = pair_args
+        .iter()
+        .cloned()
+        .partition(|p| !p.contains('=') && p.ends_with('-') && p != "-");
+    let removals = removals.iter().map(|p| p[..p.len() - 1].to_string());
+    Ok((parse_pairs(&pairs, pair_type)?, removals.collect()))
+}
+
 /// `SetImageOptions.Validate` (set_image.go:177), for the checks that apply
 /// without `--all`, `-f` and `--local`.
 pub fn validate_image_args(

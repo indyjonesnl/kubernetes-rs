@@ -54,7 +54,7 @@ pub fn parse_string_to_string(
 /// right before EOF is dropped), a bare `\r` is ordinary data; `"` quoting
 /// with `""` as an escaped quote; a bare quote in an unquoted field, text
 /// after a closing quote, or an unterminated quote is a parse error.
-fn read_csv_record(v: &str) -> Result<Vec<String>> {
+pub(crate) fn read_csv_record(v: &str) -> Result<Vec<String>> {
     let mut norm = v.replace("\r\n", "\n");
     if !norm.ends_with('\n') && norm.ends_with('\r') {
         norm.pop();

@@ -35,7 +35,9 @@ fn pod(rv: &str, labels: Value) -> Value {
     json!({
         "apiVersion": "v1", "kind": "Pod",
         "metadata": {"name": "p", "namespace": "default", "uid": "p-uid",
-            "resourceVersion": rv, "labels": labels},
+            "resourceVersion": rv, "labels": labels,
+            "managedFields": [{"manager": "kubectl", "operation": "Apply",
+                "apiVersion": "v1", "fieldsType": "FieldsV1", "fieldsV1": {"f:spec": {}}}]},
         "spec": {"containers": [{"name": "main", "image": "busybox"}]},
         "status": {"phase": "Pending"}
     })
@@ -167,4 +169,25 @@ async fn a_pod_deleted_during_initial_sync_is_not_queued() {
     )
     .await;
     assert!(pending.is_empty(), "{pending:?}");
+}
+
+/// `newPodInformer`'s transform (pkg/scheduler/scheduler.go:660-668): the pod
+/// informer keeps no managedFields, from the list or from the watch.
+#[tokio::test]
+async fn the_pod_informer_drops_managed_fields() {
+    let pending = start_with(None, |pods| {
+        pods.iter().all(|p| p.metadata.managed_fields.is_none())
+    })
+    .await;
+    assert!(pending[0].metadata.managed_fields.is_none());
+
+    let pending = start_with(
+        Some(json!({"type": "MODIFIED", "object": pod("2", json!({"v": "new"}))})),
+        |pods| {
+            pods.iter()
+                .any(|p| p.metadata.labels.as_ref().is_some_and(|l| l["v"] == "new"))
+        },
+    )
+    .await;
+    assert!(pending[0].metadata.managed_fields.is_none());
 }

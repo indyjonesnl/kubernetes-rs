@@ -606,8 +606,16 @@ impl ApiBackend {
             "/api/v1/pods?fieldSelector=status.phase%21%3DSucceeded%2Cstatus.phase%21%3DFailed",
         ));
         let nodes_lw = Arc::new(ApiListWatch::new(Arc::clone(&client), "/api/v1/nodes"));
-        let pods: PodReflector =
-            Arc::new(Reflector::new(pods_lw, pod_store_key as fn(&Pod) -> String));
+        // scheduler.go:660-668: the scheduler reads no managedFields, so the
+        // pod informer does not keep them.
+        let pods: PodReflector = Arc::new(
+            Reflector::new(pods_lw, pod_store_key as fn(&Pod) -> String).with_transform(
+                |mut pod: Pod| {
+                    pod.metadata.managed_fields = None;
+                    Ok(pod)
+                },
+            ),
+        );
         let nodes: NodeReflector = Arc::new(Reflector::new(
             nodes_lw,
             node_store_key as fn(&Node) -> String,

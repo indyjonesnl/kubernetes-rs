@@ -312,6 +312,8 @@ pub(crate) fn serve_metrics_with_errors(
             enable_profiling,
         ),
         "starting metrics server failed",
+        // serveMetrics sends the listener error as it is (server.go:501).
+        false,
         errors,
     );
 }
@@ -322,6 +324,7 @@ pub(crate) fn spawn_server(
     bind_address: String,
     router: Router,
     label: &'static str,
+    wrap_with_label: bool,
     errors: Option<tokio::sync::mpsc::UnboundedSender<anyhow::Error>>,
 ) {
     tokio::spawn(async move {
@@ -336,7 +339,13 @@ pub(crate) fn spawn_server(
             if let Some(error) = error {
                 tracing::error!("{label}: {error}");
                 if let Some(errors) = &errors {
-                    let _ = errors.send(error.context(label));
+                    // `fmt.Errorf("%s: %w")`: the message is the event note.
+                    let error = if wrap_with_label {
+                        anyhow::anyhow!("{label}: {error}")
+                    } else {
+                        error
+                    };
+                    let _ = errors.send(error);
                     return;
                 }
             }
@@ -692,6 +701,7 @@ mod listener_tests {
             address,
             Router::new(),
             "healthz server failed",
+            true,
             Some(errors),
         );
         let error = tokio::time::timeout(std::time::Duration::from_secs(1), received.recv())

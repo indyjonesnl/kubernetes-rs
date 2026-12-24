@@ -230,7 +230,14 @@ impl ProxyHealthServer {
         if address.is_empty() {
             return;
         }
-        super::spawn_server(address, self.router(), "healthz server failed", errors);
+        // serveHealthz wraps the error it sends (server.go:449).
+        super::spawn_server(
+            address,
+            self.router(),
+            "healthz server failed",
+            true,
+            errors,
+        );
     }
 
     /// Cache creation/update events and ignore deletions, exactly as upstream

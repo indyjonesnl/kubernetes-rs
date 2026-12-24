@@ -6,6 +6,7 @@ pub mod endpoints_map;
 pub mod endpointslice_cache;
 pub mod iptables;
 mod iptables_wait;
+mod lifecycle_events;
 pub mod linebuffer;
 pub mod localdetector;
 pub mod nfacct;
@@ -383,27 +384,37 @@ async fn run_proxy<S: Storage + Send + Sync + 'static>(
     kube_proxy.lock().await.set_service_health_server(Arc::new(
         service_health::new_std_service_health_server(
             &config.node_name,
-            Some(event_recorder),
+            Some(Arc::clone(&event_recorder) as Arc<dyn service_health::EventRecorder>),
             health_node_ips,
             Arc::new(health.clone()),
         ),
     ));
-    let (errors, mut diagnostic_errors) = tokio::sync::mpsc::unbounded_channel();
-    let errors = diagnostics.bind_address_hard_fail.then_some(errors);
-    health.serve_with_errors(diagnostics.healthz_bind_address, errors.clone());
+    // One channel per listener: each has its own event reason.
+    let (healthz_errors, healthz_failed) = tokio::sync::mpsc::unbounded_channel();
+    let (metrics_errors, metrics_failed) = tokio::sync::mpsc::unbounded_channel();
+    let hard_fail = diagnostics.bind_address_hard_fail;
+    health.serve_with_errors(
+        diagnostics.healthz_bind_address,
+        hard_fail.then_some(healthz_errors),
+    );
     serve_metrics::serve_metrics_with_errors(
         config.metrics_bind_address.clone(),
         "iptables",
-        errors,
+        hard_fail.then_some(metrics_errors),
         config.enable_profiling,
     );
+
+    lifecycle_events::birth_cry(&event_recorder, &config.node_name);
 
     // ProxyServer.Run (server.go:626-631) waits for listener errors
     // independently of informer/sync work. Failed watch establishment must
     // not postpone BindAddressHardFail.
+    let node_name = config.node_name.clone();
     tokio::select! {
         result = run_loop(storage, config, health, run_now) => result,
-        Some(error) = diagnostic_errors.recv() => Err(error),
+        error = lifecycle_events::listener_failure(
+            &event_recorder, &node_name, healthz_failed, metrics_failed,
+        ) => Err(error),
     }
 }
 

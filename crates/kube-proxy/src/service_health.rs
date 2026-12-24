@@ -148,9 +148,39 @@ impl<S: kubernetes_rs_storage::Storage + ?Sized + 'static> StorageEventRecorder<
         self.spawn_warning(node, reason, action, note)
     }
 
+    /// A Normal event regarding the Node `name`.
+    pub fn node_normal(
+        &self,
+        name: &str,
+        reason: &str,
+        action: &str,
+        note: &str,
+    ) -> tokio::task::JoinHandle<()> {
+        let node = kubernetes_rs_common::resources::ObjectReference {
+            api_version: Some("v1".to_string()),
+            kind: Some("Node".to_string()),
+            name: Some(name.to_string()),
+            ..Default::default()
+        };
+        let normal = kubernetes_rs_common::resources::EventType::Normal;
+        self.spawn_event(node, normal, reason, action, note)
+    }
+
     fn spawn_warning(
         &self,
         involved: kubernetes_rs_common::resources::ObjectReference,
+        reason: &str,
+        action: &str,
+        note: &str,
+    ) -> tokio::task::JoinHandle<()> {
+        let warning = kubernetes_rs_common::resources::EventType::Warning;
+        self.spawn_event(involved, warning, reason, action, note)
+    }
+
+    fn spawn_event(
+        &self,
+        involved: kubernetes_rs_common::resources::ObjectReference,
+        event_type: kubernetes_rs_common::resources::EventType,
         reason: &str,
         action: &str,
         note: &str,
@@ -167,14 +197,7 @@ impl<S: kubernetes_rs_storage::Storage + ?Sized + 'static> StorageEventRecorder<
             (self.recorder.clone(), reason.to_string(), note.to_string());
         tokio::spawn(async move {
             if let Err(err) = recorder
-                .event_with_details(
-                    &involved,
-                    &source,
-                    kubernetes_rs_common::resources::EventType::Warning,
-                    &reason,
-                    &note,
-                    &details,
-                )
+                .event_with_details(&involved, &source, event_type, &reason, &note, &details)
                 .await
             {
                 warn!(err = %err, "failed to record kube-proxy event");

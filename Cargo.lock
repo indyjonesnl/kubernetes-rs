@@ -3347,6 +3347,7 @@ dependencies = [
  "percent-encoding",
  "pkcs1",
  "pkcs8",
+ "prometheus",
  "rand 0.9.4",
  "rcgen",
  "reqwest",

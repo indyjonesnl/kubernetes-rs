@@ -1318,6 +1318,49 @@ impl CriContainerRuntime {
     /// Replace the node-level docker keyring (default: `NewDefaultDockerKeyring`),
     /// e.g. with fixed search paths.
     #[must_use]
+    /// The `getServiceAccount` / `getServiceAccountToken` pair the credential
+    /// provider plugins are registered with (`kubelet.go:751-766`,
+    /// `kuberuntime_manager.go:310`). `None` without volumes or storage:
+    /// upstream's standalone kubelet cannot read service accounts either.
+    pub fn credential_provider_service_accounts(
+        &self,
+    ) -> Option<(
+        crate::credentialprovider_plugin::GetServiceAccountFn,
+        crate::credentialprovider_plugin::GetServiceAccountTokenFn,
+    )> {
+        let volumes = self.volumes.as_ref()?;
+        let storage = volumes.storage.clone()?;
+        let get_service_account: crate::credentialprovider_plugin::GetServiceAccountFn =
+            Arc::new(move |namespace, name| {
+                let storage = storage.clone();
+                Box::pin(async move {
+                    use kubernetes_rs_storage::Storage;
+                    let key = kubernetes_rs_storage::build_key(
+                        "serviceaccounts",
+                        Some(&namespace),
+                        &name,
+                    );
+                    let sa: kubernetes_rs_common::resources::ServiceAccount =
+                        storage.get(&key).await?;
+                    Ok(crate::credentialprovider_plugin::ServiceAccountData {
+                        uid: sa.metadata.uid,
+                        annotations: sa
+                            .metadata
+                            .annotations
+                            .unwrap_or_default()
+                            .into_iter()
+                            .collect(),
+                    })
+                })
+            });
+        Some((
+            get_service_account,
+            crate::credentialprovider_plugin::token_manager_source(
+                volumes.sa_token_manager.clone(),
+            ),
+        ))
+    }
+
     pub fn with_node_keyring(mut self, keyring: crate::credentialprovider::NodeKeyring) -> Self {
         self.node_keyring = Arc::new(keyring);
         self
@@ -1524,6 +1567,7 @@ impl CriContainerRuntime {
                         &tagged,
                         &present.id,
                         event_ctx,
+                        sandbox_cfg,
                         &creds_cell,
                     )
                     .await?;
@@ -1740,7 +1784,7 @@ impl CriContainerRuntime {
         // `lookupPullCredentials` (`image_manager.go:276`) before
         // `puller.pullImage` (`:358`), and only then reaches the throttle.
         let creds = self
-            .pull_credentials(creds_cell, pod, &spec.image)
+            .pull_credentials(creds_cell, pod, sandbox_cfg, &spec.image)
             .await?
             .clone();
         // `throttledImageService.PullImage` (`images/helpers.go:47-52`) wraps
@@ -1787,6 +1831,7 @@ impl CriContainerRuntime {
         &self,
         cell: &'c PullCredsCell,
         pod: Option<&Pod>,
+        sandbox_cfg: Option<&v1::PodSandboxConfig>,
         image: &str,
     ) -> anyhow::Result<&'c Vec<crate::credentialprovider::TrackedAuthConfig>> {
         let r = cell
@@ -1797,8 +1842,21 @@ impl CriContainerRuntime {
                 };
                 // `NewExternalCredentialProviderDockerKeyring` reads the
                 // process-wide registry of providers registered at startup.
+                // The pod is named by its sandbox metadata
+                // (`makeLookupPullCredentialsFunc`, `image_manager.go:289-305`).
+                let metadata = sandbox_cfg.and_then(|c| c.metadata.clone()).unwrap_or_default();
                 let external =
-                    crate::credentialprovider_plugin::new_external_credential_provider_docker_keyring();
+                    crate::credentialprovider_plugin::new_external_credential_provider_docker_keyring(
+                        &crate::credentialprovider_plugin::PodInfo {
+                            namespace: metadata.namespace,
+                            name: metadata.name,
+                            uid: metadata.uid,
+                            service_account_name: pod
+                                .and_then(|p| p.spec.as_ref())
+                                .and_then(|s| s.service_account_name.clone())
+                                .unwrap_or_default(),
+                        },
+                    );
                 crate::credentialprovider::lookup_pull_credentials_tracked(
                     &secrets,
                     &self.node_keyring,
@@ -1817,6 +1875,10 @@ impl CriContainerRuntime {
     /// synchronous, so the (async, memoised) lookup is driven from it with
     /// `block_in_place`; on a current-thread runtime, where that is not
     /// possible, the lookup is done up front instead.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "mirrors the arguments of EnsureImageExists"
+    )]
     async fn must_attempt_image_pull(
         &self,
         pm: &dyn crate::image_manager::image_pull_manager_core::ImagePullManager,
@@ -1824,6 +1886,7 @@ impl CriContainerRuntime {
         tagged_image: &str,
         image_ref: &str,
         event_ctx: Option<(&Pod, &str)>,
+        sandbox_cfg: Option<&v1::PodSandboxConfig>,
         creds_cell: &PullCredsCell,
     ) -> anyhow::Result<bool> {
         let pod = event_ctx.map(|(p, _)| p);
@@ -1831,12 +1894,19 @@ impl CriContainerRuntime {
         let multi = handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread;
         if !multi {
             // Result is memoised; an error resurfaces in the callback.
-            let _ = self.pull_credentials(creds_cell, pod, tagged_image).await;
+            let _ = self
+                .pull_credentials(creds_cell, pod, sandbox_cfg, tagged_image)
+                .await;
         }
         let get_pod_credentials = || {
             let creds = if multi {
                 tokio::task::block_in_place(|| {
-                    handle.block_on(self.pull_credentials(creds_cell, pod, tagged_image))
+                    handle.block_on(self.pull_credentials(
+                        creds_cell,
+                        pod,
+                        sandbox_cfg,
+                        tagged_image,
+                    ))
                 })
             } else {
                 match creds_cell.get() {

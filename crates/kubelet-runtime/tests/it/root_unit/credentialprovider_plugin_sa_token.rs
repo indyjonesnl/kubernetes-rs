@@ -6,7 +6,9 @@
 //! `Test_encodeRequest`.
 
 use kubernetes_rs_kubelet_core::token_manager::{TokenRequest, TokenRequestStatus};
-use kubernetes_rs_kubelet_runtime::credentialprovider::{AuthConfig, ServiceAccountCoordinates};
+use kubernetes_rs_kubelet_runtime::credentialprovider::{
+    AuthConfig, CredentialSource, ServiceAccountCoordinates,
+};
 use kubernetes_rs_kubelet_runtime::credentialprovider_plugin::*;
 use std::collections::BTreeMap;
 use std::os::unix::fs::PermissionsExt;
@@ -598,4 +600,44 @@ async fn request_carries_token_and_annotations_only_for_v1() {
         )
         .unwrap();
     }
+}
+
+/// `externalCredentialProviderKeyring.Lookup` (`plugins.go:94-108`): the pod
+/// reaches the plugin, and the credential remembers its service account.
+#[tokio::test]
+async fn keyring_for_a_pod_tracks_the_service_account() {
+    let s = setup(
+        "Image",
+        "password",
+        Duration::ZERO,
+        sap(
+            true,
+            &[],
+            &[],
+            "",
+            annotated_sa(&[]),
+            token_fn(|| Ok("t".into())),
+        ),
+    );
+    let keyring =
+        ExternalCredentialProviderKeyring::for_pod(vec![s.provider.clone()], &pod("sa-name"));
+    let got = keyring.lookup_tracked(IMAGE).await;
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].auth.password, "password");
+    assert_eq!(
+        got[0].source,
+        Some(CredentialSource::ServiceAccount(
+            ServiceAccountCoordinates {
+                uid: "sa-uid".into(),
+                namespace: "ns".into(),
+                name: "sa-name".into(),
+            }
+        ))
+    );
+    assert_eq!(s.seen.lock().unwrap()[0].0, "t");
+
+    // Without a pod the plugin that requires a service account is skipped.
+    let keyring = ExternalCredentialProviderKeyring::from_providers(vec![s.provider.clone()]);
+    assert_eq!(keyring.lookup_tracked(IMAGE).await, Vec::new());
+    assert_eq!(s.calls.load(Ordering::SeqCst), 1);
 }

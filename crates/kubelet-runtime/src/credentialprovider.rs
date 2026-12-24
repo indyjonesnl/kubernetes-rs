@@ -532,8 +532,7 @@ pub async fn lookup_pull_credentials(
 
 /// [`lookup_pull_credentials`] with each credential's source and hash, the
 /// `[]TrackedAuthConfig` `keyring.Lookup(repoToPull)` returns
-/// (`images/image_manager.go:312`). Credentials from the external providers
-/// carry no source yet (service account coordinates are not plumbed).
+/// (`images/image_manager.go:312`).
 pub async fn lookup_pull_credentials_tracked(
     secrets: &[Secret],
     node: &NodeKeyring,
@@ -546,12 +545,6 @@ pub async fn lookup_pull_credentials_tracked(
         None => Vec::new(),
     };
     out.extend(node.lookup_tracked(&repo));
-    out.extend(
-        external
-            .lookup(&repo)
-            .await
-            .iter()
-            .map(|a| TrackedAuthConfig::new(a, None)),
-    );
+    out.extend(external.lookup_tracked(&repo).await);
     Ok(out)
 }

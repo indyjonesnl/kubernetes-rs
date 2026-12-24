@@ -32,6 +32,10 @@ pub struct VolumeManager {
     pub volumes_base_path: String,
     pub storage: Option<Arc<kubernetes_rs_storage::StorageBackend>>,
     pub token_manager: kubernetes_rs_common::auth::TokenManager,
+    /// The volume host's `token.Manager`. Upstream builds one per kubelet and
+    /// hands it to the volume host and the runtime manager
+    /// (`kubelet.go:750`).
+    pub sa_token_manager: Arc<crate::token_manager::Manager>,
     /// The node's `status.allocatable`, used to default an unset downwardAPI
     /// `limits.*` the way upstream `defaultPodLimitsForDownwardAPI`
     /// (`pkg/kubelet/kubelet_resources.go:43-47`) does. The production kubelet
@@ -344,6 +348,7 @@ impl VolumeManager {
             volumes_base_path,
             storage,
             token_manager,
+            sa_token_manager: host.service_account_token_manager().clone(),
             node_allocatable,
             iscsi_plugin: Arc::new(crate::volume_plugins::iscsi::IscsiPlugin::new(host.clone())),
             csi_plugin: Arc::new(crate::volume_plugins::csi::CsiPlugin::new(host)),

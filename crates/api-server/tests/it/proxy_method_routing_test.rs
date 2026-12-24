@@ -124,3 +124,33 @@ async fn bare_proxy_path_of_a_missing_object_is_not_redirected() {
         }
     }
 }
+
+/// `tryUpgrade` runs before `proxyRedirectsforRootPath`
+/// (util/proxy/upgradeaware.go `ServeHTTP`): an upgrade request is not
+/// redirected.
+#[tokio::test]
+async fn upgrade_request_on_a_bare_proxy_path_is_not_redirected() {
+    let api = TestApiServer::new();
+    api.storage
+        .create(
+            &kubernetes_rs_storage::build_key("pods", Some("default"), "agnhost"),
+            &json!({
+                "apiVersion": "v1", "kind": "Pod",
+                "metadata": {"name": "agnhost", "namespace": "default"},
+                "spec": {"containers": [{"name": "c", "image": "agnhost",
+                    "ports": [{"containerPort": 1}]}]},
+                "status": {"phase": "Running", "podIP": "127.0.0.1"}
+            }),
+        )
+        .await
+        .unwrap();
+    let (status, _, _, _) = api
+        .send_with_headers(
+            "GET",
+            "/api/v1/namespaces/default/pods/agnhost/proxy",
+            &[("connection", "Upgrade"), ("upgrade", "websocket")],
+            None,
+        )
+        .await;
+    assert_ne!(status, StatusCode::MOVED_PERMANENTLY);
+}

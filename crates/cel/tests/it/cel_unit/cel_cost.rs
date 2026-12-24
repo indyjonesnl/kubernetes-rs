@@ -210,6 +210,28 @@ mod tests {
         assert_eq!(call_cost("sets.contains", &[l(0), l(4)], None), 1);
     }
 
+    /// cel-go `planner.resolveFunction`: the namespace of a qualified function
+    /// is not an operand, so it is neither resolved nor charged.
+    #[test]
+    fn namespaced_functions_are_global_calls() {
+        for (expr, want) in [
+            // `trackSetsCost`: 1 + 2 * 1; constant lists cost nothing
+            ("sets.contains([1, 2], [1])", 3),
+            ("optional.of(1).hasValue()", 2),
+            // ext.Strings: ceil(3 * 0.1)
+            ("strings.quote('abc') != 'x'", 2),
+            ("jsonpatch.escapeKey('a/b') != 'x'", 2),
+            // `trackListOutputSize`: 3 + 1 + ListCreateBaseCost
+            ("lists.range(3).size() == 3", 16),
+            ("ip.isCanonical('127.0.0.1')", 2),
+        ] {
+            let (result, got) =
+                CELEvaluator::new().evaluate_with_cost(expr, &ctx(), CostOptions::default());
+            assert!(result.is_ok(), "{expr}: {}", result.unwrap_err());
+            assert_eq!(got, want, "{expr}");
+        }
+    }
+
     type Outcome = (Vec<Result<Value, String>>, i64);
 
     // activation.go: the `TestRuntimeCELCostBudget` flow (`condition.ForInput`).

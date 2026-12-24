@@ -419,15 +419,29 @@ fn expect_bool(v: R) -> Result<bool, CostEvalError> {
     }
 }
 
-/// Whether `namespace.function` names a global function of the environment.
-fn is_namespaced_function(namespace: &str, function: &str) -> bool {
-    match namespace {
-        "format" => crate::cel_format::is_format_function(function),
-        "sets" => matches!(function, "contains" | "equivalent" | "intersects"),
-        "ip" => function == "isCanonical",
-        "optional" => matches!(function, "of" | "none" | "ofNonZeroValue"),
-        _ => false,
+/// `toQualifiedName` (cel-go `interpreter/planner.go`): the name an identifier,
+/// or field selections (not presence tests) on one, spell.
+fn qualified_name(e: &IdedExpr) -> Option<String> {
+    match &e.expr {
+        Expr::Ident(n) => Some(n.clone()),
+        Expr::Select(s) if !s.test => Some(format!("{}.{}", qualified_name(&s.operand)?, s.field)),
+        _ => None,
     }
+}
+
+/// The global function a member call `target.function(..)` calls when the
+/// target and the function name together name a declared function
+/// (`planner.resolveFunction`, cel-go `interpreter/planner.go`).
+///
+/// The declared names are those of the environment's libraries
+/// (`cel_versions::base_opts`). `jsonpatch.escapeKey` is not one of them:
+/// `cel_struct::compile` already rewrites it to a global call.
+fn qualified_function(target: &IdedExpr, function: &str) -> Option<String> {
+    let name = format!("{}.{function}", qualified_name(target)?);
+    let declared = crate::cel_versions::base_opts()
+        .iter()
+        .any(|o| o.functions.contains(&name.as_str()));
+    declared.then_some(name)
 }
 
 fn is_index(c: &CallExpr) -> bool {
@@ -732,18 +746,14 @@ impl<'a> Tracker<'a> {
             return self.walk_index(e, c, ctx);
         }
 
-        // A call on the qualified name `format` (`format.named(..)`,
+        // A call on a qualified name (`sets.contains(..)`, `lists.range(..)`,
         // `format.dns1123Label()`) is a call of the global function
-        // `format.<name>` (cel-go `resolveFunction`): the namespace is not an
-        // operand, and the cost is that of the dotted function.
-        let namespace = match c.target.as_deref().map(|t| &t.expr) {
-            Some(Expr::Ident(n)) if is_namespaced_function(n, f) => Some(n.as_str()),
-            _ => None,
-        };
-        if let Some(namespace) = namespace {
+        // `<namespace>.<name>` (cel-go `resolveFunction`): the namespace is not
+        // an operand, and the cost is that of the dotted function.
+        if let Some(name) = c.target.as_deref().and_then(|t| qualified_function(t, f)) {
             let mut global = c.clone();
             global.target = None;
-            global.func_name = format!("{namespace}.{f}");
+            global.func_name = name;
             let mut out = e.clone();
             out.expr = Expr::Call(global);
             return self.walk_call(
@@ -1192,6 +1202,14 @@ fn library_call_cost(function: &str, args: &[Value], result: Option<&Value>) -> 
         // `MaxRegexSize`, as `matches` charges a regex.
         "validate" if args.len() >= 2 => crate::cel_format::max_regex_size(&args[0])
             .map(|max| regex_cost(actual_size(&args[1]), max)),
+        // cel-go `ext/lists.go` `trackListOutputSize`: the result list's size,
+        // the call dispatch (1) and the list allocation.
+        "lists.range" => Some(
+            result
+                .map(actual_size)
+                .unwrap_or(1)
+                .saturating_add(1 + LIST_CREATE_BASE_COST),
+        ),
         "format.named" => Some(1),
         "sign" | "asInteger" | "isInteger" | "asApproximateFloat" | "isGreaterThan"
         | "isLessThan" | "compareTo" | "add" | "sub" | "major" | "minor" | "patch" => Some(1),

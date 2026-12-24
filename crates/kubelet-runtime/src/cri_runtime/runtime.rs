@@ -1306,6 +1306,23 @@ impl CriContainerRuntime {
         self
     }
 
+    /// `podLogsDir`: move the pod log root and create it, mode 0750
+    /// (`initializeModules`, kubelet.go:1588-1590). Unset or empty keeps the
+    /// root given to [`Self::connect`].
+    pub fn with_pod_logs_dir(mut self, pod_logs_dir: Option<&str>) -> anyhow::Result<Self> {
+        use std::os::unix::fs::DirBuilderExt;
+        let Some(dir) = pod_logs_dir.filter(|d| !d.is_empty()) else {
+            return Ok(self);
+        };
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o750)
+            .create(dir)
+            .map_err(|e| anyhow::anyhow!("error creating pod logs root directory {dir:?}: {e}"))?;
+        self.log_root = dir.to_string();
+        Ok(self)
+    }
+
     /// `--seccomp-default` / `seccompDefault`.
     #[must_use]
     pub fn with_seccomp_default(mut self, seccomp_default: bool) -> Self {

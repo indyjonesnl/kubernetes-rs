@@ -61,6 +61,18 @@ pub async fn register_post_start_hooks(
     // scheduling/bootstrap-system-priority-classes PostStartHook (upstream
     // pkg/registry/scheduling/rest/storage_scheduling.go), same as main.rs.
     bootstrap::spawn_system_priority_classes_hook(storage.clone());
+    // priority-and-fairness-config-producer (storage_flowcontrol.go:104-162),
+    // registered with the flowcontrol API group.
+    if kubernetes_rs_discovery::runtime_config_serves_version("flowcontrol.apiserver.k8s.io", "v1")
+    {
+        let shutdown = crate::lifecycle::lifecycle()
+            .signals
+            .shutdown_initiated
+            .clone();
+        bootstrap::apf_ensurer::spawn_apf_config_producer_hook(storage.clone(), async move {
+            shutdown.signaled().await
+        });
+    }
     // start-system-namespaces-controller (server.go:145).
     bootstrap::spawn_system_namespaces_controller(storage.clone());
     // storage-readiness PostStartHook (server.go:315-317), behind

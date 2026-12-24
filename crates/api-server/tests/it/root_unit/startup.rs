@@ -58,6 +58,7 @@ mod startup_hooks_single_path {
         "bootstrap::bootstrap_kubernetes_service",
         "bootstrap::bootstrap_system_namespaces",
         "bootstrap::spawn_",
+        "bootstrap::apf_ensurer::spawn_",
         "bootstrap::start_default_servicecidr_controller",
         "bootstrap::bootstrap_extension_apiserver_authentication_rbac",
         // `start_controllers(` is the one exception: the entry points pass it

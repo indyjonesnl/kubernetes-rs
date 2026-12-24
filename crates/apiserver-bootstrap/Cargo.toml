@@ -13,6 +13,9 @@ test = false
 
 [dependencies]
 kubernetes-rs-common = { path = "../common" }
+kubernetes-rs-resources = { path = "../resources" }
+kubernetes-rs-types = { path = "../types" }
+kubernetes-rs-validation = { path = "../validation" }
 kubernetes-rs-storage = { path = "../storage" }
 kubernetes-rs-controller-core = { path = "../controller-core" }
 kubernetes-rs-apiserver-core = { path = "../apiserver-core" }
@@ -25,6 +28,7 @@ anyhow.workspace = true
 chrono.workspace = true
 futures.workspace = true
 get_if_addrs = "0.5"
+serde.workspace = true
 serde_json.workspace = true
 serde_yaml.workspace = true
 tokio.workspace = true

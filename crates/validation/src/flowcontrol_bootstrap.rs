@@ -1,20 +1,22 @@
-//! The mandatory APF bootstrap objects, ported from
+//! The APF bootstrap objects, ported from
 //! `staging/src/k8s.io/apiserver/pkg/apis/flowcontrol/bootstrap/default.go`
 //! (`MandatoryPriorityLevelConfigurations`, `MandatoryFlowSchemas`; objects at
 //! :104-122 and :126-175, constructors `newFlowSchema`/`newPriorityLevelConfiguration`
 //! at :424-457, helpers `groups`/`resourceRule`/`nonResourceRule` at :459-529) as
 //! consumed by `pkg/apis/flowcontrol/internalbootstrap/default-internal.go`.
 //!
-//! Only the *mandatory* set is modelled: the validators compare against it
-//! (`pkg/apis/flowcontrol/validation/validation.go:86-94`, `:364-390`). The
-//! suggested set is never compared and is not ported here.
+//! The validators compare against the *mandatory* set
+//! (`pkg/apis/flowcontrol/validation/validation.go:86-94`, `:364-390`); the
+//! config producer (`pkg/registry/flowcontrol/ensurer`) maintains both the
+//! mandatory and the *suggested* set in storage.
 
 use kubernetes_rs_resources::flowcontrol::{
     ExemptPriorityLevelConfiguration, FlowDistinguisherMethod, FlowDistinguisherMethodType,
     FlowSchema, FlowSchemaSpec, FlowSchemaSubject, GroupSubject, LimitResponse, LimitResponseType,
     LimitedPriorityLevelConfiguration, NonResourcePolicyRule, PolicyRulesWithSubjects,
     PriorityLevelConfiguration, PriorityLevelConfigurationReference,
-    PriorityLevelConfigurationSpec, PriorityLevelType, ResourcePolicyRule, SubjectKind,
+    PriorityLevelConfigurationSpec, PriorityLevelType, QueuingConfiguration, ResourcePolicyRule,
+    ServiceAccountSubject, SubjectKind, UserSubject,
 };
 use kubernetes_rs_types::types::ObjectMeta;
 
@@ -53,8 +55,7 @@ fn groups(names: &[&str]) -> Vec<FlowSchemaSubject> {
         .collect()
 }
 
-/// `resourceRule([*], [*], [*], [*], true)` plus `nonResourceRule([*], [*])` —
-/// the only rules the mandatory schemas use.
+/// `resourceRule([*], [*], [*], [*], true)` plus `nonResourceRule([*], [*])`.
 fn match_everything_rules(subjects: Vec<FlowSchemaSubject>) -> PolicyRulesWithSubjects {
     let star = || vec!["*".to_string()];
     PolicyRulesWithSubjects {
@@ -147,13 +148,206 @@ pub fn mandatory_priority_level_configuration(name: &str) -> Option<PriorityLeve
         },
         _ => return None,
     };
-    Some(PriorityLevelConfiguration {
+    Some(priority_level_configuration(name, spec))
+}
+
+fn users(names: &[&str]) -> Vec<FlowSchemaSubject> {
+    names
+        .iter()
+        .map(|n| FlowSchemaSubject {
+            kind: SubjectKind::User,
+            user: Some(UserSubject {
+                name: n.to_string(),
+            }),
+            group: None,
+            service_account: None,
+        })
+        .collect()
+}
+
+/// `kubeSystemServiceAccount(flowcontrol.NameAll)`.
+fn kube_system_service_accounts() -> Vec<FlowSchemaSubject> {
+    vec![FlowSchemaSubject {
+        kind: SubjectKind::ServiceAccount,
+        user: None,
+        group: None,
+        service_account: Some(ServiceAccountSubject {
+            namespace: "kube-system".to_string(),
+            name: "*".to_string(),
+        }),
+    }]
+}
+
+fn strings(v: &[&str]) -> Vec<String> {
+    v.iter().map(|s| s.to_string()).collect()
+}
+
+/// `resourceRule`; a false `clusterScope` is the Go zero value and omitted.
+fn resource_rule(
+    verbs: &[&str],
+    api_groups: &[&str],
+    resources: &[&str],
+    cluster_scope: bool,
+) -> ResourcePolicyRule {
+    ResourcePolicyRule {
+        verbs: strings(verbs),
+        api_groups: strings(api_groups),
+        resources: strings(resources),
+        cluster_scope: cluster_scope.then_some(true),
+        namespaces: Some(strings(&["*"])),
+    }
+}
+
+/// `SuggestedFlowSchemas` (default.go:82-94, objects at :235-420).
+pub fn suggested_flow_schemas() -> Vec<FlowSchema> {
+    use FlowDistinguisherMethodType::{ByNamespace, ByUser};
+    // `user.AllUnauthenticated`, `user.AllAuthenticated`
+    let everyone = || groups(&["system:unauthenticated", "system:authenticated"]);
+    let nodes = || groups(&["system:nodes"]);
+    let lease_rule =
+        |verbs: &[&str]| resource_rule(verbs, &["coordination.k8s.io"], &["leases"], false);
+    let resources_only = |subjects, rules| PolicyRulesWithSubjects {
+        subjects,
+        resource_rules: Some(rules),
+        non_resource_rules: None,
+    };
+    vec![
+        flow_schema(
+            "system-nodes",
+            "system",
+            500,
+            Some(ByUser),
+            match_everything_rules(nodes()),
+        ),
+        flow_schema(
+            "system-node-high",
+            "node-high",
+            400,
+            Some(ByUser),
+            resources_only(
+                nodes(),
+                vec![
+                    resource_rule(&["*"], &[""], &["nodes", "nodes/status"], true),
+                    lease_rule(&["*"]),
+                ],
+            ),
+        ),
+        flow_schema(
+            "probes",
+            "exempt",
+            2,
+            None,
+            PolicyRulesWithSubjects {
+                subjects: everyone(),
+                resource_rules: None,
+                non_resource_rules: Some(vec![NonResourcePolicyRule {
+                    verbs: strings(&["get"]),
+                    non_resource_urls: strings(&["/healthz", "/readyz", "/livez"]),
+                }]),
+            },
+        ),
+        flow_schema(
+            "system-leader-election",
+            "leader-election",
+            100,
+            Some(ByUser),
+            resources_only(
+                users(&["system:kube-controller-manager", "system:kube-scheduler"])
+                    .into_iter()
+                    .chain(kube_system_service_accounts())
+                    .collect(),
+                vec![lease_rule(&["get", "create", "update"])],
+            ),
+        ),
+        flow_schema(
+            "kube-controller-manager",
+            "workload-high",
+            800,
+            Some(ByNamespace),
+            match_everything_rules(users(&["system:kube-controller-manager"])),
+        ),
+        flow_schema(
+            "kube-scheduler",
+            "workload-high",
+            800,
+            Some(ByNamespace),
+            match_everything_rules(users(&["system:kube-scheduler"])),
+        ),
+        flow_schema(
+            "kube-system-service-accounts",
+            "workload-high",
+            900,
+            Some(ByNamespace),
+            match_everything_rules(kube_system_service_accounts()),
+        ),
+        flow_schema(
+            "service-accounts",
+            "workload-low",
+            9000,
+            Some(ByUser),
+            match_everything_rules(groups(&["system:serviceaccounts"])),
+        ),
+        flow_schema(
+            "global-default",
+            "global-default",
+            9900,
+            Some(ByUser),
+            match_everything_rules(everyone()),
+        ),
+    ]
+}
+
+/// `SuggestedPriorityLevelConfigurations` (default.go:58-81, objects at
+/// :178-233).
+pub fn suggested_priority_level_configurations() -> Vec<PriorityLevelConfiguration> {
+    // (name, nominalConcurrencyShares, lendablePercent, queues, handSize);
+    // every queueLengthLimit is 50.
+    [
+        ("system", 30, 33, 64, 6),
+        ("node-high", 40, 25, 64, 6),
+        ("leader-election", 10, 0, 16, 4),
+        ("workload-high", 40, 50, 128, 6),
+        ("workload-low", 100, 90, 128, 6),
+        ("global-default", 20, 50, 128, 6),
+    ]
+    .into_iter()
+    .map(|(name, shares, lendable, queues, hand_size)| {
+        priority_level_configuration(
+            name,
+            PriorityLevelConfigurationSpec {
+                type_: PriorityLevelType::Limited,
+                limited: Some(LimitedPriorityLevelConfiguration {
+                    nominal_concurrency_shares: Some(shares),
+                    lending_concurrency_limit: None,
+                    lendable_percent: Some(lendable),
+                    borrowing_limit_percent: None,
+                    limit_response: Some(LimitResponse {
+                        type_: LimitResponseType::Queue,
+                        queuing: Some(QueuingConfiguration {
+                            queues,
+                            hand_size,
+                            queue_length_limit: 50,
+                        }),
+                    }),
+                }),
+                exempt: None,
+            },
+        )
+    })
+    .collect()
+}
+
+fn priority_level_configuration(
+    name: &str,
+    spec: PriorityLevelConfigurationSpec,
+) -> PriorityLevelConfiguration {
+    PriorityLevelConfiguration {
         api_version: API_VERSION.to_string(),
         kind: "PriorityLevelConfiguration".to_string(),
         metadata: meta(name),
         spec,
         status: None,
-    })
+    }
 }
 
 /// `apiequality.Semantic.DeepEqual` for two specs: nil and empty slices/maps

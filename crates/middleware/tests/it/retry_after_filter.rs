@@ -315,3 +315,42 @@ async fn retry_after_filter_safe_wait_group() {
     wg.done();
     waiter.await.unwrap();
 }
+
+/// `defer wg.Done()` (waitgroup.go:85, watch_termination.go:59): a client that
+/// goes away while the handler runs drops the request future, and the request
+/// must still leave the wait group, or the shutdown drain never ends.
+#[tokio::test]
+async fn retry_after_filter_abandoned_request_leaves_the_wait_group() {
+    for (watch, filter) in [(false, "WithWaitGroup"), (true, "WatchTermination")] {
+        let wg = Arc::new(FakeWg::default());
+        let app = Router::new().fallback(std::future::pending::<()>);
+        let app = if watch {
+            let state = WatchTerminationState {
+                request_info: info("watch"),
+                termination: Arc::new(FakeSignal),
+                wg: wg.clone(),
+            };
+            app.layer(from_fn(move |req: Request, next: Next| {
+                with_watch_termination_during_shutdown(state.clone(), req, next)
+            }))
+        } else {
+            let state = WaitGroupState {
+                request_info: info("get"),
+                long_running: Arc::new(|_, _| false),
+                wg: wg.clone(),
+            };
+            app.layer(from_fn(move |req: Request, next: Next| {
+                with_wait_group(state.clone(), req, next)
+            }))
+        };
+        let request = call(app, "/api/v1/namespaces", "x");
+        // The timeout drops the in-flight request, as hyper does on a reset.
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(50), request)
+                .await
+                .is_err()
+        );
+        assert_eq!(wg.invoked.load(Ordering::SeqCst), 1, "{filter}");
+        assert_eq!(*wg.inflight.lock().unwrap(), 0, "{filter}");
+    }
+}

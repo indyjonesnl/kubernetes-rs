@@ -12,15 +12,17 @@ use crate::{data_plane, profile, scheduler_config};
 use anyhow::Result;
 use axum::{routing::get, Router};
 use clap::Parser;
+use kubernetes_rs_common::leaderelection::LeaderElector;
 use kubernetes_rs_common::observability::MetricsRegistry;
+use kubernetes_rs_common::resources::Pod;
 use kubernetes_rs_middleware::healthz::{
     informer_sync_healthz, install_handler, install_livez_handler, install_readyz_handler,
 };
 use kubernetes_rs_middleware::lifecycle::LifecycleSignal;
 use kubernetes_rs_storage::api_storage::ApiStorage;
-use kubernetes_rs_storage::{StorageBackend, StorageConfig};
+use kubernetes_rs_storage::{Storage, StorageBackend, StorageConfig};
 use std::sync::atomic::AtomicBool;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use tracing::{info, warn};
 
 #[derive(Parser, Debug)]
@@ -492,7 +494,41 @@ pub fn leader_election_from_config(
     ))
 }
 
-/// Serve `/metrics`, `/healthz`, `/livez`, `/readyz`, `/statusz` and `/flagz`
+type PodLister = Box<dyn Fn() -> Vec<Pod> + Send + Sync>;
+
+/// The inputs of `/metrics/resources`, which is served before the scheduler and
+/// its elector exist.
+#[derive(Clone, Default)]
+struct ResourceMetricsSources {
+    elector: Arc<OnceLock<Arc<LeaderElector>>>,
+    pods: Arc<OnceLock<PodLister>>,
+}
+
+impl ResourceMetricsSources {
+    /// Without leader election this instance always counts as the leader
+    /// (server.go:196-198).
+    fn router(&self, leader_election: bool) -> Router {
+        let (elector, pods) = (self.elector.clone(), self.pods.clone());
+        crate::metrics_resources::router(
+            Arc::new(move || !leader_election || elector.get().is_some_and(|e| e.is_leader())),
+            Arc::new(move || pods.get().map(|list| list()).unwrap_or_default()),
+        )
+    }
+
+    fn set<S: Storage + Send + Sync + 'static>(
+        &self,
+        scheduler: &Arc<Scheduler<S>>,
+        elector: Option<&Arc<LeaderElector>>,
+    ) {
+        if let Some(elector) = elector {
+            let _ = self.elector.set(elector.clone());
+        }
+        let scheduler = scheduler.clone();
+        let _ = self.pods.set(Box::new(move || scheduler.listed_pods()));
+    }
+}
+
+/// Serve `/metrics`, `/metrics/resources`, `/healthz`, `/livez`, `/readyz`, `/statusz` and `/flagz`
 /// over the secure port behind the authentication and authorization filters, as
 /// `cmd/kube-scheduler/app/server.go:250-254` + `:340-352` (`buildHandlerChain`)
 /// do. Health handlers are installed before statusz so `/statusz` lists them.
@@ -504,6 +540,7 @@ pub async fn serve_secure(
     gather: impl Fn() -> String + Clone + Send + Sync + 'static,
     flags: kubernetes_rs_common::flagz::NamedFlagSetsReader,
     healthz: crate::healthz::HealthzMaterial,
+    resource_metrics: Router,
 ) -> Result<()> {
     let component = component_secure_serving(args);
     let errs = component.validate();
@@ -518,13 +555,14 @@ pub async fn serve_secure(
     configz
         .set("componentconfig", serde_json::to_value(component_config)?)
         .map_err(|e| anyhow::anyhow!("unable to register configz: {e}"))?;
-    let mut listed_paths = vec!["/metrics".to_string()];
+    let mut listed_paths = vec!["/metrics".to_string(), "/metrics/resources".to_string()];
     listed_paths.push(crate::configz::DEFAULT_CONFIGZ_PATH.to_string());
     listed_paths.push(kubernetes_rs_middleware::slis::SLIS_PATH.to_string());
     listed_paths.extend(healthz_paths());
     // `installMetricHandler` (server.go:356-357): `configz.InstallHandler(mux)`.
     let app = Router::new()
         .route("/metrics", get(move || async move { gather() }))
+        .merge(resource_metrics)
         .merge(crate::configz::install_handler(configz));
     let app = install_handler(app, healthz.checks);
     let app = install_livez_handler(app, vec![]);
@@ -688,12 +726,14 @@ pub async fn run_cli() -> Result<()> {
     let identity = leader_identity(le.enabled, args.leader_election_identity.clone())?;
     let candidate =
         coordinated_lease_candidate(identity.as_deref(), &effective_version, &mut healthz);
+    let resource_metrics = ResourceMetricsSources::default();
     serve_secure(
         &args,
         &component_config,
         move || metrics_clone.gather(),
         flags,
         healthz,
+        resource_metrics.router(le.enabled),
     )
     .await?;
 
@@ -713,6 +753,7 @@ pub async fn run_cli() -> Result<()> {
             .with_extenders(extenders)
             .with_handlers_synced(handlers_synced),
     );
+    resource_metrics.set(&scheduler, elector.as_ref());
     run_scheduling(
         scheduler,
         elector,
@@ -1062,12 +1103,14 @@ pub async fn run_api_mode(
     let identity = leader_identity(le.enabled, args.leader_election_identity.clone())?;
     let candidate =
         coordinated_lease_candidate(identity.as_deref(), &effective_version, &mut healthz);
+    let resource_metrics = ResourceMetricsSources::default();
     serve_secure(
         &args,
         component_config,
         move || metrics_clone.gather(),
         flags,
         healthz,
+        resource_metrics.router(le.enabled),
     )
     .await?;
 
@@ -1170,6 +1213,7 @@ pub async fn run_api_mode(
     } else {
         None
     };
+    resource_metrics.set(&scheduler, elector.as_ref());
     info!("Scheduler starting (API mode)");
     run_scheduling(
         scheduler,

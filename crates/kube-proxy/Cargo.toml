@@ -39,11 +39,7 @@ serde_yaml.workspace = true
 inotify = "0.11"
 chrono.workspace = true
 prometheus.workspace = true
-# Existing locked dependencies, for upstream promhttp negotiation/exposition.
-protobuf = "3.7"
 url = "2.5"
-miniz_oxide = "0.8"
-crc = "3.4"
 futures = { workspace = true }
 # Raw nfnetlink socket for the conntrack backend (conntrack.rs).
 libc = "0.2"
@@ -51,6 +47,10 @@ libc = "0.2"
 sha2 = "0.10"
 
 [dev-dependencies]
+# Decoding the metrics endpoints' protobuf and gzip responses.
+protobuf = "3.7"
+miniz_oxide = "0.8"
+crc = "3.4"
 tower = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }
 serial_test = { workspace = true }

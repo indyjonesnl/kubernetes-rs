@@ -839,6 +839,19 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
         }
     }
 
+    /// What the pod informer lists (`Informers().Core().V1().Pods().Lister()`),
+    /// for `/metrics/resources`; empty until the informers have started.
+    pub fn listed_pods(&self) -> Vec<Pod> {
+        match &self.data {
+            DataPlane::Api(api) => api.pods.store().items(),
+            DataPlane::Storage(_) => self
+                .storage_listers
+                .get()
+                .map(|listers| listers.pods())
+                .unwrap_or_default(),
+        }
+    }
+
     /// `New` (scheduler.go:282-341) + `addAllEventHandlers` + the informer
     /// factory's `Start`/`WaitForCacheSync` + `sched.WaitForHandlersSync`
     /// (cmd/kube-scheduler/app/server.go:271-289). Runs once per process,

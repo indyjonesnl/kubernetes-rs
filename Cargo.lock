@@ -3396,6 +3396,7 @@ dependencies = [
  "prometheus",
  "proptest",
  "prost 0.13.5",
+ "protobuf",
  "rand 0.9.4",
  "rcgen",
  "regex",

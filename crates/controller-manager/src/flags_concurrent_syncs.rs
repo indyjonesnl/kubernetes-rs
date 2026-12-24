@@ -162,17 +162,6 @@ impl ConcurrentSyncsFlags {
         }
         errs
     }
-
-    /// Flags set to a non-default value whose controller has a fixed worker
-    /// count (not honoured yet).
-    pub fn given(&self) -> Vec<&'static str> {
-        let d = Self::default();
-        let mut out = Vec::new();
-        if self.concurrent_serviceaccount_token_syncs != d.concurrent_serviceaccount_token_syncs {
-            out.push("--concurrent-serviceaccount-token-syncs");
-        }
-        out
-    }
 }
 
 /// A `--concurrent-*-syncs` value as a worker count. Upstream starts no worker

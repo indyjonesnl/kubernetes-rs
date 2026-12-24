@@ -1083,10 +1083,16 @@ where
 
     if let Some(s) = client("ServiceAccount", "ServiceAccount controller") {
         let token_storage = storage_for(TOKENS_CONTROLLER_CLIENT);
+        let token_workers = workers(
+            config
+                .concurrent_syncs
+                .concurrent_serviceaccount_token_syncs,
+        );
         let sa_ca = config.ca_cert_pem.clone();
         let sa_key_file = config.service_account_private_key_file.clone();
         handles.push(tokio::spawn(async move {
             let mut c = ServiceAccountController::new(s)
+                .with_token_workers(token_workers)
                 .with_token_storage(token_storage)
                 .with_ca_cert(sa_ca);
             if let Some(p) = sa_key_file {

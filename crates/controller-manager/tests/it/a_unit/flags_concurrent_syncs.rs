@@ -16,11 +16,10 @@ fn parse(a: &[&str]) -> ConcurrentSyncsFlags {
 }
 
 #[test]
-fn defaults_validate_and_are_not_reported() {
+fn defaults_validate() {
     let f = parse(&[]);
     assert_eq!(f, ConcurrentSyncsFlags::default());
     assert!(f.validate().is_empty());
-    assert!(f.given().is_empty());
 }
 
 #[test]
@@ -79,17 +78,4 @@ fn device_taint_eviction_flag() {
         errs,
         vec!["concurrent-device-taint-eviction-syncs must be greater than zero, got 0".to_string()]
     );
-    assert!(parse(&["--concurrent-device-taint-eviction-syncs=3"])
-        .given()
-        .is_empty());
-}
-
-#[test]
-fn only_flags_without_a_worker_pool_are_reported() {
-    let f = parse(&[
-        "--concurrent-gc-syncs=30",
-        "--concurrent-serviceaccount-token-syncs=10",
-    ]);
-    assert_eq!(f.given(), vec!["--concurrent-serviceaccount-token-syncs"]);
-    assert!(f.validate().is_empty());
 }

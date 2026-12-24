@@ -206,6 +206,18 @@ fn certificate_files_are_referenced_or_embedded() {
     assert_eq!(user.client_key_data, Some(b64("KEY")));
 }
 
+// `newCmdConfigSetCredentials` (set_credentials.go) has no inline-data flags.
+#[test]
+fn inline_certificate_data_has_no_flag() {
+    let config = Config::new("[]");
+    for flag in ["--client-certificate-data", "--client-key-data"] {
+        config.fails(
+            &["me", flag, "Y2E="],
+            &format!("unexpected argument '{flag}'"),
+        );
+    }
+}
+
 #[test]
 fn flags_are_validated() {
     let config = Config::new("[]");

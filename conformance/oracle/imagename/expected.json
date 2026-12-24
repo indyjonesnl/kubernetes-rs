@@ -1,0 +1,730 @@
+[
+ {
+  "digest": "",
+  "error": "couldn't parse image name \"\": invalid reference format",
+  "image": "",
+  "ok": false,
+  "repo": "",
+  "tag": ""
+ },
+ {
+  "digest": "",
+  "error": "",
+  "image": "nginx",
+  "ok": true,
+  "repo": "docker.io/library/nginx",
+  "tag": "latest"
+ },
+ {
+  "digest": "",
+  "error": "",
+  "image": "nginx:1.25",
+  "ok": true,
+  "repo": "docker.io/library/nginx",
+  "tag": "1.25"
+ },
+ {
+  "digest": "",
+  "error": "",
+  "image": "nginx:latest",
+  "ok": true,
+  "repo": "docker.io/library/nginx",
+  "tag": "latest"
+ },
+ {
+  "digest": "",
+  "error": "",
+  "image": "library/nginx",
+  "ok": true,
+  "repo": "docker.io/library/nginx",
+  "tag": "latest"
+ },
+ {
+  "digest": "",
+  "error": "",
+  "image": "docker.io/nginx",
+  "ok": true,
+  "repo": "docker.io/library/nginx",
+  "tag": "latest"
+ },
+ {
+  "digest": "",
+  "error": "",
+  "image": "index.docker.io/nginx",
+  "ok": true,
+  "repo": "docker.io/library/nginx",
+  "tag": "latest"
+ },
+ {
+  "digest": "",
+  "error": "",
+  "image": "docker.io/library/nginx:v1",
+  "ok": true,
+  "repo": "docker.io/library/nginx",
+  "tag": "v1"
+ },
+ {
+  "digest": "",
+  "error": "",
+  "image": "myorg/app",
+  "ok": true,
+  "repo": "docker.io/myorg/app",
+  "tag": "latest"
+ },
+ {
+  "digest": "",
+  "error": "",
+  "image": "localhost/app",
+  "ok": true,
+  "repo": "localhost/app",
+  "tag": "latest"
+ },
+ {
+  "digest": "",
+  "error": "",
+  "image": "localhost:5000/app:t",
+  "ok": true,
+  "repo": "localhost:5000/app",
+  "tag": "t"
+ },
+ {
+  "digest": "",
+  "error": "",
+  "image": "localhost:5000",
+  "ok": true,
+  "repo": "docker.io/library/localhost",
+  "tag": "5000"
+ },
+ {
+  "digest": "",
+  "error": "",
+  "image": "localhost",
+  "ok": true,
+  "repo": "docker.io/library/localhost",
+  "tag": "latest"
+ },
+ {
+  "digest": "",
+  "error": "",
+  "image": "registry.k8s.io/pause:3.10",
+  "ok": true,
+  "repo": "registry.k8s.io/pause",
+  "tag": "3.10"
+ },
+ {
+  "digest": "",
+  "error": "",
+  "image": "example.com:5000/a/b/c:tag",
+  "ok": true,
+  "repo": "example.com:5000/a/b/c",
+  "tag": "tag"
+ },
+ {
+  "digest": "",
+  "error": "",
+  "image": "127.0.0.1:5000/app",
+  "ok": true,
+  "repo": "127.0.0.1:5000/app",
+  "tag": "latest"
+ },
+ {
+  "digest": "",
+  "error": "",
+  "image": "10.0.0.1/app",
+  "ok": true,
+  "repo": "10.0.0.1/app",
+  "tag": "latest"
+ },
+ {
+  "digest": "",
+  "error": "",
+  "image": "[::1]:5000/app",
+  "ok": true,
+  "repo": "[::1]:5000/app",
+  "tag": "latest"
+ },
+ {
+  "digest": "",
+  "error": "",
+  "image": "[2001:db8::1]/app:v1",
+  "ok": true,
+  "repo": "[2001:db8::1]/app",
+  "tag": "v1"
+ },
+ {
+  "digest": "",
+  "error": "",
+  "image": "[::1]/app",
+  "ok": true,
+  "repo": "[::1]/app",
+  "tag": "latest"
+ },
+ {
+  "digest": "",
+  "error": "couldn't parse image name \"[fe80::1%eth0]/app\": invalid reference format",
+  "image": "[fe80::1%eth0]/app",
+  "ok": false,
+  "repo": "",
+  "tag": ""
+ },
+ {
+  "digest": "",
+  "error": "couldn't parse image name \"::1/app\": invalid reference format",
+  "image": "::1/app",
+  "ok": false,
+  "repo": "",
+  "tag": ""
+ },
+ {
+  "digest": "",
+  "error": "couldn't parse image name \"[]/app\": invalid reference format",
+  "image": "[]/app",
+  "ok": false,
+  "repo": "",
+  "tag": ""
+ },
+ {
+  "digest": "",
+  "error": "couldn't parse image name \"[zz]/app\": invalid reference format",
+  "image": "[zz]/app",
+  "ok": false,
+  "repo": "",
+  "tag": ""
+ },
+ {
+  "digest": "",
+  "error": "couldn't parse image name \"host:port/app\": invalid reference format",
+  "image": "host:port/app",
+  "ok": false,
+  "repo": "",
+  "tag": ""
+ },
+ {
+  "digest": "",
+  "error": "couldn't parse image name \"example.com:/app\": invalid reference format",
+  "image": "example.com:/app",
+  "ok": false,
+  "repo": "",
+  "tag": ""
+ },
+ {
+  "digest": "",
+  "error": "couldn't parse image name \"-bad.com/app\": invalid reference format",
+  "image": "-bad.com/app",
+  "ok": false,
+  "repo": "",
+  "tag": ""
+ },
+ {
+  "digest": "",
+  "error": "couldn't parse image name \"bad-.com/app\": invalid reference format",
+  "image": "bad-.com/app",
+  "ok": false,
+  "repo": "",
+  "tag": ""
+ },
+ {
+  "digest": "",
+  "error": "couldn't parse image name \"a..b/app\": invalid reference format",
+  "image": "a..b/app",
+  "ok": false,
+  "repo": "",
+  "tag": ""
+ },
+ {
+  "digest": "",
+  "error": "",
+  "image": "MyHost/app",
+  "ok": true,
+  "repo": "MyHost/app",
+  "tag": "latest"
+ },
+ {
+  "digest": "",
+  "error": "",
+  "image": "Example.COM/app",
+  "ok": true,
+  "repo": "Example.COM/app",
+  "tag": "latest"
+ },
+ {
+  "digest": "",
+  "error": "",
+  "image": "a_b.com/app",
+  "ok": true,
+  "repo": "a_b.com/app",
+  "tag": "latest"
+ },
+ {
+  "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "error": "",
+  "image": "nginx@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "ok": true,
+  "repo": "docker.io/library/nginx",
+  "tag": ""
+ },
+ {
+  "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "error": "",
+  "image": "nginx:1.0@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "ok": true,
+  "repo": "docker.io/library/nginx",
+  "tag": "1.0"
+ },
+ {
+  "digest": "sha384:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "error": "",
+  "image": "nginx@sha384:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "ok": true,
+  "repo": "docker.io/library/nginx",
+  "tag": ""
+ },
+ {
+  "digest": "sha512:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+  "error": "",
+  "image": "nginx@sha512:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+  "ok": true,
+  "repo": "docker.io/library/nginx",
+  "tag": ""
+ },
+ {
+  "digest": "",
+  "error": "couldn't parse image name \"nginx@sha256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\": invalid checksum digest format",
+  "image": "nginx@sha256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+  "ok": false,
+  "repo": "",
+  "tag": ""
+ },
+ {
+  "digest": "",
+  "error": "couldn't parse image name \"nginx@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\": invalid checksum digest length",
+  "image": "nginx@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "ok": false,
+  "repo": "",
+  "tag": ""
+ },
+ {
+  "digest": "",
+  "error": "couldn't parse image name \"nginx@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\": invalid checksum digest length",
+  "image": "nginx@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "ok": false,
+  "repo": "",
+  "tag": ""
+ },
+ {
+  "digest": "",
+  "error": "couldn't parse image name \"nginx@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\": invalid reference format",
+  "image": "nginx@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "ok": false,
+  "repo": "",
+  "tag": ""
+ },
+ {
+  "digest": "",
+  "error": "couldn't parse image name \"nginx@sha256:gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg\": invalid reference format",
+  "image": "nginx@sha256:gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg",
+  "ok": false,
+  "repo": "",
+  "tag": ""
+ },
+ {
+  "digest": "",
+  "error": "couldn't parse image name \"nginx@md5:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\": unsupported digest algorithm",
+  "image": "nginx@md5:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "ok": false,
+  "repo": "",
+  "tag": ""
+ },
+ {
+  "digest": "",
+  "error": "couldn't parse image name \"nginx@SHA256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\": invalid reference format: repository name (library/nginx@SHA256) must be lowercase",
+  "image": "nginx@SHA256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "ok": false,
+  "repo": "",
+  "tag": ""
+ },
+ {
+  "digest": "",
+  "error": "couldn't parse image name \"nginx@sha256+b64:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\": unsupported digest algorithm",
+  "image": "nginx@sha256+b64:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "ok": false,
+  "repo": "",
+  "tag": ""
+ },
+ {
+  "digest": "",
+  "error": "couldn't parse image name \"nginx@sha256.v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\": unsupported digest algorithm",
+  "image": "nginx@sha256.v1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "ok": false,
+  "repo": "",
+  "tag": ""
+ },
+ {
+  "digest": "",
+  "error": "couldn't parse image name \"nginx@1sha:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\": invalid reference format",
+  "image": "nginx@1sha:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "ok": false,
+  "repo": "",
+  "tag": ""
+ },
+ {
+  "digest": "",
+  "error": "couldn't parse image name \"nginx@sha256:\": invalid reference format",
+  "image": "nginx@sha256:",
+  "ok": false,
+  "repo": "",
+  "tag": ""
+ },
+ {
+  "digest": "",
+  "error": "couldn't parse image name \"nginx@sha256\": invalid reference format",
+  "image": "nginx@sha256",
+  "ok": false,
+  "repo": "",
+  "tag": ""
+ },
+ {
+  "digest": "",
+  "error": "couldn't parse image name \"nginx@\": invalid reference format",
+  "image": "nginx@",
+  "ok": false,
+  "repo": "",
+  "tag": ""
+ },
+ {
+  "digest": "",
+  "error": "couldn't parse image name \"@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\": invalid reference format",
+  "image": "@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "ok": false,
+  "repo": "",
+  "tag": ""
+ },
+ {
+  "digest": "",
+  "error": "couldn't parse image name \"nginx@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\": invalid reference format",
+  "image": "nginx@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "ok": false,
+  "repo": "",
+  "tag": ""
+ },
+ {
+  "digest": "",
+  "error": "couldn't parse image name \"NGINX\": invalid reference format: repository name (library/NGINX) must be lowercase",
+  "image": "NGINX",
+  "ok": false,
+  "repo": "",
+  "tag": ""
+ },
+ {
+  "digest": "",
+  "error": "couldn't parse image name \"Nginx:latest\": invalid reference format: repository name (library/Nginx) must be lowercase",
+  "image": "Nginx:latest",
+  "ok": false,
+  "repo": "",
+  "tag": ""
+ },
+ {
+  "digest": "",
+  "error": "couldn't parse image name \"library/Nginx\": invalid reference format: repository name (library/Nginx) must be lowercase",
+  "image": "library/Nginx",
+  "ok": false,
+  "repo": "",
+  "tag": ""
+ },
+ {
+  "digest": "",
+  "error": "couldn't parse image name \"docker.io/Library/nginx\": invalid reference format: repository name (Library/nginx) must be lowercase",
+  "image": "docker.io/Library/nginx",
+  "ok": false,
+  "repo": "",
+  "tag": ""
+ },
+ {
+  "digest": "",
+  "error": "",
+  "image": "nginx:TAG",
+  "ok": true,
+  "repo": "docker.io/library/nginx",
+  "tag": "TAG"
+ },
+ {
+  "digest": "",
+  "error": "couldn't parse image name \"nginx:\": invalid reference format",
+  "image": "nginx:",
+  "ok": false,
+  "repo": "",
+  "tag": ""
+ },
+ {
+  "digest": "",
+  "error": "couldn't parse image name \"nginx:-t\": invalid reference format",
+  "image": "nginx:-t",
+  "ok": false,
+  "repo": "",
+  "tag": ""
+ },
+ {
+  "digest": "",
+  "error": "couldn't parse image name \"nginx:.t\": invalid reference format",
+  "image": "nginx:.t",
+  "ok": false,
+  "repo": "",
+  "tag": ""
+ },
+ {
+  "digest": "",
+  "error": "",
+  "image": "nginx:_t",
+  "ok": true,
+  "repo": "docker.io/library/nginx",
+  "tag": "_t"
+ },
+ {
+  "digest": "",
+  "error": "",
+  "image": "nginx:a.b-c_d",
+  "ok": true,
+  "repo": "docker.io/library/nginx",
+  "tag": "a.b-c_d"
+ },
+ {
+  "digest": "",
+  "error": "",
+  "image": "nginx:tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt",
+  "ok": true,
+  "repo": "docker.io/library/nginx",
+  "tag": "tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt"
+ },
+ {
+  "digest": "",
+  "error": "couldn't parse image name \"nginx:ttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt\": invalid reference format",
+  "image": "nginx:ttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt",
+  "ok": false,
+  "repo": "",
+  "tag": ""
+ },
+ {
+  "digest": "",
+  "error": "couldn't parse image name \"nginx::t\": invalid reference format",
+  "image": "nginx::t",
+  "ok": false,
+  "repo": "",
+  "tag": ""
+ },
+ {
+  "digest": "",
+  "error": "couldn't parse image name \"nginx:a:b\": invalid reference format",
+  "image": "nginx:a:b",
+  "ok": false,
+  "repo": "",
+  "tag": ""
+ },
+ {
+  "digest": "",
+  "error": "",
+  "image": "a__b",
+  "ok": true,
+  "repo": "docker.io/library/a__b",
+  "tag": "latest"
+ },
+ {
+  "digest": "",
+  "error": "couldn't parse image name \"a___b\": invalid reference format",
+  "image": "a___b",
+  "ok": false,
+  "repo": "",
+  "tag": ""
+ },
+ {
+  "digest": "",
+  "error": "",
+  "image": "a--b",
+  "ok": true,
+  "repo": "docker.io/library/a--b",
+  "tag": "latest"
+ },
+ {
+  "digest": "",
+  "error": "couldn't parse image name \"a..b\": invalid reference format",
+  "image": "a..b",
+  "ok": false,
+  "repo": "",
+  "tag": ""
+ },
+ {
+  "digest": "",
+  "error": "couldn't parse image name \"a._b\": invalid reference format",
+  "image": "a._b",
+  "ok": false,
+  "repo": "",
+  "tag": ""
+ },
+ {
+  "digest": "",
+  "error": "couldn't parse image name \"-a\": invalid reference format",
+  "image": "-a",
+  "ok": false,
+  "repo": "",
+  "tag": ""
+ },
+ {
+  "digest": "",
+  "error": "couldn't parse image name \"a-\": invalid reference format",
+  "image": "a-",
+  "ok": false,
+  "repo": "",
+  "tag": ""
+ },
+ {
+  "digest": "",
+  "error": "couldn't parse image name \"a//b\": invalid reference format",
+  "image": "a//b",
+  "ok": false,
+  "repo": "",
+  "tag": ""
+ },
+ {
+  "digest": "",
+  "error": "couldn't parse image name \"/a\": invalid reference format",
+  "image": "/a",
+  "ok": false,
+  "repo": "",
+  "tag": ""
+ },
+ {
+  "digest": "",
+  "error": "couldn't parse image name \"a/\": invalid reference format",
+  "image": "a/",
+  "ok": false,
+  "repo": "",
+  "tag": ""
+ },
+ {
+  "digest": "",
+  "error": "couldn't parse image name \" nginx\": invalid reference format",
+  "image": " nginx",
+  "ok": false,
+  "repo": "",
+  "tag": ""
+ },
+ {
+  "digest": "",
+  "error": "couldn't parse image name \"nginx \": invalid reference format",
+  "image": "nginx ",
+  "ok": false,
+  "repo": "",
+  "tag": ""
+ },
+ {
+  "digest": "",
+  "error": "couldn't parse image name \"ng inx\": invalid reference format",
+  "image": "ng inx",
+  "ok": false,
+  "repo": "",
+  "tag": ""
+ },
+ {
+  "digest": "",
+  "error": "couldn't parse image name \"ng\\tinx\": invalid reference format",
+  "image": "ng\tinx",
+  "ok": false,
+  "repo": "",
+  "tag": ""
+ },
+ {
+  "digest": "",
+  "error": "couldn't parse image name \"a?b\": invalid reference format",
+  "image": "a?b",
+  "ok": false,
+  "repo": "",
+  "tag": ""
+ },
+ {
+  "digest": "",
+  "error": "couldn't parse image name \"http://docker.io/nginx\": invalid reference format",
+  "image": "http://docker.io/nginx",
+  "ok": false,
+  "repo": "",
+  "tag": ""
+ },
+ {
+  "digest": "",
+  "error": "couldn't parse image name \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\": invalid repository name (aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa), cannot specify 64-byte hexadecimal strings",
+  "image": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "ok": false,
+  "repo": "",
+  "tag": ""
+ },
+ {
+  "digest": "",
+  "error": "",
+  "image": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:latest",
+  "ok": true,
+  "repo": "docker.io/library/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "tag": "latest"
+ },
+ {
+  "digest": "",
+  "error": "",
+  "image": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "ok": true,
+  "repo": "docker.io/library/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "tag": "latest"
+ },
+ {
+  "digest": "",
+  "error": "",
+  "image": "docker.io/library/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "ok": true,
+  "repo": "docker.io/library/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "tag": "latest"
+ },
+ {
+  "digest": "",
+  "error": "couldn't parse image name \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\": repository name must not be more than 255 characters",
+  "image": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "ok": false,
+  "repo": "",
+  "tag": ""
+ },
+ {
+  "digest": "",
+  "error": "",
+  "image": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "ok": true,
+  "repo": "docker.io/library/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "tag": "latest"
+ },
+ {
+  "digest": "",
+  "error": "couldn't parse image name \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\": repository name must not be more than 255 characters",
+  "image": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "ok": false,
+  "repo": "",
+  "tag": ""
+ },
+ {
+  "digest": "",
+  "error": "",
+  "image": "example.com/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "ok": true,
+  "repo": "example.com/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "tag": "latest"
+ },
+ {
+  "digest": "",
+  "error": "couldn't parse image name \"example.com/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\": repository name must not be more than 255 characters",
+  "image": "example.com/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "ok": false,
+  "repo": "",
+  "tag": ""
+ },
+ {
+  "digest": "",
+  "error": "couldn't parse image name \"UPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUP\": invalid reference format: repository name (library/UPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUP) must be lowercase",
+  "image": "UPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUPUP",
+  "ok": false,
+  "repo": "",
+  "tag": ""
+ }
+]

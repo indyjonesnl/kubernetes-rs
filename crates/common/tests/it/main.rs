@@ -54,6 +54,7 @@ mod auth_integration_test;
 mod dra_test;
 mod field_selector_escape;
 mod oracle_authznode;
+mod oracle_imagename;
 mod oracle_selectable_fields;
 mod oracle_selectors;
 mod robfig_cron;

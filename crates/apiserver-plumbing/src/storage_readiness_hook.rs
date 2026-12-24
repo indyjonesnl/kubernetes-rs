@@ -18,7 +18,7 @@
 //! (`staging/src/k8s.io/apiserver/pkg/server/config.go:447`).
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -26,6 +26,23 @@ use tracing::{error, info, warn};
 
 /// `StorageInitializationTimeout` default (config.go:447).
 pub const STORAGE_INITIALIZATION_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// `--storage-initialization-timeout` in nanoseconds.
+static CONFIGURED_TIMEOUT: AtomicU64 =
+    AtomicU64::new(STORAGE_INITIALIZATION_TIMEOUT.as_nanos() as u64);
+
+/// `Config.StorageInitializationTimeout` (server_run_options.go:156): set
+/// before the hook is spawned.
+pub fn set_storage_initialization_timeout(timeout: Duration) {
+    CONFIGURED_TIMEOUT.store(
+        u64::try_from(timeout.as_nanos()).unwrap_or(u64::MAX),
+        Ordering::SeqCst,
+    );
+}
+
+pub fn storage_initialization_timeout() -> Duration {
+    Duration::from_nanos(CONFIGURED_TIMEOUT.load(Ordering::SeqCst))
+}
 
 /// Post-start hook name (server.go:316).
 pub const STORAGE_READINESS_HOOK: &str = "storage-readiness";
@@ -182,7 +199,7 @@ pub fn spawn_for_backend(storage: Arc<kubernetes_rs_storage::StorageBackend>) ->
     if !gate_enabled() {
         return false;
     }
-    let hook = Arc::new(StorageReadinessHook::new(STORAGE_INITIALIZATION_TIMEOUT));
+    let hook = Arc::new(StorageReadinessHook::new(storage_initialization_timeout()));
     let ready = Arc::new(AtomicBool::new(false));
     register_resource_storages(&hook, ready.clone());
     tokio::spawn(async move {

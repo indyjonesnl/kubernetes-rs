@@ -86,6 +86,7 @@ mod runtime_prestop_exit_test;
 mod sandbox_condition;
 mod sandbox_lookup_isolation;
 mod sandbox_observation;
+mod seccomp_default;
 mod server_extended_test;
 mod server_stats_volume_unit;
 mod sidecar_containers_test;

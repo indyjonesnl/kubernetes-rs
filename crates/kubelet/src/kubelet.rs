@@ -2113,6 +2113,16 @@ impl Kubelet {
         self
     }
 
+    /// `--seccomp-default` / `seccompDefault`. Call right after construction,
+    /// like [`Self::with_resolv_conf`].
+    pub fn with_seccomp_default(mut self, seccomp_default: bool) -> Self {
+        let rt = Arc::get_mut(&mut self.runtime)
+            .expect("runtime handle is unshared at construction time");
+        let updated = rt.clone().with_seccomp_default(seccomp_default);
+        *rt = updated;
+        self
+    }
+
     /// Set the host resolver file (`--resolv-conf`; empty disables the host
     /// base and falls back to localhost, `dns.go:431`).
     pub fn with_resolv_conf(mut self, path: &str) -> Self {

@@ -768,6 +768,9 @@ pub struct CriContainerRuntime {
     /// Host resolver file (`--resolv-conf`, upstream default `/etc/resolv.conf`)
     /// used as the base of every pod's DNS config (`dns.go` `ResolverConfig`).
     pub resolv_conf: String,
+    /// `kubeGenericRuntimeManager.seccompDefault`: `RuntimeDefault` for a
+    /// container with no seccomp profile.
+    seccomp_default: bool,
     /// Node name, the `nodeRef` of upstream's DNS `Configurer` (node events).
     pub node_name: String,
     /// Node IPs (upstream `Configurer.nodeIPs`) used for the localhost
@@ -926,6 +929,7 @@ impl CriContainerRuntime {
             cluster_dns: Vec::new(),
             cluster_domain: "cluster.local".to_string(),
             resolv_conf: "/etc/resolv.conf".to_string(),
+            seccomp_default: false,
             node_name: String::new(),
             node_ips: Vec::new(),
             host_ips: Arc::new(std::sync::Mutex::new(Vec::new())),
@@ -1168,6 +1172,13 @@ impl CriContainerRuntime {
             .map(String::from)
             .collect();
         self.cluster_domain = cluster_domain.to_string();
+        self
+    }
+
+    /// `--seccomp-default` / `seccompDefault`.
+    #[must_use]
+    pub fn with_seccomp_default(mut self, seccomp_default: bool) -> Self {
+        self.seccomp_default = seccomp_default;
         self
     }
 
@@ -2439,6 +2450,9 @@ impl CriContainerRuntime {
             )
         })?;
         translate::set_container_user_namespace(&mut cfg, userns);
+        if self.seccomp_default {
+            translate::apply_seccomp_default(&mut cfg);
+        }
         // `getImageUser` + `verifyRunAsNonRoot` (`generateContainerConfig`,
         // kuberuntime_container.go:350-358), then the image-user fallback for
         // `RunAsUser`/`RunAsUsername` (`security_context.go:51-57`). Errors here

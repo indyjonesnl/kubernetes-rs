@@ -150,6 +150,20 @@ mod tests {
         assert!(resolve_fail_swap_on(None, Some(&on)));
     }
 
+    /// server.go:1312 ORs the flag and the config field.
+    #[test]
+    fn resolve_seccomp_default_is_flag_or_file() {
+        use kubernetes_rs_kubelet::config::resolve_seccomp_default;
+        let parse = |yaml: &str| -> KubeletConfiguration { serde_yaml::from_str(yaml).unwrap() };
+        let on = parse("seccompDefault: true");
+        let off = parse("seccompDefault: false");
+        assert!(!resolve_seccomp_default(None, None));
+        assert!(resolve_seccomp_default(Some(true), Some(&off)));
+        assert!(resolve_seccomp_default(None, Some(&on)));
+        assert!(resolve_seccomp_default(Some(false), Some(&on)));
+        assert!(!resolve_seccomp_default(None, Some(&off)));
+    }
+
     // ---- validation ----
 
     #[test]

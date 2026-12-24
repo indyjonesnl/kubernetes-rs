@@ -2,11 +2,12 @@
 //! `staging/src/k8s.io/dynamic-resource-allocation/structured/internal/stable/pools_stable.go`
 //! (`NodeMatches`, `GatherPools`, `addSlice`, `poolIsInvalid`,
 //! `checkSlicesInPool`) plus the `Features` set from
-//! `structured/internal/types.go`.
+//! `structured/internal/types.go`. For the incubating and experimental tiers
+//! it follows `incubating/pools_incubating.go`, whose `buildPool` separates
+//! the counter-set slices of a pool from its device slices.
 //!
-//! Slice 2a of #4928 (structured allocator): which pools of ResourceSlices are
-//! visible from a node, and whether each is incomplete or invalid. Nothing
-//! consumes it yet; the allocator itself follows in later slices.
+//! Which pools of ResourceSlices are visible from a node, and whether each is
+//! incomplete or invalid.
 //!
 //! Deviations (Rust): the pools are returned sorted by `driver/pool` (Go
 //! iterates a map in random order), and slices are borrowed rather than
@@ -17,7 +18,7 @@
 //! matcher the sibling plugins use.
 
 use kubernetes_rs_common::affinity::{matches_node_selector, node_selector_error};
-use kubernetes_rs_common::resources::{Node, NodeSelector, ResourceSlice};
+use kubernetes_rs_common::resources::{CounterSet, Node, NodeSelector, ResourceSlice};
 use std::collections::BTreeMap;
 
 /// `internal.Features` (types.go): optional functionality during ResourceClaim
@@ -116,7 +117,28 @@ pub struct Pool<'a> {
     pub is_incomplete: bool,
     pub is_invalid: bool,
     pub invalid_reason: String,
+    /// The slices with devices for the node (`DeviceSlicesTargetingNode`).
     pub slices: Vec<&'a ResourceSlice>,
+    /// The pool's other slices, whose devices still consume counters
+    /// (`DeviceSlicesNotTargetingNode`).
+    pub slices_not_targeting_node: Vec<&'a ResourceSlice>,
+    /// `CounterSets`, keyed by name. Empty without PartitionableDevices.
+    pub counter_sets: BTreeMap<String, &'a CounterSet>,
+}
+
+impl Pool<'_> {
+    /// A pool which nothing gets allocated from.
+    fn unusable(id: PoolId, is_incomplete: bool, invalid_reason: Option<String>) -> Self {
+        Pool {
+            id,
+            is_incomplete,
+            is_invalid: invalid_reason.is_some(),
+            invalid_reason: invalid_reason.unwrap_or_default(),
+            slices: Vec::new(),
+            slices_not_targeting_node: Vec::new(),
+            counter_sets: BTreeMap::new(),
+        }
+    }
 }
 
 /// `NodeMatches` (pools_stable.go:30-44): an invalid node selector is an
@@ -143,7 +165,7 @@ pub fn node_matches(
     Ok(node.is_some_and(|node| matches_node_selector(node, selector)))
 }
 
-/// `GatherPools` (pools_stable.go:55-136): all resource pools which provide
+/// `GatherPools` (pools_stable.go:55-136, pools_incubating.go:55-162): all resource pools which provide
 /// devices that are accessible from `node`. Out-dated slices are silently
 /// ignored; pools may be incomplete or invalid, which is recorded.
 pub fn gather_pools<'a>(
@@ -152,10 +174,19 @@ pub fn gather_pools<'a>(
     features: Features,
 ) -> Result<Vec<Pool<'a>>, String> {
     let mut pools: BTreeMap<PoolId, Vec<&'a ResourceSlice>> = BTreeMap::new();
+    let stable = Tier::select(features) == Tier::Stable;
 
     for slice in slices {
         let spec = &slice.spec;
         if !features.partitionable_devices && spec.per_device_node_selection.is_some() {
+            continue;
+        }
+        if !stable && !spec.shared_counters.is_empty() {
+            // "Always include slices with SharedCounters since they are needed
+            // to use a pool regardless of their node selector."
+            if features.partitionable_devices {
+                add_slice(&mut pools, slice);
+            }
             continue;
         }
         let node_name = spec.node_name.as_deref().unwrap_or("");
@@ -199,27 +230,117 @@ pub fn gather_pools<'a>(
     let mut result = Vec::with_capacity(pools.len());
     for (id, pool_slices) in pools {
         let first = pool_slices[0];
-        let mut is_complete = pool_slices.len() as i64 == first.spec.pool.resource_slice_count;
+        let count = first.spec.pool.resource_slice_count;
+        let mut is_complete = pool_slices.len() as i64 == count;
+        // The incubating tier looks at all slices of an incomplete pool only.
+        let mut all_slices = Vec::new();
         if !is_complete {
-            let (is_obsolete, num_slices) =
+            let (is_obsolete, found) =
                 check_slices_in_pool(slices, &id, first.spec.pool.generation);
             if is_obsolete {
                 // "the DRA driver is in the process of replacing the current
                 // generation": ignore the pool.
                 continue;
             }
-            is_complete = num_slices == first.spec.pool.resource_slice_count;
+            is_complete = found.len() as i64 == count;
+            all_slices = found;
         }
-        let (is_invalid, invalid_reason) = pool_is_invalid(&pool_slices);
-        result.push(Pool {
-            id,
-            is_incomplete: !is_complete,
-            is_invalid,
-            invalid_reason,
-            slices: pool_slices,
-        });
+        if stable {
+            let invalid = validate_device_names(&pool_slices).err();
+            result.push(Pool {
+                is_invalid: invalid.is_some(),
+                invalid_reason: invalid.unwrap_or_default(),
+                slices: pool_slices,
+                ..Pool::unusable(id, !is_complete, None)
+            });
+        } else if is_complete {
+            result.push(build_pool(id, pool_slices, features, &all_slices));
+        } else {
+            // Kept so that allocationMode All does not succeed without
+            // considering all devices.
+            result.push(Pool::unusable(id, true, None));
+        }
     }
     Ok(result)
+}
+
+/// `buildPool` (pools_incubating.go:195-303). `all_slices` is empty if
+/// `slices` already are all of the pool's slices.
+fn build_pool<'a>(
+    id: PoolId,
+    slices: Vec<&'a ResourceSlice>,
+    features: Features,
+    all_slices: &[&'a ResourceSlice],
+) -> Pool<'a> {
+    let (counter_set_slices, device_slices): (Vec<_>, Vec<_>) = slices
+        .iter()
+        .partition(|s| features.partitionable_devices && !s.spec.shared_counters.is_empty());
+    if let Err(reason) = validate_device_names(&device_slices) {
+        return Pool::unusable(id, false, Some(reason));
+    }
+    if !features.partitionable_devices {
+        return Pool {
+            slices: device_slices,
+            ..Pool::unusable(id, false, None)
+        };
+    }
+
+    let not_targeting: Vec<&'a ResourceSlice> = all_slices
+        .iter()
+        .copied()
+        .filter(|a| !slices.iter().any(|s| s.metadata.name == a.metadata.name))
+        .collect();
+    let counter_sets = get_and_validate_counter_sets(&counter_set_slices).and_then(|sets| {
+        validate_device_counter_consumption(&sets, &slices)?;
+        // The devices of the other slices consume counters too.
+        validate_device_counter_consumption(&sets, &not_targeting)?;
+        Ok(sets)
+    });
+    match counter_sets {
+        Ok(counter_sets) => Pool {
+            slices: device_slices,
+            slices_not_targeting_node: not_targeting,
+            counter_sets,
+            ..Pool::unusable(id, false, None)
+        },
+        Err(reason) => Pool::unusable(id, false, Some(reason)),
+    }
+}
+
+/// `getAndValidateCounterSets` (pools_incubating.go:305-318).
+fn get_and_validate_counter_sets<'a>(
+    slices: &[&'a ResourceSlice],
+) -> Result<BTreeMap<String, &'a CounterSet>, String> {
+    let mut counter_sets = BTreeMap::new();
+    for set in slices.iter().flat_map(|s| &s.spec.shared_counters) {
+        if counter_sets.insert(set.name.clone(), set).is_some() {
+            return Err(format!("duplicate counter set name {}", set.name));
+        }
+    }
+    Ok(counter_sets)
+}
+
+/// `validateDeviceCounterConsumption` (pools_incubating.go:335-355).
+fn validate_device_counter_consumption(
+    counter_sets: &BTreeMap<String, &CounterSet>,
+    slices: &[&ResourceSlice],
+) -> Result<(), String> {
+    for device in slices.iter().flat_map(|s| &s.spec.devices) {
+        for consumption in &device.consumes_counters {
+            let Some(set) = counter_sets.get(&consumption.counter_set) else {
+                return Err(format!("counter set {} not found", consumption.counter_set));
+            };
+            for name in consumption.counters.iter().flatten().map(|(n, _)| n) {
+                if !set.counters.iter().flatten().any(|(n, _)| n == name) {
+                    return Err(format!(
+                        "counter {name} not found in counter set {}",
+                        set.name
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// `addSlice` (pools_stable.go:138-169).
@@ -244,36 +365,40 @@ fn add_slice<'a>(pools: &mut BTreeMap<PoolId, Vec<&'a ResourceSlice>>, s: &'a Re
     pool.push(s);
 }
 
-/// `poolIsInvalid` (pools_stable.go:171-183).
-fn pool_is_invalid(slices: &[&ResourceSlice]) -> (bool, String) {
+/// `poolIsInvalid` (pools_stable.go:171-183), `validateDeviceNames`
+/// (pools_incubating.go:320-333).
+fn validate_device_names(slices: &[&ResourceSlice]) -> Result<(), String> {
     let mut devices = std::collections::HashSet::new();
-    for slice in slices {
-        for device in &slice.spec.devices {
-            if !devices.insert(device.name.as_str()) {
-                return (true, format!("duplicate device name {}", device.name));
-            }
+    for device in slices.iter().flat_map(|s| &s.spec.devices) {
+        if !devices.insert(device.name.as_str()) {
+            return Err(format!("duplicate device name {}", device.name));
         }
     }
-    (false, String::new())
+    Ok(())
 }
 
-/// `checkSlicesInPool` (pools_stable.go:185-215): an expensive check of all
-/// slices in the pool. Returns whether the current generation is obsolete
-/// (a newer one exists) and the number of slices with `generation`.
-fn check_slices_in_pool(slices: &[ResourceSlice], id: &PoolId, generation: i64) -> (bool, i64) {
-    let mut num_slices = 0;
+/// `checkSlicesInPool` (pools_stable.go:185-215, pools_incubating.go:357-384):
+/// an expensive check of all slices in the pool. Returns whether the current
+/// generation is obsolete (a newer one exists) and the slices with
+/// `generation`.
+fn check_slices_in_pool<'a>(
+    slices: &'a [ResourceSlice],
+    id: &PoolId,
+    generation: i64,
+) -> (bool, Vec<&'a ResourceSlice>) {
+    let mut found = Vec::new();
     for slice in slices {
         if slice.spec.driver != id.driver || slice.spec.pool.name != id.pool {
             continue;
         }
         match slice.spec.pool.generation.cmp(&generation) {
-            std::cmp::Ordering::Equal => num_slices += 1,
+            std::cmp::Ordering::Equal => found.push(slice),
             // "The caller must have missed some other slice in the pool."
-            std::cmp::Ordering::Greater => return (true, 0),
+            std::cmp::Ordering::Greater => return (true, Vec::new()),
             std::cmp::Ordering::Less => {}
         }
     }
-    (false, num_slices)
+    (false, found)
 }
 
 #[cfg(test)]
@@ -419,6 +544,51 @@ mod tests {
             gather_pools(&slices, Some(&node("n1", json!({}))), Features::default()).unwrap();
         assert!(pools[0].is_invalid);
         assert_eq!(pools[0].invalid_reason, "duplicate device name x");
+    }
+
+    #[test]
+    fn invalid_counter_sets_and_consumption_invalidate_the_pool() {
+        let pool = |counters: serde_json::Value, consumes: serde_json::Value| {
+            let spec = |name: &str, extra: serde_json::Value| {
+                let mut spec = json!({"driver": "d", "allNodes": true,
+                    "pool": {"name": "p", "generation": 1, "resourceSliceCount": 2}});
+                spec.as_object_mut()
+                    .unwrap()
+                    .extend(extra.as_object().unwrap().clone());
+                slice(json!({"metadata": {"name": name}, "spec": spec}))
+            };
+            let slices = vec![
+                spec("c", json!({"sharedCounters": counters})),
+                spec(
+                    "d",
+                    json!({"devices": [{"name": "x", "consumesCounters": consumes}]}),
+                ),
+            ];
+            let features = Features {
+                partitionable_devices: true,
+                ..Default::default()
+            };
+            let pools = gather_pools(&slices, None, features).unwrap();
+            (pools[0].is_invalid, pools[0].invalid_reason.clone())
+        };
+        let set = json!({"name": "cs", "counters": {"mem": {"value": "1"}}});
+        let uses = |set: &str, counter: &str| json!([{"counterSet": set, "counters": {counter: {"value": "1"}}}]);
+        assert_eq!(
+            pool(json!([set]), uses("cs", "mem")),
+            (false, String::new())
+        );
+        assert_eq!(
+            pool(json!([set, set]), uses("cs", "mem")).1,
+            "duplicate counter set name cs"
+        );
+        assert_eq!(
+            pool(json!([set]), uses("no", "mem")).1,
+            "counter set no not found"
+        );
+        assert_eq!(
+            pool(json!([set]), uses("cs", "cpu")).1,
+            "counter cpu not found in counter set cs"
+        );
     }
 
     #[test]

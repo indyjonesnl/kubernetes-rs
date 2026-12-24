@@ -24,6 +24,32 @@ mod tests {
     use super::*;
     use kubernetes_rs_common::feature_gates::{self, Feature};
 
+    /// `--etcd-count-metric-poll-period` (server/options/etcd.go:87,196):
+    /// default 1m; 0 and negative values disable the observer.
+    #[test]
+    fn etcd_count_metric_poll_period_flag() {
+        let period = |extra: &[&str]| {
+            let mut v = vec!["api-server"];
+            v.extend_from_slice(extra);
+            Args::try_parse_from(v)
+                .unwrap()
+                .etcd_count_metric_poll_period
+        };
+        assert_eq!(period(&[]), 60_000_000_000);
+        assert_eq!(
+            period(&["--etcd-count-metric-poll-period=10s"]),
+            10_000_000_000
+        );
+        assert_eq!(period(&["--etcd-count-metric-poll-period=0"]), 0);
+        assert_eq!(
+            period(&["--etcd-count-metric-poll-period=-1s"]),
+            -1_000_000_000
+        );
+        assert!(
+            Args::try_parse_from(["api-server", "--etcd-count-metric-poll-period=abc"]).is_err()
+        );
+    }
+
     /// Shutdown flags (server_run_options.go:387-399): defaults, parsing and
     /// `Validate`.
     #[test]

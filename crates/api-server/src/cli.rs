@@ -90,6 +90,17 @@ pub struct Args {
     )]
     pub etcd_compaction_interval: std::time::Duration,
 
+    /// `--etcd-count-metric-poll-period` (server/options/etcd.go:196): how
+    /// often the stored objects of each resource are counted; `0` or less
+    /// disables the collection (registry/store.go:1637).
+    #[arg(
+        long,
+        default_value = "1m0s",
+        allow_hyphen_values = true,
+        value_parser = kubernetes_rs_common::go_duration::parse_go_duration
+    )]
+    pub etcd_count_metric_poll_period: i64,
+
     /// `--etcd-healthcheck-timeout` (server/options/etcd.go:202): the timeout
     /// of the `etcd` check on `/healthz` and `/livez`; `0` keeps the 2s default.
     #[arg(
@@ -1183,6 +1194,7 @@ pub async fn run_cli() -> Result<()> {
         args.enable_priority_and_fairness,
     );
     let mut apf_debug: Option<Arc<dyn crate::flow_control_debug::ApfDebug>> = None;
+    let mut apf_tracker = None;
     if args.enable_priority_and_fairness {
         let engine = Arc::new(flow_control::FlowControlEngine::with_limits(
             storage.clone(),
@@ -1209,16 +1221,9 @@ pub async fn run_cli() -> Result<()> {
             post_start_hooks::global(),
             engine,
             tracker.clone(),
-            stop_rx.clone(),
-        );
-        // `Store.startObservingCount` (store.go:1638): poll the stores' object
-        // counts into the tracker for the list estimator.
-        tokio::spawn(flow_control_stats_poller::run(
-            storage.clone(),
-            tracker,
-            flow_control_stats_poller::COUNT_METRIC_POLL_PERIOD,
             stop_rx,
-        ));
+        );
+        apf_tracker = Some(tracker);
         flow_control_filter::install_flow_control(apf);
         info!("API Priority and Fairness enabled");
     } else {
@@ -1240,6 +1245,20 @@ pub async fn run_cli() -> Result<()> {
             post_start_hooks::global(),
         );
     }
+
+    // `Store.startObservingCount` (store.go:1637-1638): count each resource's
+    // stored objects for the metrics and, under APF, the list estimator. A
+    // period of 0 or less disables it.
+    let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
+    std::mem::forget(stop_tx);
+    tokio::spawn(flow_control_stats_poller::run(
+        storage.clone(),
+        apf_tracker,
+        std::time::Duration::from_nanos(
+            u64::try_from(args.etcd_count_metric_poll_period).unwrap_or(0),
+        ),
+        stop_rx,
+    ));
 
     // Create shared state with CA certificate and Prometheus client
     // `generic.Plugin.ValidateInitialization` starts the MutatingAdmissionPolicy

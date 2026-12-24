@@ -339,10 +339,8 @@ pub fn record_list_for_key(
     record_storage_list_metrics(group, &resource, num_fetched, num_evald, num_returned);
 }
 
-/// The `(group, resource)` pairs observed. Upstream starts one observer per
-/// registered `genericregistry.Store`; this server has no store registry, so
-/// the built-in resources are listed here. Custom resources are not observed
-/// (their lists cost the minimum seats: `ObjectCountNotFoundErr`).
+/// The `(group, resource)` pairs [`group_resource_from_key`] knows the group
+/// of.
 pub const OBSERVED_RESOURCES: &[(&str, &str)] = &[
     ("", "pods"),
     ("", "services"),

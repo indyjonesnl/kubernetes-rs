@@ -140,12 +140,17 @@ const NOT_STORAGE_WITH_READINESS: &[&str] = &[
 /// `GroupVersionResource.String()`. Subresources are separate storage-map
 /// entries upstream whose REST (e.g. `StatusREST`) has no `ReadinessCheck`.
 pub fn storage_readiness_gvrs() -> Vec<String> {
+    storage_resources()
+        .map(|k| gvr_string(&k.group, &k.version, &k.resource))
+        .collect()
+}
+
+/// The served resources that have a storage behind them, one per version.
+pub(crate) fn storage_resources() -> impl Iterator<Item = kubernetes_rs_discovery::RegisteredKind> {
     kubernetes_rs_discovery::registered_kinds()
         .into_iter()
         .filter(|k| k.subresource.is_empty())
         .filter(|k| !NOT_STORAGE_WITH_READINESS.contains(&k.resource.as_str()))
-        .map(|k| gvr_string(&k.group, &k.version, &k.resource))
-        .collect()
 }
 
 /// `registerStorageReadinessCheck` for every served group: one

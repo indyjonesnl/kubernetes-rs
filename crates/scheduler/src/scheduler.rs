@@ -308,6 +308,8 @@ pub struct Scheduler<S: Storage + Send + Sync + 'static = StorageBackend> {
     /// reads fall back to an in-process list. API mode keeps its reflectors
     /// in the `DataPlane`.
     pub(crate) storage_listers: std::sync::OnceLock<Arc<crate::data_plane::StorageListers>>,
+    /// See [`Scheduler::with_informer_stop`].
+    informer_stop: kubernetes_rs_common::signal::ShutdownContext,
     /// `Scheduler.Extenders` (scheduler.go): the configured HTTP extenders.
     pub extenders: Vec<Arc<crate::extender::HttpExtender>>,
     /// `Scheduler.APIDispatcher` (scheduler.go:353-355): set only in API mode
@@ -351,6 +353,7 @@ impl Scheduler<StorageBackend> {
             seen: tokio::sync::Mutex::default(),
             api_subs: std::sync::Mutex::new(None),
             storage_listers: std::sync::OnceLock::new(),
+            informer_stop: Default::default(),
             extenders: Vec::new(),
             // scheduler.go:353-355: `if feature.DefaultFeatureGate.Enabled(
             // features.SchedulerAsyncAPICalls) { apiDispatcher =
@@ -404,6 +407,7 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
             seen: tokio::sync::Mutex::default(),
             api_subs: std::sync::Mutex::new(None),
             storage_listers: std::sync::OnceLock::new(),
+            informer_stop: Default::default(),
             extenders: Vec::new(),
             api_dispatcher: None,
         }
@@ -895,6 +899,7 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
                     &gvk_map,
                     self.interval,
                     &claim_cache,
+                    &self.informer_stop,
                 );
                 // `cc.InformerFactory.Start` + `WaitForCacheSync`
                 // (server.go:271-278), then the pod and node handlers'
@@ -914,9 +919,13 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
                         let subs = (api.pods.subscribe(), api.nodes.subscribe());
                         let pods = Arc::clone(&api.pods);
                         let nodes = Arc::clone(&api.nodes);
-                        tokio::spawn(async move { pods.run().await });
-                        tokio::spawn(async move { nodes.run().await });
-                        api.volumes.spawn();
+                        crate::data_plane::spawn_until_stopped(&self.informer_stop, async move {
+                            pods.run().await
+                        });
+                        crate::data_plane::spawn_until_stopped(&self.informer_stop, async move {
+                            nodes.run().await
+                        });
+                        api.volumes.spawn(&self.informer_stop);
                         api.wait_for_cache_sync().await;
                         for p in api.pods.store().items() {
                             self.on_pod_event(&queue, &mut seen, p);
@@ -929,7 +938,7 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
                     DataPlane::Storage(storage) => {
                         let volumes =
                             Arc::new(crate::data_plane::VolumeReflectors::for_storage(storage));
-                        volumes.spawn();
+                        volumes.spawn(&self.informer_stop);
                         volumes.wait_for_cache_sync().await;
                         let _ = self.storage_volumes.set(volumes);
                         // The pods/nodes informers (#3794): the same start +
@@ -937,7 +946,7 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
                         // scheduling cycle reads a half-populated store.
                         let listers =
                             Arc::new(crate::data_plane::StorageListers::for_storage(storage));
-                        listers.spawn();
+                        listers.spawn(&self.informer_stop);
                         listers.wait_for_cache_sync().await;
                         let _ = self.storage_listers.set(listers);
                         // The pod/node informers' initial list.
@@ -960,6 +969,16 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
             })
             .await
             .clone()
+    }
+
+    /// The `ctx` of `informerFactory.Start(ctx.Done())`: the informers
+    /// started by [`Scheduler::start_informers`] stop when it is cancelled.
+    pub fn with_informer_stop(
+        mut self,
+        stop: kubernetes_rs_common::signal::ShutdownContext,
+    ) -> Self {
+        self.informer_stop = stop;
+        self
     }
 
     /// Share the flag behind `/readyz`'s `sched-handler-sync` check

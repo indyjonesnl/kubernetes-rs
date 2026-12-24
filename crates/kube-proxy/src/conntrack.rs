@@ -741,85 +741,90 @@ impl LibcNetlink {
     ) -> (Vec<Vec<u8>>, Result<(), i32>) {
         self.seq = self.seq.wrapping_add(1);
         let seq = self.seq;
-        let req = conntrack_request(family, op, flags, seq, payload);
-        let mut msgs = Vec::new();
-        let last_errno = || {
-            std::io::Error::last_os_error()
-                .raw_os_error()
-                .unwrap_or(libc::EIO)
-        };
-        // SAFETY: plain socket(2); the descriptor is wrapped in `Fd` below.
-        let raw = unsafe {
-            libc::socket(
-                libc::AF_NETLINK,
-                libc::SOCK_RAW | libc::SOCK_CLOEXEC,
-                NETLINK_NETFILTER,
-            )
-        };
-        if raw < 0 {
+        netlink_execute(&conntrack_request(family, op, flags, seq, payload), seq)
+    }
+}
+
+/// One `NETLINK_NETFILTER` round trip (`NetlinkRequest.Execute`,
+/// nl_linux.go): send `req` on a fresh socket and collect the replies to
+/// `seq`.
+pub(crate) fn netlink_execute(req: &[u8], seq: u32) -> (Vec<Vec<u8>>, Result<(), i32>) {
+    let mut msgs = Vec::new();
+    let last_errno = || {
+        std::io::Error::last_os_error()
+            .raw_os_error()
+            .unwrap_or(libc::EIO)
+    };
+    // SAFETY: plain socket(2); the descriptor is wrapped in `Fd` below.
+    let raw = unsafe {
+        libc::socket(
+            libc::AF_NETLINK,
+            libc::SOCK_RAW | libc::SOCK_CLOEXEC,
+            NETLINK_NETFILTER,
+        )
+    };
+    if raw < 0 {
+        return (msgs, Err(last_errno()));
+    }
+    let fd = Fd(raw);
+    let timeout = libc::timeval {
+        tv_sec: 10,
+        tv_usec: 0,
+    };
+    // SAFETY: `timeout` outlives the call and the length matches its type.
+    unsafe {
+        libc::setsockopt(
+            fd.0,
+            libc::SOL_SOCKET,
+            libc::SO_RCVTIMEO,
+            &timeout as *const libc::timeval as *const libc::c_void,
+            std::mem::size_of::<libc::timeval>() as libc::socklen_t,
+        );
+    }
+    // SAFETY: sockaddr_nl is plain old data; zero is a valid "any pid,
+    // no groups" address once the family is set.
+    let mut addr: libc::sockaddr_nl = unsafe { std::mem::zeroed() };
+    addr.nl_family = libc::AF_NETLINK as libc::sa_family_t;
+    // SAFETY: `addr` is a valid sockaddr_nl of the given size.
+    let rc = unsafe {
+        libc::bind(
+            fd.0,
+            &addr as *const libc::sockaddr_nl as *const libc::sockaddr,
+            std::mem::size_of::<libc::sockaddr_nl>() as libc::socklen_t,
+        )
+    };
+    if rc < 0 {
+        return (msgs, Err(last_errno()));
+    }
+    // SAFETY: `req` is a live buffer of `req.len()` bytes; `addr` is the
+    // kernel address (pid 0).
+    let sent = unsafe {
+        libc::sendto(
+            fd.0,
+            req.as_ptr() as *const libc::c_void,
+            req.len(),
+            0,
+            &addr as *const libc::sockaddr_nl as *const libc::sockaddr,
+            std::mem::size_of::<libc::sockaddr_nl>() as libc::socklen_t,
+        )
+    };
+    if sent < 0 {
+        return (msgs, Err(last_errno()));
+    }
+    let mut buf = vec![0u8; 64 * 1024];
+    let mut dump_intr = false;
+    loop {
+        // SAFETY: `buf` is a live writable buffer of `buf.len()` bytes.
+        let n = unsafe { libc::recv(fd.0, buf.as_mut_ptr() as *mut libc::c_void, buf.len(), 0) };
+        if n < 0 {
             return (msgs, Err(last_errno()));
         }
-        let fd = Fd(raw);
-        let timeout = libc::timeval {
-            tv_sec: 10,
-            tv_usec: 0,
-        };
-        // SAFETY: `timeout` outlives the call and the length matches its type.
-        unsafe {
-            libc::setsockopt(
-                fd.0,
-                libc::SOL_SOCKET,
-                libc::SO_RCVTIMEO,
-                &timeout as *const libc::timeval as *const libc::c_void,
-                std::mem::size_of::<libc::timeval>() as libc::socklen_t,
-            );
-        }
-        // SAFETY: sockaddr_nl is plain old data; zero is a valid "any pid,
-        // no groups" address once the family is set.
-        let mut addr: libc::sockaddr_nl = unsafe { std::mem::zeroed() };
-        addr.nl_family = libc::AF_NETLINK as libc::sa_family_t;
-        // SAFETY: `addr` is a valid sockaddr_nl of the given size.
-        let rc = unsafe {
-            libc::bind(
-                fd.0,
-                &addr as *const libc::sockaddr_nl as *const libc::sockaddr,
-                std::mem::size_of::<libc::sockaddr_nl>() as libc::socklen_t,
-            )
-        };
-        if rc < 0 {
-            return (msgs, Err(last_errno()));
-        }
-        // SAFETY: `req` is a live buffer of `req.len()` bytes; `addr` is the
-        // kernel address (pid 0).
-        let sent = unsafe {
-            libc::sendto(
-                fd.0,
-                req.as_ptr() as *const libc::c_void,
-                req.len(),
-                0,
-                &addr as *const libc::sockaddr_nl as *const libc::sockaddr,
-                std::mem::size_of::<libc::sockaddr_nl>() as libc::socklen_t,
-            )
-        };
-        if sent < 0 {
-            return (msgs, Err(last_errno()));
-        }
-        let mut buf = vec![0u8; 64 * 1024];
-        let mut dump_intr = false;
-        loop {
-            // SAFETY: `buf` is a live writable buffer of `buf.len()` bytes.
-            let n =
-                unsafe { libc::recv(fd.0, buf.as_mut_ptr() as *mut libc::c_void, buf.len(), 0) };
-            if n < 0 {
-                return (msgs, Err(last_errno()));
+        match collect_replies(&buf[..n as usize], seq, &mut msgs, &mut dump_intr) {
+            Ok(Replies::More) => {}
+            Ok(Replies::Done) => {
+                return (msgs, if dump_intr { Err(EINTR) } else { Ok(()) });
             }
-            match collect_replies(&buf[..n as usize], seq, &mut msgs, &mut dump_intr) {
-                Ok(Replies::More) => {}
-                Ok(Replies::Done) => {
-                    return (msgs, if dump_intr { Err(EINTR) } else { Ok(()) });
-                }
-                Err(errno) => return (msgs, Err(errno)),
-            }
+            Err(errno) => return (msgs, Err(errno)),
         }
     }
 }

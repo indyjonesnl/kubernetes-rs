@@ -418,6 +418,11 @@ pub struct IptablesManager {
     /// `conntrackTCPLiberal` (proxier.go:197-198, :251-253): the kernel
     /// accepts out-of-window TCP, so INVALID packets need not be dropped.
     conntrack_tcp_liberal: bool,
+    /// `proxier.nfacct`; `None` when the kernel has no nfacct subsystem.
+    nfacct: Option<std::sync::Mutex<Box<dyn crate::nfacct::Interface>>>,
+    /// The counters `proxier.nfAcctCounters` marks as existing: only these
+    /// are referenced by rules.
+    nfacct_counters: std::sync::Mutex<std::collections::BTreeSet<&'static str>>,
 }
 
 impl Default for IptablesManager {
@@ -616,6 +621,8 @@ impl IptablesManager {
             recent_available,
             node_ip: None,
             conntrack_tcp_liberal: false,
+            nfacct: None,
+            nfacct_counters: Default::default(),
         }
     }
 
@@ -692,6 +699,15 @@ impl IptablesManager {
             recent_available,
             node_ip: None,
             conntrack_tcp_liberal,
+            // proxier.go:268-271.
+            nfacct: match crate::nfacct::new() {
+                Ok(runner) => Some(std::sync::Mutex::new(Box::new(runner))),
+                Err(e) => {
+                    error!("Failed to create nfacct runner, nfacct based metrics won't be available: {e}");
+                    None
+                }
+            },
+            nfacct_counters: Default::default(),
         }
     }
 
@@ -769,6 +785,36 @@ impl IptablesManager {
         let _ = self.cleanup();
 
         self.init_sysctls();
+    }
+
+    /// "ensure the nfacct counters" (proxier.go:812-822), part of a full sync.
+    fn ensure_nfacct_counters(&self) {
+        let Some(nfacct) = &self.nfacct else {
+            return;
+        };
+        let mut nfacct = nfacct.lock().unwrap_or_else(|e| e.into_inner());
+        let mut ensured = self
+            .nfacct_counters
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        for name in crate::nfacct::PROXY_COUNTERS {
+            match nfacct.ensure(name) {
+                Ok(()) => {
+                    ensured.insert(name);
+                }
+                Err(e) => {
+                    ensured.remove(name);
+                    error!("Failed to create nfacct counter; the corresponding metric will not be updated, counter={name}: {e}");
+                }
+            }
+        }
+    }
+
+    fn has_nfacct_counter(&self, name: &str) -> bool {
+        self.nfacct_counters
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(name)
     }
 
     /// Ensure the top-level chains and the jumps into them, the part of a full
@@ -872,6 +918,8 @@ impl IptablesManager {
             "KUBE-FORWARD",
             "kubernetes forwarding rules",
         )?;
+
+        self.ensure_nfacct_counters();
 
         Ok(())
     }
@@ -1879,6 +1927,9 @@ impl IptablesManager {
             recent_available: self.recent_available,
             large_cluster_mode: self.large_cluster_mode.load(Ordering::Relaxed),
             updated_services,
+            localhost_nodeports_nfacct: self.localhost_nodeports()
+                && self.ip_family == IpFamily::V4
+                && self.has_nfacct_counter(crate::nfacct::LOCALHOST_NODEPORT_ACCEPTED_COUNTER),
         };
         let svc = crate::proxier_rules::render_service_rules(&input, svc_port_map, endpoints_map);
 
@@ -2024,11 +2075,15 @@ impl IptablesManager {
     }
 
     /// The `KUBE-FORWARD` rules of `syncProxyRules` (proxier.go:1429-1469).
-    /// The nfacct counter on the INVALID drop is not rendered (#5431).
     fn forward_chain_rules(&self) -> String {
         let mut rules = String::new();
         if !self.conntrack_tcp_liberal {
-            rules.push_str("-A KUBE-FORWARD -m conntrack --ctstate INVALID -j DROP\n");
+            rules.push_str("-A KUBE-FORWARD -m conntrack --ctstate INVALID");
+            let counter = crate::nfacct::CT_STATE_INVALID_DROPPED_COUNTER;
+            if self.has_nfacct_counter(counter) {
+                rules.push_str(&format!(" -m nfacct --nfacct-name {counter}"));
+            }
+            rules.push_str(" -j DROP\n");
         }
         let mark = &self.masquerade_mark;
         rules.push_str(&format!(
@@ -2642,6 +2697,107 @@ mod tests {
                 "-A KUBE-FORWARD -m comment --comment \"kubernetes forwarding conntrack rule\" -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT",
             ]
         );
+    }
+
+    /// A kernel whose nfacct accepts, or refuses, every counter.
+    struct FakeNfacct(bool);
+
+    impl crate::nfacct::Interface for FakeNfacct {
+        fn ensure(&mut self, _: &str) -> Result<(), crate::nfacct::Error> {
+            self.0
+                .then_some(())
+                .ok_or(crate::nfacct::Error::NotSupported)
+        }
+        fn add(&mut self, name: &str) -> Result<(), crate::nfacct::Error> {
+            self.ensure(name)
+        }
+        fn get(&mut self, _: &str) -> Result<crate::nfacct::Counter, crate::nfacct::Error> {
+            Err(crate::nfacct::Error::ObjectNotFound)
+        }
+        fn list(
+            &mut self,
+        ) -> (
+            Vec<crate::nfacct::Counter>,
+            Result<(), crate::nfacct::Error>,
+        ) {
+            (Vec::new(), Ok(()))
+        }
+    }
+
+    /// `TestDropInvalidConntrack` (proxier_test.go:2556): the INVALID drop is
+    /// counted only when the counter could be ensured.
+    #[test]
+    fn invalid_drop_is_counted_when_the_nfacct_counter_exists() {
+        for (ensured, want) in [
+            (
+                true,
+                "-A KUBE-FORWARD -m conntrack --ctstate INVALID -m nfacct --nfacct-name ct_state_invalid_dropped_pkts -j DROP",
+            ),
+            (false, "-A KUBE-FORWARD -m conntrack --ctstate INVALID -j DROP"),
+        ] {
+            let mut m = IptablesManager::for_testing(false);
+            m.nfacct = Some(std::sync::Mutex::new(Box::new(FakeNfacct(ensured))));
+            m.ensure_nfacct_counters();
+            let filter = m.build_filter_rules(&[], &Default::default());
+            assert!(filter.lines().any(|l| l == want), "{filter}");
+        }
+    }
+
+    /// proxier.go:1128-1139, expected as in `TestOverallIPTablesRules`
+    /// (proxier_test.go:1749): localhost NodePort traffic is counted before
+    /// the plain NodePort rule, on the IPv4 proxier only and only with the
+    /// counter.
+    #[test]
+    fn localhost_nodeport_accepts_are_counted() {
+        let services: Vec<kubernetes_rs_common::resources::Service> =
+            vec![serde_json::from_value(serde_json::json!({
+                "apiVersion": "v1", "kind": "Service",
+                "metadata": {"name": "svc2", "namespace": "ns2"},
+                "spec": {"type": "NodePort", "clusterIP": "172.30.0.42",
+                    "clusterIPs": ["172.30.0.42"],
+                    "ports": [{"name": "p80", "port": 80, "protocol": "TCP",
+                        "nodePort": 3001}]},
+            }))
+            .unwrap()];
+        let slices: Vec<kubernetes_rs_common::resources::EndpointSlice> =
+            vec![serde_json::from_value(serde_json::json!({
+                "apiVersion": "discovery.k8s.io/v1", "kind": "EndpointSlice",
+                "metadata": {"name": "svc2-1", "namespace": "ns2",
+                    "labels": {"kubernetes.io/service-name": "svc2"}},
+                "addressType": "IPv4",
+                "ports": [{"name": "p80", "port": 80, "protocol": "TCP"}],
+                "endpoints": [{"addresses": ["10.180.0.1"]}],
+            }))
+            .unwrap()];
+        let svc_map = crate::service_map::service_port_map_from_services(
+            &services,
+            crate::iptables::IpFamily::V4,
+        );
+        let ep_map = crate::endpointslice_cache::endpoints_map_from_slices("node", "IPv4", &slices);
+        let counted = "-A KUBERNETES_RS-NODEPORTS -m comment --comment ns2/svc2:p80 -m tcp -p tcp -d 127.0.0.0/8 --dport 3001 -m nfacct --nfacct-name localhost_nps_accepted_pkts -j KUBE-EXT-";
+        for (counter, localhost, family, want) in [
+            (true, true, IpFamily::V4, true),
+            (false, true, IpFamily::V4, false),
+            (true, false, IpFamily::V4, false),
+            (true, true, IpFamily::V6, false),
+        ] {
+            let mut m = IptablesManager::for_testing(false);
+            m.ip_family = family;
+            m.localhost_nodeports = localhost;
+            m.nfacct = Some(std::sync::Mutex::new(Box::new(FakeNfacct(counter))));
+            m.ensure_nfacct_counters();
+            let (nat, _) = m.build_proxier_rules(&svc_map, &ep_map, &Default::default(), "node");
+            let lines: Vec<&str> = nat.lines().collect();
+            let counted_at = lines.iter().position(|l| l.starts_with(counted));
+            assert_eq!(counted_at.is_some(), want, "{nat}");
+            if let Some(i) = counted_at {
+                assert!(
+                    lines[i + 1].contains("--dport 3001 -j KUBE-EXT-")
+                        && !lines[i + 1].contains("127.0.0.0/8"),
+                    "{nat}"
+                );
+            }
+        }
     }
 
     /// proxier.go:252: any value but 0 counts.

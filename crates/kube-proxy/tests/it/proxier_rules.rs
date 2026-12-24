@@ -62,6 +62,7 @@ mod service_rules {
             Default::default()
         };
         let input = RenderInput {
+            localhost_nodeports_nfacct: false,
             services_chain: "KUBE-SERVICES",
             external_services_chain: "KUBE-EXTERNAL-SERVICES",
             nodeports_chain: "KUBE-NODEPORTS",
@@ -397,6 +398,7 @@ mod service_rules {
         let labels = BTreeMap::new();
         let det = Default::default();
         let input = RenderInput {
+            localhost_nodeports_nfacct: false,
             services_chain: "KUBE-SERVICES",
             external_services_chain: "KUBE-EXTERNAL-SERVICES",
             nodeports_chain: "KUBE-NODEPORTS",

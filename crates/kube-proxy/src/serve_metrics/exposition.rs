@@ -164,7 +164,7 @@ pub(super) fn initialize() {
 
 /// The kube-proxy collectors of pkg/proxy/metrics/metrics.go:38-322
 /// (subsystem `kubeproxy`). Recording hooks use these handles. The two
-/// `*_nfacct` collectors (metrics.go:166,278) are not defined here.
+/// nfacct collectors (metrics.go:147,278) are `NfacctCollector`s.
 pub struct KubeProxyMetrics {
     pub sync_proxy_rules_latency: HistogramVec,
     pub sync_full_proxy_rules_latency: HistogramVec,
@@ -321,6 +321,85 @@ pub fn kube_proxy_metrics() -> &'static KubeProxyMetrics {
     })
 }
 
+/// `nfacctMetricCollector` (metrics.go:389): the packet count of one nfacct
+/// counter, read on every scrape.
+struct NfacctCollector {
+    client: std::sync::Mutex<Box<dyn crate::nfacct::Interface>>,
+    counter: &'static str,
+    /// The description, and the sample of the scrape in progress.
+    template: IntCounter,
+}
+
+impl NfacctCollector {
+    fn new(
+        client: Box<dyn crate::nfacct::Interface>,
+        counter: &'static str,
+        name: &str,
+        help: &str,
+    ) -> Self {
+        Self {
+            client: std::sync::Mutex::new(client),
+            counter,
+            template: IntCounter::with_opts(opts(name, help)).expect("static counter definition"),
+        }
+    }
+}
+
+impl prometheus::core::Collector for NfacctCollector {
+    fn desc(&self) -> Vec<&prometheus::core::Desc> {
+        self.template.desc()
+    }
+
+    fn collect(&self) -> Vec<prometheus::proto::MetricFamily> {
+        let mut client = self.client.lock().unwrap_or_else(|e| e.into_inner());
+        match client.get(self.counter) {
+            Ok(counter) => {
+                // The client lock also serialises these two.
+                self.template.reset();
+                self.template.inc_by(counter.packets);
+                self.template.collect()
+            }
+            Err(e) => {
+                tracing::error!(
+                    "failed to collect nfacct counter, counter={}: {e}",
+                    self.counter
+                );
+                Vec::new()
+            }
+        }
+    }
+}
+
+/// metrics.go:333-340: the collectors of the two nfacct counters the iptables
+/// rules feed; none on a kernel without nfacct (`newNFAcctMetricCollector`,
+/// :376-387).
+fn register_nfacct_collectors(registry: &Registry) {
+    for (counter, name, help) in [
+        (
+            crate::nfacct::CT_STATE_INVALID_DROPPED_COUNTER,
+            "kubeproxy_iptables_ct_state_invalid_dropped_packets_total",
+            "packets dropped by iptables to work around conntrack problems",
+        ),
+        (
+            crate::nfacct::LOCALHOST_NODEPORT_ACCEPTED_COUNTER,
+            "kubeproxy_iptables_localhost_nodeports_accepted_packets_total",
+            "Number of packets accepted on nodeports of loopback interface",
+        ),
+    ] {
+        match crate::nfacct::new() {
+            Ok(client) => registry
+                .register(Box::new(NfacctCollector::new(
+                    Box::new(client),
+                    counter,
+                    name,
+                    help,
+                )))
+                .expect("kube-proxy metrics registered once"),
+            Err(e) => tracing::error!("failed to initialize nfacct client: {e}"),
+        }
+    }
+}
+
 /// metrics.go:309-358 `RegisterMetrics(mode)`: register the collectors for
 /// `mode` in the legacy registry, once per process. The healthz/livez
 /// counters (also registered there) are registered by [`metrics`].
@@ -360,6 +439,7 @@ pub fn register_metrics(mode: &str) {
         };
         match mode {
             "iptables" => {
+                register_nfacct_collectors(reg);
                 add!(&m.sync_full_proxy_rules_latency);
                 add!(&m.sync_partial_proxy_rules_latency);
                 add!(&m.iptables_restore_failures_total);
@@ -691,6 +771,51 @@ pub(super) fn render(headers: HeaderMap, slis: bool, method: Method) -> Response
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::nfacct::{Counter, Error, Interface};
+
+    struct OneCounter(Option<u64>);
+
+    impl Interface for OneCounter {
+        fn ensure(&mut self, _: &str) -> Result<(), Error> {
+            Ok(())
+        }
+        fn add(&mut self, _: &str) -> Result<(), Error> {
+            Ok(())
+        }
+        fn get(&mut self, name: &str) -> Result<Counter, Error> {
+            let packets = self.0.ok_or(Error::ObjectNotFound)?;
+            Ok(Counter {
+                name: name.to_string(),
+                packets,
+                bytes: 100,
+            })
+        }
+        fn list(&mut self) -> (Vec<Counter>, Result<(), Error>) {
+            (Vec::new(), Ok(()))
+        }
+    }
+
+    /// metrics.go:389-420 `nfacctMetricCollector`: the packet count as a
+    /// counter, and no sample when it cannot be read.
+    #[test]
+    fn nfacct_collector_reports_the_packet_count() {
+        let registry = Registry::new();
+        for (name, packets) in [("read_total", Some(7)), ("missing_total", None)] {
+            registry
+                .register(Box::new(NfacctCollector::new(
+                    Box::new(OneCounter(packets)),
+                    "counter",
+                    name,
+                    "help",
+                )))
+                .unwrap();
+        }
+        let families = registry.gather();
+        assert_eq!(families.len(), 1, "{families:?}");
+        assert_eq!(families[0].name(), "read_total");
+        assert_eq!(families[0].help(), "[ALPHA] help");
+        assert_eq!(families[0].get_metric()[0].get_counter().value(), 7.0);
+    }
 
     // legacyregistry/registry.go:63-65 and promhttp/http.go:286-320:
     // count legacy scrapes, but don't instrument the separate SLI handler.

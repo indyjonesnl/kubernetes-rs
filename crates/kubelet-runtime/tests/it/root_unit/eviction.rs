@@ -1036,12 +1036,68 @@ mod tests {
             }],
             ..Default::default()
         };
+        let (message, annotations) =
+            manager.eviction_message(EvictionSignal::MemoryAvailable, &node, &pod, Some(&stats));
         assert_eq!(
-            manager.eviction_message(EvictionSignal::MemoryAvailable, &node, &pod, Some(&stats)),
+            message,
             "The node was low on resource: memory. Threshold quantity: 100Mi, \
              available: 50Mi. Container c was using 200Mi, request is 100Mi, has \
              larger consumption of memory. "
         );
+        assert_eq!(
+            annotations,
+            HashMap::from(
+                [
+                    ("offending_containers", "c"),
+                    ("offending_containers_usage", "200Mi"),
+                    ("starved_resource", "memory"),
+                ]
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+            )
+        );
+
+        // `if !ok { return }` (helpers.go:1249-1252): no stats, no annotations.
+        let (_, annotations) =
+            manager.eviction_message(EvictionSignal::MemoryAvailable, &node, &pod, None);
+        assert!(annotations.is_empty(), "{annotations:?}");
+
+        // Pod-level resources are only blamed on a reported pod memory
+        // statistic (`podStats.Memory != nil`, helpers.go:1256).
+        let mut pod = pod;
+        pod.spec.as_mut().unwrap().resources = serde_json::from_value(serde_json::json!({
+            "requests": {"memory": "100Mi"},
+        }))
+        .unwrap();
+        for (memory_reported, want) in [(false, None), (true, Some("0"))] {
+            let stats = PodStats {
+                memory_reported,
+                ..Default::default()
+            };
+            let (_, annotations) = manager.eviction_message(
+                EvictionSignal::MemoryAvailable,
+                &node,
+                &pod,
+                Some(&stats),
+            );
+            assert_eq!(
+                annotations.get("offending_pod_usage").map(String::as_str),
+                want
+            );
+            assert_eq!(annotations.contains_key("offending_pod"), memory_reported);
+        }
+    }
+
+    #[test]
+    fn a_reported_container_without_a_memory_reading_gives_the_pod_memory_stats() {
+        use kubernetes_rs_kubelet_runtime::eviction::pod_memory_reported;
+        let container = |reported| ContainerDiskUsage {
+            reported,
+            memory_working_set_bytes: None,
+            ..Default::default()
+        };
+        assert!(pod_memory_reported(None, &[container(true)]));
+        assert!(pod_memory_reported(Some(0), &[]));
+        assert!(!pod_memory_reported(None, &[container(false)]));
     }
 
     // Ports pkg/kubelet/eviction/eviction_manager_test.go TestNodeReclaimFuncs

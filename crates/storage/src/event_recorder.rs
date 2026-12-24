@@ -23,6 +23,7 @@
 //! over-threshold message to the aggregate "(combined from similar events)"
 //! form.
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -202,6 +203,31 @@ impl<S: Storage + ?Sized> EventRecorder<S> {
         .await
     }
 
+    /// [`Self::event`] with annotations on the created event: client-go's
+    /// `AnnotatedEventf` (tools/record/event.go). The aggregate that replaces
+    /// a flood of similar events carries none (`EventAggregate`,
+    /// tools/record/events_cache.go).
+    pub async fn annotated_event(
+        &self,
+        involved: &ObjectReference,
+        source: &EventSource,
+        event_type: EventType,
+        reason: &str,
+        message: &str,
+        annotations: HashMap<String, String>,
+    ) -> Result<()> {
+        self.record(
+            involved,
+            source,
+            event_type,
+            reason,
+            message,
+            &EventDetails::default(),
+            annotations,
+        )
+        .await
+    }
+
     /// [`Self::event`] plus the `events.k8s.io/v1` action and reporting
     /// identity, persisted on the created event.
     pub async fn event_with_details(
@@ -212,6 +238,29 @@ impl<S: Storage + ?Sized> EventRecorder<S> {
         reason: &str,
         message: &str,
         details: &EventDetails,
+    ) -> Result<()> {
+        self.record(
+            involved,
+            source,
+            event_type,
+            reason,
+            message,
+            details,
+            HashMap::new(),
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn record(
+        &self,
+        involved: &ObjectReference,
+        source: &EventSource,
+        event_type: EventType,
+        reason: &str,
+        message: &str,
+        details: &EventDetails,
+        annotations: HashMap<String, String>,
     ) -> Result<()> {
         let correlator_event =
             build_correlator_event(involved, source, &event_type, reason, message, details);
@@ -238,8 +287,22 @@ impl<S: Storage + ?Sized> EventRecorder<S> {
             .event
             .expect("a non-skipped correlation always yields an event");
 
-        self.persist(involved, source, event_type, &correlated, details)
-            .await
+        // A rewritten message means this is the aggregate, a new object.
+        let annotations = if correlated.message == message {
+            annotations
+        } else {
+            HashMap::new()
+        };
+
+        self.persist(
+            involved,
+            source,
+            event_type,
+            &correlated,
+            details,
+            annotations,
+        )
+        .await
     }
 
     /// Create a fresh `Event`, or bump the existing one of the same name.
@@ -250,6 +313,7 @@ impl<S: Storage + ?Sized> EventRecorder<S> {
         event_type: EventType,
         correlated: &CorrelatorEvent,
         details: &EventDetails,
+        annotations: HashMap<String, String>,
     ) -> Result<()> {
         let namespace = involved.namespace.as_deref().unwrap_or("default");
         // Without details this is the `record` recorder: the correlator's name,
@@ -295,6 +359,7 @@ impl<S: Storage + ?Sized> EventRecorder<S> {
             correlated.message.clone(),
             event_type,
         );
+        event.metadata.annotations = Some(annotations).filter(|a| !a.is_empty());
         event.source = source.clone();
         event.action = details.action.clone();
         event.reporting_component = details.reporting_component.clone();

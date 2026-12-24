@@ -201,10 +201,21 @@ pub struct FsUsage {
 pub struct PodStats {
     /// The pod's memory working set.
     pub memory_working_set_bytes: u64,
+    /// `podStats.Memory != nil`: the working set above was reported, so its 0
+    /// is a measurement.
+    pub memory_reported: bool,
     pub process_count: u64,
     pub containers: Vec<ContainerDiskUsage>,
     /// Usage per ephemeral (not PVC backed) volume name.
     pub volumes: HashMap<String, VolumeUsage>,
+}
+
+/// `podStats.Memory != nil`: the sandbox reports memory, or the runtime reports
+/// stats for a container. `makeContainerStats` gives every such container a
+/// `Memory`, with or without a CRI memory reading (cri_stats_provider.go:750),
+/// and `addPodCPUMemoryStats` sums those into the pod's (`:656-673`).
+pub fn pod_memory_reported(sandbox_memory: Option<u64>, containers: &[ContainerDiskUsage]) -> bool {
+    sandbox_memory.is_some() || containers.iter().any(|c| c.reported)
 }
 
 /// One volume's `FsStats`.
@@ -789,14 +800,15 @@ impl EvictionManager {
     }
 
     /// `evictionMessage` (helpers.go:1240-1304) for evicting `pod` to reclaim
-    /// `signal`'s resource.
+    /// `signal`'s resource: the message and the `Evicted` event's annotations.
     pub fn eviction_message(
         &self,
         signal: EvictionSignal,
         node: &NodeStats,
         pod: &Pod,
         stats: Option<&PodStats>,
-    ) -> String {
+    ) -> (String, HashMap<String, String>) {
+        let mut annotations = HashMap::new();
         let resource = starved_resource(signal);
         let mut message = format!("The node was low on resource: {resource}. ");
 
@@ -829,7 +841,7 @@ impl EvictionManager {
         }
 
         let (Some(stats), Some(spec)) = (stats, pod.spec.as_ref()) else {
-            return message;
+            return (message, annotations);
         };
         let bytes = |v: u64| Quantity::from_value(v as i64, Format::BinarySI);
         let request = |resources: Option<&HashMap<String, String>>| {
@@ -841,16 +853,24 @@ impl EvictionManager {
 
         if resource == "memory" && gate_enabled("PodLevelResources").unwrap_or(false) {
             let requests = spec.resources.as_ref().and_then(|r| r.requests.as_ref());
-            if requests.is_some_and(|r| r.contains_key(resource)) {
+            // `ok && podStats.Memory != nil` (helpers.go:1256).
+            if stats.memory_reported && requests.is_some_and(|r| r.contains_key(resource)) {
                 message.push_str(&format!(
                     "Pod {} was using {}, request is {}, has larger consumption of {resource}. ",
                     pod.metadata.name,
                     bytes(stats.memory_working_set_bytes),
                     request(requests),
                 ));
+                annotations.insert("offending_pod".to_string(), pod.metadata.name.clone());
+                annotations.insert(
+                    "offending_pod_usage".to_string(),
+                    bytes(stats.memory_working_set_bytes).to_string(),
+                );
             }
         }
 
+        let mut exceeded = Vec::new();
+        let mut exceeded_usage = Vec::new();
         // Ephemeral containers have no resources and are not listed.
         for usage in &stats.containers {
             let Some(container) = spec
@@ -882,9 +902,20 @@ impl EvictionManager {
                      consumption of {resource}. ",
                     usage.name,
                 ));
+                exceeded.push(usage.name.clone());
+                exceeded_usage.push(used.to_string());
             }
         }
-        message
+        // The keys of helpers.go:62-72.
+        annotations.extend([
+            ("offending_containers".to_string(), exceeded.join(",")),
+            (
+                "offending_containers_usage".to_string(),
+                exceeded_usage.join(","),
+            ),
+            ("starved_resource".to_string(), resource.to_string()),
+        ]);
+        (message, annotations)
     }
 
     /// Update node conditions based on eviction signals

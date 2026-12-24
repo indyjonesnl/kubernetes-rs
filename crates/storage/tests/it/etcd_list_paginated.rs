@@ -11,7 +11,7 @@ use testcontainers::{
     GenericImage, ImageExt, TestcontainersError,
 };
 
-async fn start_etcd() -> Option<(testcontainers::ContainerAsync<GenericImage>, String)> {
+pub(crate) async fn start_etcd() -> Option<(testcontainers::ContainerAsync<GenericImage>, String)> {
     let result = GenericImage::new("quay.io/coreos/etcd", "v3.5.17")
         .with_exposed_port(2379.tcp())
         .with_wait_for(WaitFor::message_on_stderr("ready to serve client requests"))

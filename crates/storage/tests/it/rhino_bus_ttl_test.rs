@@ -45,3 +45,44 @@ async fn ttl_expiry_publishes_deleted_on_bus() {
         other => panic!("expected Deleted, got {other:?}"),
     }
 }
+
+/// An expired value that cannot be decoded ends the subscribers' streams with an
+/// error instead of publishing an empty `Deleted` (`etcd3/watcher.go`
+/// `prepareObjs`).
+#[tokio::test]
+async fn ttl_expiry_of_an_undecodable_value_fails_bus_subscribers() {
+    use kubernetes_rs_storage::rhino::RhinoStorage;
+    use kubernetes_rs_storage::EventBus;
+    use rhino::backend::Backend;
+    use rhino::SqliteBackend;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir
+        .path()
+        .join("ttl-bad.sqlite")
+        .to_string_lossy()
+        .into_owned();
+    let mut storage = RhinoStorage::<SqliteBackend>::new(&path)
+        .await
+        .expect("backend");
+    let bus = EventBus::new(16);
+    storage.set_event_bus(bus.clone());
+    let mut stream = bus.subscribe("/registry/events/");
+
+    let mut bad = kubernetes_rs_storage::codec::PROTO_MAGIC.to_vec();
+    bad.extend_from_slice(&[0xff, 0xff, 0xff, 0xff, 0xff]);
+    storage
+        .backend
+        .create("/registry/events/default/bad", &bad, 1)
+        .await
+        .expect("raw create");
+
+    let first = tokio::time::timeout(Duration::from_secs(10), stream.next())
+        .await
+        .expect("TTL expiry never reached the bus");
+    assert!(matches!(first, Some(Err(_))), "{first:?}");
+    let after = tokio::time::timeout(Duration::from_secs(5), stream.next())
+        .await
+        .expect("the stream ends after the error");
+    assert!(after.is_none(), "{after:?}");
+}

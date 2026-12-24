@@ -29,6 +29,7 @@ async fn setup(name: &str) -> (FakeCri, CriClient, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
     let sock = dir.path().join(format!("{name}.sock"));
     let fake = FakeCri::new();
+    fake.add_sandbox("sandbox0", &[]);
     fake.set_pod_sandbox_stats(vec![sandbox_stats("sandbox0")]);
     fake.set_container_stats(vec![container_stats("container0")]);
     std::mem::drop(fake.serve(&sock));
@@ -320,7 +321,13 @@ async fn list_pod_stats_gate_off_or_unimplemented_is_none() {
     assert!(list_pod_stats(&mut cri, true).await.unwrap().is_none());
     assert_eq!(
         fake.called(),
-        vec!["ListPodSandboxStats", "ListContainerStats"]
+        // `listPodStats` lists the containers and sandboxes first.
+        vec![
+            "ListContainers",
+            "ListPodSandbox",
+            "ListPodSandboxStats",
+            "ListContainerStats"
+        ]
     );
 }
 

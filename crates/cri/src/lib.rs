@@ -1381,12 +1381,125 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// The thin wrappers go through `with_deadline` and map a runtime error to
-    /// `CriError::Rpc` naming the RPC (the fake leaves these `UNIMPLEMENTED`).
+    /// The pod stats, metrics and sandbox resources wrappers forward their
+    /// arguments, return what the runtime answered, and send the request
+    /// timeout as the gRPC deadline (cri-client remote_runtime.go).
+    #[cfg(feature = "fake-server")]
+    #[tokio::test]
+    async fn pod_stats_and_metrics_wrappers() {
+        let dir = std::env::temp_dir().join(format!("cri-thin-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sock = dir.join("cri.sock");
+        let _ = std::fs::remove_file(&sock);
+        let stats = |id: &str, app: &str| v1::PodSandboxStats {
+            attributes: Some(v1::PodSandboxAttributes {
+                id: id.into(),
+                labels: [("app".to_string(), app.to_string())].into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let descriptor = v1::MetricDescriptor {
+            name: "m".into(),
+            help: "h".into(),
+            label_keys: vec!["k".into()],
+        };
+        let metrics = v1::PodSandboxMetrics {
+            pod_sandbox_id: "a".into(),
+            ..Default::default()
+        };
+        let fake = crate::fake::FakeCri::new();
+        fake.add_sandbox("a", &[("app", "one")]);
+        fake.add_sandbox("b", &[("app", "two")]);
+        // `SetFake*` keys by ID or name: the last write wins.
+        fake.set_pod_sandbox_stats(vec![
+            stats("a", "stale"),
+            stats("a", "one"),
+            stats("b", "two"),
+        ]);
+        fake.set_metric_descriptors(vec![
+            v1::MetricDescriptor {
+                help: "stale".into(),
+                ..descriptor.clone()
+            },
+            descriptor.clone(),
+        ]);
+        fake.set_pod_sandbox_metrics(vec![
+            v1::PodSandboxMetrics {
+                pod_sandbox_id: "a".into(),
+                container_metrics: vec![Default::default()],
+                ..Default::default()
+            },
+            metrics.clone(),
+        ]);
+        let server = fake.serve(&sock);
+        let mut c = CriClient::connect(&sock)
+            .await
+            .unwrap()
+            .with_request_timeout(Duration::from_secs(7));
+
+        assert_eq!(
+            c.pod_sandbox_stats("b").await.unwrap(),
+            Some(stats("b", "two"))
+        );
+        match c.pod_sandbox_stats("x").await {
+            Err(CriError::Rpc { rpc, source }) => {
+                assert_eq!(rpc, "PodSandboxStats");
+                assert_eq!(source.message(), "no stats for pod sandbox \"x\"");
+            }
+            other => panic!("expected an Rpc error, got {other:?}"),
+        }
+        assert_eq!(c.list_pod_sandbox_stats(None).await.unwrap().len(), 2);
+        let by_id = v1::PodSandboxStatsFilter {
+            id: "a".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            c.list_pod_sandbox_stats(Some(by_id)).await.unwrap(),
+            vec![stats("a", "one")]
+        );
+        let by_label = v1::PodSandboxStatsFilter {
+            label_selector: [("app".to_string(), "two".to_string())].into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            c.list_pod_sandbox_stats(Some(by_label)).await.unwrap(),
+            vec![stats("b", "two")]
+        );
+        let update = v1::UpdatePodSandboxResourcesRequest {
+            pod_sandbox_id: "a".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            c.update_pod_sandbox_resources(update.clone())
+                .await
+                .unwrap(),
+            v1::UpdatePodSandboxResourcesResponse {}
+        );
+        assert_eq!(fake.sandbox_resource_updates(), vec![update]);
+        assert_eq!(c.list_metric_descriptors().await.unwrap(), vec![descriptor]);
+        assert_eq!(c.list_pod_sandbox_metrics().await.unwrap(), vec![metrics]);
+
+        // tonic encodes 7s in microseconds.
+        for rpc in [
+            "PodSandboxStats",
+            "ListPodSandboxStats",
+            "UpdatePodSandboxResources",
+            "ListMetricDescriptors",
+            "ListPodSandboxMetrics",
+        ] {
+            assert_eq!(fake.grpc_timeout(rpc).as_deref(), Some("7000000u"), "{rpc}");
+        }
+        server.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The wrappers map a runtime error to `CriError::Rpc` naming the RPC (a
+    /// runtime without pod stats answers `UNIMPLEMENTED`).
     #[cfg(feature = "fake-server")]
     #[tokio::test]
     async fn thin_wrappers_map_errors() {
-        let dir = std::env::temp_dir().join(format!("cri-thin-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("cri-thin-err-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let sock = dir.join("cri.sock");
         let _ = std::fs::remove_file(&sock);
@@ -1394,32 +1507,73 @@ mod tests {
         fake.unimplement_list_pod_sandbox_stats();
         let server = fake.serve(&sock);
         let mut c = CriClient::connect(&sock).await.unwrap();
-        fn rpc<T>(r: Result<T>) -> &'static str {
-            match r {
-                Err(CriError::Rpc { rpc, source }) => {
-                    assert_eq!(source.code(), tonic::Code::Unimplemented);
-                    rpc
-                }
-                _ => panic!("expected an Rpc error"),
+        match c.list_pod_sandbox_stats(None).await {
+            Err(CriError::Rpc { rpc, source }) => {
+                assert_eq!(rpc, "ListPodSandboxStats");
+                assert_eq!(source.code(), tonic::Code::Unimplemented);
+            }
+            other => panic!("expected an Rpc error, got {other:?}"),
+        }
+        server.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `InjectError` fails the next call of an RPC, once per injection.
+    #[cfg(feature = "fake-server")]
+    #[tokio::test]
+    async fn fake_injected_errors_are_popped_in_order() {
+        let dir = std::env::temp_dir().join(format!("cri-inject-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sock = dir.join("cri.sock");
+        let _ = std::fs::remove_file(&sock);
+        let fake = crate::fake::FakeCri::new();
+        let server = fake.serve(&sock);
+        let mut c = CriClient::connect(&sock).await.unwrap();
+        fake.inject_error("ListMetricDescriptors", tonic::Status::internal("first"));
+        fake.inject_error("ListMetricDescriptors", tonic::Status::internal("second"));
+        for message in ["first", "second"] {
+            match c.list_metric_descriptors().await {
+                Err(CriError::Rpc { source, .. }) => assert_eq!(source.message(), message),
+                other => panic!("expected {message}, got {other:?}"),
             }
         }
-        assert_eq!(rpc(c.pod_sandbox_stats("x").await), "PodSandboxStats");
-        assert_eq!(
-            rpc(c.list_pod_sandbox_stats(None).await),
-            "ListPodSandboxStats"
-        );
-        assert_eq!(
-            rpc(c.update_pod_sandbox_resources(Default::default()).await),
-            "UpdatePodSandboxResources"
-        );
-        assert_eq!(
-            rpc(c.list_metric_descriptors().await),
-            "ListMetricDescriptors"
-        );
-        assert_eq!(
-            rpc(c.list_pod_sandbox_metrics().await),
-            "ListPodSandboxMetrics"
-        );
+        assert!(c.list_metric_descriptors().await.unwrap().is_empty());
+
+        for rpc in [
+            "PodSandboxStats",
+            "ListPodSandboxStats",
+            "UpdatePodSandboxResources",
+            "ListPodSandboxMetrics",
+            "ListImages",
+            "Version",
+            "ListContainers",
+            "ListPodSandbox",
+            "Status",
+            "Exec",
+        ] {
+            fake.inject_error(rpc, tonic::Status::internal(rpc));
+            let result = match rpc {
+                "PodSandboxStats" => c.pod_sandbox_stats("sb").await.map(drop),
+                "ListPodSandboxStats" => c.list_pod_sandbox_stats(None).await.map(drop),
+                "UpdatePodSandboxResources" => c
+                    .update_pod_sandbox_resources(Default::default())
+                    .await
+                    .map(drop),
+                "ListPodSandboxMetrics" => c.list_pod_sandbox_metrics().await.map(drop),
+                "ListImages" => c.list_images().await.map(drop),
+                "Version" => c.version().await.map(drop),
+                "ListContainers" => c.list_containers(None).await.map(drop),
+                "ListPodSandbox" => c.list_pod_sandbox(None).await.map(drop),
+                "Status" => c.runtime_status(false).await.map(drop),
+                _ => c.exec(Default::default()).await.map(drop),
+            };
+            match result {
+                Err(CriError::Rpc { source, .. }) => assert_eq!(source.message(), rpc),
+                other => panic!("expected the injected {rpc} error, got {other:?}"),
+            }
+            // Recorded before the error is popped, as upstream.
+            assert_eq!(fake.called().last().map(String::as_str), Some(rpc));
+        }
         server.abort();
         let _ = std::fs::remove_dir_all(&dir);
     }

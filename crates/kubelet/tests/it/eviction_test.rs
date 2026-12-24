@@ -624,8 +624,10 @@ async fn the_evicted_event_names_the_starved_resource() {
     // A sandbox statistic: a pod without any gets no annotations.
     let (_, _, storage) =
         evict_once_keeping_storage(false, EvictionSignal::PidAvailable, |fake, _, _| {
+            fake.add_sandbox("b-low", &[]);
             fake.set_pod_sandbox_stats(vec![kubernetes_rs_cri::v1::PodSandboxStats {
                 attributes: Some(kubernetes_rs_cri::v1::PodSandboxAttributes {
+                    id: "b-low".into(),
                     metadata: Some(kubernetes_rs_cri::v1::PodSandboxMetadata {
                         uid: "b-low".into(),
                         ..Default::default()
@@ -711,6 +713,7 @@ async fn a_container_stats_error_keeps_the_sandbox_stats() {
     let (evicted, _) = evict_once_with(false, EvictionSignal::PidAvailable, |fake, _, _| {
         let sandbox = |uid: &str, processes| v1::PodSandboxStats {
             attributes: Some(v1::PodSandboxAttributes {
+                id: uid.into(),
                 metadata: Some(v1::PodSandboxMetadata {
                     uid: uid.into(),
                     ..Default::default()
@@ -726,6 +729,9 @@ async fn a_container_stats_error_keeps_the_sandbox_stats() {
             }),
             ..Default::default()
         };
+        for uid in ["a-high", "b-low", "c-low"] {
+            fake.add_sandbox(uid, &[]);
+        }
         fake.set_pod_sandbox_stats(vec![
             sandbox("a-high", 1),
             sandbox("b-low", 1),

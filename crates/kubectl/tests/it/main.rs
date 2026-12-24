@@ -67,6 +67,7 @@ mod plugin_completion;
 mod plugin_handler;
 mod printers;
 mod record_create;
+mod record_edit;
 mod replace_wiring;
 mod rollout_status_flags;
 mod rollout_status_tests;

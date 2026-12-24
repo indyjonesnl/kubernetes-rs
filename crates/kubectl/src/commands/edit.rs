@@ -115,6 +115,7 @@ impl Editor {
     }
 }
 
+use crate::record::Recorder;
 use anyhow::{Context, Result};
 use kubernetes_rs_client::http::ApiClient;
 use std::fs;
@@ -128,6 +129,22 @@ pub struct EditFlags {
     pub windows_line_endings: bool,
     /// `--subresource`: edit e.g. `status` or `scale` of the object.
     pub subresource: Option<String>,
+    /// `--record`: `Recorder.Record` in `EditOptions.visitAnnotation`.
+    pub recorder: Recorder,
+}
+
+/// Finish with the file the user edited, as `EditOptions.Run`: removed on
+/// success, otherwise kept and named (`preservedFile`, editoptions.go).
+pub fn preserve_on_error<T>(result: Result<T>, path: &std::path::Path) -> Result<T> {
+    if result.is_ok() {
+        let _ = fs::remove_file(path);
+    } else if path.exists() {
+        eprintln!(
+            "A copy of your changes has been stored to \"{}\"",
+            path.display()
+        );
+    }
+    result
 }
 
 /// `crlf.NewCRLFWriter`: every `\n` not already preceded by `\r` becomes `\r\n`.
@@ -213,29 +230,38 @@ pub async fn execute_with(
     };
     let (edited_bytes, temp_path) =
         editor.launch_temp_file("kubectl-edit-", suffix, to_edit.as_bytes())?;
-    let _ = fs::remove_file(&temp_path);
-    let edited_content = String::from_utf8(edited_bytes)
-        .context("Failed to read edited file")?
-        .replace("\r\n", "\n");
+    let saved = async {
+        let edited_content = String::from_utf8(edited_bytes)
+            .context("Failed to read edited file")?
+            .replace("\r\n", "\n");
 
-    // Check if content changed
-    if edited_content.trim() == content.trim() {
-        println!("Edit cancelled, no changes made.");
+        // Check if content changed
+        if edited_content.trim() == content.trim() {
+            println!("Edit cancelled, no changes made.");
+            return Ok(false);
+        }
+
+        // Parse edited content
+        let mut edited_resource: serde_json::Value = if output_format == "json" {
+            serde_json::from_str(&edited_content).context("Failed to parse edited JSON")?
+        } else {
+            serde_yaml::from_str(&edited_content).context("Failed to parse edited YAML")?
+        };
+
+        // `visitAnnotation`: recorded on the edited object, after the no-change check.
+        flags.recorder.record(&mut edited_resource);
+
+        // Update resource
+        let _updated: serde_json::Value = client
+            .put(&api_path, &edited_resource)
+            .await
+            .context("Failed to update resource")?;
+        anyhow::Ok(true)
+    }
+    .await;
+    if !preserve_on_error(saved, &temp_path)? {
         return Ok(());
     }
-
-    // Parse edited content
-    let edited_resource: serde_json::Value = if output_format == "json" {
-        serde_json::from_str(&edited_content).context("Failed to parse edited JSON")?
-    } else {
-        serde_yaml::from_str(&edited_content).context("Failed to parse edited YAML")?
-    };
-
-    // Update resource
-    let _updated: serde_json::Value = client
-        .put(&api_path, &edited_resource)
-        .await
-        .context("Failed to update resource")?;
 
     println!("{}/{} edited", resource_type, name);
 

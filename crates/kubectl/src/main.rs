@@ -648,6 +648,11 @@ enum Commands {
         /// requested object.
         #[arg(long)]
         subresource: Option<String>,
+
+        /// Record current kubectl command in the resource annotation
+        /// (deprecated).
+        #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
+        record: Option<bool>,
     },
 
     /// Update fields of a resource
@@ -2103,11 +2108,16 @@ async fn main() -> Result<()> {
                 _kustomized = tmp;
             }
             if let Some(sub) = subcommand {
+                let record = match &sub {
+                    ApplyCommands::EditLastApplied { record, .. } => *record,
+                    _ => None,
+                };
                 commands::apply::execute_subcommand(
                     &client,
                     sub,
                     namespace.as_deref().unwrap_or(&default_namespace),
                     enforce_namespace,
+                    &recorder(record),
                 )
                 .await?;
             } else if !file.is_empty() {
@@ -2352,6 +2362,7 @@ async fn main() -> Result<()> {
             output,
             windows_line_endings,
             subresource,
+            record,
         } => {
             commands::edit::execute_with(
                 &client,
@@ -2362,6 +2373,7 @@ async fn main() -> Result<()> {
                 &commands::edit::EditFlags {
                     windows_line_endings,
                     subresource,
+                    recorder: recorder(record),
                 },
             )
             .await?;

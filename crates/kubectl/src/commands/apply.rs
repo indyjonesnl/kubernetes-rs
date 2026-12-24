@@ -1,3 +1,4 @@
+use crate::commands::edit::{preserve_on_error, Editor};
 use crate::discovery::RestMapper;
 use crate::record::Recorder;
 use crate::types::ApplyCommands;
@@ -999,6 +1000,7 @@ pub async fn execute_subcommand(
     command: ApplyCommands,
     default_namespace: &str,
     enforce_namespace: bool,
+    recorder: &Recorder,
 ) -> Result<()> {
     match command {
         ApplyCommands::ViewLastApplied {
@@ -1077,6 +1079,7 @@ pub async fn execute_subcommand(
             resource_type,
             name,
             namespace,
+            record: _,
         } => {
             let ns = namespace.as_deref().unwrap_or(default_namespace);
             let path = resolve_api_path(&resource_type, &name, ns)?;
@@ -1107,45 +1110,41 @@ pub async fn execute_subcommand(
             // Write to temp file for editing
             let parsed: Value = serde_json::from_str(&current_config)?;
             let yaml_str = serde_yaml::to_string(&parsed)?;
-
-            let tmp_dir = std::env::temp_dir();
-            let tmp_path = tmp_dir.join(format!("{}-{}-last-applied.yaml", resource_type, name));
-            fs::write(&tmp_path, &yaml_str)?;
-
-            // Open editor
-            let editor = std::env::var("KUBE_EDITOR")
-                .or_else(|_| std::env::var("EDITOR"))
-                .unwrap_or_else(|_| "vi".to_string());
-
-            let status = std::process::Command::new(&editor)
-                .arg(&tmp_path)
-                .status()
-                .context("Failed to open editor")?;
-
-            if !status.success() {
-                anyhow::bail!("Editor exited with non-zero status");
-            }
-
-            // Read back the edited file
-            let edited = fs::read_to_string(&tmp_path)?;
-            let edited_value: Value = serde_yaml::from_str(&edited)?;
-            let new_annotation = serde_json::to_string(&edited_value)?;
-
-            // Update the annotation
-            let patch = json!({
-                "metadata": {
-                    "annotations": {
-                        LAST_APPLIED_ANNOTATION: new_annotation,
-                    }
+            // `editor.NewDefaultEditor(editorEnvs())`.
+            let editor = Editor::new_default(&["KUBE_EDITOR", "EDITOR"]);
+            let (edited, tmp_path) =
+                editor.launch_temp_file("kubectl-edit-", ".yaml", yaml_str.as_bytes())?;
+            let saved = async {
+                let edited = String::from_utf8(edited).context("Failed to read edited file")?;
+                // `EditOptions.Run`: an untouched file is not saved, or recorded.
+                if edited.trim() == yaml_str.trim() {
+                    eprintln!("Edit cancelled, no changes made.");
+                    return Ok(false);
                 }
-            });
-            let _: Value = client
-                .patch(&path, &patch, "application/strategic-merge-patch+json")
-                .await
-                .context("Failed to update last-applied-configuration")?;
+                let mut edited_value: Value = serde_yaml::from_str(&edited)?;
+                // `visitAnnotation` then `annotationPatch`: the change cause goes
+                // into the configuration stored in the annotation.
+                recorder.record(&mut edited_value);
+                let new_annotation = serde_json::to_string(&edited_value)?;
 
-            // Clean up temp file
-            let _ = fs::remove_file(&tmp_path);
+                // Update the annotation
+                let patch = json!({
+                    "metadata": {
+                        "annotations": {
+                            LAST_APPLIED_ANNOTATION: new_annotation,
+                        }
+                    }
+                });
+                let _: Value = client
+                    .patch(&path, &patch, "application/strategic-merge-patch+json")
+                    .await
+                    .context("Failed to update last-applied-configuration")?;
+                anyhow::Ok(true)
+            }
+            .await;
+            if !preserve_on_error(saved, &tmp_path)? {
+                return Ok(());
+            }
 
             println!(
                 "{}/{} last-applied-configuration edited",

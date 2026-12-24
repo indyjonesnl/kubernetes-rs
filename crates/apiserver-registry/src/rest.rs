@@ -845,6 +845,15 @@ pub trait RestStorage<T: Object>: Send + Sync {
         Ok(())
     }
 
+    /// The conversion from the served version to the internal one, for the
+    /// types whose conversion can fail (Deployment's rollback annotation). Our
+    /// two types are one, so this only checks and rewrites in place. `Err` is
+    /// the converter's error text; the caller renders it as its decode path
+    /// does. Nothing for every other storage.
+    fn convert_from_served(&self, _obj: &mut T) -> std::result::Result<(), String> {
+        Ok(())
+    }
+
     /// The decoder's strict-decoding verdict on a body, judged before
     /// [`Self::decode_coerce`] prunes the unknown fields away
     /// (`schemaCoercingDecoder.Decode`, customresource_handler.go:1338-1342).

@@ -4,6 +4,9 @@ use chrono::{DateTime, Utc};
 use kubernetes_rs_types::types::{LabelSelector, ObjectMeta, TypeMeta};
 use serde::{Deserialize, Serialize};
 
+/// `appsv1.DeprecatedRollbackTo` (staging/src/k8s.io/api/apps/v1/types.go:29).
+pub const DEPRECATED_ROLLBACK_TO: &str = "deprecated.deployment.rollback.to";
+
 /// Deployment provides declarative updates for Pods
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

@@ -27,6 +27,7 @@ use crate::objectmeta::{
 };
 use crate::podtemplate::validate_pod_template_spec_with_old;
 use crate::pvc::validate_persistent_volume_claim_spec;
+use kubernetes_rs_resources::deployment::DEPRECATED_ROLLBACK_TO;
 use kubernetes_rs_resources::deployment::{
     Deployment, DeploymentStatus, DeploymentStrategy, RollingUpdateDeployment,
 };
@@ -37,7 +38,7 @@ use kubernetes_rs_resources::workloads::{
     StatefulSetSpec, StatefulSetStatus,
 };
 use kubernetes_rs_resources::PodTemplateSpec;
-use kubernetes_rs_types::types::LabelSelector;
+use kubernetes_rs_types::types::{LabelSelector, ObjectMeta};
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -524,6 +525,7 @@ fn validate_rolling_update_deployment(ru: &RollingUpdateDeployment, fld_path: &P
 fn validate_deployment_spec(
     spec: &kubernetes_rs_resources::deployment::DeploymentSpec,
     old_template: Option<&PodTemplateSpec>,
+    rollback_to: Option<i64>,
     fld_path: &Path,
 ) -> ErrorList {
     let mut errs: ErrorList = Vec::new();
@@ -606,6 +608,17 @@ fn validate_deployment_spec(
         }
     }
 
+    // `ValidateRollback` (validation.go:629-635, :665-667).
+    if let Some(revision) = rollback_to {
+        if revision < 0 {
+            errs.push(Error::invalid(
+                &fld_path.child("rollback").child("version"),
+                revision,
+                "must be greater than or equal to 0",
+            ));
+        }
+    }
+
     // validation.go:675-681: ValidateNonnegativeField, then "<= minReadySeconds".
     if let Some(pds) = spec.progress_deadline_seconds {
         if pds < 0 {
@@ -630,6 +643,13 @@ fn validate_deployment_spec(
 // Public API
 // ---------------------------------------------------------------------------
 
+/// The internal `spec.rollbackTo.revision`, which the served version carries
+/// as an annotation (pkg/apis/apps/v1/conversion.go:46-53).
+fn rollback_to(metadata: &ObjectMeta) -> Option<i64> {
+    let annotations = metadata.annotations.as_ref()?;
+    annotations.get(DEPRECATED_ROLLBACK_TO)?.parse().ok()
+}
+
 /// Validate a new `Deployment`: upstream `ValidateDeployment`
 /// (validation.go:733-737), with `ValidateDeploymentName =
 /// NameIsDNSSubdomain`.
@@ -643,7 +663,12 @@ pub fn validate_deployment(d: &Deployment) -> ErrorList {
         name_is_dns_subdomain,
         &Path::new("metadata"),
     );
-    errs.extend(validate_deployment_spec(&d.spec, None, &Path::new("spec")));
+    errs.extend(validate_deployment_spec(
+        &d.spec,
+        None,
+        rollback_to(&d.metadata),
+        &Path::new("spec"),
+    ));
     errs
 }
 
@@ -1607,6 +1632,7 @@ pub fn validate_deployment_update(new: &Deployment, old: &Deployment) -> ErrorLi
     errs.extend(validate_deployment_spec(
         &new.spec,
         Some(&old.spec.template),
+        rollback_to(&new.metadata),
         &Path::new("spec"),
     ));
     errs.extend(validate_immutable_field(

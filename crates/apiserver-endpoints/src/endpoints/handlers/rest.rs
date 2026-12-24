@@ -131,6 +131,15 @@ impl<T: Object> RequestScope<T> {
         if let Some(convert) = self.convert_to_internal {
             convert(obj);
         }
+        // `transformDecodeError` (handlers/rest.go:236-256): the codec
+        // converts while decoding, so a failure is a decode error.
+        self.store.convert_from_served(obj).map_err(|e| {
+            let kind = &self.kind.kind;
+            Error::BadRequest(format!(
+                "{kind} in version {:?} cannot be handled as a {kind}: {e}",
+                self.kind.version
+            ))
+        })?;
         self.store.decode_coerce(obj)
     }
 
@@ -142,6 +151,11 @@ impl<T: Object> RequestScope<T> {
         if let Some(convert) = self.convert_to_internal {
             convert(obj);
         }
+        // The dispatcher returns the converter's error as it is
+        // (webhook/mutating/dispatcher.go:236-238).
+        self.store
+            .convert_from_served(obj)
+            .map_err(Error::Internal)?;
         self.store.convert_coerce(obj)
     }
 

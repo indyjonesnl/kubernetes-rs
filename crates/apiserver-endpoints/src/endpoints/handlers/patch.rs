@@ -294,7 +294,18 @@ impl<T: Object> Patcher<'_, T> {
         // Decode the result strictly or not, per fieldValidation. A strict
         // failure is `Invalid` on the `patch` field (patch.go:338-363).
         let invalid_patch = |msg: String| patch_invalid(patched_js.clone(), msg);
-        let obj: T = serde_json::from_value(patched).map_err(|e| invalid_patch(e.to_string()))?;
+        let mut obj: T =
+            serde_json::from_value(patched).map_err(|e| invalid_patch(e.to_string()))?;
+        // The result converts to the stored version: for JSON and merge
+        // patches as part of the decode (patch.go:338-346), for a strategic
+        // one afterwards, its error returned as it is (patch.go:461-464).
+        self.scope
+            .store
+            .convert_from_served(&mut obj)
+            .map_err(|e| match patch_type {
+                PatchType::StrategicMergePatch => Error::Internal(e),
+                _ => invalid_patch(e),
+            })?;
         // `appliedStrictErrs`: the patch document's own errors, which precede
         // the patched object's (patch.go:338-363 `append(appliedStrictErrs,
         // strictError.Errors()...)`).

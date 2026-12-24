@@ -312,6 +312,7 @@ pub struct Scheduler<S: Storage + Send + Sync + 'static = StorageBackend> {
     informer_stop: kubernetes_rs_common::signal::ShutdownContext,
     /// `Scheduler.Extenders` (scheduler.go): the configured HTTP extenders.
     pub extenders: Vec<Arc<crate::extender::HttpExtender>>,
+    pod_max_in_unschedulable_pods_duration: Duration,
     /// `Scheduler.APIDispatcher` (scheduler.go:353-355): set only in API mode
     /// when the `SchedulerAsyncAPICalls` gate is on (Beta, off by default in
     /// 1.35). Started and closed by [`Scheduler::run`].
@@ -355,6 +356,8 @@ impl Scheduler<StorageBackend> {
             storage_listers: std::sync::OnceLock::new(),
             informer_stop: Default::default(),
             extenders: Vec::new(),
+            pod_max_in_unschedulable_pods_duration:
+                crate::queue::scheduling_queue::DEFAULT_POD_MAX_IN_UNSCHEDULABLE_PODS_DURATION,
             // scheduler.go:353-355: `if feature.DefaultFeatureGate.Enabled(
             // features.SchedulerAsyncAPICalls) { apiDispatcher =
             // apidispatcher.New(client, options.parallelism,
@@ -409,8 +412,16 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
             storage_listers: std::sync::OnceLock::new(),
             informer_stop: Default::default(),
             extenders: Vec::new(),
+            pod_max_in_unschedulable_pods_duration:
+                crate::queue::scheduling_queue::DEFAULT_POD_MAX_IN_UNSCHEDULABLE_PODS_DURATION,
             api_dispatcher: None,
         }
+    }
+
+    /// `WithPodMaxInUnschedulablePodsDuration` (scheduler.go:236-241).
+    pub fn with_pod_max_in_unschedulable_pods_duration(mut self, duration: Duration) -> Self {
+        self.pod_max_in_unschedulable_pods_duration = duration;
+        self
     }
 
     /// Install the extenders (`WithExtenders`, scheduler.go).
@@ -887,9 +898,12 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
                                 self.profiles.profiles(),
                                 Some(&self.preemption),
                             ),
-                        // Upstream default (5m): pods rejected by the volume plugins
+                        // `--pod-max-in-unschedulable-pods-duration` (default 5m):
+                        // pods rejected by the volume plugins
                         // are requeued by the PV/PVC/StorageClass/CSI* events fed by
                         // `add_resource_event_handlers`, not by a short flush.
+                        pod_max_in_unschedulable_pods_duration: self
+                            .pod_max_in_unschedulable_pods_duration,
                         ..Default::default()
                     };
                 // `WithPodInitialBackoffDuration` / `WithPodMaxBackoffDuration`

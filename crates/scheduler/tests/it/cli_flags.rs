@@ -391,3 +391,37 @@ mod secure_serving_flag_tests {
         assert!(Args::try_parse_from(["scheduler", "--metrics-port=8081"]).is_err());
     }
 }
+
+/// `--pod-max-in-unschedulable-pods-duration` (deprecated.go:53) reaches the
+/// scheduling queue (server.go:457).
+#[tokio::test]
+async fn pod_max_in_unschedulable_pods_duration_reaches_the_queue() {
+    use clap::Parser;
+    use kubernetes_rs_scheduler::cli::Args;
+
+    let default = Args::try_parse_from(["scheduler"]).unwrap();
+    assert_eq!(
+        default.pod_max_in_unschedulable_pods_duration,
+        std::time::Duration::from_secs(300)
+    );
+    let args = Args::try_parse_from([
+        "scheduler",
+        "--pod-max-in-unschedulable-pods-duration=1m30s",
+    ])
+    .unwrap();
+
+    let storage = std::sync::Arc::new(kubernetes_rs_storage::memory::MemoryStorage::new());
+    let scheduler = std::sync::Arc::new(
+        kubernetes_rs_scheduler::scheduler::Scheduler::new_with_name(
+            storage,
+            2,
+            "default-scheduler".to_string(),
+        )
+        .with_pod_max_in_unschedulable_pods_duration(args.pod_max_in_unschedulable_pods_duration),
+    );
+    let queue = scheduler.start_informers().await;
+    assert_eq!(
+        queue.pod_max_in_unschedulable_pods_duration,
+        std::time::Duration::from_secs(90)
+    );
+}

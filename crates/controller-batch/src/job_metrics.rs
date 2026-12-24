@@ -90,3 +90,22 @@ pub static JOB_PODS_CREATION_TOTAL: LazyLock<IntCounterVec> = LazyLock::new(|| {
         &["reason", "status"],
     )
 });
+
+/// Labels: `event` ("add" or "delete").
+pub static TERMINATED_PODS_TRACKING_FINALIZER_TOTAL: LazyLock<IntCounterVec> =
+    LazyLock::new(|| {
+        counter(
+            "terminated_pods_tracking_finalizer_total",
+            "The number of terminated pods (phase=Failed|Succeeded)\nthat have the finalizer \
+             batch.kubernetes.io/job-tracking\nThe event label can be \"add\" or \"delete\".",
+            &["event"],
+        )
+    });
+
+pub static JOBS_BY_EXTERNAL_CONTROLLER_TOTAL: LazyLock<IntCounterVec> = LazyLock::new(|| {
+    counter(
+        "jobs_by_external_controller_total",
+        "The number of Jobs managed by an external controller",
+        &["controller_name"],
+    )
+});

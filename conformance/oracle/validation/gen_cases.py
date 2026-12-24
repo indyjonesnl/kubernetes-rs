@@ -115,6 +115,17 @@ BASES = {
 }
 
 # Generic metadata mutations, applied to every kind.
+# Further resources of the core, apps and networking groups. Appended to BASES so
+# the cases of the kinds above keep their order.
+BASES.update({
+    "PodTemplate": ("v1", True, {"template": tmpl(copy.deepcopy(POD))}),
+    "ControllerRevision": ("apps/v1", True, {"revision": 1, "data": {"spec": {"template": "x"}}}),
+    "IngressClass": ("networking.k8s.io/v1", False, {"spec": {"controller": "example.com/ingress"}}),
+    "ServiceCIDR": ("networking.k8s.io/v1", False, {"spec": {"cidrs": ["10.96.0.0/24"]}}),
+    "IPAddress": ("networking.k8s.io/v1", False, {
+        "spec": {"parentRef": {"group": "", "resource": "services", "namespace": "default", "name": "s"}}}),
+})
+
 META = {
     "name-upper": [S("metadata.name", "Bad_Name")],
     "name-empty": [S("metadata.name", "")],
@@ -707,6 +718,81 @@ POOLS["PriorityClass"] = {
 }
 
 # Updates: kind -> {label: ops}. Immutable-field probes.
+POOLS["PodTemplate"] = {
+    "no-containers": [S("template.spec.containers", [])],
+    "container-name-bad": [S("template.spec.containers.0.name", "Bad_Name")],
+    "image-empty": [S("template.spec.containers.0.image", "")],
+    "restart-bad": [S("template.spec.restartPolicy", "Bogus")],
+    "restart-never": [S("template.spec.restartPolicy", "Never")],
+    "template-label-bad": [S("template.metadata.labels", {"bad key!": "v"})],
+    "template-annotation-bad": [S("template.metadata.annotations", {"bad key!": "v"})],
+    "template-name-set": [S("template.metadata.name", "Bad_Name")],
+    "ads-set": [S("template.spec.activeDeadlineSeconds", 10)],
+    "ephemeral": [S("template.spec.ephemeralContainers", [{"name": "e", "image": "i"}])],
+}
+POOLS["ControllerRevision"] = {
+    "data-missing": [D("data")],
+    "data-null": [S("data", None)],
+    "data-empty-object": [S("data", {})],
+    "data-array": [S("data", [1])],
+    "data-string": [S("data", "x")],
+    "data-number": [S("data", 5)],
+    "revision-zero": [S("revision", 0)],
+    "revision-neg": [S("revision", -1)],
+    "revision-missing": [D("revision")],
+}
+POOLS["IngressClass"] = {
+    "no-spec": [D("spec")],
+    "controller-empty": [S("spec.controller", "")],
+    "controller-long": [S("spec.controller", "example.com/" + "a" * 260)],
+    "controller-unprefixed": [S("spec.controller", "ingress")],
+    "controller-bad-prefix": [S("spec.controller", "Bad_Domain/x")],
+    "params-empty": [S("spec.parameters", {})],
+    "params-ok": [S("spec.parameters", {"kind": "K", "name": "n"})],
+    "params-apigroup-bad": [S("spec.parameters", {"apiGroup": "Bad_G", "kind": "K", "name": "n"})],
+    "params-kind-bad": [S("spec.parameters", {"kind": "a/b", "name": "n"})],
+    "params-name-bad": [S("spec.parameters", {"kind": "K", "name": ".."})],
+    "params-scope-bad": [S("spec.parameters", {"kind": "K", "name": "n", "scope": "Bogus"})],
+    "params-scope-empty": [S("spec.parameters", {"kind": "K", "name": "n", "scope": ""})],
+    "params-namespaced-no-ns": [S("spec.parameters", {"kind": "K", "name": "n", "scope": "Namespace"})],
+    "params-namespaced-bad-ns": [S("spec.parameters", {"kind": "K", "name": "n", "scope": "Namespace", "namespace": "Bad_N"})],
+    "params-namespaced-ok": [S("spec.parameters", {"kind": "K", "name": "n", "scope": "Namespace", "namespace": "ns"})],
+    "params-cluster-with-ns": [S("spec.parameters", {"kind": "K", "name": "n", "scope": "Cluster", "namespace": "ns"})],
+}
+POOLS["ServiceCIDR"] = {
+    "no-spec": [D("spec")],
+    "cidrs-empty": [S("spec.cidrs", [])],
+    "cidrs-three": [S("spec.cidrs", ["10.0.0.0/24", "fd00::/108", "10.1.0.0/24"])],
+    "cidrs-v4v4": [S("spec.cidrs", ["10.0.0.0/24", "10.1.0.0/24"])],
+    "cidrs-v6v6": [S("spec.cidrs", ["fd00::/108", "fd01::/108"])],
+    "cidrs-dual": [S("spec.cidrs", ["10.0.0.0/24", "fd00::/108"])],
+    "cidr-bad": [S("spec.cidrs", ["bad"])],
+    "cidr-empty": [S("spec.cidrs", [""])],
+    "cidr-no-prefix": [S("spec.cidrs", ["10.0.0.0"])],
+    "cidr-host-bits": [S("spec.cidrs", ["10.0.0.1/24"])],
+    "cidr-leading-zeros": [S("spec.cidrs", ["010.000.000.000/24"])],
+    "cidr-upper-v6": [S("spec.cidrs", ["FD00::/108"])],
+    "cidr-mapped-v4": [S("spec.cidrs", ["::ffff:10.0.0.0/120"])],
+}
+POOLS["IPAddress"] = {
+    "name-v4": [S("metadata.name", "10.96.0.1")],
+    "name-v6": [S("metadata.name", "fd00::1")],
+    "name-v6-noncanonical": [S("metadata.name", "FD00:0:0::1")],
+    "name-leading-zeros": [S("metadata.name", "010.096.000.001")],
+    "name-mapped-v4": [S("metadata.name", "::ffff:10.0.0.1")],
+    "name-not-ip": [S("metadata.name", "x")],
+    "no-spec": [D("spec")],
+    "no-parentref": [D("spec.parentRef")],
+    "resource-empty": [S("spec.parentRef.resource", "")],
+    "resource-bad": [S("spec.parentRef.resource", "a/b")],
+    "parent-name-empty": [S("spec.parentRef.name", "")],
+    "parent-name-bad": [S("spec.parentRef.name", "..")],
+    "parent-group-bad": [S("spec.parentRef.group", "a/b")],
+    "parent-namespace-bad": [S("spec.parentRef.namespace", "..")],
+}
+# An IPAddress is named after its address, so the base name is one.
+BASE_NAMES = {"IPAddress": "10.96.0.1"}
+
 UPDATES = {
     "Pod": {
         "image-change": [S("spec.containers.0.image", "other")],
@@ -822,15 +908,28 @@ UPDATES = {
     "ResourceQuota": {"hard-change": [S("spec.hard", {"pods": "20"})], "scopes-change": [S("spec.scopes", ["Terminating"])]},
     "Endpoints": {"subsets-change": [S("subsets.0.ports.0.port", 81)]},
     "ServiceAccount": {"secrets-change": [S("secrets", [{"name": "s"}])]},
+    "PodTemplate": {"template-change": [S("template.spec.containers.0.image", "other")],
+                    "template-bad": [S("template.spec.containers", [])]},
+    "ControllerRevision": {"data-change": [S("data", {"spec": {}})], "data-reordered": [S("data", {"spec": {"template": "x"}})],
+                           "revision-change": [S("revision", 2)], "revision-neg": [S("revision", -1)]},
+    "IngressClass": {"controller-change": [S("spec.controller", "example.com/other")],
+                     "params-add": [S("spec.parameters", {"kind": "K", "name": "n"})]},
+    "ServiceCIDR": {"cidr-change": [S("spec.cidrs", ["10.97.0.0/24"])],
+                    "cidr-add-v6": [S("spec.cidrs", ["10.96.0.0/24", "fd00::/108"])],
+                    "cidr-add-v4": [S("spec.cidrs", ["10.96.0.0/24", "10.97.0.0/24"])],
+                    "cidr-reorder": [S("spec.cidrs", ["fd00::/108", "10.96.0.0/24"])],
+                    "cidrs-empty": [S("spec.cidrs", [])],
+                    "cidrs-omitted": [D("spec.cidrs")]},
+    "IPAddress": {"parent-change": [S("spec.parentRef.name", "other")], "parent-remove": [D("spec.parentRef")]},
 }
 
 
-def mk(kind, name="x"):
+def mk(kind, name=None):
     api, namespaced, base = BASES[kind]
     o = copy.deepcopy(base)
     o["apiVersion"] = api
     o["kind"] = kind
-    o["metadata"] = {"name": name}
+    o["metadata"] = {"name": name or BASE_NAMES.get(kind, "x")}
     if namespaced:
         o["metadata"]["namespace"] = NS
     return o

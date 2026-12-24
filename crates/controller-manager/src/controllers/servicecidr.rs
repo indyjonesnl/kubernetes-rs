@@ -185,7 +185,7 @@ fn contains_address<'a>(all: &'a [ServiceCIDR], addr: &IpAddr) -> Vec<&'a Servic
 }
 
 fn spec_cidrs(sc: &ServiceCIDR) -> &[String] {
-    sc.spec.as_ref().map(|s| s.cidrs.as_slice()).unwrap_or(&[])
+    sc.spec.as_ref().map_or(&[], |s| s.cidrs())
 }
 
 /// Upstream `convertToV1IPFamily` (`servicecidrs_controller.go:502-511`) applied

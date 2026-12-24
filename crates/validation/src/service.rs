@@ -147,6 +147,43 @@ pub fn is_valid_ip(fld: &Path, value: &str) -> ErrorList {
         .collect()
 }
 
+/// `IsValidCIDR` (apimachinery util/validation/ip.go:193-204): the strict check
+/// for new fields (`parseCIDR` with `strictValidation`, :147-176), and the
+/// value must be in canonical form.
+pub fn is_valid_cidr(fld: &Path, value: &str) -> ErrorList {
+    let invalid = |detail: &str| vec![Error::invalid(fld, value, detail)];
+    let Some((ip, len)) = parse_cidr_sloppy(value) else {
+        return invalid("must be a valid CIDR value, (e.g. 10.9.8.0/24 or 2001:db8::/64)");
+    };
+    // `netip.ParsePrefix` rejects leading 0s, in the address and the length.
+    let (ip_str, len_str) = value.split_once('/').unwrap_or_default();
+    if ip_str.parse::<IpAddr>().is_err() || (len_str.len() > 1 && len_str.starts_with('0')) {
+        return invalid("must not have leading 0s in IP or prefix length");
+    }
+    if matches!(ip, IpAddr::V6(v6) if v6.to_ipv4_mapped().is_some()) {
+        return invalid("must not have an IPv4-mapped IPv6 address");
+    }
+    let host_bits = |bits: u128, width: u32| {
+        let shift = width - u32::from(len);
+        bits.checked_shr(shift)
+            .and_then(|v| v.checked_shl(shift))
+            .unwrap_or(0)
+            != bits
+    };
+    let unmasked = match ip {
+        IpAddr::V4(v4) => host_bits(u128::from(u32::from(v4)), 32),
+        IpAddr::V6(v6) => host_bits(u128::from(v6), 128),
+    };
+    if unmasked {
+        return invalid("must not have bits set beyond the prefix length");
+    }
+    let canonical = format!("{}/{len}", super::ipaddress::go_ip_string(ip));
+    if value != canonical {
+        return invalid(&format!("must be in canonical form ({canonical:?})"));
+    }
+    Vec::new()
+}
+
 /// `IsValidCIDRForLegacyField` (validation.go:9563-9565, ip.go:184-191).
 pub fn is_valid_cidr_for_legacy_field(fld: &Path, value: &str, valid_old: &[String]) -> ErrorList {
     if valid_old.iter().any(|v| v == value) || parse_cidr_sloppy(value).is_some() {

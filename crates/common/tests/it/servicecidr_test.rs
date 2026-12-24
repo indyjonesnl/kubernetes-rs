@@ -18,7 +18,7 @@ fn create_servicecidr(name: &str, cidrs: Vec<String>) -> ServiceCIDR {
             api_version: "networking.k8s.io/v1".to_string(),
         },
         metadata: ObjectMeta::new(name),
-        spec: Some(ServiceCIDRSpec { cidrs }),
+        spec: Some(ServiceCIDRSpec { cidrs: Some(cidrs) }),
         status: None,
     }
 }
@@ -34,7 +34,7 @@ fn test_servicecidr_creation() {
     assert_eq!(cidr.metadata.name, "default-cidr");
 
     let spec = cidr.spec.unwrap();
-    assert_eq!(spec.cidrs, vec!["10.96.0.0/12"]);
+    assert_eq!(spec.cidrs(), vec!["10.96.0.0/12"]);
 }
 
 #[test]
@@ -43,8 +43,8 @@ fn test_servicecidr_ipv4_single_cidr() {
 
     assert!(cidr.spec.is_some());
     let spec = cidr.spec.unwrap();
-    assert_eq!(spec.cidrs.len(), 1);
-    assert_eq!(spec.cidrs[0], "192.168.0.0/24");
+    assert_eq!(spec.cidrs().len(), 1);
+    assert_eq!(spec.cidrs()[0], "192.168.0.0/24");
 }
 
 #[test]
@@ -53,8 +53,8 @@ fn test_servicecidr_ipv6_single_cidr() {
 
     assert!(cidr.spec.is_some());
     let spec = cidr.spec.unwrap();
-    assert_eq!(spec.cidrs.len(), 1);
-    assert_eq!(spec.cidrs[0], "2001:db8::/64");
+    assert_eq!(spec.cidrs().len(), 1);
+    assert_eq!(spec.cidrs()[0], "2001:db8::/64");
 }
 
 // ===== Dual-Stack Tests =====
@@ -68,9 +68,9 @@ fn test_servicecidr_dual_stack() {
 
     assert!(cidr.spec.is_some());
     let spec = cidr.spec.unwrap();
-    assert_eq!(spec.cidrs.len(), 2);
-    assert_eq!(spec.cidrs[0], "10.96.0.0/12");
-    assert_eq!(spec.cidrs[1], "fd00::/108");
+    assert_eq!(spec.cidrs().len(), 2);
+    assert_eq!(spec.cidrs()[0], "10.96.0.0/12");
+    assert_eq!(spec.cidrs()[1], "fd00::/108");
 }
 
 #[test]
@@ -83,7 +83,7 @@ fn test_servicecidr_max_two_cidrs() {
 
     let spec = cidr.spec.unwrap();
     assert!(
-        spec.cidrs.len() <= 2,
+        spec.cidrs().len() <= 2,
         "ServiceCIDR should have at most 2 CIDRs"
     );
 }
@@ -109,7 +109,7 @@ fn test_servicecidr_serialization() {
     assert_eq!(deserialized.type_meta.kind, "ServiceCIDR");
     assert_eq!(deserialized.metadata.name, "test-cidr");
     assert_eq!(
-        deserialized.spec.as_ref().unwrap().cidrs,
+        deserialized.spec.as_ref().unwrap().cidrs(),
         vec!["10.96.0.0/12"]
     );
 }
@@ -125,9 +125,9 @@ fn test_servicecidr_dual_stack_serialization() {
     let deserialized: ServiceCIDR = serde_json::from_str(&json).unwrap();
 
     let spec = deserialized.spec.unwrap();
-    assert_eq!(spec.cidrs.len(), 2);
-    assert_eq!(spec.cidrs[0], "10.96.0.0/12");
-    assert_eq!(spec.cidrs[1], "fd00::/108");
+    assert_eq!(spec.cidrs().len(), 2);
+    assert_eq!(spec.cidrs()[0], "10.96.0.0/12");
+    assert_eq!(spec.cidrs()[1], "fd00::/108");
 }
 
 // ===== Status Tests =====
@@ -203,12 +203,12 @@ fn test_servicecidr_not_ready_condition() {
 fn test_servicecidr_empty_cidrs() {
     let cidr = create_servicecidr("empty-cidr", vec![]);
 
-    assert!(cidr.spec.as_ref().unwrap().cidrs.is_empty());
+    assert!(cidr.spec.as_ref().unwrap().cidrs().is_empty());
 
     // Verify it can be serialized
     let json = serde_json::to_string(&cidr).unwrap();
     let deserialized: ServiceCIDR = serde_json::from_str(&json).unwrap();
-    assert!(deserialized.spec.as_ref().unwrap().cidrs.is_empty());
+    assert!(deserialized.spec.as_ref().unwrap().cidrs().is_empty());
 }
 
 #[test]
@@ -237,7 +237,7 @@ fn test_servicecidr_various_ipv4_formats() {
     for cidr_str in formats {
         let cidr = create_servicecidr("test", vec![cidr_str.to_string()]);
         let spec = cidr.spec.unwrap();
-        assert_eq!(spec.cidrs[0], cidr_str);
+        assert_eq!(spec.cidrs()[0], cidr_str);
     }
 }
 
@@ -254,7 +254,7 @@ fn test_servicecidr_various_ipv6_formats() {
     for cidr_str in formats {
         let cidr = create_servicecidr("test", vec![cidr_str.to_string()]);
         let spec = cidr.spec.unwrap();
-        assert_eq!(spec.cidrs[0], cidr_str);
+        assert_eq!(spec.cidrs()[0], cidr_str);
     }
 }
 
@@ -294,9 +294,9 @@ fn test_servicecidr_spec_optional() {
 
     // Can add spec later
     cidr.spec = Some(ServiceCIDRSpec {
-        cidrs: vec!["10.96.0.0/12".to_string()],
+        cidrs: Some(vec!["10.96.0.0/12".to_string()]),
     });
 
     assert!(cidr.spec.is_some());
-    assert_eq!(cidr.spec.unwrap().cidrs, vec!["10.96.0.0/12"]);
+    assert_eq!(cidr.spec.unwrap().cidrs(), vec!["10.96.0.0/12"]);
 }

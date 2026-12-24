@@ -24,7 +24,7 @@ impl ServiceCIDR {
                 api_version: "networking.k8s.io/v1".to_string(),
             },
             metadata: ObjectMeta::new(name),
-            spec: Some(ServiceCIDRSpec { cidrs }),
+            spec: Some(ServiceCIDRSpec { cidrs: Some(cidrs) }),
             status: None,
         }
     }
@@ -37,8 +37,21 @@ pub struct ServiceCIDRSpec {
     /// CIDRs defines the IP blocks in CIDR notation (e.g. "192.168.0.0/24" or "2001:db8::/64")
     /// from which to assign service cluster IPs. Max 2 CIDRs is allowed, one of each IP family.
     /// This field may not be changed after creation.
-    #[serde(skip_serializing_if = "Vec::is_empty", default)]
-    pub cidrs: Vec<String>,
+    /// `None` is Go's nil slice, which validation errors render as `null`.
+    #[serde(skip_serializing_if = "no_cidrs", default)]
+    pub cidrs: Option<Vec<String>>,
+}
+
+impl ServiceCIDRSpec {
+    /// `spec.cidrs`, omitted reading as empty.
+    pub fn cidrs(&self) -> &[String] {
+        self.cidrs.as_deref().unwrap_or_default()
+    }
+}
+
+/// `omitempty` on a Go slice.
+fn no_cidrs(cidrs: &Option<Vec<String>>) -> bool {
+    cidrs.as_ref().is_none_or(Vec::is_empty)
 }
 
 /// ServiceCIDRStatus describes the current state of ServiceCIDR

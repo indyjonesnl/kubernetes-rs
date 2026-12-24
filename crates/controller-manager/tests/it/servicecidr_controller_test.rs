@@ -319,7 +319,7 @@ async fn reconcile_preserves_spec_when_writing_status() {
     controller(&storage).reconcile_all().await.unwrap();
 
     let sc = get_cidr(&storage, "kubernetes").await.unwrap();
-    assert_eq!(sc.spec.as_ref().unwrap().cidrs, vec!["10.96.0.0/12"]);
+    assert_eq!(sc.spec.as_ref().unwrap().cidrs(), vec!["10.96.0.0/12"]);
     assert_eq!(ready_condition(&sc).unwrap().status, "True");
 }
 

@@ -122,23 +122,20 @@ pub fn name_is_path_segment(name: &str, _prefix: bool) -> Vec<String> {
 /// upstream wording.
 pub fn name_is_ip(name: &str, _prefix: bool) -> Vec<String> {
     use std::net::IpAddr;
-    let parsed = match name.parse::<IpAddr>() {
-        Ok(ip) => ip,
-        Err(_) => {
-            return vec![
-                "must be a valid IP address, (e.g. 10.9.8.7 or 2001:db8::ffff)".to_string(),
-            ];
-        }
+    let Some(ip) = kubernetes_rs_validation_base::sloppy::parse_ip_sloppy(name) else {
+        return vec!["must be a valid IP address, (e.g. 10.9.8.7 or 2001:db8::ffff)".to_string()];
     };
+    // `IsValidIP` (apimachinery util/validation/ip.go:91-101): the canonical
+    // form is only checked once the strict parse has passed.
     let mut errs = Vec::new();
-    if let IpAddr::V6(v6) = parsed {
-        if v6.to_ipv4_mapped().is_some() {
-            errs.push("must not be an IPv4-mapped IPv6 address".to_string());
-        }
+    if name.parse::<IpAddr>().is_err() {
+        errs.push("must not have leading 0s".to_string());
     }
-    let canonical = parsed.to_string();
-    if canonical != name {
-        errs.push(format!("must be in canonical form (\"{canonical}\")"));
+    if matches!(ip, IpAddr::V6(v6) if v6.to_ipv4_mapped().is_some()) {
+        errs.push("must not be an IPv4-mapped IPv6 address".to_string());
+    }
+    if errs.is_empty() && ip.to_string() != name {
+        errs.push(format!("must be in canonical form (\"{ip}\")"));
     }
     errs
 }

@@ -4,11 +4,11 @@
 //!
 //! The `metadata.name` must be a canonical IP (upstream `ValidateIPAddressName`).
 
-use crate::field::{Error, ErrorList, Path};
+use crate::field::{BadValue, Error, ErrorList, Path};
 use crate::metav1::is_dns1123_subdomain;
 use crate::objectmeta::{
-    name_is_ip, name_is_path_segment, validate_immutable_field, validate_object_meta,
-    validate_object_meta_update,
+    name_is_ip, name_is_path_segment, validate_object_meta, validate_object_meta_update,
+    FIELD_IMMUTABLE_ERROR_MSG,
 };
 use kubernetes_rs_resources::ipaddress::{IPAddress, ParentReference};
 
@@ -36,11 +36,32 @@ pub fn validate_ip_address_update(update: &IPAddress, old: &IPAddress) -> ErrorL
         validate_object_meta_update(&update.metadata, &old.metadata, &Path::new("metadata"));
     let new_ref = update.spec.as_ref().and_then(|s| s.parent_ref.as_ref());
     let old_ref = old.spec.as_ref().and_then(|s| s.parent_ref.as_ref());
-    errs.extend(validate_immutable_field(
-        &new_ref,
-        &old_ref,
-        &Path::new("spec").child("parentRef"),
-    ));
+    // The internal `*ParentReference` has no JSON tags, so upstream renders
+    // Go's field names.
+    #[derive(PartialEq, serde::Serialize)]
+    #[serde(rename_all = "PascalCase")]
+    struct GoParentReference<'a> {
+        group: &'a str,
+        resource: &'a str,
+        namespace: &'a str,
+        name: &'a str,
+    }
+    fn internal(r: &ParentReference) -> GoParentReference<'_> {
+        GoParentReference {
+            group: r.group.as_deref().unwrap_or_default(),
+            resource: &r.resource,
+            namespace: r.namespace.as_deref().unwrap_or_default(),
+            name: &r.name,
+        }
+    }
+    let (new_ref, old_ref) = (new_ref.map(internal), old_ref.map(internal));
+    if new_ref != old_ref {
+        errs.push(Error::invalid(
+            &Path::new("spec").child("parentRef"),
+            BadValue::marshal(&new_ref),
+            FIELD_IMMUTABLE_ERROR_MSG,
+        ));
+    }
     errs
 }
 

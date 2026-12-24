@@ -9,6 +9,7 @@
 
 use crate::field::{BadValue, Error, ErrorList, Path};
 use crate::objectmeta::{name_is_dns_subdomain, validate_object_meta, validate_object_meta_update};
+use crate::service::{is_valid_cidr, parse_cidr_sloppy};
 use kubernetes_rs_resources::servicecidr::ServiceCIDR;
 use std::net::IpAddr;
 
@@ -18,18 +19,14 @@ enum IpFamily {
     V6,
 }
 
-/// Parse a `ip/prefix` CIDR string, returning its IP family if valid. Mirrors
-/// the intent of upstream `IsValidCIDR` (valid IP + in-range prefix length);
-/// like upstream's sloppy parser it does not require canonical (host-bits-zero)
-/// form.
-fn parse_cidr(cidr: &str) -> Option<IpFamily> {
-    let (ip, prefix) = cidr.split_once('/')?;
-    let prefix: u8 = prefix.parse().ok()?;
-    match ip.parse::<IpAddr>().ok()? {
-        IpAddr::V4(_) if prefix <= 32 => Some(IpFamily::V4),
-        IpAddr::V6(_) if prefix <= 128 => Some(IpFamily::V6),
-        _ => None,
-    }
+/// `IPFamilyOfCIDRString` (k8s.io/utils/net/ipfamily.go): the sloppy parse, an
+/// IPv4-mapped address counting as IPv4. `None` when it does not parse.
+fn parse_cidr_family(cidr: &str) -> Option<IpFamily> {
+    Some(match parse_cidr_sloppy(cidr)?.0 {
+        IpAddr::V4(_) => IpFamily::V4,
+        IpAddr::V6(v6) if v6.to_ipv4_mapped().is_some() => IpFamily::V4,
+        IpAddr::V6(_) => IpFamily::V6,
+    })
 }
 
 /// Upstream `ValidateServiceCIDR` (validation.go:821-825): `ValidateObjectMeta`
@@ -51,7 +48,7 @@ fn validate_service_cidr_spec(sc: &ServiceCIDR) -> ErrorList {
     let mut errs: ErrorList = Vec::new();
 
     let cidrs: &[String] = match &sc.spec {
-        Some(spec) => &spec.cidrs,
+        Some(spec) => spec.cidrs(),
         None => &[],
     };
 
@@ -75,22 +72,13 @@ fn validate_service_cidr_spec(sc: &ServiceCIDR) -> ErrorList {
         return errs;
     }
 
-    let mut families: Vec<Option<IpFamily>> = Vec::with_capacity(cidrs.len());
     for (i, cidr) in cidrs.iter().enumerate() {
-        let fam = parse_cidr(cidr);
-        if fam.is_none() {
-            errs.push(Error::invalid(
-                &cidrs_path.index(i),
-                cidr.clone(),
-                "must be a valid CIDR value, (e.g. 10.9.8.0/24 or 2001:db8::/64)",
-            ));
-        }
-        families.push(fam);
+        errs.extend(is_valid_cidr(&cidrs_path.index(i), cidr));
     }
 
     // A dual-stack pair must be one CIDR per IP family.
     if cidrs.len() == 2 {
-        if let (Some(a), Some(b)) = (families[0], families[1]) {
+        if let (Some(a), Some(b)) = (parse_cidr_family(&cidrs[0]), parse_cidr_family(&cidrs[1])) {
             if a == b {
                 // `cidrConfigSpec.CIDRs`, a `[]string` (validation.go:847).
                 errs.push(Error::invalid(
@@ -113,9 +101,8 @@ pub fn validate_service_cidr_update(new_sc: &ServiceCIDR, old_sc: &ServiceCIDR) 
     let mut errs =
         validate_object_meta_update(&new_sc.metadata, &old_sc.metadata, &Path::new("metadata"));
     let p = Path::new("spec").child("cidrs");
-    let empty: Vec<String> = Vec::new();
-    let old = old_sc.spec.as_ref().map(|s| &s.cidrs).unwrap_or(&empty);
-    let new = new_sc.spec.as_ref().map(|s| &s.cidrs).unwrap_or(&empty);
+    let old = old_sc.spec.as_ref().map_or(&[][..], |s| s.cidrs());
+    let new = new_sc.spec.as_ref().map_or(&[][..], |s| s.cidrs());
     if old.len() == new.len() {
         for (i, ip) in old.iter().enumerate() {
             if *ip != new[i] {
@@ -140,7 +127,8 @@ pub fn validate_service_cidr_update(new_sc: &ServiceCIDR, old_sc: &ServiceCIDR) 
         // `update.Spec.CIDRs`, a `[]string` (validation.go:877).
         errs.push(Error::invalid(
             &p,
-            BadValue::from(new.clone()),
+            // nil without a spec, which marshals as `null`.
+            BadValue::marshal(&new_sc.spec.as_ref().and_then(|s| s.cidrs.as_ref())),
             "field is immutable",
         ));
     }

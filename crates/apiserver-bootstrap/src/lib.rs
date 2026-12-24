@@ -1411,7 +1411,7 @@ impl<S: Storage + ?Sized> DefaultServiceCIDRController<S> {
                 let existing_cidrs = existing
                     .spec
                     .as_ref()
-                    .map(|s| s.cidrs.clone())
+                    .map(|s| s.cidrs().to_vec())
                     .unwrap_or_default();
                 // Single-stack -> dual-stack upgrade (`:148-156`).
                 if self.cidrs.len() == 2
@@ -1424,7 +1424,7 @@ impl<S: Storage + ?Sized> DefaultServiceCIDRController<S> {
                     );
                     let mut updated = existing.clone();
                     updated.spec = Some(ServiceCIDRSpec {
-                        cidrs: self.cidrs.clone(),
+                        cidrs: Some(self.cidrs.clone()),
                     });
                     if let Err(e) = self.storage.update(&key, &updated).await {
                         warn!(
@@ -1464,7 +1464,7 @@ impl<S: Storage + ?Sized> DefaultServiceCIDRController<S> {
             },
             metadata,
             spec: Some(ServiceCIDRSpec {
-                cidrs: self.cidrs.clone(),
+                cidrs: Some(self.cidrs.clone()),
             }),
             // No status on create — upstream's registry strategy clears it
             // (`pkg/registry/networking/servicecidr/strategy.go:67-71`) and
@@ -1504,7 +1504,7 @@ impl<S: Storage + ?Sized> DefaultServiceCIDRController<S> {
         let spec_cidrs = sc
             .spec
             .as_ref()
-            .map(|s| s.cidrs.clone())
+            .map(|s| s.cidrs().to_vec())
             .unwrap_or_default();
         let same_config = spec_cidrs == self.cidrs;
         let ready = sc

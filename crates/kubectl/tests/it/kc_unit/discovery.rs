@@ -909,6 +909,13 @@ mod tests {
         assert_eq!(d.burst(), 300.0);
         assert!(!d.shares_limiter_with(&client));
         assert_eq!(client.qps(), 5.0, "the command's client is untouched");
+        // One discovery client per configuration: a second mapper build has
+        // no fresh bucket, another configuration has its own.
+        assert!(d.shares_limiter_with(&discovery_client(&client)));
+        let other = ApiClient::new("http://127.0.0.1:2", false, None).unwrap();
+        assert!(!d.shares_limiter_with(&discovery_client(&other)));
+        let copy = client.with_independent_rate_limit(5.0, 10.0);
+        assert!(!d.shares_limiter_with(&discovery_client(&copy)));
     }
 
     /// The real `kubectl explain` path (`explain::explain_with`, called by

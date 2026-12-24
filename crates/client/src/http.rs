@@ -5,7 +5,7 @@ use kubernetes_rs_common::signal::ShutdownContext;
 use reqwest::{Client, StatusCode};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 /// List-level metadata (`metadata` on a `*List` envelope).
 ///
@@ -84,6 +84,9 @@ pub struct ApiClient {
     /// limiter belongs to ONE client: [`Self::for_controller`] gives a clone its
     /// own fresh bucket rather than sharing this one (#1863).
     limiter: Arc<RateLimiter>,
+    /// The limiter of the one discovery client built for this client's
+    /// configuration ([`Self::discovery_limiter`]).
+    discovery_limiter: Arc<OnceLock<Arc<RateLimiter>>>,
     /// `RESTClient.createBackoffMgr` (rest/client.go:96,124): a per-client
     /// manager read from `KUBE_CLIENT_BACKOFF_BASE` / `_DURATION`, `NoBackoff`
     /// when unset.
@@ -1308,6 +1311,7 @@ impl ApiClient {
             stream_client,
             token,
             limiter: Arc::new(RateLimiter::unlimited()),
+            discovery_limiter: Arc::default(),
             backoff: Arc::from(crate::urlbackoff::read_exp_backoff_config()),
             default_user_agent: None,
             user_agent: None,
@@ -1405,6 +1409,7 @@ impl ApiClient {
             stream_client: self.stream_client.clone(),
             token: self.token.clone(),
             limiter: Arc::new(RateLimiter::new(self.limiter.qps(), self.limiter.burst())),
+            discovery_limiter: Arc::default(),
             backoff: Arc::from(crate::urlbackoff::read_exp_backoff_config()),
             default_user_agent: self.default_user_agent.clone(),
             user_agent: self
@@ -2649,9 +2654,30 @@ impl ApiClient {
     /// cli-runtime config_flags.go:299-300). Connection pools and
     /// credentials are shared; the `User-Agent` is kept.
     pub fn with_independent_rate_limit(&self, qps: f64, burst: f64) -> Self {
+        let mut c = self.with_rate_limiter(Arc::new(RateLimiter::new(qps, burst)));
+        // Another rest config, so its discovery client is its own too.
+        c.discovery_limiter = Arc::default();
+        c
+    }
+
+    /// The token bucket of this configuration's discovery client, created on
+    /// first use and kept: `ConfigFlags` holds one discovery client
+    /// (`toPersistentDiscoveryClient`, config_flags.go), and independent
+    /// configurations hold their own.
+    pub fn discovery_limiter(&self, qps: f64, burst: f64) -> Arc<RateLimiter> {
+        let limiter = self
+            .discovery_limiter
+            .get_or_init(|| Arc::new(RateLimiter::new(qps, burst)));
+        Arc::clone(limiter)
+    }
+
+    /// A copy of this client drawing from `limiter`, as clients built from one
+    /// `rest.Config` with a `RateLimiter` set do (rest/config.go:370-381).
+    pub fn with_rate_limiter(&self, limiter: Arc<RateLimiter>) -> Self {
         let mut c = self.for_controller("");
         c.user_agent = self.user_agent.clone();
-        c.limiter = Arc::new(RateLimiter::new(qps, burst));
+        c.limiter = limiter;
+        c.discovery_limiter = Arc::clone(&self.discovery_limiter);
         c
     }
 
@@ -2661,6 +2687,7 @@ impl ApiClient {
         let mut c = self.for_controller("");
         c.user_agent = self.user_agent.clone();
         c.limiter = Arc::clone(&self.limiter);
+        c.discovery_limiter = Arc::clone(&self.discovery_limiter);
         c
     }
 

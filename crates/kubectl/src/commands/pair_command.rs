@@ -146,6 +146,7 @@ pub(crate) async fn infos(client: &ApiClient, a: &PairArgs, resources: &[String]
         kustomize: a.kustomize.as_deref(),
         selector: a.selector.as_deref(),
         field_selector: a.field_selector.as_deref(),
+        chunk_size: 0,
         all: a.all,
         all_namespaces: a.all_namespaces,
     };

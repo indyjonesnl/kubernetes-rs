@@ -30,6 +30,7 @@ mod create_service_clusterip;
 mod create_subcommand_flags;
 mod delete_file;
 mod delete_wait;
+mod describe_builder;
 mod describe_core_a;
 mod describe_events_tests;
 mod describe_network;

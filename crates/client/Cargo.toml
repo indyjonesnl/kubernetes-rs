@@ -16,6 +16,7 @@ base64.workspace = true
 chrono.workspace = true
 futures.workspace = true
 http = "1"
+prometheus.workspace = true
 async-trait.workspace = true
 tokio = { workspace = true, features = [
     "sync",

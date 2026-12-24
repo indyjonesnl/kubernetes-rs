@@ -603,6 +603,28 @@ impl std::error::Error for GetError {}
 /// when it is a `Failure` Status (rest/request.go:1489-1511), otherwise the
 /// reason is derived from the HTTP code (`NewGenericServerResponse`,
 /// apimachinery errors.go:437-493).
+fn response_head(response: &reqwest::Response) -> http::response::Builder {
+    use reqwest::ResponseBuilderExt;
+    let mut head = http::Response::builder()
+        .status(response.status())
+        .version(response.version())
+        .url(response.url().clone());
+    if let Some(headers) = head.headers_mut() {
+        *headers = response.headers().clone();
+    }
+    head
+}
+
+/// The `ContentLength` `request` reports to `RequestSize`
+/// (rest/request.go:1088-1093): 0 without a body, unknown for an empty one.
+fn request_size(request: &reqwest::RequestBuilder) -> Option<usize> {
+    let request = request.try_clone()?.build().ok()?;
+    match request.body() {
+        None => Some(0),
+        Some(body) => body.as_bytes().map(<[u8]>::len).filter(|n| *n > 0),
+    }
+}
+
 /// `retryAfterSeconds` (rest/request.go:1378-1385): the integer value of the
 /// `Retry-After` header, 0 when absent or not an integer.
 fn retry_after_seconds(response: &reqwest::Response) -> i32 {
@@ -1970,7 +1992,8 @@ impl ApiClient {
 
     /// `Request.tryThrottle(ctx)` (rest/request.go:666-697): wait for the
     /// rate limiter, for no longer than the client's context lives.
-    async fn throttle(&self) -> Result<()> {
+    async fn throttle(&self, verb: &reqwest::Method) -> Result<()> {
+        let start = std::time::Instant::now();
         let wait = async { self.limiter.wait().await.map_err(anyhow::Error::from) };
         let result = match &self.context {
             None => wait.await,
@@ -1981,7 +2004,22 @@ impl ApiClient {
                 result = wait => result,
             },
         };
+        // `Config.QPS < 0` leaves no `rateLimiter`, and nothing to observe.
+        if self.limiter.qps() > 0.0 {
+            let host = crate::metrics::host_label(&self.base_url);
+            crate::metrics::rate_limiter_latency(verb.as_str(), host, start);
+        }
         result.map_err(|e| anyhow::anyhow!("client rate limiter Wait returned an error: {e}"))
+    }
+
+    /// The head of `Request.request` (rest/request.go:1031-1055): start the
+    /// latency metric, then throttle. The caller holds the result until it has
+    /// read the response.
+    async fn begin_request(&self, verb: reqwest::Method) -> Result<crate::metrics::RequestLatency> {
+        let host = crate::metrics::host_label(&self.base_url);
+        let latency = crate::metrics::RequestLatency::start(verb.clone(), host);
+        self.throttle(&verb).await?;
+        Ok(latency)
     }
 
     /// `Request.request` retry loop (rest/request.go:1064-1121): send, and
@@ -2018,17 +2056,10 @@ impl ApiClient {
     /// context is cancelled: the context of `http.NewRequestWithContext`
     /// (rest/request.go `newHTTPRequest`) covers the body too.
     fn bind_to_context(&self, response: reqwest::Response) -> Result<reqwest::Response> {
-        use reqwest::ResponseBuilderExt;
         let Some(ctx) = self.context.clone() else {
             return Ok(response);
         };
-        let mut head = http::Response::builder()
-            .status(response.status())
-            .version(response.version())
-            .url(response.url().clone());
-        if let Some(headers) = head.headers_mut() {
-            *headers = response.headers().clone();
-        }
+        let head = response_head(&response);
         let chunks = Box::pin(response.bytes_stream());
         let cancelled = Box::pin(async move { ctx.cancelled().await });
         let body = futures::stream::unfold(Some((chunks, cancelled)), |state| async {
@@ -2045,6 +2076,32 @@ impl ApiClient {
             }
         });
         Ok(head.body(reqwest::Body::wrap_stream(body))?.into())
+    }
+
+    /// The `ResponseSize` half of `Request.Do` (rest/request.go:1141-1144):
+    /// read the body, observe its size unless the request failed without one,
+    /// and hand the response back with it.
+    async fn observe_response_size(
+        &self,
+        method: &str,
+        response: reqwest::Response,
+    ) -> Result<reqwest::Response> {
+        let head = response_head(&response);
+        let success = response.status().is_success();
+        let body = match response.bytes().await {
+            Ok(bytes) => {
+                if success || !bytes.is_empty() {
+                    let host = crate::metrics::host_label(&self.base_url);
+                    crate::metrics::response_size(method, host, bytes.len());
+                }
+                reqwest::Body::from(bytes)
+            }
+            // The caller meets the read error where it reads the body.
+            Err(e) => reqwest::Body::wrap_stream(futures::stream::once(async move {
+                Err::<Vec<u8>, _>(std::io::Error::other(e))
+            })),
+        };
+        Ok(head.body(body)?.into())
     }
 
     async fn send_attempts(
@@ -2066,6 +2123,9 @@ impl ApiClient {
             .and_then(|r| r.build().ok())
             .map(|r| r.url().clone());
         let (request, exec_creds) = self.with_exec_creds(request, stream).await?;
+        let verb = method.as_ref().map_or("", reqwest::Method::as_str);
+        let host = crate::metrics::host_label(&self.base_url);
+        let mut is_retry = false;
         let mut retry = WithRetry::new(MAX_RETRIES);
         let mut current = request;
         // `Before` for the first attempt (with_retry.go:206-212): a backoff
@@ -2075,8 +2135,16 @@ impl ApiClient {
         }
         loop {
             let next = current.try_clone();
+            // `Request.Watch`/`Stream` observe no sizes.
+            let size = if stream { None } else { request_size(&current) };
             let sent = std::time::Instant::now();
             let result = current.send().await;
+            if let Some(size) = size {
+                crate::metrics::request_size(verb, host, size);
+            }
+            let status = result.as_ref().ok().map(|r| r.status().as_u16());
+            crate::metrics::attempt(status, verb, host, is_retry);
+            is_retry = true;
             if let Ok(r) = &result {
                 self.auth_after_response(&exec_creds, r.status(), sent)
                     .await;
@@ -2122,7 +2190,11 @@ impl ApiClient {
                 return match result {
                     Ok(r) => {
                         self.handle_response_warnings(&r);
-                        Ok(r)
+                        if stream {
+                            Ok(r)
+                        } else {
+                            self.observe_response_size(verb, r).await
+                        }
                     }
                     Err(e) => {
                         let cur = anyhow::Error::from(e);
@@ -2144,7 +2216,9 @@ impl ApiClient {
                 delay = delay.max(ra.wait);
             }
             tokio::time::sleep(delay).await;
-            self.throttle().await?;
+            if let Some(m) = &method {
+                self.throttle(m).await?;
+            }
             current = match next {
                 Some(n) => n,
                 None => unreachable!("checked above"),
@@ -2167,7 +2241,10 @@ impl ApiClient {
         accept: &str,
     ) -> Result<T, GetError> {
         let url = format!("{}{}", self.base_url, path);
-        self.throttle().await.map_err(GetError::Other)?;
+        let _latency = self
+            .begin_request(reqwest::Method::GET)
+            .await
+            .map_err(GetError::Other)?;
         let mut request = self.client.get(&url);
         if accept.is_empty() {
             request = self.with_accept(request);
@@ -2322,9 +2399,10 @@ impl ApiClient {
         body: &T,
     ) -> (u16, Result<R>) {
         let url = format!("{}{}", self.base_url, path);
-        if let Err(e) = self.throttle().await {
-            return (0, Err(e));
-        }
+        let _latency = match self.begin_request(reqwest::Method::POST).await {
+            Ok(l) => l,
+            Err(e) => return (0, Err(e)),
+        };
         let request = self.with_accept(self.client.post(&url));
         let mut request = match self.with_encoded_body(request, body) {
             Ok(r) => r,
@@ -2366,7 +2444,7 @@ impl ApiClient {
 
     pub async fn put<T: Serialize, R: DeserializeOwned>(&self, path: &str, body: &T) -> Result<R> {
         let url = format!("{}{}", self.base_url, path);
-        self.throttle().await?;
+        let _latency = self.begin_request(reqwest::Method::PUT).await?;
         let request = self.with_accept(self.client.put(&url));
         let mut request = self.with_encoded_body(request, body)?;
         request = self.with_user_agent(request);
@@ -2484,7 +2562,7 @@ impl ApiClient {
             url.push_str(&format!("{}{}", separator, qs.join("&")));
         }
 
-        self.throttle().await?;
+        let _latency = self.begin_request(reqwest::Method::DELETE).await?;
         let mut request = self.with_accept(self.client.delete(&url));
         request = self.with_user_agent(request);
 
@@ -2528,7 +2606,7 @@ impl ApiClient {
     /// Check if a resource exists (GET returns 200). Returns false on 404.
     pub async fn resource_exists(&self, path: &str) -> Result<bool> {
         let url = format!("{}{}", self.base_url, path);
-        self.throttle().await?;
+        let _latency = self.begin_request(reqwest::Method::GET).await?;
         let mut request = self.with_accept(self.client.get(&url));
         request = self.with_user_agent(request);
 
@@ -2563,7 +2641,7 @@ impl ApiClient {
         content_type: &str,
     ) -> Result<R> {
         let url = format!("{}{}", self.base_url, path);
-        self.throttle().await?;
+        let _latency = self.begin_request(reqwest::Method::PATCH).await?;
         let mut request = self
             .with_accept(self.client.patch(&url))
             .header("Content-Type", content_type)
@@ -2595,7 +2673,7 @@ impl ApiClient {
     /// Get a resource as plain text (for logs, etc.)
     pub async fn get_text(&self, path: &str) -> Result<String> {
         let url = format!("{}{}", self.base_url, path);
-        self.throttle().await?;
+        let _latency = self.begin_request(reqwest::Method::GET).await?;
         let mut request = self.with_accept(self.client.get(&url));
         request = self.with_user_agent(request);
 
@@ -2641,7 +2719,7 @@ impl ApiClient {
         headers: &[(String, String)],
     ) -> anyhow::Result<RawResponse> {
         let url = format!("{}{}", self.base_url, path);
-        self.throttle().await?;
+        let _latency = self.begin_request(reqwest::Method::GET).await?;
         let mut request = self.client.get(&url);
         // `setAcceptHeader` applies to every request; a caller's own `Accept`
         // replaces it, as `SetHeader` does.
@@ -2706,7 +2784,7 @@ impl ApiClient {
         accept: &str,
     ) -> anyhow::Result<serde_json::Value> {
         let url = format!("{}{}", self.base_url, path);
-        self.throttle().await?;
+        let _latency = self.begin_request(reqwest::Method::GET).await?;
         let mut request = self.client.get(&url).header("Accept", accept);
         request = self.with_user_agent(request);
 

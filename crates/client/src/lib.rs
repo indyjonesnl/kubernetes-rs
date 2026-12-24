@@ -17,6 +17,7 @@ pub mod index;
 pub mod informer_queue;
 pub mod kubeconfig;
 pub mod metadata;
+mod metrics;
 pub mod pager;
 pub mod protobuf_envelope;
 mod proxy_tunnel;

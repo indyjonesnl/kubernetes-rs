@@ -1105,6 +1105,43 @@ fn unsafe_set_from_map(
     Ok(resolved)
 }
 
+/// `featureGate.GetAll` (feature_gate.go:758-774) with each gate's `Enabled`:
+/// every known gate (the `AllAlpha`/`AllBeta` specials included) that exists at
+/// the emulation version, as `(name, pre-release stage, enabled)`.
+pub fn all_gates() -> Vec<(&'static str, &'static str, bool)> {
+    let cfg = config();
+    let (emulation, min_compat) = (cfg.emulation_version, cfg.min_compatibility_version);
+    let Ok(resolved) = unsafe_set_from_map(&cfg.enabled_raw, emulation, min_compat) else {
+        return Vec::new();
+    };
+    let special = |name: &'static str, stage: &'static str| {
+        let enabled = cfg.enabled_raw.iter().any(|(n, v)| n == name && *v);
+        (name, stage, enabled)
+    };
+    let mut gates = vec![
+        special(ALL_ALPHA_GATE, "ALPHA"),
+        special(ALL_BETA_GATE, "BETA"),
+    ];
+    gates.extend(UPSTREAM_GATES.iter().filter_map(|g| {
+        let spec =
+            feature_spec_at_emulation_and_min_compat_version(g.specs, emulation, Some(min_compat));
+        let stage = match spec.pre_release {
+            PreRelease::PreAlpha => return None,
+            PreRelease::Alpha => "ALPHA",
+            PreRelease::Beta => "BETA",
+            PreRelease::Ga => "",
+            PreRelease::Deprecated => "DEPRECATED",
+        };
+        let enabled = match feature_by_name(g.name) {
+            // Modelled gates carry the live (possibly `set`) value.
+            Some(f) => STATES[f.idx()].load(Ordering::Relaxed),
+            None => named_gate_enabled(g.name, &resolved, emulation, min_compat),
+        };
+        Some((g.name, stage, enabled))
+    }));
+    gates
+}
+
 /// `enabledAlphaFeatures` (compatibility/registry.go:453-461): gates that are
 /// Alpha at the emulated version and currently enabled.
 pub fn enabled_alpha_features() -> Vec<String> {

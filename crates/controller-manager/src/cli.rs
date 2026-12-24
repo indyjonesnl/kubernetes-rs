@@ -1162,6 +1162,10 @@ pub fn apply_feature_gates(
         kubernetes_rs_common::compatibility::DEFAULT_KUBE_COMPONENT,
         &effective_version,
     );
+    // `legacyregistry` process collector, build info and
+    // `featureGate.AddMetrics`.
+    kubernetes_rs_common::component_metrics::register();
+    kubernetes_rs_common::component_metrics::add_feature_metrics();
     // #3190: legacy alias for the CrossNamespaceVolumeDataSource gate; the
     // provisioner reads the gate (upstream has only the gate).
     if args.csi_cross_namespace_volume_data_source {

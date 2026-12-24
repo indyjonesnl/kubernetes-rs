@@ -820,6 +820,10 @@ async fn main() -> Result<()> {
         });
     }
     apply_feature_gates(&args)?;
+    // `legacyregistry` process collector, build info and
+    // `featureGate.AddMetrics`.
+    kubernetes_rs_common::component_metrics::register();
+    kubernetes_rs_common::component_metrics::add_feature_metrics();
 
     // options.go:244-251: after the feature gates are applied, the flagz
     // reader exists only when ComponentFlagz is enabled.

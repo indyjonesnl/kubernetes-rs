@@ -1237,6 +1237,8 @@ pub async fn run_cli() -> Result<()> {
     let cluster_dns = dns_settings.cluster_dns.clone().unwrap_or_default();
 
     // Initialize metrics
+    kubernetes_rs_common::component_metrics::register();
+    kubernetes_rs_common::component_metrics::add_feature_metrics();
     let metrics = Arc::new(MetricsRegistry::new().with_kubelet_metrics()?);
     let metrics_clone = metrics.clone();
     let plugin_metrics = metrics.clone();

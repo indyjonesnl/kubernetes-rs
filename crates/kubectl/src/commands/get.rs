@@ -1510,6 +1510,7 @@ async fn file_requests(
         field_selector: None,
         all: false,
         all_namespaces,
+        chunk_size: 0,
     };
     let objects = crate::resource_builder::read_objects(&selection, errs)?;
     let sources = match extras.kustomize {

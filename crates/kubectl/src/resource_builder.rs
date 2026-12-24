@@ -30,6 +30,8 @@ pub struct Selection<'a> {
     pub all: bool,
     /// `-A/--all-namespaces`.
     pub all_namespaces: bool,
+    /// `RequestChunksOf`: the page size of a list; 0 asks for everything.
+    pub chunk_size: i64,
 }
 
 impl Selection<'_> {
@@ -239,6 +241,10 @@ pub async fn build_targets(
                     q.push(if q.is_empty() { '?' } else { '&' });
                     q.push_str("fieldSelector=");
                     q.push_str(&crate::commands::get::urlencoding::encode(f));
+                }
+                if s.chunk_size > 0 {
+                    q.push(if q.is_empty() { '?' } else { '&' });
+                    q.push_str(&format!("limit={}", s.chunk_size));
                 }
                 // `ContinueOnError` / `EagerVisitorList` (visitor.go): a failed
                 // list does not keep the other types from being visited.

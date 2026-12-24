@@ -506,11 +506,8 @@ enum Commands {
 
     /// Describe a resource
     Describe {
-        /// Resource type (pod, service, deployment, node, namespace)
-        resource_type: String,
-
-        /// Resource name
-        name: Option<String>,
+        /// TYPE [NAME_PREFIX... | -l label] | TYPE/NAME
+        resources: Vec<String>,
 
         /// Namespace (for namespaced resources)
         #[arg(skip)]
@@ -523,6 +520,34 @@ enum Commands {
         /// List resources in all namespaces
         #[arg(short = 'A', long)]
         all_namespaces: bool,
+
+        /// If true, display events related to the described object
+        #[arg(
+            long,
+            action = clap::ArgAction::Set,
+            num_args = 0..=1,
+            require_equals = true,
+            default_value_t = true,
+            default_missing_value = "true"
+        )]
+        show_events: bool,
+
+        /// Return large lists in chunks rather than all at once; 0 disables
+        #[arg(long, default_value_t = 500)]
+        chunk_size: i64,
+
+        /// Filename, directory, or URL to files containing the resource to
+        /// describe
+        #[arg(short = 'f', long = "filename", value_delimiter = ',')]
+        filename: Vec<String>,
+
+        /// Process the directory used in -f, --filename recursively
+        #[arg(short = 'R', long)]
+        recursive: bool,
+
+        /// Process a kustomization directory; not usable with -f or -R
+        #[arg(short = 'k', long)]
+        kustomize: Option<String>,
     },
 
     /// Get logs from a pod
@@ -2355,21 +2380,35 @@ async fn main() -> Result<()> {
             .await?;
         }
         Commands::Describe {
-            resource_type,
-            name,
+            resources,
             namespace,
             selector,
             all_namespaces,
+            show_events,
+            chunk_size,
+            filename,
+            recursive,
+            kustomize,
         } => {
-            commands::describe::execute_enhanced(
-                &client,
-                &resource_type,
-                name.as_deref(),
-                namespace.as_deref().unwrap_or(&default_namespace),
-                selector.as_deref(),
+            if resources.is_empty() && filename.is_empty() && kustomize.is_none() {
+                anyhow::bail!("You must specify the type of resource to describe.");
+            }
+            let options = commands::describe::DescribeOptions {
+                args: resources,
+                namespace: namespace.unwrap_or_else(|| default_namespace.clone()),
+                // describe.go:114: -A ignores an explicit namespace.
+                enforce_namespace: enforce_namespace && !all_namespaces,
+                filenames: filename,
+                recursive,
+                kustomize,
+                selector,
                 all_namespaces,
-            )
-            .await?;
+                settings: commands::describe::DescriberSettings {
+                    show_events,
+                    chunk_size,
+                },
+            };
+            commands::describe::run(&client, &options).await?;
         }
         Commands::Logs {
             resources,

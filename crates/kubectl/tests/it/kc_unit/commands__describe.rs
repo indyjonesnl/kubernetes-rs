@@ -440,44 +440,4 @@ mod tests {
         // the old hard-coded "Unknown resource type".
         assert!(result.is_err());
     }
-
-    #[tokio::test]
-    async fn test_execute_enhanced_with_name() {
-        let client = make_test_client();
-        let result = execute_enhanced(&client, "pod", Some("nginx"), "default", None, false).await;
-        assert!(result.is_err()); // connection error
-    }
-
-    #[tokio::test]
-    async fn test_execute_enhanced_no_name_returns_err() {
-        let client = make_test_client();
-        let result = execute_enhanced(&client, "pod", None, "default", None, false).await;
-        assert!(result.is_err());
-        assert!(result
-            .unwrap_err()
-            .to_string()
-            .contains("Resource name required"));
-    }
-
-    #[tokio::test]
-    async fn test_execute_enhanced_with_selector_errors_without_server() {
-        let client = make_test_client();
-        let result =
-            execute_enhanced(&client, "pod", None, "default", Some("app=nginx"), false).await;
-        // Selector-based describe now lists matching resources from the server
-        // (RestMapper discovery + list), so against an unreachable test client it
-        // fails gracefully instead of the old "not implemented" no-op. The
-        // success path is covered by the ops::label_selector_query unit tests and
-        // end-to-end against a live api-server.
-        assert!(result.is_err());
-    }
-
-    #[tokio::test]
-    async fn test_execute_enhanced_all_namespaces_errors_without_server() {
-        let client = make_test_client();
-        let result = execute_enhanced(&client, "pod", None, "default", None, true).await;
-        // All-namespaces describe lists across namespaces from the server; with an
-        // unreachable test client it errors rather than no-op'ing.
-        assert!(result.is_err());
-    }
 }

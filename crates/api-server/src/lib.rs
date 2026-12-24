@@ -196,7 +196,8 @@ pub struct ApiServerConfig {
     pub tls_san: String,
     /// `--anonymous-auth` (authentication.go:359, :600): when false,
     /// unauthenticated requests are rejected with 401 instead of being
-    /// admitted as `system:anonymous`. Upstream default: true.
+    /// admitted as `system:anonymous`. Upstream default: true, and forced off
+    /// under the `AlwaysAllow` mode (`ApplyAuthorization`).
     pub anonymous_enabled: bool,
     /// `--authorization-mode`; empty means the default `Node,RBAC` (#2854).
     pub authorization_mode: Vec<String>,
@@ -660,7 +661,13 @@ pub async fn run(storage: Arc<StorageBackend>, mut config: ApiServerConfig) -> a
             .with_extension(crd_controllers)
             .with_service_node_port_range(config.service_node_port_range)
             .with_event_ttl(config.event_ttl)
-            .with_anonymous_enabled(config.anonymous_enabled),
+            .with_anonymous_enabled(authorizer::apply_authorization_to_anonymous(
+                config.anonymous_enabled,
+                &authorizer::complete_authorization_modes(
+                    &config.authorization_config,
+                    &config.authorization_mode,
+                ),
+            )),
     );
 
     // The ClusterIP and NodePort repair loops; startup waits for their

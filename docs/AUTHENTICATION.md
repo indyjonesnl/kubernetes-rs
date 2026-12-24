@@ -7,7 +7,7 @@ This guide covers how to configure authentication and authorization in kubernete
 Authentication and authorization are always on; there is no switch that bypasses them (kube-apiserver has none).
 
 - Every shipped stack (the compose files, the microcompose units) runs the api-server with `--client-ca-file` and `--authorization-mode=Node,RBAC`, kubeadm's default. Each component has its own client certificate.
-- The binaries' own default for `--authorization-mode` is `AlwaysAllow` and anonymous requests are accepted, as in upstream kube-apiserver. Without `--authorization-mode=Node,RBAC` every user, including `system:anonymous`, may do anything: do not expose such a server to a network.
+- The binaries' own default for `--authorization-mode` is `AlwaysAllow`, as in upstream kube-apiserver. Every authenticated user may then do anything, so anonymous requests are turned off in that mode (`--anonymous-auth` is reset to false). Use `--authorization-mode=Node,RBAC` for any server that others can reach.
 - The all-in-one binary's in-process components authenticate with the api-server's loopback token, which exists only with `--tls`. To run it with `Node,RBAC`, pass `--tls` and `--client-ca-file` as well.
 
 ## How Authentication Works

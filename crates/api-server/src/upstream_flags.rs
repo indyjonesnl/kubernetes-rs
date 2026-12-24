@@ -58,6 +58,10 @@ pub struct UpstreamCompatArgs {
     #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
     pub anonymous_auth: Option<bool>,
 
+    /// Set by [`Self::apply_authorization`].
+    #[arg(skip)]
+    anonymous_refused: bool,
+
     /// `--tls-min-version` (serving.go:193). Enforced on the listener via
     /// [`Self::tls_policy`].
     #[arg(long)]
@@ -679,7 +683,15 @@ impl UpstreamCompatArgs {
     /// unauthenticated requests are admitted as `system:anonymous`. Upstream
     /// default: true. `false` rejects them with 401.
     pub fn anonymous_enabled(&self) -> bool {
-        self.anonymous_auth.unwrap_or(true)
+        !self.anonymous_refused && self.anonymous_auth.unwrap_or(true)
+    }
+
+    /// `ApplyAuthorization` (authentication.go:832-846), called with the
+    /// completed modes (options.go:266-269). Only the flag's value changes:
+    /// an `anonymous` section in `--authentication-config` still applies.
+    pub fn apply_authorization(&mut self, modes: &[String]) {
+        self.anonymous_refused =
+            !crate::authorizer::apply_authorization_to_anonymous(self.anonymous_enabled(), modes);
     }
 
     /// What the `--kubelet-client-certificate` / `--kubelet-client-key` flags
@@ -1609,6 +1621,44 @@ mod tests {
             .unwrap()
             .upstream;
         assert!(!a.apply_authentication_config(&[]).unwrap().enabled);
+    }
+
+    /// `ApplyAuthorization` (authentication.go:832-846): `AlwaysAllow` turns
+    /// the flag's anonymous authenticator off, not the file's.
+    #[test]
+    fn always_allow_disables_anonymous_auth() {
+        let modes = |m: &[&str]| m.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        for (flags, authz, want) in [
+            (vec![], modes(&["AlwaysAllow"]), false),
+            (
+                vec!["--anonymous-auth=true"],
+                modes(&["RBAC", "AlwaysAllow"]),
+                false,
+            ),
+            (vec![], modes(&["Node", "RBAC"]), true),
+            // `--authorization-config` leaves the modes empty.
+            (vec![], modes(&[]), true),
+        ] {
+            let argv = std::iter::once("api-server").chain(flags.iter().copied());
+            let mut a = Args::try_parse_from(argv).unwrap().upstream;
+            a.apply_authorization(&authz);
+            assert_eq!(a.anonymous_enabled(), want, "{flags:?} {authz:?}");
+            assert_eq!(a.apply_authentication_config(&[]).unwrap().enabled, want);
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let f = dir.path().join("c.yaml");
+        std::fs::write(
+            &f,
+            "apiVersion: apiserver.config.k8s.io/v1\nkind: AuthenticationConfiguration\nanonymous:\n  enabled: true\n",
+        )
+        .unwrap();
+        let file = format!("--authentication-config={}", f.display());
+        let mut a = Args::try_parse_from(["api-server", file.as_str()])
+            .unwrap()
+            .upstream;
+        a.apply_authorization(&modes(&["AlwaysAllow"]));
+        assert!(a.apply_authentication_config(&[]).unwrap().enabled);
     }
 
     #[test]

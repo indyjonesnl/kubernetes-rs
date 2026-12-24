@@ -3207,6 +3207,29 @@ impl Kubelet {
         )
     }
 
+    /// The `PossibleMemoryBackedVolumesOnDisk` warning of
+    /// `NewContainerManager` (`container_manager_linux.go:226-232`), for a
+    /// node with swap on whose tmpfs lacks `noswap`.
+    pub async fn record_memory_backed_volumes_on_disk(&self) {
+        let node_ref = kubernetes_rs_common::resources::ObjectReference {
+            api_version: Some("v1".to_string()),
+            kind: Some("Node".to_string()),
+            name: Some(self.node_name.clone()),
+            namespace: Some(String::new()),
+            ..Default::default()
+        };
+        crate::volume_plugins::util::node_expander::record_event(
+            &self.node_event_recorder,
+            &node_ref,
+            Some(&self.node_name),
+            kubernetes_rs_common::resources::EventType::Warning,
+            "PossibleMemoryBackedVolumesOnDisk",
+            "The tmpfs noswap option is not supported. Memory-backed volumes (e.g. secrets, emptyDirs, etc.) \
+             might be swapped to disk and should no longer be considered secure.",
+        )
+        .await;
+    }
+
     /// `rebootEvent.Do(recordEventFunc(Warning, NodeRebooted, ...))`
     /// (setters.go:243-253): at most one event per process.
     async fn record_node_rebooted(&self, boot_id: &str) {

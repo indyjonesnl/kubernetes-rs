@@ -972,7 +972,7 @@ pub async fn run_cli() -> Result<()> {
 
     // `kuberuntime_manager.go:309-313`: when either flag is set, registering
     // the credential provider plugins must succeed or the kubelet exits.
-    if !args.image_credential_provider_config.is_empty()
+    let credential_provider_config = if !args.image_credential_provider_config.is_empty()
         || !args.image_credential_provider_bin_dir.is_empty()
     {
         // KubeletServiceAccountTokenForCredentialProviders is Beta (on) in 1.35.
@@ -985,19 +985,10 @@ pub async fn run_cli() -> Result<()> {
             tracing::error!("Failed to register CRI auth plugins: {e}");
             e
         })?;
-        credentialprovider_plugin::register_validated_providers(
-            &args.image_credential_provider_bin_dir,
-            &cfg,
-        )
-        .map_err(|e| {
-            tracing::error!("Failed to register CRI auth plugins: {e}");
-            e
-        })?;
-        info!(
-            "Registered {} image credential provider(s), config hash {hash}",
-            cfg.providers.len()
-        );
-    }
+        Some((args.image_credential_provider_bin_dir.clone(), cfg, hash))
+    } else {
+        None
+    };
 
     // Build eviction manager from CLI flags BEFORE consuming `args` into
     // RuntimeConfig::build — that call moves out several String fields.
@@ -1322,6 +1313,24 @@ pub async fn run_cli() -> Result<()> {
         .with_register_with_taints(register_with_taints)
         .with_register_node(register_node),
     );
+
+    // `kuberuntime_manager.go:309-313`: the providers are registered with the
+    // kubelet's service account getter and token manager, before any pod syncs.
+    if let Some((bin_dir, cfg, hash)) = credential_provider_config {
+        credentialprovider_plugin::register_validated_providers(
+            &bin_dir,
+            &cfg,
+            kubelet.runtime.credential_provider_service_accounts(),
+        )
+        .map_err(|e| {
+            tracing::error!("Failed to register CRI auth plugins: {e}");
+            e
+        })?;
+        info!(
+            "Registered {} image credential provider(s), config hash {hash}",
+            cfg.providers.len()
+        );
+    }
 
     kubelet.register_pod_certificate_metrics(&plugin_metrics.registry);
     kubelet.register_admission_metrics(&plugin_metrics.registry);

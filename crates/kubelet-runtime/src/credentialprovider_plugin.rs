@@ -31,11 +31,12 @@
 //! see [`token_manager_source`]); the service account from a
 //! [`GetServiceAccountFn`].
 //!
-//! Not ported yet: the keyring's per-pod arguments
-//! (`NewExternalCredentialProviderDockerKeyring(podNamespace, ...)`) and the
-//! plugin duration/error and config-hash metrics (`metrics.go`).
+//! Not ported yet: the plugin duration/error and config-hash metrics
+//! (`metrics.go`).
 
-use crate::credentialprovider::{AuthConfig, DockerConfig, ServiceAccountCoordinates};
+use crate::credentialprovider::{
+    AuthConfig, CredentialSource, DockerConfig, ServiceAccountCoordinates, TrackedAuthConfig,
+};
 use crate::token_manager::{BoundObjectReference, Manager, TokenRequest, TokenRequestSpec};
 use anyhow::{anyhow, Result};
 use futures::future::BoxFuture;
@@ -1185,21 +1186,6 @@ impl PluginProvider {
         );
         Ok((docker_config, coordinates))
     }
-
-    /// `perPodPluginProvider.provideWithCoordinates` for a pod-less caller:
-    /// errors are logged and yield an empty config.
-    async fn provide_or_empty(&self, image: &str) -> DockerConfig {
-        match self.provide(image).await {
-            Ok(c) => c,
-            Err(e) => {
-                tracing::error!(
-                    "Failed to provide credentials for image: {e} (provider {}, image {image})",
-                    self.name
-                );
-                Vec::new()
-            }
-        }
-    }
 }
 
 // ---- plugins.go: registry and keyring ------------------------------------
@@ -1223,43 +1209,73 @@ pub fn register_credential_provider_plugin(name: &str, p: Arc<PluginProvider>) -
 pub fn register_validated_providers(
     bin_dir: &str,
     config: &CredentialProviderConfig,
+    service_accounts: Option<(GetServiceAccountFn, GetServiceAccountTokenFn)>,
 ) -> Result<()> {
     for p in &config.providers {
-        register_credential_provider_plugin(&p.name, Arc::new(PluginProvider::new(bin_dir, p)))?;
+        // KubeletServiceAccountTokenForCredentialProviders is Beta (on) in 1.35.
+        let service_account_provider = service_accounts.as_ref().and_then(|(sa, token)| {
+            new_service_account_provider(p, true, sa.clone(), token.clone())
+        });
+        let provider =
+            PluginProvider::new(bin_dir, p).with_service_account_provider(service_account_provider);
+        register_credential_provider_plugin(&p.name, Arc::new(provider))?;
     }
     Ok(())
 }
 
 /// `externalCredentialProviderKeyring`.
 pub struct ExternalCredentialProviderKeyring {
-    providers: Vec<Arc<PluginProvider>>,
+    providers: Vec<PerPodPluginProvider>,
 }
 
-/// `NewExternalCredentialProviderDockerKeyring` (without the per-pod service
-/// account arguments): a keyring over every registered provider.
-pub fn new_external_credential_provider_docker_keyring() -> ExternalCredentialProviderKeyring {
-    ExternalCredentialProviderKeyring {
-        providers: PROVIDERS
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .iter()
-            .map(|(_, p)| p.clone())
-            .collect(),
-    }
+/// `NewExternalCredentialProviderDockerKeyring` (`plugins.go:62-92`): a
+/// keyring over every registered provider, for one pod.
+pub fn new_external_credential_provider_docker_keyring(
+    pod: &PodInfo,
+) -> ExternalCredentialProviderKeyring {
+    let providers = PROVIDERS
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .map(|(_, p)| p.clone())
+        .collect();
+    ExternalCredentialProviderKeyring::for_pod(providers, pod)
 }
 
 impl ExternalCredentialProviderKeyring {
     pub fn from_providers(providers: Vec<Arc<PluginProvider>>) -> Self {
-        Self { providers }
+        Self::for_pod(providers, &PodInfo::default())
     }
 
-    /// `externalCredentialProviderKeyring.Lookup`.
-    pub async fn lookup(&self, image: &str) -> Vec<AuthConfig> {
+    pub fn for_pod(providers: Vec<Arc<PluginProvider>>, pod: &PodInfo) -> Self {
+        Self {
+            providers: providers
+                .into_iter()
+                .map(|provider| PerPodPluginProvider {
+                    provider,
+                    pod: pod.clone(),
+                })
+                .collect(),
+        }
+    }
+
+    /// `externalCredentialProviderKeyring.Lookup` (`plugins.go:94-108`): a
+    /// credential obtained with a service account token carries that account.
+    pub async fn lookup_tracked(&self, image: &str) -> Vec<TrackedAuthConfig> {
         let mut keyring = crate::credentialprovider::BasicDockerKeyring::default();
         for p in &self.providers {
-            keyring.add(p.provide_or_empty(image).await);
+            let (config, coordinates) = p.provide_with_coordinates(image).await;
+            keyring.add_with_source(coordinates.map(CredentialSource::ServiceAccount), config);
         }
-        keyring.lookup(image)
+        keyring.lookup_tracked(image)
+    }
+
+    pub async fn lookup(&self, image: &str) -> Vec<AuthConfig> {
+        self.lookup_tracked(image)
+            .await
+            .into_iter()
+            .map(|t| t.auth)
+            .collect()
     }
 }
 

@@ -28,6 +28,7 @@ pub mod ephemeral;
 pub mod equality;
 pub mod error;
 pub mod event_correlator;
+pub mod events_broadcaster;
 pub mod feature_gates;
 pub mod field_label;
 pub mod field_selector;

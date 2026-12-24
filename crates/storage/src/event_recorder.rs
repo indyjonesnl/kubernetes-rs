@@ -22,20 +22,28 @@
 //! storage alone cannot: dropping flooding events (`skip`) and rewriting an
 //! over-threshold message to the aggregate "(combined from similar events)"
 //! form.
+//!
+//! That is the `tools/record` recorder ([`EventRecorder::event`]).
+//! [`EventRecorder::event_with_details`] is the `tools/events` one, ported in
+//! `crates/common/src/events_broadcaster.rs`.
 
+use async_trait::async_trait;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
+use tokio::sync::oneshot;
 
 use kubernetes_rs_common::event_correlator::{
     CorrelatorEvent, CorrelatorEventSource, CorrelatorEventType, CorrelatorObjectReference,
     EventCorrelator, RealClock,
 };
+use kubernetes_rs_common::events_broadcaster::{
+    generate_event_name, make_event, EventBroadcaster, EventSink, SinkError,
+};
 use kubernetes_rs_common::resources::{
     Event, EventSeries, EventSource, EventType, ObjectReference,
 };
-use kubernetes_rs_common::Result;
-use kubernetes_rs_validation_base::metav1::is_dns1123_subdomain;
+use kubernetes_rs_common::{Error, Result};
 
 use crate::Storage;
 
@@ -88,45 +96,55 @@ pub struct EventDetails {
     pub related: Option<ObjectReference>,
 }
 
-impl EventDetails {
-    /// A stable short hash of the isomorphic-event identity that the base
-    /// storage name (`object.reason.uid`) does not carry: `(type, source
-    /// component/host, action, reportingController, reportingInstance,
-    /// related)`, i.e. the remaining fields of client-go's `getKey`
-    /// (events/event_broadcaster.go) and `EventAggregatorByReasonFunc`.
-    /// `None` when no details were given.
-    fn identity_suffix(&self, source: &EventSource, event_type: &EventType) -> Option<String> {
-        if self.action.is_none()
-            && self.reporting_component.is_none()
-            && self.reporting_instance.is_none()
-            && self.related.is_none()
-        {
-            return None;
+/// The `tools/events` sink over storage: the stored object is the core Event
+/// both APIs serve.
+struct StorageSink<S: ?Sized> {
+    storage: Arc<S>,
+    event_ttl: u64,
+}
+
+fn event_key(event: &Event) -> String {
+    format!(
+        "/registry/events/{}/{}",
+        event.metadata.namespace.as_deref().unwrap_or("default"),
+        event.metadata.name
+    )
+}
+
+fn sink_error(err: Error) -> SinkError {
+    match err {
+        Error::NotFound(_) => SinkError::NotFound,
+        Error::AlreadyExists(_) => SinkError::AlreadyExists,
+        Error::InvalidResource(_) | Error::Invalid(_) | Error::Forbidden(_) => {
+            SinkError::Final(err.to_string())
         }
-        // FNV-1a (32-bit): stable across Rust versions, unlike `DefaultHasher`.
-        let mut h: u32 = 0x811c_9dc5;
-        let type_str = event_type.as_str();
-        // `getKey` copies the whole `ObjectReference`; serializing it keeps
-        // every field and tells an absent one from an empty one.
-        let related = self
-            .related
-            .as_ref()
-            .and_then(|r| serde_json::to_string(r).ok());
-        for part in [
-            type_str,
-            source.component.as_str(),
-            source.host.as_deref().unwrap_or(""),
-            self.action.as_deref().unwrap_or(""),
-            self.reporting_component.as_deref().unwrap_or(""),
-            self.reporting_instance.as_deref().unwrap_or(""),
-            related.as_deref().unwrap_or(""),
-        ] {
-            for b in part.bytes().chain(std::iter::once(0u8)) {
-                h ^= u32::from(b);
-                h = h.wrapping_mul(0x0100_0193);
-            }
-        }
-        Some(format!("{h:08x}"))
+        _ => SinkError::Retry(err.to_string()),
+    }
+}
+
+#[async_trait]
+impl<S: Storage + ?Sized + 'static> EventSink for StorageSink<S> {
+    async fn create(&self, event: &Event) -> std::result::Result<(), SinkError> {
+        self.storage
+            .create_with_ttl(&event_key(event), event, self.event_ttl)
+            .await
+            .map(drop)
+            .map_err(|e| match sink_error(e) {
+                // The namespace is gone: nothing to create in.
+                SinkError::NotFound => SinkError::Final("namespace not found".to_string()),
+                e => e,
+            })
+    }
+
+    async fn patch_series(&self, event: &Event) -> std::result::Result<(), SinkError> {
+        let key = event_key(event);
+        let mut stored: Event = self.storage.get(&key).await.map_err(sink_error)?;
+        stored.series = event.series.clone();
+        self.storage
+            .update_with_ttl(&key, &stored, self.event_ttl)
+            .await
+            .map(drop)
+            .map_err(sink_error)
     }
 }
 
@@ -141,6 +159,9 @@ pub struct EventRecorder<S: Storage + ?Sized> {
     correlator: Arc<Mutex<EventCorrelator<RealClock>>>,
     /// Seconds an event lives after each write; `0` = no expiry.
     event_ttl: u64,
+    /// The `tools/events` broadcaster behind [`Self::event_with_details`],
+    /// built on first use: only its writer tasks need `S: 'static`.
+    events: Arc<OnceLock<Arc<EventBroadcaster<StorageSink<S>>>>>,
 }
 
 impl<S: Storage + ?Sized> Clone for EventRecorder<S> {
@@ -149,6 +170,7 @@ impl<S: Storage + ?Sized> Clone for EventRecorder<S> {
             storage: Arc::clone(&self.storage),
             correlator: Arc::clone(&self.correlator),
             event_ttl: self.event_ttl,
+            events: Arc::clone(&self.events),
         }
     }
 }
@@ -161,6 +183,7 @@ impl<S: Storage + ?Sized> EventRecorder<S> {
             storage,
             correlator: Arc::new(Mutex::new(EventCorrelator::new(RealClock))),
             event_ttl: process_event_ttl(),
+            events: Arc::default(),
         }
     }
 
@@ -173,6 +196,7 @@ impl<S: Storage + ?Sized> EventRecorder<S> {
     /// Override the event TTL in seconds (`--event-ttl`); `0` disables expiry.
     pub fn with_event_ttl(mut self, seconds: u64) -> Self {
         self.event_ttl = seconds;
+        self.events = Arc::default();
         self
     }
 
@@ -189,13 +213,13 @@ impl<S: Storage + ?Sized> EventRecorder<S> {
         reason: &str,
         message: &str,
     ) -> Result<()> {
-        self.event_with_details(
+        self.record(
             involved,
             source,
             event_type,
             reason,
             message,
-            &EventDetails::default(),
+            HashMap::new(),
         )
         .await
     }
@@ -213,39 +237,8 @@ impl<S: Storage + ?Sized> EventRecorder<S> {
         message: &str,
         annotations: HashMap<String, String>,
     ) -> Result<()> {
-        self.record(
-            involved,
-            source,
-            event_type,
-            reason,
-            message,
-            &EventDetails::default(),
-            annotations,
-        )
-        .await
-    }
-
-    /// [`Self::event`] plus the `events.k8s.io/v1` action and reporting
-    /// identity, persisted on the created event.
-    pub async fn event_with_details(
-        &self,
-        involved: &ObjectReference,
-        source: &EventSource,
-        event_type: EventType,
-        reason: &str,
-        message: &str,
-        details: &EventDetails,
-    ) -> Result<()> {
-        self.record(
-            involved,
-            source,
-            event_type,
-            reason,
-            message,
-            details,
-            HashMap::new(),
-        )
-        .await
+        self.record(involved, source, event_type, reason, message, annotations)
+            .await
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -256,11 +249,10 @@ impl<S: Storage + ?Sized> EventRecorder<S> {
         event_type: EventType,
         reason: &str,
         message: &str,
-        details: &EventDetails,
         annotations: HashMap<String, String>,
     ) -> Result<()> {
         let correlator_event =
-            build_correlator_event(involved, source, &event_type, reason, message, details);
+            build_correlator_event(involved, source, &event_type, reason, message);
 
         // Lock only for the synchronous correlate call; drop before any await.
         let result = {
@@ -291,15 +283,8 @@ impl<S: Storage + ?Sized> EventRecorder<S> {
             HashMap::new()
         };
 
-        self.persist(
-            involved,
-            source,
-            event_type,
-            &correlated,
-            details,
-            annotations,
-        )
-        .await
+        self.persist(involved, source, event_type, &correlated, annotations)
+            .await
     }
 
     /// Create a fresh `Event`, or bump the existing one of the same name.
@@ -309,23 +294,13 @@ impl<S: Storage + ?Sized> EventRecorder<S> {
         source: &EventSource,
         event_type: EventType,
         correlated: &CorrelatorEvent,
-        details: &EventDetails,
         annotations: HashMap<String, String>,
     ) -> Result<()> {
         let namespace = involved.namespace.as_deref().unwrap_or("default");
-        // Without details this is the `record` recorder: the correlator's name,
-        // which is shared only by isomorphic events (`getEventKey`: object
-        // including fieldPath, type, reason, message) or by one aggregate.
-        //
-        // With details it is the `events` recorder. Its naming and correlation
-        // are not yet a port of client-go tools/events and are left as they were.
-        let name = match details.identity_suffix(source, &event_type) {
-            Some(suffix) => format!(
-                "{}.{suffix}",
-                Event::generate_name(involved, &correlated.reason)
-            ),
-            None => correlated.name.clone(),
-        };
+        // The correlator's name is shared only by isomorphic events
+        // (`getEventKey`: object including fieldPath, type, reason, message) or
+        // by one aggregate.
+        let name = correlated.name.clone();
         let key = format!("/registry/events/{}/{}", namespace, name);
 
         if let Ok(mut existing) = self.storage.get::<Event>(&key).await {
@@ -358,10 +333,6 @@ impl<S: Storage + ?Sized> EventRecorder<S> {
         );
         event.metadata.annotations = Some(annotations).filter(|a| !a.is_empty());
         event.source = source.clone();
-        event.action = details.action.clone();
-        event.reporting_component = details.reporting_component.clone();
-        event.reporting_instance = details.reporting_instance.clone();
-        event.related = details.related.clone();
         event.count = correlated.count.max(1);
         event.first_timestamp = Some(correlated.first_timestamp);
         event.last_timestamp = Some(correlated.last_timestamp);
@@ -372,14 +343,37 @@ impl<S: Storage + ?Sized> EventRecorder<S> {
     }
 }
 
-/// `GenerateEventName` (client-go `tools/record/util/util.go:50`). The fallback
-/// for a name that is not a DNS subdomain is a UUID, as upstream.
-fn generate_event_name(ref_name: &str, unix_nano: i64) -> String {
-    let name = format!("{ref_name}.{unix_nano:x}");
-    if is_dns1123_subdomain(&name).is_empty() {
-        name
-    } else {
-        uuid::Uuid::new_v4().to_string()
+impl<S: Storage + ?Sized + 'static> EventRecorder<S> {
+    /// client-go `tools/events` `Eventf(regarding, related, type, reason,
+    /// action, note)`: no spam filter or aggregation, repeats form a series.
+    /// The event is written in the background, as upstream's recorder does;
+    /// the receiver resolves after the first attempt, for callers that must
+    /// see it.
+    pub fn event_with_details(
+        &self,
+        regarding: &ObjectReference,
+        event_type: EventType,
+        reason: &str,
+        note: &str,
+        details: &EventDetails,
+    ) -> oneshot::Receiver<()> {
+        let event = make_event(
+            regarding.clone(),
+            details.related.clone(),
+            event_type,
+            reason,
+            details.action.as_deref(),
+            note,
+            details.reporting_component.as_deref(),
+            details.reporting_instance.as_deref(),
+        );
+        let events = self.events.get_or_init(|| {
+            EventBroadcaster::new(StorageSink {
+                storage: Arc::clone(&self.storage),
+                event_ttl: self.event_ttl,
+            })
+        });
+        events.record(event)
     }
 }
 
@@ -391,7 +385,6 @@ fn build_correlator_event(
     event_type: &EventType,
     reason: &str,
     message: &str,
-    details: &EventDetails,
 ) -> CorrelatorEvent {
     let now = chrono::Utc::now();
     CorrelatorEvent {
@@ -422,14 +415,8 @@ fn build_correlator_event(
             EventType::Normal | EventType::Unset => CorrelatorEventType::Normal,
             EventType::Warning => CorrelatorEventType::Warning,
         },
-        reporting_controller: details
-            .reporting_component
-            .clone()
-            .unwrap_or_else(|| source.component.clone()),
-        reporting_instance: details
-            .reporting_instance
-            .clone()
-            .unwrap_or_else(|| source.host.clone().unwrap_or_default()),
+        reporting_controller: source.component.clone(),
+        reporting_instance: source.host.clone().unwrap_or_default(),
         count: 1,
         first_timestamp: now,
         last_timestamp: now,

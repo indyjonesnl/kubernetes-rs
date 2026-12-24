@@ -17,6 +17,7 @@ mod decode_parity;
 mod defaults_hostpath;
 mod defaults_sa_token;
 mod defaults_token_request;
+mod events_broadcaster_test;
 mod fuzz_roundtrip_jsonproto_test;
 mod go_json;
 mod intorstring_lossy_type_guard;

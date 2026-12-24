@@ -948,6 +948,8 @@ mod tests {
         );
 
         // Should have a FailedScheduling event
+        // The recorder writes in the background.
+        tokio::time::sleep(Duration::from_millis(50)).await;
         let events: Vec<serde_json::Value> = storage
             .list("/registry/events/default/")
             .await
@@ -966,7 +968,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_scheduler_emits_scheduled_event_via_recorder() {
-        use kubernetes_rs_common::resources::{Event, EventType, ObjectReference};
+        use kubernetes_rs_common::resources::{Event, EventType};
 
         let storage = Arc::new(MemoryStorage::new());
         let scheduler =
@@ -998,30 +1000,17 @@ mod tests {
             "pod should be bound to node-1"
         );
 
-        // The Scheduled event must be retrievable at the recorder's STABLE key
-        // (object.reason.uid) — proving it was routed through EventRecorder, not
-        // the old ad-hoc `{pod}.sched.{timestamp}` write that never deduplicates.
-        let involved = ObjectReference {
-            kind: Some("Pod".to_string()),
-            namespace: Some("default".to_string()),
-            name: Some("sched-pod".to_string()),
-            uid: Some("sched-pod-uid-1234".to_string()),
-            api_version: Some("v1".to_string()),
-            resource_version: None,
-            field_path: None,
-        };
-        // The recorder's name is `object.reason.uid` plus the isomorphic-event
-        // identity suffix (action, reportingController, reportingInstance), so
-        // look it up by the stable prefix (`getKey`, event_broadcaster.go).
-        let name = Event::generate_name(&involved, "Scheduled");
-        let prefix = format!("/registry/events/default/{}", name);
+        // `GenerateEventName`: `<regarding name>.<unix nanos>`.
+        // The recorder writes in the background.
+        tokio::time::sleep(Duration::from_millis(50)).await;
         let ev: Event = storage
-            .list::<Event>(&prefix)
+            .list::<Event>("/registry/events/default/")
             .await
             .expect("list events")
             .into_iter()
-            .next()
-            .expect("Scheduled event must be stored under the recorder's stable name");
+            .find(|e| e.reason == "Scheduled")
+            .expect("Scheduled event must be stored");
+        assert!(ev.metadata.name.starts_with("sched-pod."));
         assert_eq!(ev.action.as_deref(), Some("Binding"));
         assert_eq!(ev.reporting_component.as_deref(), Some("default-scheduler"));
         assert!(ev
@@ -1031,7 +1020,7 @@ mod tests {
 
         assert_eq!(ev.reason, "Scheduled");
         assert!(matches!(ev.event_type, EventType::Normal));
-        assert_eq!(ev.source.component, "default-scheduler");
+        assert_eq!(ev.source.component, "");
         assert_eq!(
             ev.message,
             "Successfully assigned default/sched-pod to node-1"
@@ -1045,7 +1034,7 @@ mod tests {
     /// of unknown scheduler names alone.
     #[tokio::test]
     async fn test_multi_profile_routes_pods_by_scheduler_name() {
-        use kubernetes_rs_common::resources::{Event, ObjectReference};
+        use kubernetes_rs_common::resources::Event;
         let storage = Arc::new(MemoryStorage::new());
         let profiles = kubernetes_rs_scheduler::profile::Map::new_map(vec![
             kubernetes_rs_scheduler::profile::Profile::named("default-scheduler"),
@@ -1085,28 +1074,20 @@ mod tests {
         assert_eq!(node_of("p-default").await.as_deref(), Some("node-1"));
         assert_eq!(node_of("p-mine").await.as_deref(), Some("node-1"));
         assert_eq!(node_of("p-other").await, None);
+        // The recorder writes in the background.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let events = storage
+            .list::<Event>("/registry/events/default/")
+            .await
+            .unwrap();
         for (name, comp) in [("p-default", "default-scheduler"), ("p-mine", "my-sched")] {
-            let involved = ObjectReference {
-                kind: Some("Pod".to_string()),
-                namespace: Some("default".to_string()),
-                name: Some(name.to_string()),
-                uid: Some(format!("{name}-uid")),
-                api_version: Some("v1".to_string()),
-                resource_version: None,
-                field_path: None,
-            };
-            let prefix = format!(
-                "/registry/events/default/{}",
-                Event::generate_name(&involved, "Scheduled")
-            );
-            let ev: Event = storage
-                .list::<Event>(&prefix)
-                .await
-                .unwrap()
-                .into_iter()
-                .next()
+            let ev = events
+                .iter()
+                .find(|e| {
+                    e.reason == "Scheduled" && e.involved_object.name.as_deref() == Some(name)
+                })
                 .unwrap_or_else(|| panic!("no Scheduled event for {name}"));
-            assert_eq!(ev.source.component, comp, "{name}");
+            assert_eq!(ev.reporting_component.as_deref(), Some(comp), "{name}");
         }
     }
 
@@ -1713,6 +1694,8 @@ mod tests {
             .await
             .unwrap();
 
+        // The recorder writes in the background.
+        tokio::time::sleep(Duration::from_millis(50)).await;
         let events: Vec<Event> = storage.list("/registry/events/default/").await.unwrap();
         let event = events
             .iter()
@@ -2959,20 +2942,26 @@ async fn event_recorder_posts_through_the_event_client_only() {
     let events = std::sync::Arc::new(ApiClient::new(&event_url, true, None).unwrap());
     let backend =
         kubernetes_rs_scheduler::data_plane::ApiBackend::new(main).with_event_client(events);
-    let rec = backend.new_recorder("default-scheduler");
-    rec.event(
-        "ns",
+    let event = kubernetes_rs_common::events_broadcaster::make_event(
+        kubernetes_rs_common::resources::ObjectReference {
+            kind: Some("Pod".to_string()),
+            namespace: Some("ns".to_string()),
+            name: Some("web".to_string()),
+            ..Default::default()
+        },
+        None,
+        kubernetes_rs_common::resources::EventType::Normal,
         "Scheduled",
+        Some("Binding"),
         "m",
-        "Normal",
-        ("Pod", "ns", "web", "uid-1"),
-    )
-    .await;
-    rec.flush().await;
+        Some("default-scheduler"),
+        Some("default-scheduler-host"),
+    );
+    backend.events().record(event).await.unwrap();
     let ev = event_seen.lock().unwrap().clone();
     assert!(
         ev.iter()
-            .any(|r| r.starts_with("post /api/v1/namespaces/ns/events")),
+            .any(|r| r.starts_with("post /apis/events.k8s.io/v1/namespaces/ns/events")),
         "event POST must reach the event client's server: {ev:?}"
     );
     assert!(

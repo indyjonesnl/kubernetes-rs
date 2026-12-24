@@ -205,11 +205,33 @@ fn the_manifest_namespace_must_match_the_flag() {
     );
 }
 
+// cobra finds the subcommand first and parses every flag with its flag set,
+// wherever it is (create.go `NewCmdCreate*`).
 #[test]
-fn parent_flags_are_not_dropped_before_a_subcommand() {
-    let (ok, out, err, posts) = create(&["--dry-run=client", "configmap", "x"]);
-    assert!(!ok && posts.is_empty(), "{out}{err}");
-    assert!(err.contains("must follow the subcommand"), "{err}");
+fn flags_before_a_subcommand_belong_to_it() {
+    for args in [
+        &["--dry-run=client", "-o", "name", "configmap", "x"][..],
+        &["--dry-run=client", "-oname", "secret", "generic", "x"][..],
+        &["secret", "--dry-run=client", "-o", "name", "generic", "x"][..],
+    ] {
+        let (ok, out, err, posts) = create(args);
+        assert!(ok && posts.is_empty(), "{args:?}: {out}{err}");
+        assert!(out.ends_with("/x\n"), "{args:?}: {out}");
+    }
+    // pflag keeps the last value given.
+    let (ok, out, err, posts) = create(&["--dry-run=client", "configmap", "x", "--dry-run=server"]);
+    assert!(ok, "{out}{err}");
+    assert!(posts[0].0.ends_with("&dryRun=All"), "{posts:?}");
+}
+
+// `-f`, `-k`, `-R`, `-l` and `--record` are flags of `create` only.
+#[test]
+fn flags_a_subcommand_does_not_have_are_refused() {
+    for flag in ["-fm.yaml", "-k.", "-R", "-lapp=a", "--record"] {
+        let (ok, out, err, posts) = create(&[flag, "configmap", "x"]);
+        assert!(!ok && posts.is_empty(), "{flag}: {out}{err}");
+        assert!(err.contains("unknown flag"), "{flag}: {err}");
+    }
 }
 
 // `info.Refresh` (create.go:291): the printed name is the server's.

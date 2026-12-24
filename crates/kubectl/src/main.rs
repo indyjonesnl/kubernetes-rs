@@ -192,7 +192,9 @@ enum Commands {
         subcommand: Option<CreateCommands>,
 
         /// Inline resource type and name (e.g., kubectl create namespace foo)
-        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        // No `allow_hyphen_values`: with it clap takes an attached shorthand
+        // value (`-oname`) for a positional.
+        #[arg(trailing_var_arg = true)]
         args: Vec<String>,
     },
 
@@ -1938,6 +1940,21 @@ async fn main() -> Result<()> {
             args,
         } => {
             let namespace = namespace.unwrap_or_else(|| default_namespace.clone());
+            // The subcommands have none of these flags (create.go), so cobra
+            // reports them as unknown. The rest of `flags` are global, and
+            // were parsed with the subcommand's.
+            if subcommand.is_some() {
+                let unknown = [
+                    ("filename", !file.is_empty()),
+                    ("kustomize", kustomize.is_some()),
+                    ("recursive", recursive),
+                    ("selector", selector.is_some()),
+                    ("record", record.is_some()),
+                ];
+                if let Some((name, _)) = unknown.iter().find(|(_, given)| *given) {
+                    anyhow::bail!("unknown flag: --{name}");
+                }
+            }
             if !file.is_empty() || kustomize.is_some() {
                 // create.go Complete.
                 if !args.is_empty() {
@@ -1955,22 +1972,20 @@ async fn main() -> Result<()> {
                 };
                 commands::create::execute(&client, &a, &mut std::io::stdout()).await?;
             } else {
-                // cobra parses these with the subcommand's own flags wherever
-                // they are; here the parent took them, so refuse rather than
-                // drop them.
+                // The inline form takes no flags; refuse rather than drop them.
                 let defaults = types::CreateFlags::default();
-                if recursive
-                    || selector.is_some()
-                    || record.is_some()
-                    || flags.dry_run != defaults.dry_run
-                    || flags.output != defaults.output
-                    || flags.save_config != defaults.save_config
-                    || flags.validate != defaults.validate
-                    || flags.field_manager != defaults.field_manager
+                if subcommand.is_none()
+                    && !args.is_empty()
+                    && (recursive
+                        || selector.is_some()
+                        || record.is_some()
+                        || flags.dry_run != defaults.dry_run
+                        || flags.output != defaults.output
+                        || flags.save_config != defaults.save_config
+                        || flags.validate != defaults.validate
+                        || flags.field_manager != defaults.field_manager)
                 {
-                    anyhow::bail!(
-                        "flags of `kubectl create SUBCOMMAND` must follow the subcommand"
-                    );
+                    anyhow::bail!("flags must follow the arguments of `kubectl create`");
                 }
                 if let Some(ref sub) = subcommand {
                     commands::create::execute_subcommand(&client, sub, &namespace).await?;

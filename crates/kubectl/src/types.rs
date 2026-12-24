@@ -4,6 +4,10 @@ use clap::Subcommand;
 /// (`staging/src/k8s.io/kubectl/pkg/cmd/create/create_subcommand.go`
 /// `CreateSubcommandOptions`, `cmdutil.AddDryRunFlag`, `AddValidateFlags`,
 /// `AddFieldManagerFlagVar`, `PrintFlags.AddFlags`).
+///
+/// Global within `create`: cobra parses every flag with the subcommand's flag
+/// set wherever it stands, and clap only does that for global arguments (the
+/// later of two values wins, as in pflag).
 #[derive(clap::Args, Debug, Clone)]
 pub struct CreateFlags {
     /// Must be "none", "server", or "client". If client strategy, only print
@@ -11,6 +15,7 @@ pub struct CreateFlags {
     /// submit server-side request without persisting the resource.
     #[arg(
         long,
+        global = true,
         num_args = 0..=1,
         require_equals = true,
         default_value = "none",
@@ -18,15 +23,16 @@ pub struct CreateFlags {
     )]
     pub dry_run: String,
     /// Output format. One of: (json, yaml, name).
-    #[arg(short = 'o', long)]
+    #[arg(short = 'o', long, global = true)]
     pub output: Option<String>,
     /// If true, the configuration of current object will be saved in its
     /// annotation.
-    #[arg(long)]
+    #[arg(long, global = true)]
     pub save_config: bool,
     /// Must be one of: strict (or true), warn, ignore (or false).
     #[arg(
         long,
+        global = true,
         num_args = 0..=1,
         require_equals = true,
         default_value = "strict",
@@ -34,7 +40,7 @@ pub struct CreateFlags {
     )]
     pub validate: String,
     /// Name of the manager used to track field ownership.
-    #[arg(long, default_value = "kubectl-create")]
+    #[arg(long, global = true, default_value = "kubectl-create")]
     pub field_manager: String,
 }
 

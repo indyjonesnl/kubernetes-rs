@@ -207,6 +207,9 @@ pub enum Deleted<T> {
 /// keep a namespace alive while `spec.finalizers` remain.
 pub type ShouldDeleteDuringUpdateFn<T> = fn(&T, &T) -> bool;
 
+/// See [`Store::decode_conversion`].
+pub type DecodeConversionFn<T> = fn(&mut T) -> std::result::Result<(), String>;
+
 /// The scheme defaulter of the storage codec: applied to every object the
 /// Store decodes from storage. See [`Store::decode_defaulter`].
 pub type DecodeDefaulterFn<T> = fn(&mut T);
@@ -331,6 +334,8 @@ pub struct Store<T: Object, S: Storage> {
     /// existed, or written around the API, comes back defaulted — which the
     /// strategies' update validation relies on when it compares old and new.
     pub decode_defaulter: Option<DecodeDefaulterFn<T>>,
+    /// [`crate::rest::RestStorage::convert_from_served`].
+    pub decode_conversion: Option<DecodeConversionFn<T>>,
     /// What the storage codec does to the stored object while it is still
     /// unstructured, before the typed decode can refuse it. A custom
     /// resource's codec drops each malformed field of the root `metadata`
@@ -398,6 +403,7 @@ impl<T: Object, S: Storage> Clone for Store<T, S> {
             return_deleted_object: self.return_deleted_object,
             should_delete_during_update: self.should_delete_during_update,
             decode_defaulter: self.decode_defaulter,
+            decode_conversion: self.decode_conversion,
             decode_value: self.decode_value,
             unstructured: self.unstructured,
             decorator: self.decorator.clone(),
@@ -468,6 +474,7 @@ impl<T: Object, S: Storage> Store<T, S> {
             return_deleted_object: false,
             should_delete_during_update: None,
             decode_defaulter: None,
+            decode_conversion: None,
             decode_value: None,
             unstructured: false,
             decorator: None,
@@ -509,6 +516,13 @@ impl<T: Object, S: Storage> Store<T, S> {
     /// [`Store::decode_defaulter`]).
     pub fn with_decode_defaulter(mut self, defaulter: DecodeDefaulterFn<T>) -> Self {
         self.decode_defaulter = Some(defaulter);
+        self
+    }
+
+    /// This store with a fallible request conversion (see
+    /// [`Store::decode_conversion`]).
+    pub fn with_decode_conversion(mut self, conversion: DecodeConversionFn<T>) -> Self {
+        self.decode_conversion = Some(conversion);
         self
     }
 
@@ -1773,6 +1787,11 @@ pub fn should_delete_during_update<T: Object>(obj: &T, existing: &T) -> bool {
 impl<T: Object, S: Storage + Send + Sync + 'static> crate::rest::RestStorage<T> for Store<T, S> {
     fn qualified_resource(&self) -> &GroupResource {
         &self.qualified_resource
+    }
+
+    fn convert_from_served(&self, obj: &mut T) -> std::result::Result<(), String> {
+        self.decode_conversion
+            .map_or(Ok(()), |convert| convert(obj))
     }
 
     fn namespace_scoped(&self) -> bool {

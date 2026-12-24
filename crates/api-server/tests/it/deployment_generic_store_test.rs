@@ -286,3 +286,69 @@ async fn status_put_and_patch_respond_with_kind_and_api_version() {
     assert_eq!(out["kind"], "Deployment", "{out}");
     assert_eq!(out["apiVersion"], "apps/v1", "{out}");
 }
+
+const ROLLBACK_TO: &str = "deprecated.deployment.rollback.to";
+
+/// `Convert_v1_Deployment_To_apps_Deployment` (pkg/apis/apps/v1/conversion.go:
+/// 39-60) parses the rollback annotation as the request is decoded, and
+/// `Convert_apps_Deployment_To_v1_Deployment` (:62-80) writes it back.
+#[tokio::test]
+async fn rollback_annotation_is_converted_on_decode() {
+    let api = TestApiServer::new();
+
+    let mut body = deploy("d-rollback");
+    body["metadata"]["annotations"] = json!({ROLLBACK_TO: "+007"});
+    let (status, out) = api.post(DEPLOYS, &body).await;
+    assert_eq!(status, StatusCode::CREATED, "{out}");
+    assert_eq!(out["metadata"]["annotations"][ROLLBACK_TO], "7", "{out}");
+
+    let mut body = deploy("d-rollback-empty");
+    body["metadata"]["annotations"] = json!({ROLLBACK_TO: ""});
+    let (status, out) = api.post(DEPLOYS, &body).await;
+    assert_eq!(status, StatusCode::CREATED, "{out}");
+    assert!(
+        out["metadata"]["annotations"][ROLLBACK_TO].is_null(),
+        "{out}"
+    );
+
+    let mut body = deploy("d-rollback-bad");
+    body["metadata"]["annotations"] = json!({ROLLBACK_TO: "abc"});
+    let (status, out) = api.post(DEPLOYS, &body).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{out}");
+    assert_eq!(
+        message(&out),
+        "Deployment in version \"v1\" cannot be handled as a Deployment: failed to parse \
+         annotation[deprecated.deployment.rollback.to]=abc as int64: strconv.ParseInt: \
+         parsing \"abc\": invalid syntax",
+    );
+
+    // jsonPatcher (handlers/patch.go:338-346): `Invalid` on `patch`.
+    let uri = format!("{DEPLOYS}/d-rollback");
+    let patch = json!({"metadata": {"annotations": {ROLLBACK_TO: "99999999999999999999"}}});
+    let (status, out) = api.patch(&uri, &patch).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{out}");
+    assert!(message(&out).contains("value out of range"), "{out}");
+}
+
+/// `ValidateRollback` (pkg/apis/apps/validation/validation.go:629-635), run by
+/// `ValidateDeploymentSpec` (:665-667) on create and update.
+#[tokio::test]
+async fn negative_rollback_revision_is_invalid() {
+    let api = TestApiServer::new();
+    let mut body = deploy("d-negative");
+    body["metadata"]["annotations"] = json!({ROLLBACK_TO: "-1"});
+    let (status, out) = api.post(DEPLOYS, &body).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{out}");
+    assert!(
+        message(&out).contains(
+            "spec.rollback.version: Invalid value: -1: must be greater than or equal to 0"
+        ),
+        "{out}"
+    );
+
+    create(&api, "d-negative").await;
+    let patch = json!({"metadata": {"annotations": {ROLLBACK_TO: "-1"}}});
+    let (status, out) = api.patch(&format!("{DEPLOYS}/d-negative"), &patch).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{out}");
+    assert!(message(&out).contains("spec.rollback.version"), "{out}");
+}

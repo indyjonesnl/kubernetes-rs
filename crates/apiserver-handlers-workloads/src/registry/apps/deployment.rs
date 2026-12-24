@@ -2,10 +2,12 @@
 //! `pkg/registry/apps/deployment/strategy.go` and
 //! `pkg/registry/apps/deployment/storage/storage.go`.
 
+use std::num::IntErrorKind;
 use std::sync::Arc;
 
 use kubernetes_rs_common::equality::semantic_equal;
 use kubernetes_rs_common::pod_warnings::get_warnings_for_pod_template;
+use kubernetes_rs_common::resources::deployment::DEPRECATED_ROLLBACK_TO;
 use kubernetes_rs_common::resources::{
     Deployment, DeploymentStatus, Scale, ScaleSpec, ScaleStatus,
 };
@@ -14,7 +16,7 @@ use kubernetes_rs_storage::StorageBackend;
 use kubernetes_rs_validation::apps::{
     validate_deployment, validate_deployment_status_update, validate_deployment_update,
 };
-use kubernetes_rs_validation_base::field::{ErrorList, Path};
+use kubernetes_rs_validation_base::field::{go_quote, ErrorList, Path};
 use kubernetes_rs_validation_base::metav1::is_dns1123_label;
 
 use kubernetes_rs_apiserver_registry::generic::Store;
@@ -29,6 +31,36 @@ use kubernetes_rs_common::fieldmanager::ResetFields;
 /// (pkg/apis/apps/v1/defaults.go:38-73) and the pod template's defaults.
 pub fn convert_to_internal(deployment: &mut Deployment) {
     kubernetes_rs_apiserver_defaults::defaults::apply_deployment_defaults(deployment);
+}
+
+/// The rollback annotation half of `Convert_v1_Deployment_To_apps_Deployment`
+/// (pkg/apis/apps/v1/conversion.go:39-60) and back (:62-80): the revision must
+/// parse as an int64 and is written back in canonical form; an empty value is
+/// no `rollbackTo`, so the annotation goes.
+pub fn convert_rollback_annotation(deployment: &mut Deployment) -> std::result::Result<(), String> {
+    let Some(annotations) = deployment.metadata.annotations.as_mut() else {
+        return Ok(());
+    };
+    let Some(revision) = annotations.get_mut(DEPRECATED_ROLLBACK_TO) else {
+        return Ok(());
+    };
+    if revision.is_empty() {
+        annotations.remove(DEPRECATED_ROLLBACK_TO);
+        return Ok(());
+    }
+    let parsed: i64 = revision.parse().map_err(|e: std::num::ParseIntError| {
+        let reason = match e.kind() {
+            IntErrorKind::PosOverflow | IntErrorKind::NegOverflow => "value out of range",
+            _ => "invalid syntax",
+        };
+        format!(
+            "failed to parse annotation[{DEPRECATED_ROLLBACK_TO}]={revision} as int64: \
+             strconv.ParseInt: parsing {}: {reason}",
+            go_quote(revision)
+        )
+    })?;
+    *revision = parsed.to_string();
+    Ok(())
 }
 
 /// `deploymentStrategy` (strategy.go:38-46).
@@ -195,6 +227,7 @@ pub fn new_store(storage: Arc<StorageBackend>) -> Store<Deployment, StorageBacke
         Arc::new(Strategy),
     )
     .with_decode_defaulter(convert_to_internal)
+    .with_decode_conversion(convert_rollback_annotation)
 }
 
 /// The `/status` store: the Deployment store updating with

@@ -29,6 +29,7 @@ mod local_gates;
 mod managed_fields_roundtrip_test;
 mod metrics_wire_shape_test;
 mod null_field_deserialization_test;
+mod process_limits;
 mod qos_pod_class;
 mod quantity_decode_test;
 mod quantity_normalization_test;

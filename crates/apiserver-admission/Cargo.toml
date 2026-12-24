@@ -17,6 +17,8 @@ kubernetes-rs-validation-base = { path = "../validation-base" }
 kubernetes-rs-validation = { path = "../validation" }
 kubernetes-rs-apiserver-core = { path = "../apiserver-core" }
 kubernetes-rs-apiserver-registry = { path = "../apiserver-registry" }
+kubernetes-rs-apiserver-registry-core = { path = "../apiserver-registry-core" }
+kubernetes-rs-apiserver-registry-apiextensions = { path = "../apiserver-registry-apiextensions" }
 kubernetes-rs-apiserver-defaults = { path = "../apiserver-defaults" }
 x509-parser.workspace = true
 pem.workspace = true

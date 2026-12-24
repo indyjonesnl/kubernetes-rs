@@ -440,9 +440,43 @@ where
     let Ok(mut typed) = serde_json::from_value::<T>(object.clone()) else {
         return;
     };
+    let before = serde_json::to_value(&typed);
     f(&mut typed);
-    if let Ok(defaulted) = serde_json::to_value(&typed) {
+    if let (Ok(before), Ok(defaulted)) = (before, serde_json::to_value(&typed)) {
+        apply_changes(object, &before, &defaulted);
         fill_missing(object, &defaulted);
+    }
+}
+
+/// Write into `target` what defaulting changed on the typed object (`before`
+/// to `after`): the funcs replace Go zero values and empty collections, and
+/// round ResourceList quantities. Fields they leave alone are not touched.
+fn apply_changes(target: &mut Value, before: &Value, after: &Value) {
+    if before == after {
+        return;
+    }
+    match (target, before, after) {
+        (Value::Object(t), Value::Object(b), Value::Object(a)) => {
+            // Fields defaulting cleared.
+            t.retain(|k, _| !b.contains_key(k) || a.contains_key(k));
+            for (k, av) in a {
+                match (t.get_mut(k), b.get(k)) {
+                    (Some(tv), Some(bv)) => apply_changes(tv, bv, av),
+                    (_, bv) if bv != Some(av) => {
+                        t.insert(k.clone(), av.clone());
+                    }
+                    _ => {}
+                }
+            }
+        }
+        (Value::Array(t), Value::Array(b), Value::Array(a))
+            if t.len() == b.len() && b.len() == a.len() =>
+        {
+            for ((tv, bv), av) in t.iter_mut().zip(b).zip(a) {
+                apply_changes(tv, bv, av);
+            }
+        }
+        (target, _, after) => *target = after.clone(),
     }
 }
 
@@ -527,10 +561,17 @@ impl kubernetes_rs_admission_webhook::post_patch_defaulting::PostPatchDefaulter
 impl ObjectDefaulter for SchemeObjectDefaulter {
     async fn default_object(&self, _resource: &GroupVersionResource, object: &mut Value) {
         use kubernetes_rs_apiserver_defaults::defaults as d;
+        use kubernetes_rs_apiserver_registry::{flowcontrol, namespace, networking, rbac};
+        use kubernetes_rs_apiserver_registry_apiextensions::customresourcedefinition;
+        use kubernetes_rs_apiserver_registry_core as core;
         use kubernetes_rs_common::resources as r;
         let api_version = object["apiVersion"].as_str().unwrap_or_default();
         let group = api_version.split_once('/').map_or("", |(g, _)| g);
         let kind = object["kind"].as_str().unwrap_or_default().to_string();
+        // The arms below `batch` use the registry's decode-time defaulting.
+        // HorizontalPodAutoscaler, EndpointSlice, PriorityClass, StorageClass,
+        // CSIDriver, DeviceTaintRule and APIService keep theirs in handler
+        // crates, which depend on this one.
         match (group, kind.as_str()) {
             ("", "Pod") => default_typed::<r::Pod>(object, |p| {
                 if let Some(spec) = p.spec.as_mut() {
@@ -563,6 +604,39 @@ impl ObjectDefaulter for SchemeObjectDefaulter {
                 );
             }),
             ("batch", "CronJob") => default_typed(object, d::apply_cronjob_defaults),
+            ("", "PodTemplate") => default_typed(object, core::podtemplate::convert_to_internal),
+            ("", "Secret") => default_typed(object, core::secret::convert_to_internal),
+            ("", "Namespace") => default_typed(object, namespace::convert_to_internal),
+            ("", "Node") => default_typed(object, core::node::convert_to_internal),
+            ("", "PersistentVolume") => {
+                default_typed(object, core::persistentvolume::convert_to_internal)
+            }
+            ("", "Endpoints") => default_typed(object, core::endpoint::convert_to_internal),
+            ("", "ResourceQuota") => {
+                default_typed(object, core::resourcequota::convert_to_internal)
+            }
+            ("apiextensions.k8s.io", "CustomResourceDefinition") => {
+                default_typed(object, customresourcedefinition::convert_to_internal)
+            }
+            ("flowcontrol.apiserver.k8s.io", "FlowSchema") => {
+                default_typed(object, flowcontrol::flowschema::convert_to_internal)
+            }
+            ("flowcontrol.apiserver.k8s.io", "PriorityLevelConfiguration") => default_typed(
+                object,
+                flowcontrol::prioritylevelconfiguration::convert_to_internal,
+            ),
+            ("networking.k8s.io", "NetworkPolicy") => {
+                default_typed(object, networking::networkpolicy::convert_to_internal)
+            }
+            ("networking.k8s.io", "IngressClass") => {
+                default_typed(object, networking::ingressclass::convert_to_internal)
+            }
+            ("rbac.authorization.k8s.io", "RoleBinding") => {
+                default_typed(object, rbac::rolebinding::convert_to_internal)
+            }
+            ("rbac.authorization.k8s.io", "ClusterRoleBinding") => {
+                default_typed(object, rbac::clusterrolebinding::convert_to_internal)
+            }
             // No registered defaulting func: Scheme.Default is a no-op.
             _ => {}
         }

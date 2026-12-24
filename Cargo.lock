@@ -2643,6 +2643,8 @@ dependencies = [
  "kubernetes-rs-apiserver-core",
  "kubernetes-rs-apiserver-defaults",
  "kubernetes-rs-apiserver-registry",
+ "kubernetes-rs-apiserver-registry-apiextensions",
+ "kubernetes-rs-apiserver-registry-core",
  "kubernetes-rs-cel",
  "kubernetes-rs-common",
  "kubernetes-rs-discovery",

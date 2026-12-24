@@ -37,11 +37,25 @@ else
   bad "vs_node_net_agent_docker_args is not defined"
 fi
 
-# The agent image is infrastructure (like */containerd), not a module under test.
-if grep -qF "grep -v -e '/containerd' -e '/kube-proxy'" "$REPO_ROOT/scripts/vanilla-swap-common.sh"; then
-  ok "vs_guard_cluster excludes the node-net agent image"
-else
-  bad "vs_guard_cluster must exclude the node-net agent image"
-fi
+# The agent image is infrastructure (like */containerd), not a module under test,
+# except on the kube-proxy leg, where kube-proxy is the module itself.
+guard() { # guard <module> <image>...
+  local module="$1"; shift
+  (
+    vs_collect_cluster_images() { printf '%s\n' "${images[@]}"; }
+    images=("$@")
+    VS_MODULE="$module" vs_guard_cluster c1 kubeconfig
+  ) >/dev/null 2>&1
+}
+
+guard kubelet r/kubernetes-rs/kubelet:t r/kubernetes-rs/containerd:t r/kubernetes-rs/kube-proxy:t \
+  && ok "vs_guard_cluster excludes the node-net agent image" \
+  || bad "vs_guard_cluster must exclude the node-net agent image"
+guard kube-proxy r/kubernetes-rs/kube-proxy:t \
+  && ok "vs_guard_cluster counts kube-proxy on its own leg" \
+  || bad "vs_guard_cluster must count kube-proxy on its own leg"
+guard kubelet r/kubernetes-rs/kubelet:t r/kubernetes-rs/scheduler:t \
+  && bad "vs_guard_cluster must reject a second module image" \
+  || ok "vs_guard_cluster rejects a second module image"
 
 [ "$fails" -eq 0 ] && { echo PASS; exit 0; } || { echo "FAIL: $fails"; exit 1; }

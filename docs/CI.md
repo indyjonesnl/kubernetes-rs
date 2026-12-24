@@ -77,7 +77,7 @@ with `gh variable delete CLIPPY_RUNNER`. It deliberately does not carry the
 ## Production build and artifact reuse
 
 **One workflow owns production compilation: `publish-images.yml`.** On every push to
-`main` (and `workflow_dispatch`), per architecture (amd64 on `ubuntu-latest`, arm64 on
+`main` (and `workflow_dispatch` from `main`; the publish jobs are skipped on any other ref), per architecture (amd64 on `ubuntu-latest`, arm64 on
 `ubuntu-24.04-arm`; binaries are not shared across architectures):
 
 1. `docker buildx build --target binaries` (`services.Dockerfile`) compiles every service

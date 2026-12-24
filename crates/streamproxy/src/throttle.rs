@@ -17,8 +17,9 @@ use std::future::Future;
 use std::io;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::LazyLock;
 use std::task::{ready, Context, Poll};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::time::{Instant, Sleep};
@@ -29,6 +30,8 @@ static MAX_BYTES_PER_SEC: AtomicI64 = AtomicI64::new(0);
 /// Set the process-wide per-connection limit (`--max-connection-bytes-per-sec`,
 /// an `int64` upstream; only a positive value throttles, `MaxBytesPerSec > 0`).
 pub fn set_max_bytes_per_sec(limit: i64) {
+    // Set from the flag at startup: take `czero` then, not at the first stream.
+    LazyLock::force(&CZERO);
     MAX_BYTES_PER_SEC.store(limit, Ordering::Relaxed);
 }
 
@@ -44,6 +47,34 @@ const SAMPLE_RATE: Duration = Duration::from_millis(100);
 /// `minWait` in `Monitor.waitNextSample` (flowrate.go:252).
 const MIN_WAIT: Duration = Duration::from_millis(5);
 
+/// `czero` (flowrate/util.go:16-18): the process start rounded down to a
+/// multiple of `clockRate` since the Unix epoch, so every monitor's sample
+/// boundaries lie on one 20ms grid. A `std` instant: a paused Tokio clock
+/// belongs to one runtime and must not set a process-wide value.
+static CZERO: LazyLock<std::time::Instant> = LazyLock::new(|| {
+    let past = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos()
+        % CLOCK_RATE.as_nanos();
+    let now = std::time::Instant::now();
+    now.checked_sub(Duration::from_nanos(past as u64))
+        .unwrap_or(now)
+});
+
+/// `clock()` (flowrate/util.go:20-23): nanoseconds since `czero` rounded down
+/// to `clockRate`. Signed like `time.Duration`: a paused Tokio clock may lag
+/// behind `czero`.
+fn clock() -> i64 {
+    let now = Instant::now().into_std();
+    let ns = match now.checked_duration_since(*CZERO) {
+        Some(after) => after.as_nanos() as i64,
+        None => -((*CZERO - now).as_nanos() as i64),
+    };
+    let rate = CLOCK_RATE.as_nanos() as i64;
+    ns.div_euclid(rate) * rate
+}
+
 /// Port of the limiting half of `flowrate.Monitor` (`Limit`, `update`,
 /// `waitNextSample`, `reset`; mxk/go-flowrate flowrate.go:168-267): a fixed
 /// 100ms sample window in which at most `round(rate * 0.1)` bytes (at least 1,
@@ -55,8 +86,7 @@ struct Bucket {
     /// `m.sBytes`: bytes transferred in the current sample.
     s_bytes: u64,
     /// `m.sLast`: start of the current sample (`clock()` units).
-    s_last: Duration,
-    epoch: Instant,
+    s_last: i64,
     sleep: Option<Pin<Box<Sleep>>>,
 }
 
@@ -67,22 +97,16 @@ impl Bucket {
         Bucket {
             limit: limit.max(1),
             s_bytes: 0,
-            s_last: Duration::ZERO,
-            epoch: Instant::now(),
+            // `New` starts the first sample at `clock()` (flowrate.go:57-64).
+            s_last: clock(),
             sleep: None,
         }
     }
 
-    /// `clock()`: time since creation rounded down to `clockRate`.
-    fn clock(&self) -> Duration {
-        let ns = self.epoch.elapsed().as_nanos() / CLOCK_RATE.as_nanos() * CLOCK_RATE.as_nanos();
-        Duration::from_nanos(ns as u64)
-    }
-
     /// `m.update(0)`: end the sample once `sRate` has elapsed (`reset`).
-    fn update(&mut self) -> Duration {
-        let now = self.clock();
-        if now - self.s_last >= SAMPLE_RATE {
+    fn update(&mut self) -> i64 {
+        let now = clock();
+        if now - self.s_last >= SAMPLE_RATE.as_nanos() as i64 {
             self.s_bytes = 0;
             self.s_last = now;
         }
@@ -104,9 +128,8 @@ impl Bucket {
                 return Poll::Ready(n);
             }
             // `waitNextSample`: sleep the rest of the sample, at least minWait.
-            let d = (self.s_last + SAMPLE_RATE)
-                .saturating_sub(now)
-                .max(MIN_WAIT);
+            let left = self.s_last + SAMPLE_RATE.as_nanos() as i64 - now;
+            let d = Duration::from_nanos(left.max(0) as u64).max(MIN_WAIT);
             self.sleep = Some(Box::pin(tokio::time::sleep(d)));
         }
     }
@@ -247,6 +270,27 @@ mod tests {
         let mut got = [0u8; 3];
         r.read_exact(&mut got).await.unwrap();
         assert_eq!(&got, b"xyz");
+    }
+
+    /// Monitors count from the process-wide `czero`, not from their own
+    /// creation (flowrate/util.go:16-23).
+    #[tokio::test(start_paused = true)]
+    async fn monitors_share_one_clock_origin() {
+        let first = Bucket::new(1000);
+        tokio::time::advance(Duration::from_secs(1)).await;
+        let second = Bucket::new(1000);
+        assert_eq!(second.s_last - first.s_last, 1_000_000_000);
+    }
+
+    /// `czero` lies on a multiple of `clockRate` since the Unix epoch.
+    #[test]
+    fn clock_origin_is_on_the_epoch_grid() {
+        let since = CZERO.elapsed();
+        let origin = SystemTime::now().duration_since(UNIX_EPOCH).unwrap() - since;
+        let rate = CLOCK_RATE.as_nanos();
+        let off = origin.as_nanos() % rate;
+        // Two clock reads apart, so allow 2ms either side of the boundary.
+        assert!(off.min(rate - off) < 2_000_000, "{off}ns off the grid");
     }
 
     /// Time to write `n` bytes at `rate` under paused time.

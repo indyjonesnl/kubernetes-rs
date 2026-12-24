@@ -10,7 +10,7 @@ use kubernetes_rs_common::resources::{
     HorizontalPodAutoscalerStatus, MetricSpec, MetricStatus, MetricValueStatus, ReplicaSet,
     StatefulSet,
 };
-use kubernetes_rs_common::types::label_selector_as_selector;
+use kubernetes_rs_common::types::{label_selector_as_selector, Selector};
 use kubernetes_rs_controller_core::worker_pool::spawn_workers;
 use kubernetes_rs_storage::{
     build_key, build_prefix, extract_key, EventRecorder, Storage, WatchEvent, WorkQueue,
@@ -23,6 +23,7 @@ use crate::hpa_metrics_client::{
     PodMetricsInfo,
 };
 use crate::hpa_replica_calculator as calc;
+use crate::hpa_selector::{HpaSelectors, SelectorError};
 
 /// Workers draining this controller's queue: upstream `ConcurrentHorizontalPodAutoscalerSyncs` default,
 /// pkg/controller/podautoscaler/config/v1alpha1/defaults.go:37-38, launched at cmd/kube-controller-manager/app/autoscaling.go:103.
@@ -34,6 +35,8 @@ pub struct HorizontalPodAutoscalerController<S: Storage> {
     metrics_client: Arc<dyn MetricsClient>,
     /// Per-HPA scale-event history feeding `spec.behavior` rate policies.
     scale_events: crate::hpa_behavior::ScaleEventStore,
+    /// `hpaSelectors`: which HPA selects which pods.
+    pub(crate) selectors: HpaSelectors,
     /// Per-HPA recommendation history feeding `spec.behavior`
     /// stabilizationWindowSeconds.
     recommendations: crate::hpa_behavior::RecommendationStore,
@@ -73,6 +76,7 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
             storage,
             metrics_client,
             scale_events: Default::default(),
+            selectors: Default::default(),
             recommendations: Default::default(),
             tolerance: calc::TOLERANCE,
             downscale_stabilization: chrono::Duration::minutes(5),
@@ -117,6 +121,7 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
             storage,
             metrics_client,
             scale_events: Default::default(),
+            selectors: Default::default(),
             recommendations: Default::default(),
             tolerance: calc::TOLERANCE,
             downscale_stabilization: chrono::Duration::minutes(5),
@@ -182,8 +187,14 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
                                 if matches!(ev, WatchEvent::Deleted(..)) {
                                     // `deleteHPA`: `a.queue.Forget(key)` (horizontal.go:263).
                                     queue.forget(&key).await;
+                                    if let [_, ns, name] = *key.splitn(3, '/').collect::<Vec<_>>() {
+                                        self.selectors.delete(ns, name);
+                                    }
                                 } else {
                                     // `enqueueHPA`: `a.queue.AddRateLimited(key)` (:241).
+                                    if let [_, ns, name] = *key.splitn(3, '/').collect::<Vec<_>>() {
+                                        self.selectors.register(ns, name);
+                                    }
                                     queue.requeue_rate_limited(key).await;
                                 }
                             }
@@ -231,6 +242,7 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
                 }
                 Err(_) => {
                     // Resource was deleted — nothing to reconcile
+                    self.selectors.delete(ns, name);
                     queue.forget(&key).await;
                 }
             }
@@ -251,6 +263,8 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
                         format!("horizontalpodautoscalers/{}/{}", ns, item.metadata.name)
                     };
                     // `enqueueHPA` -> `AddRateLimited` (horizontal.go:241).
+                    let ns = item.metadata.namespace.as_deref().unwrap_or("");
+                    self.selectors.register(ns, &item.metadata.name);
                     queue.requeue_rate_limited(key).await;
                 }
             }
@@ -267,6 +281,10 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
         let prefix = build_prefix("horizontalpodautoscalers", None);
         let hpas: Vec<HorizontalPodAutoscaler> = self.storage.list(&prefix).await?;
 
+        for hpa in &hpas {
+            let ns = hpa.metadata.namespace.as_deref().unwrap_or("default");
+            self.selectors.register(ns, &hpa.metadata.name);
+        }
         for hpa in hpas {
             if let Err(e) = self.reconcile_hpa(&hpa).await {
                 warn!(
@@ -306,8 +324,12 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
                 self.record_hpa_event(hpa, EventType::Warning, "FailedGetScale", &e.to_string())
                     .await;
                 // Update status with error condition
-                self.update_hpa_status_with_error(hpa, &format!("Failed to get target: {}", e))
-                    .await?;
+                self.update_hpa_status_with_error(
+                    hpa,
+                    &format!("Failed to get target: {}", e),
+                    None,
+                )
+                .await?;
                 return Ok(());
             }
         };
@@ -339,6 +361,7 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
                 self.update_hpa_status_with_error(
                     hpa,
                     &format!("Failed to compute replicas: {}", e),
+                    e.downcast_ref::<SelectorError>(),
                 )
                 .await?;
                 return Ok(());
@@ -372,7 +395,7 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
                     &format!("New size: {desired_replicas}; reason: {rescale_reason}; error: {e}"),
                 )
                 .await;
-                self.update_hpa_status_with_error(hpa, &format!("Failed to scale: {}", e))
+                self.update_hpa_status_with_error(hpa, &format!("Failed to scale: {}", e), None)
                     .await?;
                 return Ok(());
             }
@@ -472,6 +495,13 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
             anyhow::anyhow!("unable to get pods while calculating replica count: {e}")
         };
         let selector = label_selector_as_selector(Some(selector)).map_err(|e| unlistable(&e))?;
+        self.list_pods(namespace, &selector).await
+    }
+
+    pub(crate) async fn list_pods(&self, namespace: &str, selector: &Selector) -> Result<Vec<Pod>> {
+        let unlistable = |e: &dyn std::fmt::Display| {
+            anyhow::anyhow!("unable to get pods while calculating replica count: {e}")
+        };
         let pods: Vec<Pod> = self
             .storage
             .list(&build_prefix("pods", Some(namespace)))
@@ -561,6 +591,27 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
         namespace: &str,
         target_ref: &kubernetes_rs_common::resources::CrossVersionObjectReference,
     ) -> Result<kubernetes_rs_common::types::LabelSelector> {
+        let selector = self.scale_selector(namespace, target_ref).await?;
+        let rendered = match &selector {
+            Some(selector) => selector.as_selector_string().map_err(|e| {
+                anyhow::anyhow!(
+                    "couldn't convert selector into a corresponding internal selector object: {e}"
+                )
+            })?,
+            None => String::new(),
+        };
+        match selector {
+            Some(selector) if !rendered.is_empty() => Ok(selector),
+            _ => Err(anyhow::anyhow!("selector is required")),
+        }
+    }
+
+    /// `scale.Status.Selector` of the target.
+    async fn scale_selector(
+        &self,
+        namespace: &str,
+        target_ref: &kubernetes_rs_common::resources::CrossVersionObjectReference,
+    ) -> Result<Option<kubernetes_rs_common::types::LabelSelector>> {
         use kubernetes_rs_common::types::LabelSelector;
         // `scaleForResourceMappings` / `GetScale` failing is an error before any
         // selector is read (podautoscaler/horizontal.go:807-815, "failed to query
@@ -610,18 +661,7 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
                 ))
             }
         };
-        let rendered = match &selector {
-            Some(selector) => selector.as_selector_string().map_err(|e| {
-                anyhow::anyhow!(
-                    "couldn't convert selector into a corresponding internal selector object: {e}"
-                )
-            })?,
-            None => String::new(),
-        };
-        match selector {
-            Some(selector) if !rendered.is_empty() => Ok(selector),
-            _ => Err(anyhow::anyhow!("selector is required")),
-        }
+        Ok(selector)
     }
 
     /// Calculate desired replica count based on metrics
@@ -667,6 +707,13 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
             let reason = "Current number of replicas below Spec.MinReplicas";
             return Ok((min_replicas, Vec::new(), reason.to_string()));
         }
+        // `computeReplicasForMetrics` (:316-319) refuses the selector before
+        // any metric is read.
+        let selector = self
+            .scale_selector(namespace, &hpa.spec.scale_target_ref)
+            .await?;
+        self.validate_selector(hpa, namespace, selector.as_ref())
+            .await?;
         let metrics = match &hpa.spec.metrics {
             Some(m) if !m.is_empty() => m,
             _ => return Ok((current_replicas, Vec::new(), String::new())),
@@ -1230,6 +1277,7 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
         &self,
         hpa: &HorizontalPodAutoscaler,
         error_msg: &str,
+        selector_error: Option<&SelectorError>,
     ) -> Result<()> {
         let namespace = hpa.metadata.namespace.as_deref().unwrap_or("default");
         let key = build_key(
@@ -1243,7 +1291,7 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
 
         let current_replicas = hpa.status.as_ref().map(|s| s.current_replicas).unwrap_or(0);
 
-        let conditions = vec![
+        let mut conditions = vec![
             HorizontalPodAutoscalerCondition {
                 condition_type: "AbleToScale".to_string(),
                 status: "False".to_string(),
@@ -1260,13 +1308,24 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
             },
         ];
 
+        // The scale was read: only `ScalingActive` reports a refused selector.
+        if let Some(refused) = selector_error {
+            let able = &mut conditions[0];
+            able.status = "True".to_string();
+            able.reason = Some("SucceededGetScale".to_string());
+            able.message =
+                Some("the HPA controller was able to get the target's current scale".to_string());
+            conditions[1].reason = Some(refused.reason.to_string());
+            conditions[1].message = Some(refused.condition.clone());
+        }
+
         updated_hpa.status = Some(HorizontalPodAutoscalerStatus {
             observed_generation: None,
             last_scale_time: hpa.status.as_ref().and_then(|s| s.last_scale_time),
             current_replicas,
             desired_replicas: current_replicas,
             current_metrics: None,
-            conditions: Some(conditions),
+            conditions: Some(with_conditions(hpa, conditions)),
         });
 
         // Same conditional status write as the success path (#2153).
@@ -1278,6 +1337,35 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
 
         Ok(())
     }
+}
+
+/// `setConditionInList` (horizontal.go:1485-1512) for each of `updates` over
+/// the HPA's conditions: the others are kept, and `lastTransitionTime` moves
+/// only when the status does.
+fn with_conditions(
+    hpa: &HorizontalPodAutoscaler,
+    updates: Vec<HorizontalPodAutoscalerCondition>,
+) -> Vec<HorizontalPodAutoscalerCondition> {
+    let mut conditions = hpa
+        .status
+        .as_ref()
+        .and_then(|s| s.conditions.clone())
+        .unwrap_or_default();
+    for mut update in updates {
+        match conditions
+            .iter_mut()
+            .find(|c| c.condition_type == update.condition_type)
+        {
+            Some(existing) => {
+                if existing.status == update.status {
+                    update.last_transition_time = existing.last_transition_time;
+                }
+                *existing = update;
+            }
+            None => conditions.push(update),
+        }
+    }
+    conditions
 }
 
 /// `fmt.Sprintf("%+v", *metav1.LabelSelector)`: the generated `String()`

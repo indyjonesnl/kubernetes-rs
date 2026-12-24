@@ -210,6 +210,11 @@ pub fn set_dynamic_version(dynamic: &str) -> Result<(), String> {
 /// The built-in `gitVersion` (component-base/version/base.go).
 const GIT_VERSION: &str = "v1.35.0";
 
+/// `version.ParseSemantic` (version.go:146-148).
+pub fn parse_semantic(s: &str) -> Result<ParsedVersion, String> {
+    parse(s, true)
+}
+
 /// `version.ParseGeneric` (version.go:137-139).
 pub fn parse_generic(s: &str) -> Result<ParsedVersion, String> {
     parse(s, false)
@@ -367,13 +372,6 @@ impl EffectiveVersion {
 pub struct VersionInfo {
     pub major: String,
     pub minor: String,
-    pub git_version: String,
-    pub git_commit: String,
-    pub git_tree_state: String,
-    pub build_date: String,
-    pub go_version: String,
-    pub compiler: String,
-    pub platform: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub emulation_major: String,
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -382,6 +380,13 @@ pub struct VersionInfo {
     pub min_compatibility_major: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub min_compatibility_minor: String,
+    pub git_version: String,
+    pub git_commit: String,
+    pub git_tree_state: String,
+    pub build_date: String,
+    pub go_version: String,
+    pub compiler: String,
+    pub platform: String,
 }
 
 /// `baseversion.Get()` (component-base/version/base.go): the build-stamped
@@ -400,8 +405,26 @@ pub fn base_version_get() -> VersionInfo {
         build_date: "2026-03-10T00:00:00Z".to_string(),
         go_version: "rust1.83".to_string(),
         compiler: "rustc".to_string(),
-        platform: "linux/amd64".to_string(),
+        // `GOOS/GOARCH`.
+        platform: format!("{}/{}", go_os(), go_arch()),
         ..Default::default()
+    }
+}
+
+/// Go's `GOOS` spelling of the target OS.
+fn go_os() -> &'static str {
+    match std::env::consts::OS {
+        "macos" => "darwin",
+        other => other,
+    }
+}
+
+/// Go's `GOARCH` spelling of the target architecture.
+fn go_arch() -> &'static str {
+    match std::env::consts::ARCH {
+        "x86_64" => "amd64",
+        "aarch64" => "arm64",
+        other => other,
     }
 }
 
@@ -451,16 +474,11 @@ pub fn build_user_agent(
 /// Go's `GOOS`/`GOARCH` spelling (`x86_64` is `amd64`, `aarch64` is `arm64`).
 pub fn default_kubernetes_user_agent() -> String {
     let info = base_version_get();
-    let arch = match std::env::consts::ARCH {
-        "x86_64" => "amd64",
-        "aarch64" => "arm64",
-        other => other,
-    };
     build_user_agent(
         &adjust_command(&std::env::args().next().unwrap_or_default()),
         &adjust_version(&info.git_version),
-        std::env::consts::OS,
-        arch,
+        go_os(),
+        go_arch(),
         &adjust_commit(&info.git_commit),
     )
 }

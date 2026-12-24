@@ -29,6 +29,10 @@ struct Cli {
     #[arg(long, global = true)]
     warnings_as_errors: bool,
 
+    /// Require server version to match client version
+    #[arg(long, global = true)]
+    match_server_version: bool,
+
     #[command(subcommand)]
     command: Commands,
 }
@@ -1785,6 +1789,19 @@ fn recorder(record: Option<bool>) -> Recorder {
 }
 
 /// `kubectl config`.
+/// Whether upstream's command calls `ToRESTConfig`; the local ones do not.
+fn builds_rest_config(command: &Commands) -> bool {
+    !matches!(
+        command,
+        Commands::Version { client: true, .. }
+            | Commands::Completion { .. }
+            | Commands::Options {}
+            | Commands::Kustomize { .. }
+            | Commands::Plugin { .. }
+            | Commands::Kuberc { .. }
+    )
+}
+
 async fn config_command(command: ConfigCommands, flags: &ConfigFlags) -> Result<()> {
     match command {
         // `config view --minify` honours `--context` (view.go:`Run`).
@@ -1910,6 +1927,11 @@ async fn main() -> Result<()> {
     };
 
     let cli_warnings_as_errors = cli.warnings_as_errors;
+    // `matchVersionKubeConfigFlags.ToRESTConfig`: every command that talks to
+    // the server checks first.
+    if cli.match_server_version && builds_rest_config(&command) {
+        commands::version::matches_server_version(&client).await?;
+    }
     match command {
         // get.go `Complete` and `Run`: --raw takes no arguments and returns
         // before the resource builder is involved.
@@ -3060,7 +3082,13 @@ async fn main() -> Result<()> {
             client: client_only,
             output,
         } => {
-            commands::version::execute(&client, client_only, output.as_deref()).await?;
+            commands::version::execute(
+                &client,
+                client_only,
+                output.as_deref(),
+                cli_warnings_as_errors,
+            )
+            .await?;
         }
     }
 

@@ -81,5 +81,6 @@ mod set_env_builder;
 mod set_env_from;
 mod set_record;
 mod top_tests;
+mod version_command;
 mod wait_tests;
 mod warnings_as_errors;

@@ -114,14 +114,3 @@ async fn other_clauses_and_non_serializer_responses_stay_json() {
         assert_eq!(body, JSON, "{uri} {accept}");
     }
 }
-
-/// YAML has no stream serializer (`NegotiateOutputMediaTypeStream`,
-/// negotiate.go:66-71).
-#[tokio::test]
-async fn a_yaml_watch_is_not_acceptable() {
-    for accept in ["application/yaml", "application/yaml;stream=watch"] {
-        let (status, _, body) = send("GET", "/api/v1/configmaps?watch=true", accept).await;
-        assert_eq!(status, StatusCode::NOT_ACCEPTABLE, "{accept}");
-        assert!(body.contains("application/json;stream=watch"), "{body}");
-    }
-}

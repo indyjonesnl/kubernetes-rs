@@ -693,6 +693,31 @@ async fn custom_resource_fallback_inner(
         debug!("CRD {crd_name} scope differs from request scope, returning 404");
         return Err(StatusCode::NOT_FOUND);
     }
+    // customresource_handler.go `ServeHTTP`: a version that is not served, or a
+    // subresource it does not declare, is not found. Only then does the
+    // operation handler negotiate its response type.
+    let Some(served) = crd
+        .spec
+        .versions
+        .iter()
+        .find(|v| v.served && v.name == version)
+    else {
+        return Err(StatusCode::NOT_FOUND);
+    };
+    let subresources = served.subresources.as_ref();
+    let declared = match subresource {
+        None => true,
+        Some("status") => subresources.is_some_and(|s| s.status.is_some()),
+        Some("scale") => subresources.is_some_and(|s| s.scale.is_some()),
+        Some(_) => false,
+    };
+    if !declared {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    if let Some(refused) = crate::negotiate_output::refusal(&method, req.uri(), req.headers(), true)
+    {
+        return Ok(refused);
+    }
 
     // Route to the appropriate custom resource handler based on method and path
     let response = match (method.clone(), name, subresource) {
@@ -1464,6 +1489,12 @@ pub fn build_router_with_lifecycle(
     // `--runtime-config`: a disabled group/version/resource has no route
     // (genericapiserver.go `InstallAPIGroups`; `ResourceEnabled` per storage
     // provider), so it is a 404 after authn/authz. Innermost layer.
+    // `NegotiateOutputMediaType` runs in the resource handlers, before they act:
+    // innermost, and on the built-in routes only (custom resources negotiate in
+    // the fallback, aggregated APIs in their own server).
+    protected_routes = protected_routes.route_layer(axum_middleware::from_fn(
+        crate::negotiate_output::builtin_resources,
+    ));
     protected_routes = protected_routes.layer(axum_middleware::from_fn(runtime_config_gate));
     // Disabled resources are also absent from the per-version resource lists.
     protected_routes = protected_routes.layer(axum_middleware::from_fn(

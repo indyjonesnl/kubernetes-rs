@@ -53,8 +53,17 @@ async fn negotiate(accept: &str) -> (StatusCode, String, usize) {
     (status, content_type, body.len())
 }
 
+fn enable_cbor() {
+    kubernetes_rs_common::feature_gates::set_from_map(&[(
+        "CBORServingAndStorage".to_string(),
+        true,
+    )])
+    .unwrap();
+}
+
 #[tokio::test]
 async fn large_list_is_encoded_in_every_negotiated_form() {
+    enable_cbor();
     for accept in [
         "application/cbor",
         "application/vnd.kubernetes.protobuf",

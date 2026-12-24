@@ -597,8 +597,11 @@ mod tests {
         }
         let proto = "application/vnd.kubernetes.protobuf;as=Table;v=v1;g=meta.k8s.io";
 
-        let (status, _, body) = watch(proto).await;
-        assert_eq!(status, StatusCode::NOT_ACCEPTABLE, "{body}");
+        // The 406 is answered before the handler, by the api-server's
+        // resource layer, from this negotiation.
+        assert!(
+            kubernetes_rs_middleware::accept::not_acceptable(proto, true, true, true).is_some()
+        );
 
         let (status, content_type, body) = watch(&format!(
             "{proto},application/json;as=Table;v=v1;g=meta.k8s.io"

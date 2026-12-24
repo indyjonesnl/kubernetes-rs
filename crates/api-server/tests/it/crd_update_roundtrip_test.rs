@@ -56,6 +56,14 @@ fn schema_foo() -> Value {
     }})
 }
 
+fn enable_cbor() {
+    kubernetes_rs_common::feature_gates::set_from_map(&[(
+        "CBORServingAndStorage".to_string(),
+        true,
+    )])
+    .unwrap();
+}
+
 #[tokio::test]
 async fn get_then_update_keeps_array_items_type() {
     let api = TestApiServer::new();
@@ -99,6 +107,7 @@ async fn get_then_update_keeps_array_items_type() {
 /// The same roundtrip over `application/cbor`, which client-go 1.35 negotiates.
 #[tokio::test]
 async fn cbor_get_then_update_keeps_array_items_type() {
+    enable_cbor();
     use kubernetes_rs_api_server::cbor;
     let api = TestApiServer::new();
     let name = "foos.cbor.example.com";

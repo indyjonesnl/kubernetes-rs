@@ -688,37 +688,186 @@ async fn accept_encoding_brotli_returns_identity() {
 // 12. Garbage / unsupported types
 // ---------------------------------------------------------------------------
 
-/// `Accept: application/garbage`. Per RFC 7231 §5.3.2 + §6.5.6 the server
-/// should return 406 Not Acceptable when none of the requested media types
-/// can be served. kubernetes-rs ignores Accept entirely and always returns
-/// JSON, so a garbage Accept still yields a JSON response.
-///
-/// Pin actual: 200 + Content-Type: application/json. Divergence from
-/// upstream RFC contract; flip the assertion when negotiation is wired up.
+/// An `Accept` naming nothing the endpoint serves is 406
+/// (`NegotiateOutputMediaType`, negotiate.go:51-56).
 #[tokio::test]
-async fn accept_garbage_falls_back_to_json() {
+async fn accept_garbage_is_not_acceptable() {
     let (mem, router) = spawn_router();
     seed_pod(&mem, "p-garbage").await;
 
-    let (status, ct, body) = get_with_accept(
+    let (status, _ct, _body) = get_with_accept(
         router,
         "/api/v1/namespaces/default/pods/p-garbage",
         "application/garbage",
     )
     .await;
 
-    // Upstream contract would be 406 here; kubernetes-rs ignores Accept.
-    assert_eq!(
-        status,
-        StatusCode::OK,
-        "kubernetes-rs ignores Accept and serves JSON for any value; status={} body={:?}",
-        status,
-        body
-    );
+    assert_eq!(status, StatusCode::NOT_ACCEPTABLE);
+}
+
+/// Every handler negotiates before it acts (create.go, `NegotiateOutputMediaType`
+/// first): a refused create must leave nothing behind, and the message lists the
+/// endpoint's media types (errors.go:37-39). YAML has no stream serializer.
+#[tokio::test]
+async fn unacceptable_accept_is_406_before_the_handler_runs() {
+    let (mem, router) = spawn_router();
+    let body = json!({"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"no406"}});
+    let (status, _, bytes, _) = router
+        .send_with_headers(
+            "POST",
+            "/api/v1/namespaces/default/configmaps",
+            &[
+                ("accept", "text/html"),
+                ("content-type", "application/json"),
+            ],
+            Some(serde_json::to_vec(&body).unwrap()),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_ACCEPTABLE);
+    let message = String::from_utf8_lossy(&bytes).to_string();
     assert!(
-        ct.starts_with("application/json"),
-        "kubernetes-rs always returns JSON regardless of Accept; got {}",
-        ct
+        message.contains("only the following media types are accepted: application/json, application/yaml, application/vnd.kubernetes.protobuf"),
+        "{message}"
     );
-    assert_pod_body("p-garbage", &body);
+    let key = build_key("configmaps", Some(TEST_NS), "no406");
+    assert!(mem.get::<Value>(&key).await.is_err());
+
+    let (status, _, bytes) = get_with_accept(
+        router,
+        "/api/v1/namespaces/default/configmaps?watch=true",
+        "application/yaml",
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_ACCEPTABLE);
+    assert!(String::from_utf8_lossy(&bytes).contains("application/json;stream=watch"));
+}
+
+/// Review resources have no `TableConvertor` (rest.go:145), so a Table-only
+/// `Accept` is refused there.
+#[tokio::test]
+async fn table_of_a_review_is_not_acceptable() {
+    let (_mem, router) = spawn_router();
+    let (status, _, _, _) = router
+        .send_with_headers(
+            "POST",
+            "/apis/authorization.k8s.io/v1/selfsubjectaccessreviews",
+            &[("accept", "application/json;as=Table;v=v1;g=meta.k8s.io")],
+            Some(b"{}".to_vec()),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_ACCEPTABLE);
+}
+
+/// CBOR is a serializer only with `CBORServingAndStorage`, and then only as a
+/// response type: no Table over it and no patch type.
+#[tokio::test]
+async fn cbor_is_negotiated_like_any_serializer() {
+    let (mem, router) = spawn_router();
+    seed_pod(&mem, "p-cbor").await;
+    let url = "/api/v1/namespaces/default/pods/p-cbor";
+
+    let (status, _, _) = get_with_accept(router.clone(), url, "application/cbor").await;
+    assert_eq!(status, StatusCode::NOT_ACCEPTABLE, "gate off");
+
+    kubernetes_rs_common::feature_gates::set_from_map(&[(
+        "CBORServingAndStorage".to_string(),
+        true,
+    )])
+    .unwrap();
+    let (status, ct, body) = get_with_accept(router.clone(), url, "application/cbor").await;
+    assert_eq!((status, ct.as_str()), (StatusCode::OK, "application/cbor"));
+    assert!(body.starts_with(&[0xd9, 0xd9, 0xf7]), "self-described");
+    // An error is written by the negotiated serializer too.
+    let (status, ct, body) = get_with_accept(
+        router.clone(),
+        "/api/v1/namespaces/default/pods/absent",
+        "application/cbor",
+    )
+    .await;
+    assert_eq!(
+        (status, ct.as_str()),
+        (StatusCode::NOT_FOUND, "application/cbor")
+    );
+    let decoded = kubernetes_rs_api_server::cbor::decode_cbor_to_json(&body).unwrap();
+    assert_eq!(decoded["reason"], "NotFound", "{decoded}");
+    for accept in [
+        "application/cbor;as=Table;v=v1;g=meta.k8s.io",
+        "application/apply-patch+cbor",
+    ] {
+        let (status, _, _) = get_with_accept(router.clone(), url, accept).await;
+        assert_eq!(status, StatusCode::NOT_ACCEPTABLE, "{accept}");
+    }
+}
+
+/// The whole body of a watch that the server ends after one second.
+async fn watch_with_accept(api: &TestApiServer, accept: &str) -> (StatusCode, String, Vec<u8>) {
+    get_with_accept(
+        api.clone(),
+        "/api/v1/namespaces/default/pods?watch=true&timeoutSeconds=1",
+        accept,
+    )
+    .await
+}
+
+/// Splits an `application/cbor-seq` stream of watch events.
+fn cbor_events(mut body: &[u8]) -> Vec<Value> {
+    let mut events = Vec::new();
+    while !body.is_empty() {
+        assert!(body.starts_with(&[0xd9, 0xd9, 0xf7]), "self-described");
+        let item: ciborium::value::Value = ciborium::de::from_reader(&mut body).expect("item");
+        let mut bytes = Vec::new();
+        ciborium::ser::into_writer(&item, &mut bytes).unwrap();
+        events.push(kubernetes_rs_api_server::cbor::decode_cbor_to_json(&bytes).unwrap());
+    }
+    events
+}
+
+/// CBOR has a stream serializer (`cbor.NewSerializerInfo`); the watch is
+/// served as `application/cbor-seq` (`serveWatchHandler`, watch.go), and
+/// `MediaTypesForSerializer` lists it so.
+#[tokio::test]
+async fn cbor_watch_is_served_as_a_cbor_sequence() {
+    let (mem, api) = spawn_router();
+    seed_pod(&mem, "w-cbor").await;
+
+    let (status, _, _) = watch_with_accept(&api, "application/cbor").await;
+    assert_eq!(status, StatusCode::NOT_ACCEPTABLE, "gate off");
+
+    kubernetes_rs_common::feature_gates::set_from_map(&[(
+        "CBORServingAndStorage".to_string(),
+        true,
+    )])
+    .unwrap();
+    for accept in ["application/cbor", "application/cbor;stream=watch"] {
+        let (status, ct, body) = watch_with_accept(&api, accept).await;
+        assert_eq!(
+            (status, ct.as_str()),
+            (StatusCode::OK, "application/cbor-seq"),
+            "{accept}"
+        );
+        let events = cbor_events(&body);
+        assert_eq!(events[0]["type"], "ADDED", "{events:?}");
+        assert_eq!(events[0]["object"]["kind"], "Pod", "{events:?}");
+        assert_eq!(events[0]["object"]["metadata"]["name"], "w-cbor");
+    }
+
+    let (status, ct, body) = watch_with_accept(
+        &api,
+        "application/cbor;as=PartialObjectMetadata;v=v1;g=meta.k8s.io",
+    )
+    .await;
+    assert_eq!(
+        (status, ct.as_str()),
+        (StatusCode::OK, "application/cbor-seq")
+    );
+    let events = cbor_events(&body);
+    assert_eq!(events[0]["object"]["kind"], "PartialObjectMetadata");
+
+    // `application/cbor-seq` is not a serializer's media type, so asking for
+    // it is refused; the refusal lists it.
+    let (status, _, body) = watch_with_accept(&api, "application/cbor-seq").await;
+    assert_eq!(status, StatusCode::NOT_ACCEPTABLE);
+    let text = String::from_utf8_lossy(&body);
+    assert!(text.contains("application/cbor-seq"), "{text}");
+    assert!(!text.contains("application/cbor;stream=watch"), "{text}");
 }

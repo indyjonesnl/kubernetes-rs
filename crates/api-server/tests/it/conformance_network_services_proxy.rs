@@ -47,20 +47,20 @@
 //! Strategy: spawn a tokio TcpListener that returns a known response per
 //! request path (200 OK, 404, 503, 301-with-Location). Register a Pod
 //! whose `status.podIP` points at `127.0.0.1`, a Service with one port,
-//! and an EndpointSlice tying the Service to the same address. Build the
+//! and Endpoints tying the Service to the same address. Build the
 //! api-server router via `build_router`, send the request through
 //! `tower::ServiceExt::oneshot`, and assert the proxy forwards the
 //! backend response verbatim — through both the pod-proxy URL and the
 //! service-proxy URL.
 
-use kubernetes_rs_common::resources::endpointslice::EndpointPort as ESEndpointPort;
 use kubernetes_rs_common::resources::{
-    Container, ContainerPort, Endpoint, EndpointConditions, EndpointSlice, IntOrString, Pod, PodIP,
-    PodSpec, PodStatus, Service, ServicePort, ServiceSpec, ServiceType,
+    Container, ContainerPort, IntOrString, Pod, PodIP, PodSpec, PodStatus, Service, ServicePort,
+    ServiceSpec, ServiceType,
 };
 use kubernetes_rs_common::types::{ObjectMeta, Phase, TypeMeta};
 use kubernetes_rs_storage::{build_key, Storage};
 use kubernetes_rs_test_support::harness::TestApiServer;
+use serde_json::json;
 use std::collections::HashMap;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -147,40 +147,18 @@ fn service_to_pod_port(namespace: &str, name: &str, svc_port: u16, target_port: 
     }
 }
 
-/// Build an EndpointSlice that links the Service named `service` to the
-/// given pod IP + port. The api-server's service-proxy handler keys off
-/// the `kubernetes.io/service-name` label exactly as the upstream
-/// EndpointSlice mirroring controller writes it.
-fn endpoint_slice_for(namespace: &str, service: &str, addr: &str, port: u16) -> EndpointSlice {
-    let mut labels = HashMap::new();
-    labels.insert(
-        "kubernetes.io/service-name".to_string(),
-        service.to_string(),
-    );
-    let mut es = EndpointSlice::new(format!("{}-abc12", service), "IPv4");
-    es.metadata.namespace = Some(namespace.to_string());
-    es.metadata.labels = Some(labels);
-    es.endpoints = vec![Endpoint {
-        addresses: vec![addr.to_string()],
-        conditions: Some(EndpointConditions {
-            ready: Some(true),
-            serving: Some(true),
-            terminating: Some(false),
-        }),
-        hostname: None,
-        target_ref: None,
-        node_name: None,
-        zone: None,
-        hints: None,
-        deprecated_topology: None,
-    }];
-    es.ports = vec![ESEndpointPort {
-        name: Some("http".to_string()),
-        port: Some(port as i32),
-        protocol: "TCP".to_string(),
-        app_protocol: None,
-    }];
-    es
+/// Endpoints with one unnamed port, targeting the pod `proxy-pod`: what
+/// `ResourceLocation` of services reads for an id without a port.
+fn endpoints_for(namespace: &str, service: &str, addr: &str, port: u16) -> serde_json::Value {
+    json!({
+        "apiVersion": "v1", "kind": "Endpoints",
+        "metadata": {"name": service, "namespace": namespace},
+        "subsets": [{
+            "addresses": [{"ip": addr, "targetRef":
+                {"kind": "Pod", "namespace": namespace, "name": "proxy-pod"}}],
+            "ports": [{"port": port, "protocol": "TCP"}]
+        }]
+    })
 }
 
 /// Spawn an HTTP-1.1 backend on `127.0.0.1` that returns a deterministic
@@ -296,14 +274,14 @@ async fn proxy_valid_responses_for_pod_and_service() {
         .await
         .expect("create service");
 
-    let slice = endpoint_slice_for("default", "proxy-svc", "127.0.0.1", backend_port);
+    let endpoints = endpoints_for("default", "proxy-svc", "127.0.0.1", backend_port);
     api.storage
         .create(
-            &build_key("endpointslices", Some("default"), &slice.metadata.name),
-            &slice,
+            &build_key("endpoints", Some("default"), "proxy-svc"),
+            &endpoints,
         )
         .await
-        .expect("create endpointslice");
+        .expect("create endpoints");
 
     // 3. Walk the response matrix through the Pod-proxy URL.
     //    Format: /api/v1/namespaces/{ns}/pods/{name}/proxy/{path}
@@ -343,9 +321,9 @@ async fn proxy_valid_responses_for_pod_and_service() {
     // 4. Walk the same matrix through the Service-proxy URL.
     //    Format: /api/v1/namespaces/{ns}/services/{name}/proxy/{path}
     //
-    //    The handler resolves the backend IP via the EndpointSlice we
-    //    seeded above (proxy.rs:295-341) and the port from the
-    //    slice's `ports[0]` — both pointing at 127.0.0.1:backend_port.
+    //    The handler resolves the backend IP via the Endpoints we
+    //    seeded above (`ResourceLocation`) and the port from the
+    //    subset's `ports[0]` — both pointing at 127.0.0.1:backend_port.
     let svc_base = "/api/v1/namespaces/default/services/proxy-svc/proxy";
 
     let (status, body, _) = proxy_get(&api, &format!("{}/", svc_base)).await;
@@ -454,14 +432,14 @@ async fn proxy_forwards_request_method_for_pod_and_service() {
         .create(&build_key("services", Some("default"), "proxy-svc"), &svc)
         .await
         .expect("create service");
-    let slice = endpoint_slice_for("default", "proxy-svc", "127.0.0.1", backend_port);
+    let endpoints = endpoints_for("default", "proxy-svc", "127.0.0.1", backend_port);
     api.storage
         .create(
-            &build_key("endpointslices", Some("default"), &slice.metadata.name),
-            &slice,
+            &build_key("endpoints", Some("default"), "proxy-svc"),
+            &endpoints,
         )
         .await
-        .expect("create endpointslice");
+        .expect("create endpoints");
 
     // proxy.go:496 — verbatim.
     const HTTP_VERBS: &[&str] = &["DELETE", "OPTIONS", "PATCH", "POST", "PUT"];

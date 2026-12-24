@@ -100,7 +100,7 @@ pub fn split_scheme_name_port(id: &str) -> Option<(&str, &str, &str)> {
         3 => {
             // "scheme:name:port"
             let scheme = parts[0];
-            if scheme != "http" && scheme != "https" {
+            if !matches!(scheme, "" | "http" | "https") {
                 return None;
             }
             if parts[1].is_empty() {
@@ -259,15 +259,6 @@ pub async fn proxy_service(
         namespace, service_name, suffix
     );
 
-    // Parse service name — Kubernetes proxy subresource format:
-    //   "name", "name:port", or "scheme:name:port"
-    // K8s ref: k8s.io/apimachinery/pkg/util/net.SplitSchemeNamePort
-    let (scheme, actual_service_name, port_id) =
-        split_scheme_name_port(&service_name).unwrap_or(("", service_name.as_str(), ""));
-
-    // Determine the URL scheme — default to http when unspecified
-    let url_scheme = if scheme.is_empty() { "http" } else { scheme };
-
     // Check authorization. Verb derives from the HTTP method to match K8s RBAC.
     let verb = http_method_to_verb(&method);
     let attrs = RequestAttributes::new(auth_ctx.user, verb, "services")
@@ -283,174 +274,13 @@ pub async fn proxy_service(
         }
     }
 
-    // Get the service to find its ClusterIP and port
-    let service_key =
-        kubernetes_rs_storage::build_key("services", Some(&namespace), actual_service_name);
-    let service: kubernetes_rs_common::resources::Service = state.storage.get(&service_key).await?;
-
-    // Resolve the service port:
-    // 1. If port_id is a number, match by port number
-    // 2. If port_id is a name, match by port name
-    // 3. If port_id is empty, use the first port
-    // K8s ref: pkg/registry/core/service/storage/storage.go ResourceLocation
-    let port_id_as_num: Option<u16> = if port_id.is_empty() {
-        None
-    } else {
-        port_id.parse::<u16>().ok()
-    };
-
-    let matched_service_port = if port_id.is_empty() {
-        // No port specified — use first
-        service.spec.ports.first()
-    } else if let Some(num) = port_id_as_num {
-        // Port specified as number — match by port number, fallback to first
-        service
-            .spec
-            .ports
-            .iter()
-            .find(|p| p.port == num)
-            .or_else(|| service.spec.ports.first())
-    } else {
-        // Port specified as name — match by name, fallback to first
-        service
-            .spec
-            .ports
-            .iter()
-            .find(|p| p.name.as_deref() == Some(port_id))
-            .or_else(|| service.spec.ports.first())
-    };
-
-    let service_port = matched_service_port.map(|p| p.port).unwrap_or(80);
-
-    // Resolve target port (what the pod actually listens on)
-    let target_port = matched_service_port
-        .and_then(|sp| {
-            sp.target_port.as_ref().map(|tp| match tp {
-                kubernetes_rs_common::resources::IntOrString::Int(p) => *p as u16,
-                kubernetes_rs_common::resources::IntOrString::String(s) => {
-                    s.parse::<u16>().unwrap_or(service_port)
-                }
-            })
-        })
-        .unwrap_or(service_port);
-
-    // Look up endpoint IPs — try EndpointSlices first, then fall back to Endpoints.
-    // The API server container does NOT have kube-proxy's iptables rules,
-    // so ClusterIP DNAT is not available. We MUST resolve to a pod IP.
-    let mut endpoint_ip: Option<String> = None;
-    // Resolved port from the endpoint itself (may differ from service targetPort
-    // when using named ports). Falls back to target_port if endpoint has no port.
-    let mut resolved_port: u16 = target_port;
-
-    // Strategy 1: EndpointSlices
-    let es_prefix = kubernetes_rs_storage::build_prefix("endpointslices", Some(&namespace));
-    let endpoint_slices: Vec<kubernetes_rs_common::resources::EndpointSlice> =
-        state.storage.list(&es_prefix).await.unwrap_or_default();
-    for es in &endpoint_slices {
-        let svc = es
-            .metadata
-            .labels
-            .as_ref()
-            .and_then(|l| l.get("kubernetes.io/service-name"));
-        if svc.map(|s| s == actual_service_name).unwrap_or(false) {
-            // Extract the endpoint port matching the requested service port.
-            // EndpointSlice ports are at the slice level, not per-endpoint.
-            // Match by port name first, then by port number.
-            if let Some(ep_port) = if !port_id.is_empty() {
-                // Match by name or number
-                es.ports.iter().find(|p| {
-                    p.name.as_deref() == Some(port_id)
-                        || p.port.map(|n| n.to_string()) == Some(port_id.to_string())
-                })
-            } else {
-                // No specific port requested — use first
-                es.ports.first()
-            } {
-                if let Some(p) = ep_port.port {
-                    resolved_port = p as u16;
-                }
-            } else if !es.ports.is_empty() {
-                // Fallback: use first port from the EndpointSlice
-                if let Some(p) = es.ports.first().and_then(|ep| ep.port) {
-                    resolved_port = p as u16;
-                }
-            }
-
-            for ep in &es.endpoints {
-                if ep.conditions.as_ref().and_then(|c| c.ready).unwrap_or(true) {
-                    if let Some(addr) = ep.addresses.first() {
-                        endpoint_ip = Some(addr.clone());
-                        break;
-                    }
-                }
-            }
-            if endpoint_ip.is_some() {
-                break;
-            }
-        }
-    }
-
-    // Strategy 2: Endpoints (legacy API) — fall back when no EndpointSlice is found.
-    // Some tests create Endpoints directly, and the EndpointSlice mirroring controller
-    // may not have run yet.
-    if endpoint_ip.is_none() {
-        let ep_key =
-            kubernetes_rs_storage::build_key("endpoints", Some(&namespace), actual_service_name);
-        if let Ok(endpoints) = state
-            .storage
-            .get::<kubernetes_rs_common::resources::Endpoints>(&ep_key)
-            .await
-        {
-            for subset in &endpoints.subsets {
-                // Also extract the port from the endpoint subset
-                if let Some(ports) = &subset.ports {
-                    if let Some(ep_port) = if !port_id.is_empty() {
-                        ports.iter().find(|p| {
-                            p.name.as_deref() == Some(port_id) || p.port.to_string() == port_id
-                        })
-                    } else {
-                        ports.first()
-                    } {
-                        resolved_port = ep_port.port;
-                    }
-                }
-
-                if let Some(addrs) = &subset.addresses {
-                    if let Some(addr) = addrs.first() {
-                        endpoint_ip = Some(addr.ip.clone());
-                        break;
-                    }
-                }
-            }
-        }
-    }
-
-    // Build target URL — always prefer endpoint IP over ClusterIP.
-    // Preserve the original path bytes (including any trailing slash) so
-    // that proxy behaviour matches K8s verbatim.
-    let target_url = if let Some(ep_ip) = &endpoint_ip {
-        debug!(
-            "Service proxy resolved endpoint: {}://{}:{} (service {}/{})",
-            url_scheme, ep_ip, resolved_port, namespace, actual_service_name
-        );
-        format!("{}://{}:{}/{}", url_scheme, ep_ip, resolved_port, suffix)
-    } else {
-        // Last resort — use ClusterIP. This only works if kube-proxy rules
-        // are somehow visible to the API server container (unlikely).
-        let cluster_ip = service
-            .spec
-            .cluster_ip
-            .clone()
-            .unwrap_or_else(|| "127.0.0.1".to_string());
-        warn!(
-            "Service proxy: no endpoints found for {}/{}, falling back to ClusterIP {}",
-            namespace, actual_service_name, cluster_ip
-        );
-        format!(
-            "{}://{}:{}/{}",
-            url_scheme, cluster_ip, service_port, suffix
-        )
-    };
+    let location = crate::service_location::service_resource_location(
+        state.storage.as_ref(),
+        &namespace,
+        &service_name,
+    )
+    .await?;
+    let target_url = format!("{location}/{suffix}");
 
     // Forward the request, preserving the original query string.
     proxy_request(target_url, &original_uri, method, headers, body).await

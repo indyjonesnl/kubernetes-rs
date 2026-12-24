@@ -729,6 +729,15 @@ pub struct KubeletConfiguration {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub register_node: Option<bool>,
 
+    /// `providerID` (types.go:759): the node's `spec.providerID` at
+    /// registration.
+    #[serde(
+        default,
+        rename = "providerID",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub provider_id: Option<String>,
+
     /// `containerRuntimeEndpoint` (v1beta1/types.go:908): the CRI socket of
     /// the runtime.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1308,6 +1317,7 @@ impl Default for KubeletConfiguration {
             kube_reserved: None,
             register_with_taints: None,
             register_node: None,
+            provider_id: None,
             container_runtime_endpoint: None,
         }
     }
@@ -2439,6 +2449,17 @@ pub fn resolve_fail_swap_on(flag: Option<bool>, file: Option<&KubeletConfigurati
 pub fn resolve_register_node(flag: Option<bool>, file: Option<&KubeletConfiguration>) -> bool {
     flag.or_else(|| file.and_then(|c| c.register_node))
         .unwrap_or(true)
+}
+
+/// `--provider-id` over `providerID` in the config file (options.go:447);
+/// empty is unset.
+pub fn resolve_provider_id(
+    flag: Option<&str>,
+    file: Option<&KubeletConfiguration>,
+) -> Option<String> {
+    flag.or_else(|| file.and_then(|c| c.provider_id.as_deref()))
+        .filter(|id| !id.is_empty())
+        .map(str::to_string)
 }
 
 /// The CRI endpoint set by `--container-runtime-endpoint` or, failing that, by

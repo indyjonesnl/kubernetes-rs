@@ -820,6 +820,8 @@ pub struct Kubelet {
     pub register_with_taints: Vec<kubernetes_rs_common::resources::Taint>,
     /// `Kubelet.registerNode`: whether this kubelet creates its Node object.
     register_node: bool,
+    /// `kl.providerID`: `spec.providerID` of the node at registration.
+    provider_id: Option<String>,
     /// `Kubelet.nodeIPValidator` (kubelet_node_status.go:706-740); a field so
     /// tests can override it as kubelet_node_status_test.go does.
     pub node_ip_validator: Arc<dyn Fn(std::net::IpAddr) -> Result<(), String> + Send + Sync>,
@@ -1574,6 +1576,7 @@ impl Kubelet {
             node_labels: HashMap::new(),
             register_with_taints: Vec::new(),
             register_node: true,
+            provider_id: None,
             node_ip_validator,
             observed_addresses: Mutex::new(None),
             host_ips,
@@ -1928,6 +1931,12 @@ impl Kubelet {
     /// storage is reported, required for readiness or enforced by eviction.
     pub fn with_local_storage_capacity_isolation(mut self, enabled: bool) -> Self {
         self.local_storage_capacity_isolation = enabled;
+        self
+    }
+
+    /// `--provider-id` / `providerID`.
+    pub fn with_provider_id(mut self, provider_id: Option<String>) -> Self {
+        self.provider_id = provider_id;
         self
     }
 
@@ -3226,7 +3235,8 @@ impl Kubelet {
         node.spec = Some(NodeSpec {
             pod_cidr: None,
             pod_cidrs: None,
-            provider_id: None,
+            // kubelet_node_status.go:364-366.
+            provider_id: self.provider_id.clone(),
             unschedulable: Some(false),
             // initialNode (kubelet_node_status.go:323-333): an external cloud
             // provider's CCM removes this taint once it initialises the node.

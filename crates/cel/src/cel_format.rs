@@ -63,12 +63,6 @@ pub(crate) fn max_regex_size(v: &Value) -> Option<u64> {
     }
 }
 
-/// Whether `format.<name>` is a function of the library (`format.named` or a
-/// constant format).
-pub(crate) fn is_format_function(name: &str) -> bool {
-    name == "named" || CONSTANT_FORMATS.iter().any(|(k, ..)| *k == name)
-}
-
 /// `strfmt.UUIDPattern` (kube-openapi `pkg/validation/strfmt/default.go`); only
 /// its length is used (`MaxRegexSize: len(strfmt.UUIDPattern)`).
 const GO_UUID_PATTERN: &str =

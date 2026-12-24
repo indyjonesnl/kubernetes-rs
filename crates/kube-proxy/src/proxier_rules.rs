@@ -8,7 +8,6 @@
 //! `iptables.rs`; only the part that depends on the Service and Endpoints
 //! maps lives here, as a pure function over [`ServicePortMap`] /
 //! [`EndpointsMap`] so it can be tested like `TestOverallIPTablesRules`.
-//! Not ported here: the nfacct localhost-nodeport counter rule.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -89,6 +88,10 @@ pub struct RenderInput<'a> {
     pub recent_available: bool,
     /// `proxier.largeClusterMode`: drop the per-endpoint rule comments.
     pub large_cluster_mode: bool,
+    /// Count the packets accepted on localhost NodePorts: localhost
+    /// NodePorts are on, this is the IPv4 proxier and the nfacct counter
+    /// exists (proxier.go:1128).
+    pub localhost_nodeports_nfacct: bool,
     /// A partial sync (`!doFullSync`): only these services' chains are
     /// written. `None` is a full sync.
     pub updated_services: Option<&'a BTreeSet<NamespacedName>>,
@@ -365,6 +368,15 @@ pub fn render_service_rules(
         // Capture nodeports.
         if svc.node_port != 0 {
             if has_endpoints {
+                if input.localhost_nodeports_nfacct {
+                    let _ = writeln!(
+                        r.nat_rules,
+                        "-A {} -m comment --comment {spn} -m {protocol} -p {protocol} -d 127.0.0.0/8 --dport {} -m nfacct --nfacct-name {} -j {external_traffic_chain}",
+                        input.nodeports_chain,
+                        svc.node_port,
+                        crate::nfacct::LOCALHOST_NODEPORT_ACCEPTED_COUNTER
+                    );
+                }
                 let _ = writeln!(
                     r.nat_rules,
                     "-A {} -m comment --comment {spn} -m {protocol} -p {protocol} --dport {} -j {external_traffic_chain}",

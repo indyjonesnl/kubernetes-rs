@@ -1391,7 +1391,7 @@ enum Commands {
     /// Output shell completion code for the specified shell
     Completion {
         /// Shell type (bash, zsh, fish, powershell)
-        shell: String,
+        shell: Vec<String>,
     },
 
     /// Print help for a command

@@ -1,117 +1,52 @@
-//! Unit tests moved from `src/commands/completion.rs`.
-#![allow(unused_imports, dead_code)]
+//! `kubectl completion` (kubectl/pkg/cmd/completion/completion.go).
 
-mod __parent {
-    pub use anyhow::Result;
+use kubernetes_rs_kubectl::commands::completion::script;
+
+fn run(args: &[&str]) -> Result<&'static str, String> {
+    let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+    script(&args).map_err(|e| e.to_string())
 }
 
-mod tests {
-    use super::__parent::*;
-    use kubernetes_rs_kubectl::commands::completion::*;
-
-    #[test]
-    fn test_bash_completion_succeeds() {
-        let result = execute("bash");
-        assert!(result.is_ok());
-    }
-
-    #[test]
-    fn test_zsh_completion_succeeds() {
-        let result = execute("zsh");
-        assert!(result.is_ok());
-    }
-
-    #[test]
-    fn test_fish_completion_succeeds() {
-        let result = execute("fish");
-        assert!(result.is_ok());
-    }
-
-    #[test]
-    fn test_powershell_completion_succeeds() {
-        let result = execute("powershell");
-        assert!(result.is_ok());
-        let result = execute("pwsh");
-        assert!(result.is_ok());
-    }
-
-    #[test]
-    fn test_invalid_shell() {
-        let result = execute("invalid");
-        assert!(result.is_err());
-        assert!(result
-            .unwrap_err()
-            .to_string()
-            .contains("Unsupported shell type"));
-    }
-
-    #[test]
-    fn test_bash_completion_contains_expected_content() {
-        // Capture output by checking the function structure
-        // The bash completion should define a function and use `complete`
-        // We verify the functions don't error - content is printed to stdout
-        // which is verified by the fact execute("bash") returns Ok
-        assert!(execute("bash").is_ok());
-    }
-
-    #[test]
-    fn test_print_bash_completion_returns_ok() {
-        assert!(print_bash_completion().is_ok());
-    }
-
-    #[test]
-    fn test_print_zsh_completion_returns_ok() {
-        assert!(print_zsh_completion().is_ok());
-    }
-
-    #[test]
-    fn test_print_fish_completion_returns_ok() {
-        assert!(print_fish_completion().is_ok());
-    }
-
-    #[test]
-    fn test_print_powershell_completion_returns_ok() {
-        assert!(print_powershell_completion().is_ok());
-    }
-
-    #[test]
-    fn test_execute_case_sensitive_shell() {
-        assert!(execute("BASH").is_err());
-        assert!(execute("Zsh").is_err());
-        assert!(execute("FISH").is_err());
-    }
-
-    #[test]
-    fn test_invalid_shell_error_message_contains_shell_name() {
-        let result = execute("tcsh");
-        assert!(result.is_err());
-        let msg = result.unwrap_err().to_string();
+/// Every script asks the binary for its completions.
+#[test]
+fn scripts_call_complete() {
+    for shell in ["bash", "zsh", "fish", "powershell"] {
+        let s = run(&[shell]).unwrap();
+        assert!(s.contains("__complete"), "{shell}");
         assert!(
-            msg.contains("tcsh"),
-            "Error should mention the invalid shell name"
+            s.contains("Copyright 2016 The Kubernetes Authors."),
+            "{shell}"
         );
     }
+    assert!(run(&["zsh"])
+        .unwrap()
+        .starts_with("#compdef kubectl\ncompdef _kubectl kubectl\n\n# Copyright"));
+    assert!(run(&["bash"]).unwrap().starts_with("\n# Copyright"));
+}
 
-    #[test]
-    fn test_pwsh_alias_matches_powershell() {
-        // Both "powershell" and "pwsh" should succeed
-        assert!(execute("powershell").is_ok());
-        assert!(execute("pwsh").is_ok());
-    }
+/// `genBashComp` (cobra bash_completionsV2.go) is a `fmt.Sprintf` format:
+/// its `${out%%:*}` prints as `${out%:*}`, which strips only the trailing
+/// directive, so a completion may itself contain a colon.
+#[test]
+fn bash_strips_only_the_directive() {
+    let s = run(&["bash"]).unwrap();
+    assert!(s.contains("\n    directive=${out##*:}\n"));
+    assert!(s.contains("\n    out=${out%:*}\n"));
+}
 
-    #[test]
-    fn test_empty_shell_string_fails() {
-        assert!(execute("").is_err());
-    }
-
-    #[test]
-    fn test_whitespace_shell_string_fails() {
-        assert!(execute(" ").is_err());
-    }
-
-    #[test]
-    fn test_shell_with_special_chars_fails() {
-        assert!(execute("bash;echo").is_err());
-        assert!(execute("zsh\n").is_err());
+#[test]
+fn usage_errors() {
+    let help = "\nSee 'kubectl completion -h' for help and examples";
+    for (args, message) in [
+        (&[][..], "Shell not specified."),
+        (
+            &["bash", "zsh"][..],
+            "Too many arguments. Expected only the shell type.",
+        ),
+        (&["pwsh"][..], "Unsupported shell type \"pwsh\"."),
+        // Go's `%q`, not Rust's `{:?}`.
+        (&["\u{1b}"][..], "Unsupported shell type \"\\x1b\"."),
+    ] {
+        assert_eq!(run(args).unwrap_err(), format!("{message}{help}"));
     }
 }

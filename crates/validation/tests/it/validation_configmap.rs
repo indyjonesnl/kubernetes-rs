@@ -63,7 +63,7 @@ fn duplicate_across_bags_rejected() {
     d.insert("shared".to_string(), "v".to_string());
     c.data = Some(d);
     let mut b = HashMap::new();
-    b.insert("shared".to_string(), vec![1u8, 2, 3]);
+    b.insert("shared".to_string(), vec![1u8, 2, 3].into());
     c.binary_data = Some(b);
     let errs = validate_config_map(&c);
     assert!(errs
@@ -75,7 +75,7 @@ fn duplicate_across_bags_rejected() {
 fn invalid_binary_key_rejected() {
     let mut c = cm();
     let mut b = HashMap::new();
-    b.insert("bad key".to_string(), vec![0u8]);
+    b.insert("bad key".to_string(), vec![0u8].into());
     c.binary_data = Some(b);
     let errs = validate_config_map(&c);
     assert_eq!(errs.len(), 1);
@@ -97,7 +97,7 @@ fn oversize_configmap_rejected() {
     d.insert("a".to_string(), "x".repeat(MAX_SECRET_SIZE / 2));
     c.data = Some(d);
     let mut b = HashMap::new();
-    b.insert("b".to_string(), vec![0u8; MAX_SECRET_SIZE / 2 + 1]);
+    b.insert("b".to_string(), vec![0u8; MAX_SECRET_SIZE / 2 + 1].into());
     c.binary_data = Some(b);
     let errs = validate_config_map(&c);
     assert!(

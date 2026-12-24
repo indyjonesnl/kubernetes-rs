@@ -65,7 +65,7 @@ mod tests {
         if let Some((ns, name, v)) = secret {
             let s = Secret::new(name, ns).with_data(HashMap::from([(
                 "apiUsername".to_string(),
-                v.as_bytes().to_vec(),
+                v.as_bytes().to_vec().into(),
             )]));
             storage
                 .create(&build_key("secrets", Some(ns), name), &s)

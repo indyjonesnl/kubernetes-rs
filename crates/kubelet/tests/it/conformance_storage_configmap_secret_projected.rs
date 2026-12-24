@@ -85,7 +85,7 @@ impl Node {
         if !bin.is_empty() {
             cm.binary_data = Some(
                 bin.iter()
-                    .map(|(k, v)| (k.to_string(), v.to_vec()))
+                    .map(|(k, v)| (k.to_string(), v.to_vec().into()))
                     .collect(),
             );
         }
@@ -108,7 +108,7 @@ impl Node {
         let mut s = Secret::new(name, ns);
         s.data = Some(
             data.iter()
-                .map(|(k, v)| (k.to_string(), v.to_vec()))
+                .map(|(k, v)| (k.to_string(), v.to_vec().into()))
                 .collect(),
         );
         let key = build_key("secrets", Some(ns), name);

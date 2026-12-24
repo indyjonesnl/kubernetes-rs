@@ -483,7 +483,7 @@ fn token_secret(
         secret_type: Some(secret_type.to_string()),
         data: Some(
             data.iter()
-                .map(|(k, v)| (k.to_string(), v.as_bytes().to_vec()))
+                .map(|(k, v)| (k.to_string(), v.as_bytes().to_vec().into()))
                 .collect(),
         ),
         string_data: None,
@@ -548,11 +548,8 @@ async fn test_tokens_controller_populates_user_created_token_secret() {
     let got = get_secret(&storage, "ns1", "tok").await.expect("kept");
     let data = got.data.expect("data populated");
     assert!(!data.get("token").map(|v| v.is_empty()).unwrap_or(true));
-    assert_eq!(
-        data.get("namespace").map(|v| v.as_slice()),
-        Some(&b"ns1"[..])
-    );
-    assert_eq!(data.get("ca.crt"), Some(&CA_PEM.as_bytes().to_vec()));
+    assert_eq!(data.get("namespace").map(|v| &v[..]), Some(&b"ns1"[..]));
+    assert_eq!(data.get("ca.crt"), Some(&CA_PEM.as_bytes().to_vec().into()));
     let ann = got.metadata.annotations.unwrap();
     assert_eq!(
         ann.get("kubernetes.io/service-account.name").unwrap(),
@@ -596,9 +593,9 @@ async fn test_tokens_controller_fixes_mismatched_ca_keeps_existing_data() {
         .unwrap()
         .data
         .unwrap();
-    assert_eq!(data.get("token").unwrap(), b"existing");
-    assert_eq!(data.get("namespace").unwrap(), b"custom");
-    assert_eq!(data.get("ca.crt").unwrap(), CA_PEM.as_bytes());
+    assert_eq!(data["token"], b"existing");
+    assert_eq!(data["namespace"], b"custom");
+    assert_eq!(&data["ca.crt"][..], CA_PEM.as_bytes());
 }
 
 /// "added secret without serviceaccount": the token is deleted.

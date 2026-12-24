@@ -12,8 +12,14 @@ use std::sync::Arc;
 fn create_test_secret(name: &str, namespace: &str, secret_type: &str) -> Secret {
     let mut data = HashMap::new();
     // Base64 encoded values
-    data.insert("username".to_string(), "YWRtaW4=".as_bytes().to_vec()); // "admin" in base64
-    data.insert("password".to_string(), "cGFzc3dvcmQ=".as_bytes().to_vec()); // "password" in base64
+    data.insert(
+        "username".to_string(),
+        "YWRtaW4=".as_bytes().to_vec().into(),
+    ); // "admin" in base64
+    data.insert(
+        "password".to_string(),
+        "cGFzc3dvcmQ=".as_bytes().to_vec().into(),
+    ); // "password" in base64
 
     let mut labels = HashMap::new();
     labels.insert("app".to_string(), name.to_string());
@@ -54,7 +60,10 @@ async fn test_secret_create_and_get() {
     let retrieved: Secret = storage.get(&key).await.unwrap();
     assert_eq!(retrieved.metadata.name, "test-secret");
     let data = retrieved.data.unwrap();
-    assert_eq!(data.get("username"), Some(&"YWRtaW4=".as_bytes().to_vec()));
+    assert_eq!(
+        data.get("username"),
+        Some(&"YWRtaW4=".as_bytes().to_vec().into())
+    );
 
     // Clean up
     storage.delete(&key).await.unwrap();
@@ -72,14 +81,17 @@ async fn test_secret_update() {
 
     // Update data
     let mut new_data = HashMap::new();
-    new_data.insert("api-key".to_string(), "bmV3LWtleQ==".as_bytes().to_vec()); // "new-key" in base64
+    new_data.insert(
+        "api-key".to_string(),
+        "bmV3LWtleQ==".as_bytes().to_vec().into(),
+    ); // "new-key" in base64
     secret.data = Some(new_data);
 
     let updated: Secret = storage.update(&key, &secret).await.unwrap();
     let data = updated.data.unwrap();
     assert_eq!(
         data.get("api-key"),
-        Some(&"bmV3LWtleQ==".as_bytes().to_vec())
+        Some(&"bmV3LWtleQ==".as_bytes().to_vec().into())
     );
 
     // Clean up
@@ -170,11 +182,11 @@ async fn test_secret_tls_type() {
     let mut data = HashMap::new();
     data.insert(
         "tls.crt".to_string(),
-        "Y2VydGlmaWNhdGU=".as_bytes().to_vec(),
+        "Y2VydGlmaWNhdGU=".as_bytes().to_vec().into(),
     );
     data.insert(
         "tls.key".to_string(),
-        "cHJpdmF0ZS1rZXk=".as_bytes().to_vec(),
+        "cHJpdmF0ZS1rZXk=".as_bytes().to_vec().into(),
     );
 
     let mut secret = create_test_secret("test-tls", "default", "kubernetes.io/tls");
@@ -201,7 +213,7 @@ async fn test_secret_dockerconfigjson_type() {
     let mut data = HashMap::new();
     data.insert(
         ".dockerconfigjson".to_string(),
-        "eyJhdXRocyI6e319".as_bytes().to_vec(),
+        "eyJhdXRocyI6e319".as_bytes().to_vec().into(),
     );
 
     let mut secret = create_test_secret("test-docker", "default", "kubernetes.io/dockerconfigjson");
@@ -225,7 +237,7 @@ async fn test_secret_service_account_token_type() {
     let storage = Arc::new(MemoryStorage::new());
 
     let mut data = HashMap::new();
-    data.insert("token".to_string(), "dG9rZW4=".as_bytes().to_vec());
+    data.insert("token".to_string(), "dG9rZW4=".as_bytes().to_vec().into());
 
     let mut secret = create_test_secret(
         "test-sa-token",
@@ -286,7 +298,10 @@ async fn test_secret_metadata_immutability() {
     // Try to update data - UID should remain unchanged
     let mut updated_secret = created.clone();
     let mut new_data = HashMap::new();
-    new_data.insert("new-key".to_string(), "bmV3LXZhbHVl".as_bytes().to_vec());
+    new_data.insert(
+        "new-key".to_string(),
+        "bmV3LXZhbHVl".as_bytes().to_vec().into(),
+    );
     updated_secret.data = Some(new_data);
 
     let updated: Secret = storage.update(&key, &updated_secret).await.unwrap();
@@ -323,11 +338,11 @@ async fn test_secret_string_data_normalization() {
     // (serialization encodes to base64, deserialization decodes back to raw bytes)
     assert_eq!(
         data.get("plain-username"),
-        Some(&"admin".as_bytes().to_vec())
+        Some(&"admin".as_bytes().to_vec().into())
     );
     assert_eq!(
         data.get("plain-password"),
-        Some(&"secret123".as_bytes().to_vec())
+        Some(&"secret123".as_bytes().to_vec().into())
     );
 
     // Clean up
@@ -403,12 +418,15 @@ async fn test_secret_multiple_keys() {
     let storage = Arc::new(MemoryStorage::new());
 
     let mut data = HashMap::new();
-    data.insert("db-host".to_string(), "bG9jYWxob3N0".as_bytes().to_vec());
-    data.insert("db-port".to_string(), "NTQzMg==".as_bytes().to_vec());
-    data.insert("db-user".to_string(), "YWRtaW4=".as_bytes().to_vec());
+    data.insert(
+        "db-host".to_string(),
+        "bG9jYWxob3N0".as_bytes().to_vec().into(),
+    );
+    data.insert("db-port".to_string(), "NTQzMg==".as_bytes().to_vec().into());
+    data.insert("db-user".to_string(), "YWRtaW4=".as_bytes().to_vec().into());
     data.insert(
         "db-password".to_string(),
-        "cGFzc3dvcmQ=".as_bytes().to_vec(),
+        "cGFzc3dvcmQ=".as_bytes().to_vec().into(),
     );
 
     let mut secret = create_test_secret("test-multi-keys", "default", "Opaque");

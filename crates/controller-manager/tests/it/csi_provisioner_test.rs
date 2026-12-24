@@ -1295,8 +1295,8 @@ fn with_secret_annotations(mut pv: PersistentVolume) -> PersistentVolume {
 #[tokio::test]
 async fn deletion_secrets_come_from_the_provisioner_annotations() {
     let (storage, p, rec, _d) = env(Fake::new(), storage_class(None)).await;
-    let secret =
-        Secret::new("creds", "sec-ns").with_data([("user".to_string(), b"admin".to_vec())].into());
+    let secret = Secret::new("creds", "sec-ns")
+        .with_data([("user".to_string(), b"admin".to_vec().into())].into());
     storage
         .create(&build_key("secrets", Some("sec-ns"), "creds"), &secret)
         .await
@@ -1473,7 +1473,8 @@ fn with_params(mut sc: StorageClass, extra: &[(&str, &str)]) -> StorageClass {
 }
 
 async fn put_secret(storage: &MemoryStorage, ns: &str, name: &str, k: &str, v: &str) {
-    let secret = Secret::new(name, ns).with_data([(k.to_string(), v.as_bytes().to_vec())].into());
+    let secret =
+        Secret::new(name, ns).with_data([(k.to_string(), v.as_bytes().to_vec().into())].into());
     storage
         .create(&build_key("secrets", Some(ns), name), &secret)
         .await

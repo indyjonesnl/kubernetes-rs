@@ -277,7 +277,7 @@ mod tests {
         let f = fx("blockstage", &[Cap::StageUnstageVolume], json!({})).await;
         put_attachment(&f.storage, &f.driver, json!({"devicePath": "/dev/x"})).await;
         let sec = Secret::new("stage-secret", "sec-ns")
-            .with_data(HashMap::from([("k".to_string(), b"v".to_vec())]));
+            .with_data(HashMap::from([("k".to_string(), b"v".to_vec().into())]));
         f.storage
             .create(&build_key("secrets", Some("sec-ns"), "stage-secret"), &sec)
             .await

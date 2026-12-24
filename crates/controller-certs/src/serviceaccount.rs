@@ -635,7 +635,7 @@ impl<S: Storage + 'static> ServiceAccountController<S> {
             .unwrap_or(&[]);
         let data = secret.data.get_or_insert_with(HashMap::new);
         let needs_ca =
-            !root_ca.is_empty() && data.get("ca.crt").map(Vec::as_slice).unwrap_or(&[]) != root_ca;
+            !root_ca.is_empty() && data.get("ca.crt").map(|v| &v[..]).unwrap_or(&[]) != root_ca;
         let needs_namespace = data.get("namespace").map(|v| v.is_empty()).unwrap_or(true);
         let needs_token = data.get("token").map(|v| v.is_empty()).unwrap_or(true);
         if !needs_ca && !needs_namespace && !needs_token {
@@ -643,14 +643,17 @@ impl<S: Storage + 'static> ServiceAccountController<S> {
         }
 
         if needs_ca {
-            data.insert("ca.crt".to_string(), root_ca.to_vec());
+            data.insert("ca.crt".to_string(), root_ca.to_vec().into());
         }
         if needs_namespace {
-            data.insert("namespace".to_string(), namespace.as_bytes().to_vec());
+            data.insert(
+                "namespace".to_string(),
+                namespace.as_bytes().to_vec().into(),
+            );
         }
         if needs_token {
             let token = self.generate_token(namespace, &sa_name, &sa.metadata.uid, name)?;
-            data.insert("token".to_string(), token.into_bytes());
+            data.insert("token".to_string(), token.into_bytes().into());
         }
         let annotations = secret.metadata.annotations.get_or_insert_with(HashMap::new);
         annotations.insert(SA_NAME_ANNOTATION.to_string(), sa.metadata.name.clone());

@@ -130,7 +130,10 @@ fn parse_image_repo_normalizes_like_parse_normalized_named() {
 fn secret(name: &str, ty: &str, key: &str, body: &str) -> Secret {
     let mut s = Secret::new(name, "ns");
     s.secret_type = Some(ty.into());
-    s.data = Some(HashMap::from([(key.to_string(), body.as_bytes().to_vec())]));
+    s.data = Some(HashMap::from([(
+        key.to_string(),
+        body.as_bytes().to_vec().into(),
+    )]));
     s
 }
 

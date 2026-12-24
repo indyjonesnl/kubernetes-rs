@@ -435,7 +435,7 @@ mod projected_mode_tests {
         let secret =
             Secret::new("creds", "default").with_data(std::collections::HashMap::from([(
                 "password".to_string(),
-                b"hunter2".to_vec(),
+                b"hunter2".to_vec().into(),
             )]));
         assert_reproject_is_noop(
             "sec-noop",
@@ -487,7 +487,7 @@ mod projected_mode_tests {
         .unwrap();
         let secret = Secret::new("sec", "default").with_data(HashMap::from([(
             "password".to_string(),
-            b"hunter2".to_vec(),
+            b"hunter2".to_vec().into(),
         )]));
         Storage::create(
             storage.as_ref(),
@@ -585,9 +585,11 @@ mod projected_mode_tests {
             }]}
         }))
         .unwrap();
-        let secret = Secret::new("default-token", "default").with_data(
-            std::collections::HashMap::from([("token".to_string(), b"static-unbound".to_vec())]),
-        );
+        let secret =
+            Secret::new("default-token", "default").with_data(std::collections::HashMap::from([(
+                "token".to_string(),
+                b"static-unbound".to_vec().into(),
+            )]));
         let tmp = std::env::temp_dir().join(format!("rn-sat-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         let storage = Arc::new(StorageBackend::new_memory());
@@ -820,8 +822,8 @@ mod projected_mode_tests {
         let storage = Arc::new(StorageBackend::new_memory());
 
         let secret = Secret::new("mysecret", "default").with_data(HashMap::from([
-            ("username".to_string(), b"admin".to_vec()),
-            ("password".to_string(), b"hunter2".to_vec()),
+            ("username".to_string(), b"admin".to_vec().into()),
+            ("password".to_string(), b"hunter2".to_vec().into()),
         ]));
         Storage::create(
             storage.as_ref(),
@@ -1005,7 +1007,7 @@ mod projected_mode_tests {
 
         let secret = Secret::new("sec", "default").with_data(HashMap::from([(
             "password".to_string(),
-            b"hunter2".to_vec(),
+            b"hunter2".to_vec().into(),
         )]));
         Storage::create(
             storage.as_ref(),
@@ -1134,7 +1136,7 @@ mod projected_mode_tests {
         let storage = Arc::new(StorageBackend::new_memory());
         let secret = Secret::new("sec", "default").with_data(HashMap::from([(
             "password".to_string(),
-            b"hunter2".to_vec(),
+            b"hunter2".to_vec().into(),
         )]));
         Storage::create(
             storage.as_ref(),
@@ -1186,7 +1188,7 @@ mod projected_mode_tests {
         use std::os::unix::fs::MetadataExt;
         let storage = Arc::new(StorageBackend::new_memory());
         let secret = Secret::new("sec", "default")
-            .with_data(HashMap::from([("k".to_string(), b"v".to_vec())]));
+            .with_data(HashMap::from([("k".to_string(), b"v".to_vec().into())]));
         Storage::create(
             storage.as_ref(),
             &build_key("secrets", Some("default"), "sec"),

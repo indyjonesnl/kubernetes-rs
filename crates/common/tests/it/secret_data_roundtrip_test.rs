@@ -114,7 +114,7 @@ fn roundtrip_secret_data_binary_with_nul_and_high_bytes() {
     let secret: Secret = serde_json::from_str(&fixture).unwrap();
     let data = secret.data.as_ref().expect("data must be set");
     assert_eq!(
-        data.get("api-key").map(Vec::as_slice),
+        data.get("api-key").map(|v| &v[..]),
         Some(payload.as_slice()),
         "non-UTF-8 secret bytes must decode losslessly",
     );
@@ -145,7 +145,7 @@ fn roundtrip_secret_data_all_byte_values() {
     let secret: Secret = serde_json::from_str(&fixture).unwrap();
     let data = secret.data.as_ref().expect("data must be set");
     assert_eq!(
-        data.get("sweep").map(Vec::as_slice),
+        data.get("sweep").map(|v| &v[..]),
         Some(payload.as_slice()),
         "0..=255 byte sweep must decode losslessly",
     );
@@ -315,7 +315,7 @@ fn roundtrip_secret_data_and_string_data_coexist() {
             .data
             .as_ref()
             .and_then(|d| d.get("tls.crt"))
-            .map(Vec::as_slice),
+            .map(|v| &v[..]),
         Some(b"cert".as_slice()),
         "data.tls.crt must base64-decode to bytes",
     );
@@ -433,11 +433,26 @@ fn null_byte_map_values_decode_like_go() {
     let s: Secret =
         serde_json::from_str(r#"{"metadata":{"name":"s"},"data":{"k":null,"j":"Zm9v"}}"#).unwrap();
     let d = s.data.unwrap();
-    assert_eq!(d["k"], b"");
+    assert!(d["k"].is_nil());
     assert_eq!(d["j"], b"foo");
     let c: ConfigMap =
         serde_json::from_str(r#"{"metadata":{"name":"c"},"binaryData":{"k":null}}"#).unwrap();
-    assert_eq!(c.binary_data.unwrap()["k"], b"");
+    assert!(c.binary_data.unwrap()["k"].is_nil());
+}
+
+// A nil []byte value stays nil and an empty one stays empty: encoding/json
+// writes them as `null` and `""` (encode.go encodeByteSlice).
+#[test]
+fn nil_and_empty_byte_map_values_round_trip() {
+    use kubernetes_rs_common::resources::ConfigMap;
+    let data = serde_json::json!({"nil": null, "empty": "", "set": "Zm9v"});
+    let s: Secret =
+        serde_json::from_value(serde_json::json!({"metadata":{"name":"s"},"data":data})).unwrap();
+    assert_eq!(serde_json::to_value(&s).unwrap()["data"], data);
+    let c: ConfigMap =
+        serde_json::from_value(serde_json::json!({"metadata":{"name":"c"},"binaryData":data}))
+            .unwrap();
+    assert_eq!(serde_json::to_value(&c).unwrap()["binaryData"], data);
 }
 
 // Go checkValid()s the whole document before decoding (sigs.k8s.io/json

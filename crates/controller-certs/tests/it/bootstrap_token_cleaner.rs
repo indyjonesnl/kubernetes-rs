@@ -24,8 +24,11 @@ mod tests {
         s.metadata.uid = format!("uid{id}");
         s.secret_type = Some(SECRET_TYPE_BOOTSTRAP_TOKEN.into());
         let mut d = HashMap::new();
-        d.insert("token-id".to_string(), id.as_bytes().to_vec());
-        d.insert("token-secret".to_string(), secret.as_bytes().to_vec());
+        d.insert("token-id".to_string(), id.as_bytes().to_vec().into());
+        d.insert(
+            "token-secret".to_string(),
+            secret.as_bytes().to_vec().into(),
+        );
         s.data = Some(d);
         s
     }
@@ -35,7 +38,7 @@ mod tests {
         s.data
             .as_mut()
             .unwrap()
-            .insert("expiration".into(), exp.as_bytes().to_vec());
+            .insert("expiration".into(), exp.as_bytes().to_vec().into());
     }
 
     /// `timeString(offset)`: RFC3339 of now+offset.

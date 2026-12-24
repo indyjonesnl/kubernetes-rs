@@ -2252,7 +2252,7 @@ mod tests {
         let mut secret = Secret::new("creds", "prod");
         secret.data = Some(HashMap::from([(
             "password".to_string(),
-            b"s3cr3t".to_vec(),
+            b"s3cr3t".to_vec().into(),
         )]));
         let config_maps = HashMap::from([("cfg".to_string(), cm)]);
         let secrets = HashMap::from([("creds".to_string(), secret)]);
@@ -2310,7 +2310,7 @@ mod tests {
             ..Default::default()
         });
         let mut secret = Secret::new("creds", "prod");
-        secret.data = Some(HashMap::from([("bin".to_string(), raw.clone())]));
+        secret.data = Some(HashMap::from([("bin".to_string(), raw.clone().into())]));
         let secrets = HashMap::from([("creds".to_string(), secret)]);
 
         let cfg =
@@ -2351,7 +2351,7 @@ mod tests {
             ..Default::default()
         });
         let mut secret = Secret::new("creds", "prod");
-        secret.data = Some(HashMap::from([("bin".to_string(), raw.clone())]));
+        secret.data = Some(HashMap::from([("bin".to_string(), raw.clone().into())]));
         let secrets = HashMap::from([("creds".to_string(), secret)]);
         let cfg =
             container_config(&pod, &c, "img", &HashMap::new(), &HashMap::new(), &secrets).unwrap();
@@ -2384,7 +2384,10 @@ mod tests {
             ..Default::default()
         });
         let mut secret = Secret::new("creds", "prod");
-        secret.data = Some(HashMap::from([("bin".to_string(), vec![0xff, b'a'])]));
+        secret.data = Some(HashMap::from([(
+            "bin".to_string(),
+            vec![0xff, b'a'].into(),
+        )]));
         let secrets = HashMap::from([("creds".to_string(), secret)]);
         let err = container_config(&pod, &c, "img", &HashMap::new(), &HashMap::new(), &secrets)
             .unwrap_err();
@@ -2430,7 +2433,10 @@ mod tests {
             ("SIZE".to_string(), "large".to_string()),
         ]));
         let mut secret = Secret::new("creds", "prod");
-        secret.data = Some(HashMap::from([("TOKEN".to_string(), b"abc".to_vec())]));
+        secret.data = Some(HashMap::from([(
+            "TOKEN".to_string(),
+            b"abc".to_vec().into(),
+        )]));
         let config_maps = HashMap::from([("cfg".to_string(), cm)]);
         let secrets = HashMap::from([("creds".to_string(), secret)]);
 
@@ -2616,7 +2622,10 @@ mod tests {
             ),
         ]);
         let mut s = Secret::new("creds", "prod");
-        s.data = Some(HashMap::from([("password".to_string(), b"x".to_vec())]));
+        s.data = Some(HashMap::from([(
+            "password".to_string(),
+            b"x".to_vec().into(),
+        )]));
         let secrets = HashMap::from([("creds".to_string(), s)]);
         assert!(validate_env_key_refs(&pod, &c, &HashMap::new(), &secrets).is_ok());
     }

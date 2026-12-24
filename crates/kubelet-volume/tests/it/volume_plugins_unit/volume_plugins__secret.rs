@@ -127,7 +127,7 @@ mod tests {
         let mut s = Secret::new(name, "default");
         s.data = Some(
             data.iter()
-                .map(|(k, v)| (k.to_string(), v.to_vec()))
+                .map(|(k, v)| (k.to_string(), v.to_vec().into()))
                 .collect(),
         );
         s

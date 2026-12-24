@@ -2,6 +2,78 @@ use kubernetes_rs_types::types::{ObjectMeta, TypeMeta};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::collections::HashMap;
 
+/// A Go `[]byte` map value: nil and empty are different values
+/// (`Secret.Data`, `ConfigMap.BinaryData`; staging/src/k8s.io/api/core/v1/types.go).
+/// `encoding/json` decodes `null` to nil (decode.go `literalStore`) and encodes
+/// nil as `null` (encode.go `encodeByteSlice`). Reading it as bytes, nil is empty.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ByteSlice(Option<Vec<u8>>);
+
+impl ByteSlice {
+    pub const fn nil() -> Self {
+        Self(None)
+    }
+
+    pub fn is_nil(&self) -> bool {
+        self.0.is_none()
+    }
+
+    pub fn into_vec(self) -> Vec<u8> {
+        self.0.unwrap_or_default()
+    }
+}
+
+impl std::ops::Deref for ByteSlice {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        self.0.as_deref().unwrap_or_default()
+    }
+}
+
+impl AsRef<[u8]> for ByteSlice {
+    fn as_ref(&self) -> &[u8] {
+        self
+    }
+}
+
+impl From<Vec<u8>> for ByteSlice {
+    fn from(v: Vec<u8>) -> Self {
+        Self(Some(v))
+    }
+}
+
+impl<const N: usize> From<&[u8; N]> for ByteSlice {
+    fn from(v: &[u8; N]) -> Self {
+        Self(Some(v.to_vec()))
+    }
+}
+
+/// Equality with plain bytes, which are never nil.
+impl<const N: usize> PartialEq<&[u8; N]> for ByteSlice {
+    fn eq(&self, other: &&[u8; N]) -> bool {
+        !self.is_nil() && self[..] == other[..]
+    }
+}
+
+impl PartialEq<Vec<u8>> for ByteSlice {
+    fn eq(&self, other: &Vec<u8>) -> bool {
+        self.0.as_ref() == Some(other)
+    }
+}
+
+impl Serialize for ByteSlice {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match &self.0 {
+            None => serializer.serialize_none(),
+            Some(v) => serializer.serialize_str(&base64::Engine::encode(
+                &base64::engine::general_purpose::STANDARD,
+                v,
+            )),
+        }
+    }
+}
+
 /// ConfigMap holds configuration data for pods to consume
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -20,10 +92,9 @@ pub struct ConfigMap {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        serialize_with = "serialize_configmap_binary_data",
         deserialize_with = "deserialize_configmap_binary_data"
     )]
-    pub binary_data: Option<HashMap<String, Vec<u8>>>,
+    pub binary_data: Option<HashMap<String, ByteSlice>>,
 
     /// Immutable, if set, ensures that data stored in the ConfigMap cannot be updated
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -55,27 +126,6 @@ impl ConfigMap {
     }
 }
 
-/// Custom serializer for ConfigMap binaryData field that encodes Vec<u8> as base64 strings
-fn serialize_configmap_binary_data<S>(
-    data: &Option<HashMap<String, Vec<u8>>>,
-    serializer: S,
-) -> Result<S::Ok, S::Error>
-where
-    S: Serializer,
-{
-    match data {
-        None => serializer.serialize_none(),
-        Some(map) => {
-            let mut string_map = HashMap::new();
-            for (k, v) in map {
-                let encoded = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, v);
-                string_map.insert(k.clone(), encoded);
-            }
-            serializer.collect_map(string_map)
-        }
-    }
-}
-
 /// Decode one Go `[]byte` map value the way `encoding/json` does
 /// (`StdEncoding.Decode`): a value that is not valid base64 fails the whole
 /// decode with `illegal base64 data at input byte N`. It used to be stored as
@@ -89,9 +139,9 @@ fn decode_go_bytes<E: serde::de::Error>(v: &str) -> Result<Vec<u8>, E> {
 /// A `map[string][]byte` decoded the way Go's `encoding/json` does: object
 /// members are visited in input order, so the first invalid base64 value in the
 /// document is the error reported (`decode.go` `literalStore` -> `saveError`
-/// keeps the first error). A JSON `null` value decodes to a nil slice (kept
-/// here as an empty Vec), and a duplicate key keeps the last value.
-struct GoByteMap(HashMap<String, Vec<u8>>);
+/// keeps the first error). A JSON `null` value decodes to a nil slice, and a
+/// duplicate key keeps the last value.
+struct GoByteMap(HashMap<String, ByteSlice>);
 
 impl<'de> serde::Deserialize<'de> for GoByteMap {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
@@ -108,8 +158,8 @@ impl<'de> serde::Deserialize<'de> for GoByteMap {
                 let mut out = HashMap::new();
                 while let Some((k, v)) = m.next_entry::<String, Option<String>>()? {
                     let bytes = match v {
-                        Some(v) => decode_go_bytes(&v)?,
-                        None => Vec::new(),
+                        Some(v) => ByteSlice::from(decode_go_bytes(&v)?),
+                        None => ByteSlice::nil(),
                     };
                     out.insert(k, bytes);
                 }
@@ -123,7 +173,7 @@ impl<'de> serde::Deserialize<'de> for GoByteMap {
 /// Custom deserializer for ConfigMap binaryData field that handles base64-encoded strings
 fn deserialize_configmap_binary_data<'de, D>(
     deserializer: D,
-) -> Result<Option<HashMap<String, Vec<u8>>>, D::Error>
+) -> Result<Option<HashMap<String, ByteSlice>>, D::Error>
 where
     D: Deserializer<'de>,
 {
@@ -131,31 +181,10 @@ where
     Ok(opt.map(|m| m.0))
 }
 
-/// Custom serializer for Secret data field that encodes Vec<u8> as base64 strings
-fn serialize_secret_data<S>(
-    data: &Option<HashMap<String, Vec<u8>>>,
-    serializer: S,
-) -> Result<S::Ok, S::Error>
-where
-    S: Serializer,
-{
-    match data {
-        None => serializer.serialize_none(),
-        Some(map) => {
-            let mut string_map = HashMap::new();
-            for (k, v) in map {
-                let encoded = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, v);
-                string_map.insert(k.clone(), encoded);
-            }
-            serializer.collect_map(string_map)
-        }
-    }
-}
-
 /// Custom deserializer for Secret data field that handles base64-encoded strings
 fn deserialize_secret_data<'de, D>(
     deserializer: D,
-) -> Result<Option<HashMap<String, Vec<u8>>>, D::Error>
+) -> Result<Option<HashMap<String, ByteSlice>>, D::Error>
 where
     D: Deserializer<'de>,
 {
@@ -181,10 +210,9 @@ pub struct Secret {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        serialize_with = "serialize_secret_data",
         deserialize_with = "deserialize_secret_data"
     )]
-    pub data: Option<HashMap<String, Vec<u8>>>,
+    pub data: Option<HashMap<String, ByteSlice>>,
 
     /// StringData allows specifying non-binary secret data in string form
     #[serde(skip_serializing_if = "Option::is_none", alias = "stringData")]
@@ -215,7 +243,7 @@ impl Secret {
         self
     }
 
-    pub fn with_data(mut self, data: HashMap<String, Vec<u8>>) -> Self {
+    pub fn with_data(mut self, data: HashMap<String, ByteSlice>) -> Self {
         self.data = Some(data);
         self
     }
@@ -231,9 +259,9 @@ impl Secret {
         if let Some(string_data) = self.string_data.take() {
             let mut data = self.data.take().unwrap_or_default();
 
-            // Convert each string_data entry to base64 and add to data
+            // stringData overwrites the data key
             for (key, value) in string_data {
-                data.insert(key, value.into_bytes());
+                data.insert(key, value.into_bytes().into());
             }
 
             self.data = Some(data);

@@ -99,9 +99,9 @@ mod create_volume_tests {
     }
 
     async fn seed_secret(e: &Env, name: &str, pairs: &[(&str, &[u8])]) {
-        let data: HashMap<String, Vec<u8>> = pairs
+        let data: HashMap<String, _> = pairs
             .iter()
-            .map(|(k, v)| (k.to_string(), v.to_vec()))
+            .map(|(k, v)| (k.to_string(), v.to_vec().into()))
             .collect();
         Storage::create(
             e.storage.as_ref(),
@@ -150,7 +150,10 @@ mod create_volume_tests {
             ("app.conf".to_string(), "hello".to_string()),
             ("other".to_string(), "x".to_string()),
         ]));
-        cm.binary_data = Some(HashMap::from([("blob".to_string(), vec![0u8, 1, 2, 255])]));
+        cm.binary_data = Some(HashMap::from([(
+            "blob".to_string(),
+            vec![0u8, 1, 2, 255].into(),
+        )]));
         Storage::create(
             e.storage.as_ref(),
             &build_key("configmaps", Some("default"), "cfg"),

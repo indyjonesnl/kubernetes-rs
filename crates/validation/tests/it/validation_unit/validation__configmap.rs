@@ -77,7 +77,7 @@ mod tests {
         data.insert("dup".to_string(), "v".to_string());
         c.data = Some(data);
         let mut bin = HashMap::new();
-        bin.insert("dup".to_string(), vec![1u8, 2, 3]);
+        bin.insert("dup".to_string(), vec![1u8, 2, 3].into());
         c.binary_data = Some(bin);
         let errs = validate_config_map(&c);
         assert!(errs
@@ -159,13 +159,13 @@ mod tests {
         let mut old = cm();
         old.immutable = Some(true);
         let mut b1 = HashMap::new();
-        b1.insert("k".to_string(), vec![1u8]);
+        b1.insert("k".to_string(), vec![1u8].into());
         old.binary_data = Some(b1);
 
         let mut new = cm();
         new.immutable = Some(true);
         let mut b2 = HashMap::new();
-        b2.insert("k".to_string(), vec![2u8]);
+        b2.insert("k".to_string(), vec![2u8].into());
         new.binary_data = Some(b2);
 
         let errs = validate_config_map_update(&old, &new);

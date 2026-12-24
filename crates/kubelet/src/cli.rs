@@ -992,11 +992,9 @@ pub async fn run_cli() -> Result<()> {
     // A command-line flag overrides the config file, as upstream
     // (kubeletConfigFlagPrecedence, cmd/kubelet/app/server.go).
     let fail_swap_on = config::resolve_fail_swap_on(args.fail_swap_on, config_file.as_ref());
-    if fail_swap_on {
-        let swap_on = crate::swap_util::is_swap_on()
-            .map_err(|e| anyhow::anyhow!("failed to determine if swap is on: {e}"))?;
-        crate::swap_util::check_fail_swap_on(true, swap_on).map_err(|e| anyhow::anyhow!(e))?;
-    }
+    let swap_on = crate::swap_util::is_swap_on()
+        .map_err(|e| anyhow::anyhow!("failed to determine if swap is on: {e}"))?;
+    crate::swap_util::check_fail_swap_on(fail_swap_on, swap_on).map_err(|e| anyhow::anyhow!(e))?;
 
     // --node-labels (options.go:110,300-301): parse + validate, then thread
     // into the kubelet for the initial node registration.
@@ -1283,6 +1281,7 @@ pub async fn run_cli() -> Result<()> {
         crate::reservation::parse_resource_list(reserved)
             .map_err(|e| anyhow::anyhow!("invalid node reservation: {e}"))?;
     }
+    let root_dir = runtime_config.root_dir.to_string_lossy().to_string();
     let kubelet = Arc::new(
         Kubelet::new_with_eviction(
             runtime_config.node_name.clone(),
@@ -1391,6 +1390,17 @@ pub async fn run_cli() -> Result<()> {
             "Registered {} image credential provider(s), config hash {hash}",
             cfg.providers.len()
         );
+    }
+
+    // Swap is on and allowed: warn when tmpfs cannot keep memory-backed
+    // volumes out of it (container_manager_linux.go:226-232).
+    if swap_on
+        && !crate::swap_util::is_tmpfs_noswap_option_supported(
+            &crate::volume_plugins::empty_dir::RealMounter,
+            &root_dir,
+        )
+    {
+        kubelet.record_memory_backed_volumes_on_disk().await;
     }
 
     kubelet.register_pod_certificate_metrics(&plugin_metrics.registry);

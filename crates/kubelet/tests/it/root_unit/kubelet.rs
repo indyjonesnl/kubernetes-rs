@@ -875,6 +875,29 @@ mod tests {
         assert!(rebooted[0].message.contains("boot id: new-boot"));
     }
 
+    /// `NewContainerManager`'s warning (container_manager_linux.go:226-232).
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn swap_without_tmpfs_noswap_records_a_node_warning() {
+        use kubernetes_rs_storage::{build_key, Storage, StorageBackend};
+        let dir = tempfile::tempdir().unwrap();
+        let storage = std::sync::Arc::new(StorageBackend::new_memory());
+        let k = node_ip_kubelet(&dir, storage.clone(), "node-swap", &["10.1.1.1"], false).await;
+        k.record_memory_backed_volumes_on_disk().await;
+        let events: Vec<kubernetes_rs_common::resources::Event> = storage
+            .list(&build_key("events", Some(""), ""))
+            .await
+            .unwrap();
+        let event = events
+            .iter()
+            .find(|e| e.reason == "PossibleMemoryBackedVolumesOnDisk")
+            .expect("warning event");
+        assert_eq!(event.involved_object.name.as_deref(), Some("node-swap"));
+        assert!(event
+            .message
+            .starts_with("The tmpfs noswap option is not supported."));
+    }
+
     /// The normal restart path: the Node already exists, `register_node`
     /// reconciles it WITHOUT replacing its status (tryRegisterWithAPIServer
     /// :121-137), and the next status sync compares the recorded bootID with

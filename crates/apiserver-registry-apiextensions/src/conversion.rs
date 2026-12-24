@@ -191,23 +191,23 @@ impl ConversionWebhookClient {
                 "Conversion webhook {url}: could not get REST client: {e}"
             ))
         })?;
-        let response = kubernetes_rs_admission_webhook::transport::transport()
-            .post_json(
-                kubernetes_rs_admission_webhook::transport::WebhookHttpRequest {
-                    target: &target,
-                    body,
-                    timeout: Duration::from_secs(30),
-                    ca_bundle: ca_data.as_deref(),
-                    credentials: &credentials,
-                },
-            )
-            .await
-            .map_err(|e| {
-                kubernetes_rs_common::Error::Network(format!(
-                    "Conversion webhook {url} unreachable: {}",
-                    e.message
-                ))
-            })?;
+        let response = kubernetes_rs_admission_webhook::transport::post_json_with_retries(
+            kubernetes_rs_admission_webhook::transport::transport().as_ref(),
+            kubernetes_rs_admission_webhook::transport::WebhookHttpRequest {
+                target: &target,
+                body,
+                timeout: Duration::from_secs(30),
+                ca_bundle: ca_data.as_deref(),
+                credentials: &credentials,
+            },
+        )
+        .await
+        .map_err(|e| {
+            kubernetes_rs_common::Error::Network(format!(
+                "Conversion webhook {url} unreachable: {}",
+                e.message
+            ))
+        })?;
         credentials.on_unauthorized(response.status);
 
         if !(200..300).contains(&response.status) {

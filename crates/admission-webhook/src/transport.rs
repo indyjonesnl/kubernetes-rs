@@ -16,6 +16,7 @@
 //! the [`ReqwestTransport`] default (direct dial) is used, which is what the
 //! crate's own tests run over.
 
+use kubernetes_rs_client::urlbackoff::read_exp_backoff_config;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, OnceLock};
@@ -171,6 +172,8 @@ impl WebhookHttpRequest<'_> {
 #[derive(Debug)]
 pub struct WebhookHttpResponse {
     pub status: u16,
+    /// The `Retry-After` header as received.
+    pub retry_after: Option<String>,
     pub body: Vec<u8>,
 }
 
@@ -205,6 +208,95 @@ pub fn transport() -> Arc<dyn WebhookTransport> {
         .get()
         .cloned()
         .unwrap_or_else(|| Arc::new(ReqwestTransport))
+}
+
+/// `maxRetries` of a new `rest.Request` (client-go/rest/request.go).
+const MAX_RETRIES: u32 = 10;
+
+/// `checkWait` (rest/with_retry.go): the seconds after which client-go repeats
+/// a request answered like this. A transport returns such an answer without its
+/// body (see [`drain`]): a caller of a webhook ignores the body of any non-2xx.
+pub fn check_wait(status: u16, retry_after: Option<&str>) -> Option<i64> {
+    let seconds = retry_after?.parse().ok()?;
+    (status == 429 || status >= 500).then_some(seconds)
+}
+
+/// `maxBodySlurpSize` of `readAndCloseResponseBody` (rest/with_retry.go).
+const MAX_BODY_SLURP: u64 = 2 << 10;
+
+/// What is read of an answer about to be repeated: up to the limit, and nothing
+/// of one declared longer.
+async fn drain(mut response: reqwest::Response) {
+    if response
+        .content_length()
+        .is_some_and(|l| l > MAX_BODY_SLURP)
+    {
+        return;
+    }
+    let mut read = 0;
+    while read < MAX_BODY_SLURP {
+        let Ok(Some(chunk)) = response.chunk().await else {
+            break;
+        };
+        read += chunk.len() as u64;
+    }
+}
+
+/// One `Post` of the REST client upstream's webhooks are called through: a
+/// 429 / 5xx carrying `Retry-After` is repeated after that long, or after the
+/// client's backoff when that is longer (`withRetry`, rest/with_retry.go),
+/// all within the request timeout. A transport error is not repeated: client-go
+/// does that for `GET` only.
+pub async fn post_json_with_retries(
+    transport: &dyn WebhookTransport,
+    req: WebhookHttpRequest<'_>,
+) -> Result<WebhookHttpResponse, WebhookHttpError> {
+    // `NewRequest` makes one backoff manager per request
+    // (`createBackoffMgr`, rest/client.go `readExpBackoffConfig`).
+    let manager = read_exp_backoff_config();
+    let url = reqwest::Url::parse(&req.target.url).ok();
+    let backoff = || {
+        url.as_ref()
+            .map_or(Duration::ZERO, |u| manager.calculate_backoff(u))
+    };
+    let attempts = async {
+        let mut retries = 0;
+        let mut wait = backoff();
+        loop {
+            tokio::time::sleep(wait).await;
+            let result = transport
+                .post_json(WebhookHttpRequest {
+                    body: req.body.clone(),
+                    ..req
+                })
+                .await;
+            if let Some(url) = &url {
+                let (error, code) = match &result {
+                    Ok(r) => (None, r.status),
+                    Err(e) => (Some(e.message.as_str()), 0),
+                };
+                manager.update_backoff(url, error, code);
+            }
+            let response = result?;
+            match check_wait(response.status, response.retry_after.as_deref()) {
+                Some(seconds) if retries < MAX_RETRIES => {
+                    retries += 1;
+                    let seconds = u64::try_from(seconds).unwrap_or(0);
+                    wait = backoff().max(Duration::from_secs(seconds));
+                }
+                _ => return Ok(response),
+            }
+        }
+    };
+    tokio::time::timeout(req.timeout, attempts)
+        .await
+        .unwrap_or_else(|_| {
+            Err(WebhookHttpError {
+                message: format!("Post \"{}\": context deadline exceeded", req.target.url),
+                timeout: true,
+                ..Default::default()
+            })
+        })
 }
 
 /// The default transport: reqwest dialing directly.
@@ -332,13 +424,25 @@ impl WebhookTransport for ReqwestTransport {
                 }
             })?;
             let status = resp.status().as_u16();
-            let body = resp.bytes().await.map_err(|e| WebhookHttpError {
-                message: format!("Failed to read webhook response body: {e}"),
-                ..Default::default()
-            })?;
+            let retry_after = resp
+                .headers()
+                .get("retry-after")
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_string);
+            let body = if check_wait(status, retry_after.as_deref()).is_some() {
+                drain(resp).await;
+                Vec::new()
+            } else {
+                let body = resp.bytes().await.map_err(|e| WebhookHttpError {
+                    message: format!("Failed to read webhook response body: {e}"),
+                    ..Default::default()
+                })?;
+                body.to_vec()
+            };
             Ok(WebhookHttpResponse {
                 status,
-                body: body.to_vec(),
+                retry_after,
+                body,
             })
         })
     }

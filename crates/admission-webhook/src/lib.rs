@@ -37,6 +37,8 @@ mod vap_metrics_tests;
 mod vap_request_tests;
 #[cfg(test)]
 mod webhook_request_tests;
+#[cfg(test)]
+mod webhook_retry_tests;
 
 use cancellation::{current_request_cancellation, RequestCancellation};
 use kubernetes_rs_common::latency_trackers::latency_trackers_from_context;
@@ -835,66 +837,68 @@ impl AdmissionWebhookClient {
             code: 500,
             canceled: false,
         })?;
-        let response = transport::transport()
-            .post_json(transport::WebhookHttpRequest {
+        let response = transport::post_json_with_retries(
+            transport::transport().as_ref(),
+            transport::WebhookHttpRequest {
                 target: &request_target,
                 body,
                 timeout,
                 ca_bundle,
                 credentials: &credentials,
-            })
-            .await
-            .map_err(|e| {
-                let cause_str = e.causes.join(": ");
-                let detail = if e.connect {
-                    "connection refused/failed"
-                } else if e.timeout {
-                    "timeout"
-                } else {
-                    "unknown"
-                };
-                let cause_chain = if e.causes.is_empty() {
-                    String::new()
-                } else {
-                    format!(" causes=[{}]", e.causes.join(" -> "))
-                };
-                error!(
-                    "Webhook call to {} failed: {} ({}){}",
-                    url, e.message, detail, cause_chain
-                );
-                // Go's context timeout produces "context deadline exceeded", which is one of the
-                // two phrases upstream's timeout test accepts
-                // (`webhook.go:2488`). Reqwest produces "operation timed out" for
-                // read timeouts and "deadline has elapsed" for connect timeouts, so
-                // normalize to carry "context deadline exceeded".
-                let normalized_causes = if e.timeout || cause_str.contains("timed out") {
-                    if cause_str.contains("deadline") {
-                        cause_str
-                    } else {
-                        format!("{}: context deadline exceeded", cause_str)
-                    }
-                } else {
+            },
+        )
+        .await
+        .map_err(|e| {
+            let cause_str = e.causes.join(": ");
+            let detail = if e.connect {
+                "connection refused/failed"
+            } else if e.timeout {
+                "timeout"
+            } else {
+                "unknown"
+            };
+            let cause_chain = if e.causes.is_empty() {
+                String::new()
+            } else {
+                format!(" causes=[{}]", e.causes.join(" -> "))
+            };
+            error!(
+                "Webhook call to {} failed: {} ({}){}",
+                url, e.message, detail, cause_chain
+            );
+            // Go's context timeout produces "context deadline exceeded", which is one of the
+            // two phrases upstream's timeout test accepts
+            // (`webhook.go:2488`). Reqwest produces "operation timed out" for
+            // read timeouts and "deadline has elapsed" for connect timeouts, so
+            // normalize to carry "context deadline exceeded".
+            let normalized_causes = if e.timeout || cause_str.contains("timed out") {
+                if cause_str.contains("deadline") {
                     cause_str
-                };
-                // `url` here is url_with_timeout (carries `?timeout={n}s`). Naming it
-                // in the error is what upstream's timeout test matches on — the
-                // queried endpoint, e.g. `/always-allow-delay-5s?timeout=1s`
-                // (`webhook.go:2489`).
-                let full_error = if e.causes.is_empty() && !e.timeout {
-                    format!("failed to call webhook: {} querying {}", e.message, url)
-                } else if e.causes.is_empty() {
-                    format!(
-                        "failed to call webhook: {}: context deadline exceeded querying {}",
-                        e.message, url
-                    )
                 } else {
-                    format!(
-                        "failed to call webhook: {} ({}) querying {}",
-                        e.message, normalized_causes, url
-                    )
-                };
-                kubernetes_rs_common::Error::Internal(full_error)
-            })?;
+                    format!("{}: context deadline exceeded", cause_str)
+                }
+            } else {
+                cause_str
+            };
+            // `url` here is url_with_timeout (carries `?timeout={n}s`). Naming it
+            // in the error is what upstream's timeout test matches on — the
+            // queried endpoint, e.g. `/always-allow-delay-5s?timeout=1s`
+            // (`webhook.go:2489`).
+            let full_error = if e.causes.is_empty() && !e.timeout {
+                format!("failed to call webhook: {} querying {}", e.message, url)
+            } else if e.causes.is_empty() {
+                format!(
+                    "failed to call webhook: {}: context deadline exceeded querying {}",
+                    e.message, url
+                )
+            } else {
+                format!(
+                    "failed to call webhook: {} ({}) querying {}",
+                    e.message, normalized_causes, url
+                )
+            };
+            kubernetes_rs_common::Error::Internal(full_error)
+        })?;
 
         credentials.on_unauthorized(response.status);
         if !(200..300).contains(&response.status) {

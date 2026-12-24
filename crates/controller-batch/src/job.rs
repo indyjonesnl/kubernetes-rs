@@ -10,6 +10,11 @@ use kubernetes_rs_storage::{
     build_key, build_prefix, extract_key, EventRecorder, Storage, WorkQueue,
 };
 
+use crate::job_metrics::{
+    JOBS_FINISHED_TOTAL, JOB_FINISHED_INDEXES_TOTAL, JOB_PODS_CREATION_TOTAL,
+    JOB_PODS_FINISHED_TOTAL, JOB_SYNCS_TOTAL, JOB_SYNC_DURATION_SECONDS,
+    POD_FAILURES_HANDLED_BY_FAILURE_POLICY_TOTAL,
+};
 use kubernetes_rs_controller_support::controller_utils::{is_pod_ready, sort_active_pods};
 use kubernetes_rs_controller_support::expectations::ControllerExpectations;
 use kubernetes_rs_controller_support::job_tracking::{
@@ -137,6 +142,8 @@ struct TrackedPods {
     /// Upstream's `needsFlush`: the record is only stored once the status that
     /// accounts for the new pods is written (`:1396`).
     needs_flush: bool,
+    /// Names of the failed pods first accounted for by this sync.
+    newly_failed: Vec<String>,
 }
 
 /// Terminal-failure conditions for a Job, in the order the api-server demands.
@@ -557,7 +564,15 @@ impl<S: Storage + 'static> JobController<S> {
         }) else {
             return;
         };
-        if finished.condition_type == "Complete" {
+        let succeeded_job = finished.condition_type == "Complete";
+        JOBS_FINISHED_TOTAL
+            .with_label_values(&[
+                completion_mode_label(job),
+                if succeeded_job { "succeeded" } else { "failed" },
+                finished.reason.as_deref().unwrap_or_default(),
+            ])
+            .inc();
+        if succeeded_job {
             let succeeded = status.succeeded.unwrap_or(0);
             if job.spec.completions.is_some_and(|c| succeeded > c) {
                 self.record(
@@ -791,6 +806,7 @@ impl<S: Storage + 'static> JobController<S> {
         // `newBackoffRecord`: finalizer held, not already parked, valid index.
         let mut new_succeeded: Vec<&Pod> = Vec::new();
         let mut new_failed: Vec<&Pod> = Vec::new();
+        let mut newly_failed: Vec<String> = Vec::new();
         let mut needs_flush = cleaned;
         for pod in job_pods.iter() {
             if !has_job_tracking_finalizer(pod) || expected_removed.contains(&pod.metadata.uid) {
@@ -838,6 +854,9 @@ impl<S: Storage + 'static> JobController<S> {
                     if !job_terminal && delayed_deletion_uids.contains(uid) {
                         continue;
                     }
+                    if valid_index && !uncounted_has_failed(&uncounted, uid) {
+                        newly_failed.push(pod.metadata.name.clone());
+                    }
                     // An excluded failure is still released — it just never
                     // reaches a counter. Upstream's `Ignore` action does the
                     // same: the pod goes into `podsToRemoveFinalizer` without
@@ -872,6 +891,7 @@ impl<S: Storage + 'static> JobController<S> {
         TrackedPods {
             new_backoff_record,
             needs_flush,
+            newly_failed,
             status_succeeded: Some(base_succeeded.unwrap_or(0)),
             status_failed: Some(base_failed.unwrap_or(0)),
             succeeded,
@@ -954,6 +974,7 @@ impl<S: Storage + 'static> JobController<S> {
         pods_to_release: &[Pod],
         job_pods: &[Pod],
         backoff_update: Option<&BackoffRecord>,
+        policy_actions: &[String],
     ) -> Result<()> {
         // Upstream's `enactJobFinished` (`job_controller.go:1509-1519`) refuses
         // to add the terminal condition while `.status.uncountedTerminatedPods`
@@ -1013,6 +1034,12 @@ impl<S: Storage + 'static> JobController<S> {
         // record is stored once the status that parks the new pods is written.
         if let Some(record) = backoff_update {
             self.backoff_store.update(job_tracking_key, record);
+        }
+        // `recordJobPodFailurePolicyActions` (`:2091-2095`).
+        for action in policy_actions {
+            POD_FAILURES_HANDLED_BY_FAILURE_POLICY_TOTAL
+                .with_label_values(&[action.as_str()])
+                .inc();
         }
 
         // Upstream's `canRemoveFinalizer` (`job_controller.go:1359`) short-
@@ -1106,6 +1133,7 @@ impl<S: Storage + 'static> JobController<S> {
         // stored object; the error goes to the worker for requeue.
         let written = self.storage.update_status_cas(key, &*job).await?;
         job.metadata.resource_version = written.metadata.resource_version;
+        record_job_pods_finished(job, persisted.status.as_ref());
         if !job_is_finished(&persisted) && job_is_finished(job) {
             self.record_job_finished(job).await;
         }
@@ -1455,6 +1483,25 @@ impl<S: Storage + 'static> JobController<S> {
     }
 
     pub async fn reconcile(&self, job: &mut Job) -> Result<()> {
+        let start = std::time::Instant::now();
+        let completion_mode = completion_mode_label(job);
+        // `None` while the sync returns early, before upstream's deferred
+        // observation is installed (job_controller.go:890-903).
+        let mut action = None;
+        let result = self.sync_job(job, &mut action).await;
+        if let Some(action) = action {
+            let outcome = if result.is_ok() { "success" } else { "error" };
+            let labels = [completion_mode, outcome, action];
+            JOB_SYNC_DURATION_SECONDS
+                .with_label_values(&labels)
+                .observe(start.elapsed().as_secs_f64());
+            JOB_SYNCS_TOTAL.with_label_values(&labels).inc();
+        }
+        result
+    }
+
+    /// `syncJob`; `action` is its metrics label.
+    async fn sync_job(&self, job: &mut Job, action: &mut Option<&'static str>) -> Result<()> {
         // Owned, not borrowed from `job`: the status flush needs `&mut job`
         // while these are still in use.
         let name = job.metadata.name.clone();
@@ -1602,6 +1649,8 @@ impl<S: Storage + 'static> JobController<S> {
                 }
             }
         }
+
+        *action = Some("reconciling");
 
         let completions = job.spec.completions.unwrap_or(1);
         let parallelism = job.spec.parallelism.unwrap_or(1);
@@ -1830,6 +1879,8 @@ impl<S: Storage + 'static> JobController<S> {
         let mut pod_failure_policy_triggered = false;
         let mut pod_failure_message = String::new();
         let mut ignored_pods: HashSet<String> = HashSet::new();
+        // The action of the rule each pod matched, by pod name.
+        let mut matched_actions: HashMap<String, String> = HashMap::new();
         if let Some(ref policy) = job.spec.pod_failure_policy {
             if !policy.rules.as_deref().unwrap_or(&[]).is_empty() {
                 for pod in job_pods.iter() {
@@ -1898,6 +1949,7 @@ impl<S: Storage + 'static> JobController<S> {
                         }
 
                         if rule_matched {
+                            matched_actions.insert(pod.metadata.name.clone(), action.to_string());
                             match action {
                                 "FailJob" => {
                                     pod_failure_policy_triggered = true;
@@ -1924,9 +1976,6 @@ impl<S: Storage + 'static> JobController<S> {
                                 }
                             }
                         }
-                    }
-                    if pod_failure_policy_triggered {
-                        break;
                     }
                 }
             }
@@ -2054,6 +2103,11 @@ impl<S: Storage + 'static> JobController<S> {
             job.spec.completions.unwrap_or(1),
         );
         let new_backoff_record = tracked.new_backoff_record.clone();
+        let policy_actions: Vec<String> = tracked
+            .newly_failed
+            .iter()
+            .filter_map(|name| matched_actions.get(name).cloned())
+            .collect();
         let backoff_update = tracked
             .needs_flush
             .then(|| tracked.new_backoff_record.clone());
@@ -2387,6 +2441,7 @@ impl<S: Storage + 'static> JobController<S> {
                 &pods_to_release,
                 &job_pods,
                 backoff_update.as_ref(),
+                &policy_actions,
             )
             .await?;
             return match derr {
@@ -2405,6 +2460,9 @@ impl<S: Storage + 'static> JobController<S> {
         if job_suspended && !is_failed && !is_complete {
             let mut removed = 0;
             let mut removed_ready = 0;
+            if satisfied_expectations {
+                *action = Some("pods_deleted");
+            }
             if satisfied_expectations && active > 0 {
                 let active_pods = active_job_pods(job_pods.iter());
                 let to_delete = active_pods_for_removal(job, &active_pods, active as usize);
@@ -2465,6 +2523,7 @@ impl<S: Storage + 'static> JobController<S> {
                 &pods_to_release,
                 &job_pods,
                 backoff_update.as_ref(),
+                &policy_actions,
             )
             .await?;
             return match manage_err {
@@ -2490,6 +2549,13 @@ impl<S: Storage + 'static> JobController<S> {
                 (0, 0, None)
             };
             manage_err = derr;
+            if satisfied_expectations {
+                *action = Some(if deleted > 0 {
+                    "pods_deleted"
+                } else {
+                    "tracking"
+                });
+            }
             let active_left = active - deleted;
             let terminating = count_unfinished_pods(&job_pods);
             // `enactJobFinished` (:1520-1524): Complete waits for terminating
@@ -2601,7 +2667,9 @@ impl<S: Storage + 'static> JobController<S> {
                 let rm_at_least = (fresh_active - want_active).max(0) as usize;
                 let mut to_delete = active_pods_for_removal(job, &fresh_active_pods, rm_at_least);
                 to_delete.truncate(MAX_POD_CREATE_DELETE_PER_SYNC);
+                *action = Some("tracking");
                 if !to_delete.is_empty() {
+                    *action = Some("pods_deleted");
                     // "restrict ourselves to either just pod deletion or pod
                     // creation in any given sync cycle. Of these two, pod
                     // deletion takes precedence." (`:1717-1720`)
@@ -2629,6 +2697,9 @@ impl<S: Storage + 'static> JobController<S> {
                     };
                     pods_needed = (want_active - terminating - fresh_active)
                         .min(MAX_POD_CREATE_DELETE_PER_SYNC as i32);
+                    if pods_needed > 0 {
+                        *action = Some("pods_created");
+                    }
                     // `manageJob` (`job_controller.go:1729-1737`): without
                     // backoffLimitPerIndex the global failure backoff gates
                     // creation; `enqueueSyncJobWithDelay` re-runs the sync.
@@ -2739,6 +2810,7 @@ impl<S: Storage + 'static> JobController<S> {
                 // successful batch, so a failure that would hit every create
                 // (quota, admission) costs one create, not `diff`.
                 let mut attempted = 0usize;
+                let (mut created, mut create_failed) = (0u64, 0u64);
                 for batch in
                     slow_start_batches_capped(diff, SLOW_START_INITIAL_BATCH_SIZE, usize::MAX)
                 {
@@ -2766,6 +2838,7 @@ impl<S: Storage + 'static> JobController<S> {
                     for result in results {
                         match result {
                             Ok(pod_name) => {
+                                created += 1;
                                 let message = format!("Created pod: {pod_name}");
                                 self.record(job, EventType::Normal, "SuccessfulCreate", &message)
                                     .await;
@@ -2784,6 +2857,17 @@ impl<S: Storage + 'static> JobController<S> {
                                 // TTL.
                                 self.expectations.creation_observed(&exp_key);
                                 active -= 1;
+                                // A terminating namespace counts in neither
+                                // series; any other failure counts in both, as
+                                // upstream adds to `creationsSucceeded` after
+                                // the error block (job_controller.go:1813-1826).
+                                if !e
+                                    .downcast_ref::<kubernetes_rs_common::Error>()
+                                    .is_some_and(is_namespace_terminating_rejection)
+                                {
+                                    create_failed += 1;
+                                    created += 1;
+                                }
                                 // Typed `apierrors.IsAlreadyExists` (errors.go:542-544);
                                 // upstream pods use generateName so it never
                                 // branches here — a kubernetes-rs-only benign case.
@@ -2820,6 +2904,13 @@ impl<S: Storage + 'static> JobController<S> {
                         break;
                     }
                 }
+                record_job_pods_creation(
+                    job,
+                    failed,
+                    count_terminating_pods(job_pods.iter()),
+                    created,
+                    create_failed,
+                );
             }
 
             // Update status — but preserve conditions and completion_time if job
@@ -2916,6 +3007,7 @@ impl<S: Storage + 'static> JobController<S> {
             &pods_to_release,
             &job_pods,
             backoff_update.as_ref(),
+            &policy_actions,
         )
         .await?;
 
@@ -3110,6 +3202,88 @@ impl<S: Storage + 'static> JobController<S> {
 
 /// `controller.CountTerminatingPods` (`controller_utils.go:1021`): not yet
 /// terminal, with a deletionTimestamp.
+/// `getCompletionMode` (job_controller.go:1939-1945).
+fn completion_mode_label(job: &Job) -> &'static str {
+    if job.spec.completion_mode.as_deref() == Some("Indexed") {
+        "Indexed"
+    } else {
+        "NonIndexed"
+    }
+}
+
+/// `recordJobPodFinished` (job_controller.go:2046-2076): what this status write
+/// added to the counters of `old`.
+fn record_job_pods_finished(job: &Job, old: Option<&JobStatus>) {
+    let Some(status) = &job.status else {
+        return;
+    };
+    let mode = completion_mode_label(job);
+    let count = |counter: Option<i32>| i64::from(counter.unwrap_or(0));
+    let mut succeeded = count(status.succeeded) - count(old.and_then(|s| s.succeeded));
+    if mode == "Indexed" {
+        let completions = job.spec.completions.unwrap_or(0);
+        let indexes = |list: Option<&String>| {
+            parse_index_ranges(list.map_or("", String::as_str))
+                .into_iter()
+                .filter(|i| *i < completions)
+                .count() as i64
+        };
+        succeeded = indexes(status.completed_indexes.as_ref())
+            - indexes(old.and_then(|s| s.completed_indexes.as_ref()));
+        let per_index = job.spec.backoff_limit_per_index.is_some();
+        let backoff_limit = if per_index { "perIndex" } else { "global" };
+        JOB_FINISHED_INDEXES_TOTAL
+            .with_label_values(&["succeeded", backoff_limit])
+            .inc_by(succeeded.max(0) as u64);
+        if per_index {
+            let failed = indexes(status.failed_indexes.as_ref())
+                - indexes(old.and_then(|s| s.failed_indexes.as_ref()));
+            if failed > 0 {
+                JOB_FINISHED_INDEXES_TOTAL
+                    .with_label_values(&["failed", backoff_limit])
+                    .inc_by(failed as u64);
+            }
+        }
+    }
+    let failed = count(status.failed) - count(old.and_then(|s| s.failed));
+    JOB_PODS_FINISHED_TOTAL
+        .with_label_values(&[mode, "succeeded"])
+        .inc_by(succeeded.max(0) as u64);
+    JOB_PODS_FINISHED_TOTAL
+        .with_label_values(&[mode, "failed"])
+        .inc_by(failed.max(0) as u64);
+}
+
+/// `recordJobPodsCreationTotal` (job_controller.go:2136-2151).
+fn record_job_pods_creation(
+    job: &Job,
+    failed_pods: i32,
+    terminating: i32,
+    created: u64,
+    create_failed: u64,
+) {
+    let replace_failed_only = job
+        .spec
+        .pod_replacement_policy
+        .as_deref()
+        .unwrap_or("TerminatingOrFailed")
+        == "Failed";
+    let reason = if replace_failed_only && failed_pods > 0 {
+        "recreate_failed"
+    } else if failed_pods > 0 || terminating > 0 {
+        "recreate_terminating_or_failed"
+    } else {
+        "new"
+    };
+    for (status, count) in [("succeeded", created), ("failed", create_failed)] {
+        if count > 0 {
+            JOB_PODS_CREATION_TOTAL
+                .with_label_values(&[reason, status])
+                .inc_by(count);
+        }
+    }
+}
+
 fn count_terminating_pods<'a>(pods: impl IntoIterator<Item = &'a Pod>) -> i32 {
     pods.into_iter()
         .filter(|p| {

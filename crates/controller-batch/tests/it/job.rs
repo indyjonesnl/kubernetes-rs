@@ -1586,6 +1586,181 @@ mod tests {
         );
     }
 
+    /// The value of a `job_controller_*` counter (a histogram's sample count),
+    /// 0 when the series was never observed. nextest runs each test in its own
+    /// process, so the process-wide registry starts empty.
+    fn job_metric(name: &str, labels: &[(&str, &str)]) -> u64 {
+        let name = format!("job_controller_{name}");
+        prometheus::default_registry()
+            .gather()
+            .iter()
+            .filter(|family| family.name() == name)
+            .flat_map(|family| family.get_metric())
+            .filter(|metric| {
+                labels.iter().all(|(k, v)| {
+                    metric
+                        .get_label()
+                        .iter()
+                        .any(|l| l.name() == *k && l.value() == *v)
+                })
+            })
+            .map(|metric| {
+                if metric.get_histogram().get_sample_count() > 0 {
+                    metric.get_histogram().get_sample_count()
+                } else {
+                    metric.get_counter().value() as u64
+                }
+            })
+            .sum()
+    }
+
+    async fn sync(storage: &Arc<MemoryStorage>, controller: &JobController<MemoryStorage>) {
+        let key = build_key("jobs", Some("default"), "m");
+        let mut job: Job = storage.get(&key).await.unwrap();
+        controller.reconcile(&mut job).await.unwrap();
+    }
+
+    async fn store(job: Job, pods: Vec<Pod>) -> Arc<MemoryStorage> {
+        let storage = Arc::new(MemoryStorage::new());
+        storage
+            .create(&build_key("jobs", Some("default"), "m"), &job)
+            .await
+            .unwrap();
+        for pod in pods {
+            let key = build_key("pods", Some("default"), &pod.metadata.name);
+            storage.create(&key, &pod).await.unwrap();
+        }
+        storage
+    }
+
+    /// `syncJob`'s deferred observation and `recordJobPodsCreationTotal`
+    /// (job_controller.go:893-903, :2136-2151).
+    #[tokio::test]
+    async fn metrics_count_the_sync_and_the_created_pods() {
+        let storage = store(make_job("m", "default", 2, 2), vec![]).await;
+        let controller = JobController::new(storage.clone());
+        sync(&storage, &controller).await;
+
+        let labels = [
+            ("completion_mode", "NonIndexed"),
+            ("result", "success"),
+            ("action", "pods_created"),
+        ];
+        assert_eq!(job_metric("job_syncs_total", &labels), 1);
+        assert_eq!(job_metric("job_sync_duration_seconds", &labels), 1);
+        assert_eq!(
+            job_metric(
+                "job_pods_creation_total",
+                &[("reason", "new"), ("status", "succeeded")]
+            ),
+            2
+        );
+    }
+
+    /// `manageJob` adds a failed create to `creationsFailed` and to
+    /// `creationsSucceeded` (job_controller.go:1813-1826).
+    #[tokio::test]
+    async fn metrics_count_a_failed_pod_create_in_both_series() {
+        use kubernetes_rs_controller_support::name_collision_double::NameCollisionStorage;
+        // Eight collisions exhaust the generated-name retries, failing the create.
+        let inner = store(make_job("m", "default", 1, 1), vec![]).await;
+        let storage = Arc::new(NameCollisionStorage::new(inner, 8));
+        let controller = JobController::new(storage.clone());
+        let mut job: Job = storage
+            .get(&build_key("jobs", Some("default"), "m"))
+            .await
+            .unwrap();
+        controller.reconcile(&mut job).await.unwrap();
+
+        for status in ["succeeded", "failed"] {
+            assert_eq!(
+                job_metric(
+                    "job_pods_creation_total",
+                    &[("reason", "new"), ("status", status)]
+                ),
+                1,
+                "{status}"
+            );
+        }
+    }
+
+    /// `recordJobFinished` and `recordJobPodFinished`
+    /// (job_controller.go:1542-1555, :2046-2076).
+    #[tokio::test]
+    async fn metrics_count_the_finished_job_and_pods() {
+        let pods = vec![
+            make_pod("a", "default", Phase::Succeeded, "m", "job-uid-1"),
+            make_pod("b", "default", Phase::Failed, "m", "job-uid-1"),
+        ];
+        let storage = store(make_job("m", "default", 1, 1), pods).await;
+        let controller = JobController::new(storage.clone());
+        sync(&storage, &controller).await;
+        sync(&storage, &controller).await;
+
+        let mode = ("completion_mode", "NonIndexed");
+        let finished = [mode, ("result", "succeeded")];
+        assert_eq!(job_metric("jobs_finished_total", &finished), 1);
+        assert_eq!(job_metric("job_pods_finished_total", &finished), 1);
+        assert_eq!(
+            job_metric("job_pods_finished_total", &[mode, ("result", "failed")]),
+            1
+        );
+    }
+
+    /// `recordJobPodFinished`'s indexed half (job_controller.go:2056-2067).
+    #[tokio::test]
+    async fn metrics_count_the_finished_indexes() {
+        let mut job = make_job("m", "default", 2, 2);
+        job.spec.completion_mode = Some("Indexed".to_string());
+        let pod = make_indexed_pod("a", "default", Phase::Succeeded, "m", "job-uid-1", 0);
+        let storage = store(job, vec![pod]).await;
+        let controller = JobController::new(storage.clone());
+        sync(&storage, &controller).await;
+
+        assert_eq!(
+            job_metric(
+                "job_finished_indexes_total",
+                &[("status", "succeeded"), ("backoffLimit", "global")]
+            ),
+            1
+        );
+    }
+
+    /// `recordJobPodFailurePolicyActions` (job_controller.go:1268-1272,
+    /// :2091-2095).
+    #[tokio::test]
+    async fn metrics_count_the_pod_failure_policy_actions() {
+        let mut job = make_job("m", "default", 1, 1);
+        job.spec.pod_failure_policy = Some(
+            serde_json::from_value(serde_json::json!({"rules": [
+                {"action": "Ignore",
+                 "onPodConditions": [{"type": "DisruptionTarget", "status": "True"}]}
+            ]}))
+            .unwrap(),
+        );
+        let mut pod = make_pod("a", "default", Phase::Failed, "m", "job-uid-1");
+        pod.status.as_mut().unwrap().conditions = Some(vec![PodCondition {
+            condition_type: "DisruptionTarget".to_string(),
+            status: "True".to_string(),
+            reason: None,
+            message: None,
+            last_probe_time: None,
+            last_transition_time: None,
+            observed_generation: None,
+        }]);
+        let storage = store(job, vec![pod]).await;
+        let controller = JobController::new(storage.clone());
+        sync(&storage, &controller).await;
+
+        assert_eq!(
+            job_metric(
+                "pod_failures_handled_by_failure_policy_total",
+                &[("action", "Ignore")]
+            ),
+            1
+        );
+    }
+
     #[tokio::test]
     async fn test_adopt_matching_orphans() {
         let storage = Arc::new(MemoryStorage::new());

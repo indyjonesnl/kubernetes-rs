@@ -579,6 +579,7 @@ mod tests {
         use kubernetes_rs_common::resources::{ExternalMetricSource, MetricIdentifier};
         let storage = seeded_storage(1).await;
         let mut fake = FakeMetricsClient::new();
+        set_status_replicas(&storage, 3).await;
         fake.external.insert("queue".to_string(), vec![90_000]);
         let controller =
             HorizontalPodAutoscalerController::with_metrics_client(storage, Arc::new(fake));
@@ -659,6 +660,91 @@ mod tests {
         }
     }
 
+    /// Set `status.replicas` of the target, which `averageValue` targets of
+    /// `Object` and `External` metrics divide over.
+    async fn set_status_replicas(storage: &MemoryStorage, replicas: i32) {
+        let key = build_key("deployments", Some("default"), "web-app");
+        let mut deployment: Deployment = storage.get(&key).await.unwrap();
+        deployment.status = serde_json::from_value(serde_json::json!({
+            "replicas": replicas
+        }))
+        .unwrap();
+        storage.update(&key, &deployment).await.unwrap();
+    }
+
+    /// Replicas and current value of an `External` or `Object` metric over a
+    /// target with `status_replicas` replicas, two of them pods.
+    async fn single_value_metric_of(
+        kind: &str,
+        target: serde_json::Value,
+        status_replicas: i32,
+    ) -> Result<(i32, MetricValueStatus)> {
+        let storage = seeded_storage(2).await;
+        set_status_replicas(&storage, status_replicas).await;
+        let mut fake = FakeMetricsClient::new();
+        fake.external.insert("hits".to_string(), vec![200_000]);
+        fake.object.insert("hits".to_string(), 200_000);
+        let controller =
+            HorizontalPodAutoscalerController::with_metrics_client(storage, Arc::new(fake));
+        let metric: MetricSpec = serde_json::from_value(if kind == "External" {
+            serde_json::json!({
+                "type": kind,
+                "external": {"metric": {"name": "hits"}, "target": target}
+            })
+        } else {
+            serde_json::json!({
+                "type": kind,
+                "object": {
+                    "describedObject": {"kind": "Service", "name": "web"},
+                    "metric": {"name": "hits"},
+                    "target": target
+                }
+            })
+        })
+        .unwrap();
+        let hpa = hpa_with_metric(metric.clone());
+        let (replicas, status) = controller
+            .calculate_replicas_for_metric(&metric, 2, "default", &hpa)
+            .await?;
+        let current = match status.external {
+            Some(external) => external.current,
+            None => status.object.unwrap().current,
+        };
+        Ok((replicas, current))
+    }
+
+    /// `computeStatusForObjectMetric` / `computeStatusForExternalMetric`
+    /// (horizontal.go:545-749).
+    #[tokio::test]
+    async fn object_and_external_targets_pick_their_calculator() {
+        for kind in ["Object", "External"] {
+            let value = serde_json::json!({"type": "Value", "value": "100"});
+            let (replicas, current) = single_value_metric_of(kind, value, 4).await.unwrap();
+            assert_eq!(replicas, 4, "{kind}: ratio 2 over 2 ready pods");
+            assert_eq!(current.value.as_deref(), Some("200"));
+            assert_eq!(current.average_value, None);
+
+            let average = serde_json::json!({"type": "AverageValue", "averageValue": "50"});
+            let (replicas, current) = single_value_metric_of(kind, average, 4).await.unwrap();
+            assert_eq!(
+                replicas, 4,
+                "{kind}: 200 over 4 status replicas is on target"
+            );
+            assert_eq!(current.average_value.as_deref(), Some("50"));
+            assert_eq!(current.value, None);
+
+            let none = serde_json::json!({"type": "Value"});
+            let err = single_value_metric_of(kind, none, 4).await.unwrap_err();
+            assert_eq!(
+                err.to_string(),
+                format!(
+                    "invalid {} metric source: neither a value target nor an average value target was set",
+                    kind.to_lowercase()
+                )
+            );
+        }
+    }
+
     /// `computeStatusForResourceMetricGeneric` (horizontal.go:612-622):
     /// `GetRawResourceReplicas` compares the raw usage, whatever the requests.
     #[tokio::test]
@@ -719,6 +805,7 @@ mod tests {
         use kubernetes_rs_common::resources::{MetricIdentifier, ObjectMetricSource};
         let storage = seeded_storage(1).await;
         let mut fake = FakeMetricsClient::new();
+        set_status_replicas(&storage, 2).await;
         fake.object.insert("hits".to_string(), 200_000);
         let controller =
             HorizontalPodAutoscalerController::with_metrics_client(storage, Arc::new(fake));

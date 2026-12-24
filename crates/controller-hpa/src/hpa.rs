@@ -458,6 +458,34 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
         }
     }
 
+    /// `scale.Status.Replicas` of the target.
+    async fn get_status_replicas(
+        &self,
+        namespace: &str,
+        target_ref: &kubernetes_rs_common::resources::CrossVersionObjectReference,
+    ) -> Result<i32> {
+        let name = &target_ref.name;
+        let replicas = match target_ref.kind.as_str() {
+            "Deployment" => {
+                let key = build_key("deployments", Some(namespace), name);
+                let deployment: Deployment = self.storage.get(&key).await?;
+                deployment.status.and_then(|s| s.replicas)
+            }
+            "ReplicaSet" => {
+                let key = build_key("replicasets", Some(namespace), name);
+                let replicaset: ReplicaSet = self.storage.get(&key).await?;
+                replicaset.status.map(|s| s.replicas)
+            }
+            "StatefulSet" => {
+                let key = build_key("statefulsets", Some(namespace), name);
+                let statefulset: StatefulSet = self.storage.get(&key).await?;
+                statefulset.status.map(|s| s.replicas)
+            }
+            other => anyhow::bail!("Unsupported scale target kind: {other}"),
+        };
+        Ok(replicas.unwrap_or(0))
+    }
+
     /// Scale the target resource to the desired replica count
     pub async fn scale_target(
         &self,
@@ -983,7 +1011,6 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
                     .object
                     .as_ref()
                     .ok_or_else(|| anyhow::anyhow!("Object metric without object field"))?;
-                let target = parse_target_value(&o.target)?;
                 // horizontal.go:468-472: LabelSelectorAsSelector(spec.Object.Metric.Selector).
                 let metric_selector = o
                     .metric
@@ -1013,24 +1040,35 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
                             o.described_object.name
                         )
                     })?;
-                let (replicas, v) =
-                    calc::get_object_metric_replicas(value, current_replicas, target, tolerances)?;
-                // Report the field matching the target type: AverageValue
-                // targets report currentAverageValue = value / replicas; Value
-                // targets report the raw value. (k8s ObjectMetricStatus.)
-                let current = if o.target.target_type == "AverageValue" {
-                    let replicas = current_replicas.max(1) as i64;
-                    MetricValueStatus {
-                        value: None,
-                        average_value: Some(format_milli_quantity(v / replicas)),
-                        average_utilization: None,
-                    }
+                // `computeStatusForObjectMetric` (horizontal.go:556-579).
+                let t = &o.target;
+                let (replicas, current) = if t.target_type == "Value" && t.value.is_some() {
+                    let target = parse_target_value(t)?;
+                    let pods = self.list_pods_for_selector(namespace, &selector).await?;
+                    let (replicas, usage) = calc::get_object_metric_replicas(
+                        value,
+                        current_replicas,
+                        target,
+                        tolerances,
+                        &pods,
+                    )?;
+                    (replicas, milli_value(Some(usage), None))
+                } else if t.target_type == "AverageValue" && t.average_value.is_some() {
+                    let target = parse_target_avg(t)?;
+                    let status_replicas = self
+                        .get_status_replicas(namespace, &hpa.spec.scale_target_ref)
+                        .await?;
+                    let (replicas, usage) = calc::get_object_per_pod_metric_replicas(
+                        value,
+                        status_replicas,
+                        target,
+                        tolerances,
+                    );
+                    (replicas, milli_value(None, Some(usage)))
                 } else {
-                    MetricValueStatus {
-                        value: Some(format_milli_quantity(v)),
-                        average_value: None,
-                        average_utilization: None,
-                    }
+                    anyhow::bail!(
+                        "invalid object metric source: neither a value target nor an average value target was set"
+                    );
                 };
                 let status = MetricStatus {
                     metric_type: "Object".into(),
@@ -1051,7 +1089,6 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
                     .external
                     .as_ref()
                     .ok_or_else(|| anyhow::anyhow!("External metric without external field"))?;
-                let target = parse_target_avg(&e.target)?;
                 // replica_calculator.go:355-358: LabelSelectorAsSelector(metricSelector).
                 let metric_selector = e
                     .metric
@@ -1074,16 +1111,35 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
                             go_label_selector_string(e.metric.selector.as_ref())
                         )
                     })?;
-                let (replicas, sum) = calc::get_external_metric_replicas(
-                    &values,
-                    current_replicas,
-                    target,
-                    tolerances,
-                )?;
-                // k8s reports currentAverageValue = sum / currentReplicas for an
-                // AverageValue target (the scaling math already used the per-pod
-                // target); the raw sum would mislabel the status field.
-                let avg = sum / (current_replicas.max(1) as i64);
+                // `computeStatusForExternalMetric` (horizontal.go:705-748).
+                let (replicas, current) = if e.target.average_value.is_some() {
+                    let target = parse_target_avg(&e.target)?;
+                    let status_replicas = self
+                        .get_status_replicas(namespace, &hpa.spec.scale_target_ref)
+                        .await?;
+                    let (replicas, usage) = calc::get_external_per_pod_metric_replicas(
+                        &values,
+                        status_replicas,
+                        target,
+                        tolerances,
+                    );
+                    (replicas, milli_value(None, Some(usage)))
+                } else if e.target.value.is_some() {
+                    let target = parse_target_value(&e.target)?;
+                    let pods = self.list_pods_for_selector(namespace, &selector).await?;
+                    let (replicas, usage) = calc::get_external_metric_replicas(
+                        &values,
+                        current_replicas,
+                        target,
+                        tolerances,
+                        &pods,
+                    )?;
+                    (replicas, milli_value(Some(usage), None))
+                } else {
+                    anyhow::bail!(
+                        "invalid external metric source: neither a value target nor an average value target was set"
+                    );
+                };
                 let status = MetricStatus {
                     metric_type: "External".into(),
                     resource: None,
@@ -1091,11 +1147,7 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
                     object: None,
                     external: Some(kubernetes_rs_common::resources::ExternalMetricStatus {
                         metric: e.metric.clone(),
-                        current: MetricValueStatus {
-                            value: None,
-                            average_value: Some(format_milli_quantity(avg)),
-                            average_utilization: None,
-                        },
+                        current,
                     }),
                     container_resource: None,
                 };
@@ -1418,7 +1470,15 @@ fn parse_target_avg(t: &kubernetes_rs_common::resources::MetricTarget) -> Result
 fn parse_target_value(t: &kubernetes_rs_common::resources::MetricTarget) -> Result<i64> {
     t.value
         .as_ref()
-        .or(t.average_value.as_ref())
         .and_then(|s| crate::hpa_metrics_client::parse_milli(s))
         .ok_or_else(|| anyhow::anyhow!("metric target missing/invalid value"))
+}
+
+/// `status.current` of an `Object` or `External` metric.
+fn milli_value(value: Option<i64>, average_value: Option<i64>) -> MetricValueStatus {
+    MetricValueStatus {
+        value: value.map(format_milli_quantity),
+        average_value: average_value.map(format_milli_quantity),
+        average_utilization: None,
+    }
 }

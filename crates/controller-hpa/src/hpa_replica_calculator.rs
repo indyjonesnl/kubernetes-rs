@@ -10,6 +10,7 @@ use std::collections::HashMap;
 
 use kubernetes_rs_common::quota::{is_supported_pod_level_resource, pod_requests};
 use kubernetes_rs_common::resources::pod::Pod;
+use kubernetes_rs_common::types::Phase;
 
 use crate::hpa_metrics_client::{metric_milli_value, PodMetric, PodMetricsInfo};
 use crate::hpa_pod_grouping::{group_pods, PodGroups};
@@ -92,13 +93,6 @@ pub fn tolerances_for_hpa(
         t.scale_up = v;
     }
     t
-}
-
-fn scale(current_replicas: i32, usage_ratio: f64, tolerances: Tolerances) -> i32 {
-    if tolerances.is_within(usage_ratio) {
-        return current_replicas;
-    }
-    (current_replicas as f64 * usage_ratio).ceil() as i32
 }
 
 /// The pod-reading state of `ReplicaCalculator` (:66-72).
@@ -397,43 +391,121 @@ pub fn calc_plain_metric_replicas(
     Ok((replicas, usage))
 }
 
-/// Object metric: single value vs target (Value) or per-pod average
-/// (AverageValue).
+/// `getUsageRatioReplicaCount` (:301-328): the ratio applied to the ready
+/// pods, or on its own when the target has no replicas.
+fn usage_ratio_replica_count(
+    current_replicas: i32,
+    usage_ratio: f64,
+    tolerances: Tolerances,
+    pods: &[Pod],
+) -> anyhow::Result<i32> {
+    if current_replicas == 0 {
+        return Ok(usage_ratio.ceil() as i32);
+    }
+    if tolerances.is_within(usage_ratio) {
+        return Ok(current_replicas);
+    }
+    // `getReadyPodsCount` (:340-359).
+    if pods.is_empty() {
+        anyhow::bail!("unable to calculate ready pods: {NO_PODS}");
+    }
+    let ready = pods.iter().filter(|p| is_running_and_ready(p)).count();
+    Ok((usage_ratio * ready as f64).ceil() as i32)
+}
+
+fn is_running_and_ready(pod: &Pod) -> bool {
+    pod.status.as_ref().is_some_and(|s| {
+        matches!(s.phase, Some(Phase::Running))
+            && s.conditions
+                .iter()
+                .flatten()
+                .find(|c| c.condition_type == "Ready")
+                .is_some_and(|c| c.status == "True")
+    })
+}
+
+/// The tail of the two per-pod calculators (:295-299, :405-421): the replica
+/// count and the usage per pod of an `averageValue` target.
+fn per_pod_replicas(
+    usage: i64,
+    status_replicas: i32,
+    target_average_usage: i64,
+    tolerances: Tolerances,
+) -> (i32, i64) {
+    let ratio = usage as f64 / (target_average_usage as f64 * f64::from(status_replicas));
+    let replicas = if tolerances.is_within(ratio) {
+        status_replicas
+    } else {
+        (usage as f64 / target_average_usage as f64).ceil() as i32
+    };
+    let per_pod = (usage as f64 / f64::from(status_replicas)).ceil() as i64;
+    (replicas, per_pod)
+}
+
+/// `GetObjectMetricReplicas` (:269-278): a `value` target of an `Object`
+/// metric.
 pub fn get_object_metric_replicas(
-    value: i64,
+    usage: i64,
     current_replicas: i32,
     target_value: i64,
     tolerances: Tolerances,
+    pods: &[Pod],
 ) -> anyhow::Result<(i32, i64)> {
-    if target_value <= 0 {
-        anyhow::bail!("target value must be positive");
-    }
-    let ratio = value as f64 / target_value as f64;
-    Ok((scale(current_replicas, ratio, tolerances), value))
+    let ratio = usage as f64 / target_value as f64;
+    let replicas = usage_ratio_replica_count(current_replicas, ratio, tolerances, pods)?;
+    Ok((replicas, usage))
 }
 
-/// External metric: sum of values vs a per-pod target
-/// (`GetExternalPerPodMetricReplicas`, replica_calculator.go:382-420): the
-/// current count is kept while `sum / (target * current)` is within the
-/// tolerances, otherwise `ceil(sum / target)`.
+/// `GetObjectPerPodMetricReplicas` (:283-299): an `averageValue` target of an
+/// `Object` metric.
+pub fn get_object_per_pod_metric_replicas(
+    usage: i64,
+    status_replicas: i32,
+    target_average_value: i64,
+    tolerances: Tolerances,
+) -> (i32, i64) {
+    per_pod_replicas(usage, status_replicas, target_average_value, tolerances)
+}
+
+/// `GetExternalMetricReplicas` (:364-385): a `value` target of an `External`
+/// metric, against the sum of its values.
 pub fn get_external_metric_replicas(
     values: &[i64],
     current_replicas: i32,
+    target_value: i64,
+    tolerances: Tolerances,
+    pods: &[Pod],
+) -> anyhow::Result<(i32, i64)> {
+    let mut usage = 0i64;
+    for value in values {
+        // Only positive overflow is capped (:371-376).
+        if *value > 0 && usage > i64::MAX - value {
+            usage = i64::MAX;
+            break;
+        }
+        usage = usage.wrapping_add(*value);
+    }
+    let ratio = usage as f64 / target_value as f64;
+    let replicas = usage_ratio_replica_count(current_replicas, ratio, tolerances, pods)?;
+    Ok((replicas, usage))
+}
+
+/// `GetExternalPerPodMetricReplicas` (:391-421): an `averageValue` target of
+/// an `External` metric.
+pub fn get_external_per_pod_metric_replicas(
+    values: &[i64],
+    status_replicas: i32,
     target_average_value: i64,
     tolerances: Tolerances,
-) -> anyhow::Result<(i32, i64)> {
-    if values.is_empty() {
-        anyhow::bail!("no external metric values returned");
+) -> (i32, i64) {
+    let mut usage = 0i64;
+    for value in values {
+        usage = usage.wrapping_add(*value);
+        if usage < 0 {
+            // Only an int64 overflow gets here.
+            usage = i64::MAX;
+            break;
+        }
     }
-    if target_average_value <= 0 {
-        anyhow::bail!("target average value must be positive");
-    }
-    let sum: i64 = values.iter().sum();
-    let ratio = sum as f64 / (target_average_value as f64 * current_replicas as f64);
-    let desired = if tolerances.is_within(ratio) {
-        current_replicas
-    } else {
-        (sum as f64 / target_average_value as f64).ceil() as i32
-    };
-    Ok((desired.max(1), sum))
+    per_pod_replicas(usage, status_replicas, target_average_value, tolerances)
 }

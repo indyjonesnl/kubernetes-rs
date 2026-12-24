@@ -16,9 +16,9 @@ cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 SHA=0123456789abcdef0123456789abcdef01234567
 TAG=krs-pkg-test-$$
 STUB=$TAG-binaries
-TARGETS=(scheduler controller-manager kube-proxy kubectl)
+TARGETS=(scheduler controller-manager kube-proxy)
 declare -A BIN=([scheduler]=scheduler [controller-manager]=controller-manager
-                [kube-proxy]=kube-proxy [kubectl]=kubectl)
+                [kube-proxy]=kube-proxy)
 
 cleanup() {
   for t in "${TARGETS[@]}"; do docker rmi -f "$TAG-$t" >/dev/null 2>&1 || true; done

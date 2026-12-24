@@ -61,6 +61,7 @@ pub mod registry {
 }
 pub use kubernetes_rs_protobuf as protobuf;
 pub use registry::{conversion, fieldmanager, ssa};
+pub mod legacy_watch;
 pub mod root_index;
 pub mod router;
 pub mod server_debug;

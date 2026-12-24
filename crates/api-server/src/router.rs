@@ -381,7 +381,10 @@ async fn custom_resource_fallback_inner(
     //  - /apis/{group}/{version}/namespaces/{namespace}/{plural}/{name}/scale  (scale subresource)
 
     if !path.starts_with("/apis/") {
-        return Err(StatusCode::NOT_FOUND);
+        return match crate::legacy_watch::serve(req).await {
+            Ok(resp) => Ok(resp),
+            Err(_) => Err(StatusCode::NOT_FOUND),
+        };
     }
 
     let parts: Vec<&str> = path.trim_start_matches("/apis/").split('/').collect();
@@ -424,6 +427,12 @@ async fn custom_resource_fallback_inner(
             Err(resp) => return Ok(resp),
         }
     }
+
+    // After the aggregation proxy, which forwards the path as it was sent.
+    let req = match crate::legacy_watch::serve(req).await {
+        Ok(resp) => return Ok(resp),
+        Err(req) => *req,
+    };
 
     // Handle /apis/{group} — return APIGroup info for the group
     if parts.len() == 1 && !parts[0].is_empty() {
@@ -1424,6 +1433,12 @@ pub fn build_router_with_lifecycle(
         // Per-group routes, each defined next to its handlers (#5497).
         .merge(kubernetes_rs_apiserver_handlers_ops::routes::routes())
         .fallback(custom_resource_fallback);
+
+    // The deprecated `watch/` paths without a route of their own are served by
+    // the collection's handler, from the fallback.
+    let legacy_watch =
+        crate::legacy_watch::Target(protected_routes.clone().with_state(state.clone()));
+    protected_routes = protected_routes.layer(Extension(legacy_watch));
 
     // The health, metrics, OIDC and discovery routes sit behind the same
     // filters as the resource routes (see above).

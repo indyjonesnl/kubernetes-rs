@@ -183,6 +183,7 @@ mod lease_candidate_test;
 mod lease_store_test;
 mod legacy_binding_test;
 mod legacy_sa_token_test;
+mod legacy_watch_paths_test;
 mod limitrange_pdb_update_validation_test;
 mod list_empty_items_router_test;
 mod list_pagination_test;

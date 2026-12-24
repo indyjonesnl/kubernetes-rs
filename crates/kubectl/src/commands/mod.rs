@@ -11,6 +11,7 @@ pub mod complete;
 pub mod completion;
 pub mod config;
 pub mod config_credentials;
+pub mod config_navigation;
 pub mod config_view;
 pub mod convert;
 pub mod cp;

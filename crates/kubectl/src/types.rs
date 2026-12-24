@@ -946,6 +946,9 @@ pub enum ConfigCommands {
         property: String,
         /// Value
         value: String,
+        /// Write a []byte value as given instead of base64 decoding it
+        #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
+        set_raw_bytes: Option<bool>,
     },
     /// Unset a property in kubeconfig
     Unset {

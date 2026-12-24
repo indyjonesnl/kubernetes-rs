@@ -537,3 +537,61 @@ fn kubeconfig_loading_null_elements_are_zero_values() {
     assert_eq!(exec.args.as_deref(), Some(&[String::new()][..]));
     assert_eq!(exec.env.as_ref().unwrap()[0].name, "");
 }
+
+/// `Convert_Slice_v1_NamedExtension_To_Map_string_To_runtime_Object`
+/// (clientcmd/api/v1/conversion.go) refuses a name used twice, wherever the
+/// list is.
+#[test]
+fn duplicate_extension_names_are_rejected() {
+    let ext = "extensions: [{name: dup, extension: 1}, {name: dup, extension: 2}]";
+    for yaml in [
+        format!("{ext}\n"),
+        format!("preferences:\n  {ext}\n"),
+        format!("clusters:\n- name: c\n  cluster:\n    {ext}\n"),
+        format!("users:\n- name: u\n  user:\n    {ext}\n"),
+        format!("contexts:\n- name: c\n  context:\n    {ext}\n"),
+    ] {
+        let err = KubeConfig::parse(&yaml).unwrap_err();
+        assert_eq!(
+            err,
+            "error converting *[]NamedExtension into *map[string]runtime.Object: duplicate name \"dup\" in list",
+            "{yaml}"
+        );
+    }
+    // Entries without a name share the empty one.
+    let err = KubeConfig::parse("preferences: {extensions: [{extension: 1}, {extension: 2}]}\n")
+        .unwrap_err();
+    assert!(err.ends_with("duplicate name \"\" in list"), "{err}");
+}
+
+/// `runtime.RawExtension` `null` is a nil object, which the conversion's
+/// duplicate check does not see (apimachinery `runtime/embedded.go`).
+#[test]
+fn a_null_extension_is_replaced_by_a_later_one() {
+    let config = KubeConfig::parse(
+        "extensions: [{name: a, extension: null}, {name: a, extension: 2}]\npreferences: {extensions: [{name: a}, {name: a, extension: 2}]}\n",
+    )
+    .unwrap();
+    assert_eq!(config.extensions.len(), 1);
+    assert_eq!(config.extensions[0].extension, 2);
+    assert_eq!(
+        config.preferences["extensions"],
+        serde_json::json!([{"name": "a", "extension": 2}])
+    );
+}
+
+/// `v1.Preferences.Extensions` is `[]NamedExtension`: other shapes do not
+/// decode.
+#[test]
+fn malformed_preference_extensions_are_rejected() {
+    for value in ["not-an-array", "{a: 1}", "[not-an-object]", "[{name: [a]}]"] {
+        let err =
+            KubeConfig::parse(&format!("preferences: {{extensions: {value}}}\n")).unwrap_err();
+        assert!(err.contains("preferences.extensions"), "{value}: {err}");
+    }
+    // No entries are a nil map, which `omitempty` does not write back.
+    for value in ["null", "[]"] {
+        let config = KubeConfig::parse(&format!("preferences: {{extensions: {value}}}\n")).unwrap();
+        assert!(!config.preferences.contains_key("extensions"), "{value}");
+    }
+}

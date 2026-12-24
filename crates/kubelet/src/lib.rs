@@ -1,5 +1,6 @@
 pub mod admission_metrics;
 pub mod allocation;
+pub mod apparmor;
 pub mod certificate;
 #[doc(hidden)]
 pub mod cli;

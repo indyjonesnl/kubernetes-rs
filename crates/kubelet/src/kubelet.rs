@@ -895,6 +895,9 @@ pub struct Kubelet {
     /// A pod declaring a forbidden sysctl is rejected with reason
     /// `SysctlForbidden`. Upstream `pkg/kubelet/sysctl`.
     pub sysctl_allowlist: crate::sysctl::Allowlist,
+    /// Whether the host can enforce AppArmor, read once at start
+    /// (`apparmor.NewValidator`).
+    pub apparmor_host: Result<(), String>,
     /// UIDs of the pods this process has admitted. Upstream runs the admit
     /// handlers when a pod is added (`HandlePodAdditions`), never on a later
     /// sync, so node pressure must not reject a pod that is already in.
@@ -1671,6 +1674,7 @@ impl Kubelet {
             status_report_state: Mutex::new(StatusReportState::default()),
             static_pods,
             sysctl_allowlist: crate::sysctl::Allowlist::new(&allowed_unsafe_sysctls),
+            apparmor_host: crate::apparmor::validate_host(std::path::Path::new("/sys")),
             admitted_pods: Default::default(),
             rejected_pods: Default::default(),
             admission_lock: Default::default(),
@@ -8634,6 +8638,16 @@ impl Kubelet {
         // `canAdmitPod` (allocation_manager.go:668, predicate.go:118).
         if result.admit {
             result = self.can_admit_pod(pod).await;
+        }
+        // The AppArmor handler follows the predicate one (kubelet.go:1065-1070).
+        if result.admit {
+            if let Err(message) = crate::apparmor::admit(pod, &self.apparmor_host) {
+                result = crate::lifecycle_predicate::PodAdmitResult {
+                    admit: false,
+                    reason: crate::apparmor::NOT_ADMITTED_REASON.to_string(),
+                    message,
+                };
+            }
         }
         // The graceful node shutdown manager, registered last.
         if result.admit {

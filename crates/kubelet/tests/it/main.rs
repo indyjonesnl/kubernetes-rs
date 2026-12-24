@@ -9,6 +9,7 @@
 //! Add a new test file as `tests/it/<name>.rs` plus a `mod <name>;` line
 //! below. A stray `tests/<name>.rs` still compiles -- it just silently
 //! reintroduces a separate binary, which is what this layout avoids.
+mod apparmor_admission;
 mod cas_retry_create_container_error_test;
 mod cas_retry_heartbeat_test;
 mod cas_retry_init_container_test;

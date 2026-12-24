@@ -1005,6 +1005,7 @@ pub async fn run_cli() -> Result<()> {
     }
     // `--encryption-provider-config` (LoadEncryptionConfig,
     // encryptionconfig/config.go:226): a bad file stops startup, as upstream.
+    let mut reload_controller = None;
     let transformers = match &args.upstream.encryption_provider_config {
         Some(path) => {
             let (set, hash) = crate::encryption_config::load_encryption_config_with_hash(path)
@@ -1019,14 +1020,13 @@ pub async fn run_cli() -> Result<()> {
                     &api_server_id,
                     &hash,
                 );
-                let controller = er::DynamicEncryptionConfigContent::new(
+                reload_controller = Some(er::DynamicEncryptionConfigContent::new(
                     "encryption-provider-config-automatic-reload-controller",
                     path,
                     handle.clone(),
                     &hash,
                     &api_server_id,
-                );
-                tokio::spawn(controller.run(er::FILE_CHANGE_POLL_DURATION, stop.clone()));
+                ));
             }
             Some(handle)
         }
@@ -1152,6 +1152,14 @@ pub async fn run_cli() -> Result<()> {
     );
     // API Priority and Fairness: installed before the router is built, which
     // layers it on the protected routes when present (#2704).
+    // etcd.go `start-encryption-provider-config-automatic-reload`.
+    if let Some(controller) = reload_controller {
+        crate::encryption_reload::register_post_start_hook(
+            post_start_hooks::global(),
+            controller,
+            stop.clone(),
+        );
+    }
     post_start_hooks::register_generic_server_hooks(
         post_start_hooks::global(),
         crate::shared_informer_factory::global(),

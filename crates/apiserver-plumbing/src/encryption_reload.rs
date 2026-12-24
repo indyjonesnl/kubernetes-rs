@@ -9,12 +9,8 @@
 //! (`maybeApplyResourceTransformers`, :292-335). Tests port
 //! `controller_test.go` `TestController`.
 //!
-//! Upstream drives a one-key workqueue from a poll of
-//! `EncryptionConfigFileChangePollDuration` (1m); a failed item is re-added
-//! through the queue's rate limiter (`AddRateLimited`). Here the poll loop
-//! sleeps for the rate limiter's exponential backoff after a failure
-//! (`ItemExponentialFailureRateLimiter`, 5ms doubling, capped at the poll
-//! period since the poll would re-add the key by then anyway).
+//! A poll of `EncryptionConfigFileChangePollDuration` (1m) drives a one-key
+//! rate limiting workqueue; the controller is started by a post-start hook.
 //!
 //! KMS plugins are not supported yet, so the parts of upstream that exist for
 //! them (`validateNewTransformersHealth`, closing the old transformers, the
@@ -26,17 +22,19 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use kubernetes_rs_storage::transform::{StaticTransformers, TransformerHandle};
+use tokio::time::Instant;
 use tracing::{error, info};
 
 use crate::encryption_config::{get_encryption_config_hash, load_encryption_config_with_hash};
 use crate::encryption_config_metrics::{self as metrics, Metrics};
+use crate::post_start_hooks::{spawn_starting_hook_with, PostStartHooks};
+use crate::registry::workqueue::ControllerRateLimiter;
 
 /// `EncryptionConfigFileChangePollDuration` (controller.go:42).
 pub const FILE_CHANGE_POLL_DURATION: Duration = Duration::from_secs(60);
 
-/// First delay of `workqueue.DefaultTypedControllerRateLimiter`'s per-item
-/// exponential limiter (`NewTypedItemExponentialFailureRateLimiter(5ms, 1000s)`).
-const RATE_LIMIT_BASE: Duration = Duration::from_millis(5);
+/// `workqueueKey` (controller.go:39).
+const WORKQUEUE_KEY: &str = "key";
 
 type HashFn = dyn Fn(&str) -> Result<String, String> + Send + Sync;
 type LoadFn = dyn Fn(&str) -> Result<(StaticTransformers, String), String> + Send + Sync;
@@ -130,40 +128,54 @@ impl DynamicEncryptionConfigContent {
         }
     }
 
-    /// `Run`: poll the file every `poll`, re-processing sooner after a
-    /// failure. Blocks until `stop` is signaled (the server lifecycle,
-    /// `Run(ctx)` returning on `ctx.Done()`), as upstream.
+    /// `Run`: `wait.PollUntilContextCancel(.., immediate)` adds the one key to
+    /// the workqueue every `poll`; a failed item is re-added through
+    /// `AddRateLimited`, so it is also processed after the rate limiter's
+    /// delay. As upstream, the key is never forgotten, so the backoff grows
+    /// over the process lifetime. Blocks until `stop` is signaled.
     pub async fn run(
         mut self,
         poll: Duration,
         stop: kubernetes_rs_middleware::lifecycle::LifecycleSignal,
     ) {
         info!("Starting controller {}", self.name);
-        let mut failures: u32 = 0;
+        // `workqueue.DefaultTypedControllerRateLimiter`.
+        let mut rate_limiter = ControllerRateLimiter::new();
+        // The pending rate limited add; the delaying queue keeps the earliest
+        // time of a key that is added again.
+        let mut retry_at: Option<Instant> = None;
+        let mut ticker = tokio::time::interval(poll);
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
-            let wait = match self.process_work_item() {
-                Ok(_) => {
-                    failures = 0;
-                    poll
-                }
-                Err(_) => {
-                    let backoff = RATE_LIMIT_BASE
-                        .checked_mul(1u32.checked_shl(failures).unwrap_or(u32::MAX))
-                        .unwrap_or(poll);
-                    failures = failures.saturating_add(1);
-                    backoff.min(poll)
-                }
-            };
             tokio::select! {
-                _ = tokio::time::sleep(wait) => {}
+                biased;
                 _ = stop.signaled() => break,
+                _ = async { tokio::time::sleep_until(retry_at.unwrap()).await },
+                    if retry_at.is_some() => retry_at = None,
+                _ = ticker.tick() => {}
             }
-            if stop.is_signaled() {
-                break;
+            if self.process_work_item().is_err() {
+                let now = Instant::now();
+                let at = now + rate_limiter.when_at(WORKQUEUE_KEY, now);
+                retry_at = Some(retry_at.map_or(at, |pending| pending.min(at)));
             }
         }
         info!("Shutting down controller {}", self.name);
     }
+}
+
+/// The `PostStartHook` of `maybeApplyResourceTransformers` (etcd.go).
+pub const AUTOMATIC_RELOAD_HOOK: &str = "start-encryption-provider-config-automatic-reload";
+
+/// Register [`AUTOMATIC_RELOAD_HOOK`], which starts `controller` and returns.
+pub fn register_post_start_hook(
+    registry: &PostStartHooks,
+    controller: DynamicEncryptionConfigContent,
+    stop: kubernetes_rs_middleware::lifecycle::LifecycleSignal,
+) {
+    spawn_starting_hook_with(registry, AUTOMATIC_RELOAD_HOOK, move || {
+        tokio::spawn(controller.run(FILE_CHANGE_POLL_DURATION, stop));
+    });
 }
 
 #[cfg(test)]
@@ -258,6 +270,49 @@ mod tests {
             .await
             .expect("controller must stop on shutdown")
             .unwrap();
+    }
+
+    /// `AddRateLimited`: 5ms doubling, with no wait for the next poll.
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_item_is_retried_through_the_rate_limiter() {
+        use kubernetes_rs_middleware::lifecycle::LifecycleSignal;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let mut f = tempfile::NamedTempFile::new().unwrap();
+        f.write_all(CONFIG_A.as_bytes()).unwrap();
+        let (mut c, _handle, _m) = controller(&f);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let seen = calls.clone();
+        c.get_encryption_config_hash = Box::new(move |_| {
+            seen.fetch_add(1, Ordering::SeqCst);
+            Err("hash failed".into())
+        });
+        let stop = LifecycleSignal::new("Stop");
+        let task = tokio::spawn(c.run(Duration::from_secs(3600), stop.clone()));
+        // At 0, 5, 15, 35 and 75ms.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(calls.load(Ordering::SeqCst), 5);
+        stop.signal();
+        task.await.unwrap();
+    }
+
+    /// The controller starts from its post-start hook (etcd.go).
+    #[tokio::test]
+    async fn starts_from_a_post_start_hook() {
+        use kubernetes_rs_middleware::lifecycle::LifecycleSignal;
+        let mut f = tempfile::NamedTempFile::new().unwrap();
+        f.write_all(CONFIG_A.as_bytes()).unwrap();
+        let (c, _handle, _m) = controller(&f);
+        let registry = PostStartHooks::new();
+        let stop = LifecycleSignal::new("Stop");
+        register_post_start_hook(&registry, c, stop.clone());
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while registry.check(AUTOMATIC_RELOAD_HOOK) != Some(Ok(())) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("hook finishes");
+        stop.signal();
     }
 
     #[test]

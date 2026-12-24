@@ -122,18 +122,7 @@ fn build_last_applied(config: &Value) -> String {
     {
         annotations.remove(LAST_APPLIED_CONFIG_ANNOTATION);
     }
-    let encoded = serde_json::to_string(&obj).unwrap_or_default();
-    let mut out = String::with_capacity(encoded.len() + 1);
-    for c in encoded.chars() {
-        match c {
-            '<' => out.push_str("\\u003c"),
-            '>' => out.push_str("\\u003e"),
-            '&' => out.push_str("\\u0026"),
-            '\u{2028}' => out.push_str("\\u2028"),
-            '\u{2029}' => out.push_str("\\u2029"),
-            c => out.push(c),
-        }
-    }
+    let mut out = crate::go_json::marshal(&obj);
     out.push('\n');
     out
 }

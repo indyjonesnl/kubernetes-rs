@@ -18,6 +18,7 @@ mod defaults_hostpath;
 mod defaults_sa_token;
 mod defaults_token_request;
 mod fuzz_roundtrip_jsonproto_test;
+mod go_json;
 mod intorstring_lossy_type_guard;
 mod ipaddress_test;
 mod k8s_json_log;

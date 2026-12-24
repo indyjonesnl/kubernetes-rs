@@ -44,7 +44,13 @@ pub fn hash_controller_revision(revision: &ControllerRevision, probe: Option<i32
     let mut bytes = revision
         .data
         .as_ref()
-        .map(|d| serde_json::to_vec(d).unwrap_or_default())
+        // `Data.Raw` as `getPatch` builds it: `json.Marshal` of a map. The
+        // hash takes it as it is (controller_history.go:94-96); the numbers in
+        // it are whatever `getPatch` decoded: `int64` for a DaemonSet
+        // (daemon/update.go), `float64` for a StatefulSet
+        // (statefulset/stateful_set_utils.go), which the producer of the data
+        // has to apply.
+        .map(|d| kubernetes_rs_common::go_json::marshal(d).into_bytes())
         .unwrap_or_default();
     if let Some(p) = probe {
         bytes.extend_from_slice(p.to_string().as_bytes());

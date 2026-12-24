@@ -821,6 +821,10 @@ pub struct CriContainerRuntime {
     /// `UserNamespacesSupport` gate is off (`MakeUserNsManager` returns a
     /// manager that does nothing then).
     userns_manager: Option<Arc<crate::userns::UsernsManager>>,
+    /// The termination grace periods of the pod workers
+    /// (`podSyncStatus.gracePeriod`), shared with the kubelet: a kill running
+    /// here starts over when its pod's period is shortened.
+    pub grace_periods: Arc<crate::lifecycle::PodGracePeriods>,
 }
 
 /// The `kubecontainer.ImageService` of one pull: binds the image spec,
@@ -943,6 +947,7 @@ impl CriContainerRuntime {
             pod_cgroup_parent: None,
             image_pull_throttle: None,
             userns_manager: None,
+            grace_periods: Arc::default(),
         })
     }
 
@@ -4859,8 +4864,23 @@ impl CriContainerRuntime {
     }
 
     /// The kill itself: every running container of `sandboxes`, then the
-    /// sandboxes, then the statuses the runtime is left with.
+    /// sandboxes, then the statuses the runtime is left with. It starts over
+    /// when the pod's grace period is shortened meanwhile. The removal of the
+    /// sandboxes is not part of it, so is never cancelled.
     async fn kill_pod_sandboxes(
+        &self,
+        pod: &Pod,
+        sandboxes: &[v1::PodSandbox],
+        grace_period_seconds: i64,
+    ) -> Result<TerminatedPodStatuses> {
+        self.grace_periods
+            .restart_when_shortened(&pod.metadata.uid, grace_period_seconds, |grace| {
+                self.kill_pod_sandboxes_once(pod, sandboxes, grace)
+            })
+            .await
+    }
+
+    async fn kill_pod_sandboxes_once(
         &self,
         pod: &Pod,
         sandboxes: &[v1::PodSandbox],

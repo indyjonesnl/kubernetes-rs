@@ -589,21 +589,74 @@ pub fn calculate_effective_grace_period(
 /// termination has been asked for, kept so that a retried or later kill never
 /// uses a longer period than an earlier one.
 #[derive(Debug, Default)]
-pub struct PodGracePeriods(std::sync::Mutex<std::collections::HashMap<String, i64>>);
+pub struct PodGracePeriods {
+    periods: std::sync::Mutex<std::collections::HashMap<String, i64>>,
+    /// Woken when a stored period changes (`UpdatePod`'s `cancelFn`).
+    changed: tokio::sync::Notify,
+}
 
 impl PodGracePeriods {
     /// [`calculate_effective_grace_period`] against the stored period, which
     /// the result replaces (`UpdatePod`, pod_workers.go:925-931).
     pub fn effective(&self, pod: &Pod, grace_period_override: Option<i64>) -> i64 {
-        let mut periods = self.0.lock().unwrap();
+        let mut periods = self.periods.lock().unwrap();
         let current = periods.entry(pod.metadata.uid.clone()).or_default();
-        *current = calculate_effective_grace_period(*current, pod, grace_period_override);
+        let previous = *current;
+        *current = calculate_effective_grace_period(previous, pod, grace_period_override);
+        if *current != previous {
+            self.changed.notify_waiters();
+        }
         *current
+    }
+
+    /// Run `kill` with `grace`, and whenever the period of pod `uid` drops
+    /// below the one it runs with, cancel it and run it again with the shorter
+    /// one: `UpdatePod` cancels the in-flight `syncTerminatingPod` when
+    /// `wasGracePeriodShortened` (pod_workers.go:991-995) and the worker
+    /// starts over with the pending update. A pod with no stored period is
+    /// never cancelled.
+    pub async fn restart_when_shortened<F, Fut>(
+        &self,
+        uid: &str,
+        grace: i64,
+        mut kill: F,
+    ) -> Fut::Output
+    where
+        F: FnMut(i64) -> Fut,
+        Fut: std::future::Future,
+    {
+        let mut grace = grace;
+        loop {
+            // Registered before the period is read, so no change is missed.
+            let changed = self.changed.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            if let Some(current) = self.current(uid) {
+                grace = grace.min(current);
+            }
+            let running = kill(grace);
+            tokio::pin!(running);
+            loop {
+                tokio::select! {
+                    output = &mut running => return output,
+                    () = &mut changed => {}
+                }
+                changed.set(self.changed.notified());
+                changed.as_mut().enable();
+                if self.current(uid).is_some_and(|current| current < grace) {
+                    break;
+                }
+            }
+        }
+    }
+
+    fn current(&self, uid: &str) -> Option<i64> {
+        self.periods.lock().unwrap().get(uid).copied()
     }
 
     /// Drop a pod the workers no longer know.
     pub fn forget(&self, uid: &str) {
-        self.0.lock().unwrap().remove(uid);
+        self.periods.lock().unwrap().remove(uid);
     }
 }
 

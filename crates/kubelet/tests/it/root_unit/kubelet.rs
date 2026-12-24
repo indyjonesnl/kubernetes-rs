@@ -6134,3 +6134,39 @@ mod node_lease_tests {
         assert_eq!(spec.renew_time, Some(now));
     }
 }
+
+mod pod_update_grace_tests {
+    use super::__parent::*;
+    use kubernetes_rs_kubelet::kubelet::*;
+    use kubernetes_rs_kubelet::lifecycle::PodGracePeriods;
+
+    // `UpdatePod` shortens the period of a terminating pod on arrival
+    // (pod_workers.go:920-931); any other pod is left to its next sync.
+    #[test]
+    fn only_a_terminating_pod_records_its_shorter_period() {
+        let pod = |grace: i64| -> Pod {
+            serde_json::from_value(serde_json::json!({
+                "apiVersion": "v1", "kind": "Pod",
+                "metadata": {"name": "p", "uid": "u",
+                    "deletionTimestamp": "2026-01-01T00:00:00Z",
+                    "deletionGracePeriodSeconds": grace},
+                "spec": {"containers": [{"name": "c", "image": "i"}]}
+            }))
+            .unwrap()
+        };
+        let states = Mutex::new(HashMap::new());
+        let periods = PodGracePeriods::default();
+        assert_eq!(periods.effective(&pod(30), None), 30);
+        let stored = || periods.effective(&pod(100), None);
+
+        record_pod_update_grace(&states, &periods, &pod(5));
+        assert_eq!(stored(), 30);
+
+        states
+            .lock()
+            .unwrap()
+            .insert("u".to_string(), PodWorkerState::TerminatingPod);
+        record_pod_update_grace(&states, &periods, &pod(5));
+        assert_eq!(stored(), 5);
+    }
+}

@@ -743,7 +743,10 @@ async fn proxy_request_via(
                 // Copy response headers, skipping Content-Length (recalculated from body).
                 for (name, value) in upstream_headers.iter() {
                     let name_str = name.as_str();
-                    if !is_hop_by_hop_header(name_str) {
+                    // `corsRemovingTransport` (upgradeaware.go
+                    // `removeCORSHeaders`): the backend's CORS headers would
+                    // override the ones this server's CORS filter sets.
+                    if !is_hop_by_hop_header(name_str) && !is_backend_cors_header(name_str) {
                         // Always skip upstream Content-Length. reqwest may
                         // decompress the body (gzip/deflate), making the
                         // upstream length wrong. Let Axum set it from the
@@ -844,6 +847,18 @@ async fn proxy_request_via(
             last_error
         )))
         .unwrap())
+}
+
+/// The headers `removeCORSHeaders` strips from a backend's response
+/// (`apimachinery/pkg/util/proxy/upgradeaware.go`).
+fn is_backend_cors_header(name: &str) -> bool {
+    matches!(
+        name,
+        "access-control-allow-credentials"
+            | "access-control-allow-headers"
+            | "access-control-allow-methods"
+            | "access-control-allow-origin"
+    )
 }
 
 /// What one attempt at the backend produced, whichever client sent it.

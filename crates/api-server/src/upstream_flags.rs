@@ -749,6 +749,16 @@ impl UpstreamCompatArgs {
         ))
     }
 
+    /// Install `WithCORS` and `WithHSTS` from the serving flags on the state
+    /// the router is built from (`DefaultBuildHandlerChain`,
+    /// server/config.go:1056-1079).
+    pub fn apply_cors_and_hsts(
+        &self,
+        state: crate::state::ApiServerState,
+    ) -> Result<crate::state::ApiServerState, String> {
+        Ok(state.with_cors(self.cors()?).with_hsts(self.hsts()?))
+    }
+
     /// `--tls-min-version` / `--tls-cipher-suites` as the serving policy
     /// (serving.go:186-193; `cliflag.TLSVersion` / `cliflag.TLSCipherSuites`
     /// from component-base ciphersuites_flag.go). `None` when neither flag is

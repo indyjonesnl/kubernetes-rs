@@ -5,9 +5,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use axum::body::Body;
-use axum::http::{Request, Response};
+use axum::http::{HeaderMap, HeaderValue, Request, Response};
 use axum::routing::any;
-use axum::Router;
+use axum::{Extension, Router};
 use kubernetes_rs_middleware::cors::*;
 use tower::ServiceExt;
 
@@ -177,6 +177,38 @@ async fn cors_filter_preflight_stops_the_chain() {
     assert_eq!(h(&resp, "access-control-allow-origin"), "");
 }
 
+/// `WithCORS` sets its headers before calling the handler, so a header the
+/// handler sets itself replaces the filter's (cors.go).
+#[tokio::test]
+async fn cors_filter_handler_headers_override() {
+    const NAMES: [&str; 5] = [
+        "access-control-allow-origin",
+        "access-control-allow-methods",
+        "access-control-allow-headers",
+        "access-control-expose-headers",
+        "access-control-allow-credentials",
+    ];
+    let cors = Cors::new(&strs(&[".*"]), None, None, None, "true")
+        .unwrap()
+        .unwrap();
+    let app = Router::new()
+        .route("/version", any(|| async { NAMES.map(|n| (n, "handler")) }))
+        .layer(axum::middleware::from_fn_with_state(
+            Arc::new(cors),
+            with_cors,
+        ));
+    let req = Request::builder()
+        .uri("/version")
+        .header("Origin", "http://x.io")
+        .body(Body::empty())
+        .unwrap();
+    let resp = app.oneshot(req).await.unwrap();
+    for name in NAMES {
+        let values: Vec<_> = resp.headers().get_all(name).iter().collect();
+        assert_eq!(values, ["handler"], "{name}");
+    }
+}
+
 #[test]
 fn cors_filter_compile_regex() {
     let patterns = strs(&["endsWithMe$", "^startingWithMe"]);
@@ -199,4 +231,61 @@ fn cors_filter_invalid_pattern_and_empty_list() {
     );
     // No patterns: no CORS support is installed.
     assert!(Cors::new(&[], None, None, None, "true").unwrap().is_none());
+}
+
+/// The headers are set before the handler runs, so it can see them and delete
+/// one (`w.Header().Del`), whether it set that header itself or not; a later
+/// set brings it back and `Add` keeps the filter's value (cors.go).
+#[tokio::test]
+async fn cors_filter_handler_shares_the_header_map() {
+    let cors = Cors::new(&strs(&[".*"]), None, None, None, "true")
+        .unwrap()
+        .unwrap();
+    let app = Router::new()
+        .route(
+            "/version",
+            any(
+                |Extension(set): Extension<CorsResponseHeaders>| async move {
+                    assert_eq!(
+                        set.get("access-control-allow-origin").unwrap(),
+                        "http://example.com"
+                    );
+                    let mut h = HeaderMap::new();
+                    let own = HeaderValue::from_static("handler");
+                    h.insert("access-control-allow-origin", own.clone());
+                    set.move_into(&mut h);
+                    // Set, then Del: gone.
+                    h.remove("access-control-allow-origin");
+                    // The filter's header, deleted.
+                    h.remove("access-control-allow-credentials");
+                    // Del, then Set: present.
+                    h.remove("access-control-allow-headers");
+                    h.insert("access-control-allow-headers", own.clone());
+                    // Add: after the filter's value.
+                    h.append("access-control-expose-headers", own);
+                    h
+                },
+            ),
+        )
+        .layer(axum::middleware::from_fn_with_state(
+            Arc::new(cors),
+            with_cors,
+        ));
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .uri("/version")
+                .header("origin", "http://example.com")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 200);
+    let all = |name: &str| -> Vec<_> { resp.headers().get_all(name).iter().collect() };
+    assert!(all("access-control-allow-origin").is_empty());
+    assert!(all("access-control-allow-credentials").is_empty());
+    assert_eq!(all("access-control-allow-headers"), ["handler"]);
+    assert_eq!(all("access-control-expose-headers"), ["Date", "handler"]);
+    assert_eq!(all("access-control-allow-methods").len(), 1);
 }

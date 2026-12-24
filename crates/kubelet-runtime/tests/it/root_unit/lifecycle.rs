@@ -308,3 +308,45 @@ fn set_termination_grace_period_follows_upstream_table() {
         );
     }
 }
+
+/// `Test_calculateEffectiveGracePeriod` (pod_workers_test.go:2582), then the
+/// stored period of `UpdatePod`, which only decreases.
+#[test]
+fn effective_grace_period_follows_upstream_table_and_only_decreases() {
+    use kubernetes_rs_kubelet_runtime::lifecycle::{
+        calculate_effective_grace_period, PodGracePeriods,
+    };
+
+    let pod_with_grace = |grace: Option<i64>| -> kubernetes_rs_common::resources::Pod {
+        serde_json::from_value(serde_json::json!({
+            "metadata": {"name": "p", "uid": "u"},
+            "spec": {"terminationGracePeriodSeconds": grace, "containers": []}
+        }))
+        .unwrap()
+    };
+
+    for (spec, deletion, requested, want) in [
+        (Some(30), None, None, 30),
+        (Some(30), Some(5), None, 5),
+        (Some(30), Some(5), Some(2), 2),
+        (Some(30), Some(0), None, 1),
+        (Some(30), Some(5), Some(0), 1),
+    ] {
+        let mut p = pod_with_grace(spec);
+        p.metadata.deletion_grace_period_seconds = deletion;
+        assert_eq!(
+            calculate_effective_grace_period(0, &p, requested),
+            want,
+            "spec {spec:?} deletion {deletion:?} override {requested:?}"
+        );
+    }
+
+    let periods = PodGracePeriods::default();
+    let p = pod_with_grace(Some(30));
+    assert_eq!(periods.effective(&p, Some(10)), 10);
+    assert_eq!(periods.effective(&p, Some(20)), 10);
+    assert_eq!(periods.effective(&p, None), 10);
+    assert_eq!(periods.effective(&p, Some(3)), 3);
+    periods.forget(&p.metadata.uid);
+    assert_eq!(periods.effective(&p, None), 30);
+}

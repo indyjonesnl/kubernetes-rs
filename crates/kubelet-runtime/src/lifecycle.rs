@@ -550,16 +550,61 @@ pub fn set_termination_grace_period(pod: &Pod, probe: Option<&Probe>) -> i64 {
     }
 }
 
-/// `calculateEffectiveGracePeriod` (pod_workers.go:1001-1031) for a pod newly
-/// terminating with no kill override: `deletionGracePeriodSeconds` ("bedrock
-/// truth - the apiserver owns telling us this value"), else the pod's own
-/// `terminationGracePeriodSeconds`, never below 1.
-pub fn calculate_effective_grace_period(pod: &Pod) -> i64 {
-    pod.metadata
-        .deletion_grace_period_seconds
-        .or_else(|| pod.spec.as_ref()?.termination_grace_period_seconds)
-        .unwrap_or(0)
-        .max(1)
+/// `calculateEffectiveGracePeriod` (pod_workers.go:1001-1031): the grace
+/// period of a terminating pod, given the one its termination holds so far
+/// (`current`, 0 for a pod newly terminating) and the kill's override. It can
+/// only decrease, and is never below 1. `deletionGracePeriodSeconds` is
+/// "bedrock truth - the apiserver owns telling us this value"; the pod's own
+/// `terminationGracePeriodSeconds` only applies when nothing else did.
+pub fn calculate_effective_grace_period(
+    current: i64,
+    pod: &Pod,
+    grace_period_override: Option<i64>,
+) -> i64 {
+    let mut grace = current;
+    let mut overridden = false;
+    for requested in [
+        pod.metadata.deletion_grace_period_seconds,
+        grace_period_override,
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if grace == 0 || requested < grace {
+            grace = requested;
+            overridden = true;
+        }
+    }
+    if !overridden && grace == 0 {
+        grace = pod
+            .spec
+            .as_ref()
+            .and_then(|s| s.termination_grace_period_seconds)
+            .unwrap_or(0);
+    }
+    grace.max(1)
+}
+
+/// `podSyncStatus.gracePeriod` (pod_workers.go:201) by pod UID: what a pod's
+/// termination has been asked for, kept so that a retried or later kill never
+/// uses a longer period than an earlier one.
+#[derive(Debug, Default)]
+pub struct PodGracePeriods(std::sync::Mutex<std::collections::HashMap<String, i64>>);
+
+impl PodGracePeriods {
+    /// [`calculate_effective_grace_period`] against the stored period, which
+    /// the result replaces (`UpdatePod`, pod_workers.go:925-931).
+    pub fn effective(&self, pod: &Pod, grace_period_override: Option<i64>) -> i64 {
+        let mut periods = self.0.lock().unwrap();
+        let current = periods.entry(pod.metadata.uid.clone()).or_default();
+        *current = calculate_effective_grace_period(*current, pod, grace_period_override);
+        *current
+    }
+
+    /// Drop a pod the workers no longer know.
+    pub fn forget(&self, uid: &str) {
+        self.0.lock().unwrap().remove(uid);
+    }
 }
 
 /// Map a Docker exit code → [`ContainerState::Terminated`] in the canonical

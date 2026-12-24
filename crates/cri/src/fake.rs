@@ -334,6 +334,11 @@ impl FakeCri {
         self.state.lock().unwrap().list_containers_error = Some(message.to_string());
     }
 
+    /// Undo [`FakeCri::fail_list_containers`].
+    pub fn clear_list_containers_failure(&self) {
+        self.state.lock().unwrap().list_containers_error = None;
+    }
+
     /// Make `ContainerStatus` fail with `message` for every container whose
     /// `io.kubernetes.container.name` label is `container_name`.
     pub fn fail_container_status_for(&self, container_name: &str, message: &str) {

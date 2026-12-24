@@ -681,6 +681,8 @@ fn resolve_client_connection(
                 .as_deref()
                 .filter(|f| !f.is_empty())
                 .map(std::path::PathBuf::from);
+            let (client_cert_pem, client_key_pem) =
+                cfg.static_client_cert_pem().unwrap_or_default();
             let config = ClientConfig {
                 base_url,
                 token: cfg.get_token()?.filter(|t| !t.is_empty()),
@@ -688,8 +690,8 @@ fn resolve_client_connection(
                 ca_pem: cfg
                     .get_ca_cert_pem()?
                     .map(|b| String::from_utf8_lossy(&b).into_owned()),
-                client_cert_pem: cfg.get_client_cert_pem().ok().flatten(),
-                client_key_pem: cfg.get_client_key_pem().ok().flatten(),
+                client_cert_pem,
+                client_key_pem,
                 insecure_skip_tls_verify: insecure_flag
                     || cfg.should_skip_tls_verify().unwrap_or(false),
             };

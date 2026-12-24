@@ -116,6 +116,8 @@ pub struct ApiClient {
     /// The clients built for the exec plugin's current client certificate
     /// (`UpdateTransportConfig` installs `GetCertHolder`, exec.go:176-214).
     exec_identity: Arc<std::sync::Mutex<Option<ExecIdentityClients>>>,
+    /// Client certificate files to re-read ([`Self::with_client_cert_files`]).
+    cert_rotation: Option<Arc<CertRotation>>,
     /// Total timeout of the CRUD client (`rest.Config.Timeout`, applied as
     /// `http.Client.Timeout`, rest/transport.go `HTTPClientFor`). `None` is no
     /// timeout (`Timeout == 0`). `with_tls` keeps the 60s safety default
@@ -158,6 +160,9 @@ struct BaseTls {
     server_name_set: bool,
     /// `rest.Config.Proxy`.
     proxy: Option<reqwest::Url>,
+    /// Asked for the client certificate on every TLS handshake
+    /// (`GetClientCertificate`), in place of a static identity.
+    client_cert: Option<Arc<dyn rustls::client::ResolvesClientCert>>,
     /// `http.ProxyFromEnvironment`, which applies without one.
     env_proxy: crate::env_proxy::EnvProxy,
     /// Redirects are followed by [`ApiClient::round_trip`], so that each hop
@@ -179,6 +184,7 @@ impl BaseTls {
         self.insecure_skip_tls_verify
             || self.ca_pem.is_some()
             || identity.is_some()
+            || self.client_cert.is_some()
             || self.server_name_set
             || self.proxy.is_some()
     }
@@ -202,8 +208,13 @@ struct TunnelSpec {
 }
 
 impl Tunnelled {
-    /// A tunnel presenting `identity` until a client build replaces it.
-    fn start(spec: TunnelSpec, identity: Option<ClientIdentity>) -> Result<Self> {
+    /// A tunnel presenting `identity` until a client build replaces it, or
+    /// whatever `client_cert` resolves on each handshake with an `https` proxy.
+    fn start(
+        spec: TunnelSpec,
+        identity: Option<ClientIdentity>,
+        client_cert: Option<Arc<dyn rustls::client::ResolvesClientCert>>,
+    ) -> Result<Self> {
         let presented = Arc::new(std::sync::Mutex::new(identity));
         let proxy_identity = presented.clone();
         let tls = spec.clone();
@@ -213,11 +224,12 @@ impl Tunnelled {
             spec.port,
             Box::new(move || {
                 let identity = proxy_identity.lock().unwrap_or_else(|e| e.into_inner());
-                let mut config = name_override_tls_config(
-                    tls.name.clone(),
+                let mut config = preconfigured_tls_config(
+                    Some(tls.name.clone()),
                     tls.insecure_skip_tls_verify,
                     tls.ca_pem.as_deref(),
                     identity.as_ref(),
+                    client_cert.clone(),
                 )?;
                 // Unlike an IP override, a DNS name is sent as SNI.
                 config.enable_sni = true;
@@ -236,15 +248,25 @@ impl BaseTls {
     /// The same server trust with no client identity. It has a tunnel of its
     /// own: a tunnel presents the identity of the client last built over it.
     fn without_identity(&self) -> Result<Self> {
+        self.presenting(None, None)
+    }
+
+    /// The same server trust presenting `identity` or `client_cert`.
+    fn presenting(
+        &self,
+        identity: Option<ClientIdentity>,
+        client_cert: Option<Arc<dyn rustls::client::ResolvesClientCert>>,
+    ) -> Result<Self> {
         let tunnel = self
             .tunnel
             .as_ref()
-            .map(|t| Tunnelled::start(t.spec.clone(), None))
+            .map(|t| Tunnelled::start(t.spec.clone(), identity.clone(), client_cert.clone()))
             .transpose()?;
         Ok(Self {
             insecure_skip_tls_verify: self.insecure_skip_tls_verify,
             ca_pem: self.ca_pem.clone(),
-            identity: None,
+            identity,
+            client_cert,
             verify_name: self.verify_name.clone(),
             pinned: self.pinned.clone(),
             tunnel,
@@ -374,15 +396,17 @@ impl rustls::client::danger::ServerCertVerifier for AcceptAnyVerifier {
     }
 }
 
-/// The rustls config for a `tls-server-name` that reqwest cannot express (an
-/// IP literal, and the TLS to an `https` proxy): the same trust (webpki roots,
+/// The rustls config for what reqwest cannot express: a `tls-server-name` (an
+/// IP literal, and the TLS to an `https` proxy) or a certificate chosen on
+/// each handshake (`client_cert`). It has the same trust (webpki roots,
 /// or the kubeconfig CA) and client identity as the reqwest builder would use,
 /// with [`FixedNameVerifier`].
-fn name_override_tls_config(
-    name: rustls::pki_types::ServerName<'static>,
+fn preconfigured_tls_config(
+    name: Option<rustls::pki_types::ServerName<'static>>,
     insecure: bool,
     ca_pem: Option<&[u8]>,
     identity: Option<&ClientIdentity>,
+    client_cert: Option<Arc<dyn rustls::client::ResolvesClientCert>>,
 ) -> Result<rustls::ClientConfig> {
     use rustls::pki_types::pem::PemObject;
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
@@ -399,22 +423,24 @@ fn name_override_tls_config(
                     .context("adding kubeconfig CA certificate")?;
             }
         }
-        Arc::new(FixedNameVerifier {
-            inner: rustls::client::WebPkiServerVerifier::builder_with_provider(
-                Arc::new(roots),
-                provider.clone(),
-            )
-            .build()
-            .context("building the server certificate verifier")?,
-            name,
-        })
+        let inner = rustls::client::WebPkiServerVerifier::builder_with_provider(
+            Arc::new(roots),
+            provider.clone(),
+        )
+        .build()
+        .context("building the server certificate verifier")?;
+        match name.clone() {
+            Some(name) => Arc::new(FixedNameVerifier { inner, name }),
+            None => inner,
+        }
     };
     let builder = rustls::ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()?
         .dangerous()
         .with_custom_certificate_verifier(verifier);
-    let mut cfg = match identity {
-        Some(id) => {
+    let mut cfg = match (client_cert, identity) {
+        (Some(resolver), _) => builder.with_client_cert_resolver(resolver),
+        (None, Some(id)) => {
             let certs = rustls::pki_types::CertificateDer::pem_slice_iter(&id.pem)
                 .collect::<Result<Vec<_>, _>>()
                 .context("parsing client certificate")?;
@@ -424,11 +450,14 @@ fn name_override_tls_config(
                 .with_client_auth_cert(certs, key)
                 .context("building client identity")?
         }
-        None => builder.with_no_client_auth(),
+        (None, None) => builder.with_no_client_auth(),
     };
     // Go sends no SNI when `ServerName` is an IP; the URL host (possibly a DNS
     // name) must not leak into the ClientHello.
-    cfg.enable_sni = false;
+    cfg.enable_sni = name.is_none();
+    // `TLSConfigFor` sets no `ClientSessionCache`, so Go never resumes. A
+    // resumed session would keep the old certificate and ask for none.
+    cfg.resumption = rustls::client::Resumption::disabled();
     cfg.alpn_protocols = vec![b"http/1.1".to_vec()];
     Ok(cfg)
 }
@@ -461,6 +490,180 @@ impl reqwest::dns::Resolve for OriginalHostResolver {
             Ok(Box::new(addrs.into_iter()) as reqwest::dns::Addrs)
         })
     }
+}
+
+/// Runs every `dynamicClientCert.run`: upstream starts it as its own
+/// goroutine (transport/cache.go), whoever builds the transport.
+static ROTATION_RUNTIME: std::sync::LazyLock<std::io::Result<tokio::runtime::Runtime>> =
+    std::sync::LazyLock::new(|| {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .thread_name("cert-rotation")
+            .enable_time()
+            .build()
+    });
+
+/// The state of a rotating file client certificate (`dynamicClientCert`,
+/// transport/cert_rotation.go).
+struct CertRotation {
+    rotator: Arc<crate::cert_rotation::ClientCertRotator<CertReload>>,
+    /// Signalled on rotation (`connDialer.CloseAll`).
+    rotated: tokio::sync::watch::Sender<()>,
+    /// The clients presenting the certificate, dropped on rotation to close
+    /// their idle connections. Weak: they hold this through their TLS config.
+    clients: std::sync::Weak<std::sync::Mutex<Option<ExecIdentityClients>>>,
+    /// `dynamicClientCert.run`.
+    task: std::sync::OnceLock<tokio::task::AbortHandle>,
+}
+
+impl Drop for CertRotation {
+    fn drop(&mut self) {
+        if let Some(task) = self.task.get() {
+            task.abort();
+        }
+    }
+}
+
+type CertReload = Box<dyn Fn() -> Result<crate::cert_rotation::CertKeyPair> + Send + Sync>;
+
+impl CertRotation {
+    /// Close every connection
+    /// (`connDialer.CloseAll`). `ApiClient::client` and `stream_client` hold
+    /// none: while rotating, `with_exec_creds_on` moves every request onto
+    /// `clients`, so dropping those empties every pool.
+    fn rotate(&self) {
+        if let Some(clients) = self.clients.upgrade() {
+            clients.lock().unwrap().take();
+        }
+        self.rotated.send_replace(());
+    }
+}
+
+impl std::fmt::Debug for CertRotation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("CertRotation")
+    }
+}
+
+/// `dynamicClientCert.GetClientCertificate`: the certificate is loaded (cached
+/// for a second) and compared on every handshake.
+#[derive(Debug)]
+struct RotatingCert(Arc<CertRotation>);
+
+impl rustls::client::ResolvesClientCert for RotatingCert {
+    fn resolve(
+        &self,
+        _root_hint_subjects: &[&[u8]],
+        _sigschemes: &[rustls::SignatureScheme],
+    ) -> Option<Arc<rustls::sign::CertifiedKey>> {
+        let loaded = self
+            .0
+            .rotator
+            .load_client_cert()
+            .and_then(|(cert, rotated)| {
+                if rotated {
+                    self.0.rotate();
+                }
+                cert.certified_key()
+            });
+        match loaded {
+            Ok(key) => Some(Arc::new(key)),
+            Err(e) => {
+                tracing::error!("Loading client cert failed: {e:#}");
+                let failed = Arc::new(FailedCert(format!("{e:#}")));
+                // rustls signs whatever the chain holds, which fails the
+                // handshake. The chain is not empty all the same: an empty one
+                // is a valid anonymous reply, this one no server can accept.
+                let unusable = vec![rustls::pki_types::CertificateDer::from(vec![0])];
+                Some(Arc::new(rustls::sign::CertifiedKey::new(unusable, failed)))
+            }
+        }
+    }
+
+    fn has_certs(&self) -> bool {
+        true
+    }
+}
+
+/// A certificate that failed to load. Go fails the handshake with
+/// `GetClientCertificate`'s error, while rustls goes on without a certificate
+/// when `resolve` returns none, so this one fails to sign.
+#[derive(Debug, Clone)]
+struct FailedCert(String);
+
+impl rustls::sign::SigningKey for FailedCert {
+    fn choose_scheme(
+        &self,
+        offered: &[rustls::SignatureScheme],
+    ) -> Option<Box<dyn rustls::sign::Signer>> {
+        let scheme = *offered.first()?;
+        Some(Box::new(FailedSigner(self.clone(), scheme)))
+    }
+
+    fn algorithm(&self) -> rustls::SignatureAlgorithm {
+        rustls::SignatureAlgorithm::Unknown(0)
+    }
+}
+
+#[derive(Debug)]
+struct FailedSigner(FailedCert, rustls::SignatureScheme);
+
+impl rustls::sign::Signer for FailedSigner {
+    fn sign(&self, _message: &[u8]) -> Result<Vec<u8>, rustls::Error> {
+        Err(rustls::Error::General(self.0 .0.clone()))
+    }
+
+    fn scheme(&self) -> rustls::SignatureScheme {
+        self.1
+    }
+}
+
+/// What Go reports for a connection `CloseAll` closed.
+const CONNECTION_CLOSED: &str = "use of closed network connection";
+
+/// Whether `e` is the reading of a body [`CONNECTION_CLOSED`] ended.
+pub(crate) fn is_closed_connection(e: &(dyn std::error::Error + 'static)) -> bool {
+    std::iter::successors(Some(e), |e| e.source()).any(|e| e.to_string() == CONNECTION_CLOSED)
+}
+
+/// `response`, reading its body failing with `reason` once `cancel`
+/// resolves.
+fn fail_body_on(
+    response: reqwest::Response,
+    cancel: impl std::future::Future<Output = ()> + Send + 'static,
+    reason: &'static str,
+) -> Result<reqwest::Response> {
+    let head = response_head(&response);
+    let chunks = Box::pin(response.bytes_stream());
+    let state = Some((chunks, Box::pin(cancel)));
+    let body = futures::stream::unfold(state, move |state| async move {
+        let (mut chunks, mut cancel) = state?;
+        tokio::select! {
+            biased;
+            () = &mut cancel => Some((Err(std::io::Error::other(reason)), None)),
+            chunk = chunks.next() => {
+                let chunk = chunk?.map_err(std::io::Error::other);
+                Some((chunk, Some((chunks, cancel))))
+            }
+        }
+    });
+    Ok(head.body(reqwest::Body::wrap_stream(body))?.into())
+}
+
+/// Resolves at the rotation `rx` has not seen yet.
+async fn rotation(mut rx: tokio::sync::watch::Receiver<()>) {
+    if rx.changed().await.is_err() {
+        std::future::pending().await
+    }
+}
+
+fn identity_pem(cert: &[u8], key: &[u8]) -> String {
+    let mut pem = String::from_utf8_lossy(cert).into_owned();
+    if !pem.ends_with('\n') {
+        pem.push('\n');
+    }
+    pem.push_str(&String::from_utf8_lossy(key));
+    pem
 }
 
 /// CRUD and stream clients presenting one exec-provided client certificate.
@@ -561,13 +764,19 @@ fn build_reqwest_client_with(
     {
         builder = builder.redirect(reqwest::redirect::Policy::none());
     }
-    if let Some(name) = tls.verify_name.clone() {
-        builder = builder.use_preconfigured_tls(name_override_tls_config(
-            name,
+    let preconfigured = tls.verify_name.is_some() || tls.client_cert.is_some();
+    if preconfigured {
+        let mut config = preconfigured_tls_config(
+            tls.verify_name.clone(),
             tls.insecure_skip_tls_verify,
             tls.ca_pem.as_deref(),
             identity,
-        )?);
+            tls.client_cert.clone(),
+        )?;
+        if tls.verify_name.is_none() && !http1_only && tls.pinned.is_none() {
+            config.alpn_protocols.insert(0, b"h2".to_vec());
+        }
+        builder = builder.use_preconfigured_tls(config);
     } else if tls.insecure_skip_tls_verify {
         builder = builder.danger_accept_invalid_certs(true);
     } else if let Some(ref ca) = tls.ca_pem {
@@ -576,7 +785,7 @@ fn build_reqwest_client_with(
         builder = builder.add_root_certificate(cert);
     }
     // The IP-override rustls config above already carries the identity.
-    if let Some(id) = identity.filter(|_| tls.verify_name.is_none()) {
+    if let Some(id) = identity.filter(|_| !preconfigured) {
         builder = builder.identity(id.id.clone());
     }
     if let Some(t) = total_timeout {
@@ -1259,7 +1468,7 @@ impl ApiClient {
             {
                 // An IP is verified against the certificate's IP SANs and sent
                 // as no SNI (Go, `tls.Config.ServerName`); the URL stays on the
-                // configured server (see `name_override_tls_config`).
+                // configured server (see `preconfigured_tls_config`).
                 verify_name = Some(rustls::pki_types::ServerName::IpAddress(ip.into()));
             } else if url.scheme() == "https" && url.host_str() != Some(name) {
                 // Go applies `ServerName` to TLS only.
@@ -1331,7 +1540,7 @@ impl ApiClient {
                     insecure_skip_tls_verify,
                     ca_pem: ca_pem.clone(),
                 };
-                Some(Tunnelled::start(spec, identity.clone())?)
+                Some(Tunnelled::start(spec, identity.clone(), None)?)
             }
             None => None,
         };
@@ -1353,6 +1562,7 @@ impl ApiClient {
             proxy,
             env_proxy,
             manual_redirects: Default::default(),
+            client_cert: None,
         });
         let build_client = |total_timeout: Option<std::time::Duration>| -> Result<Client> {
             build_reqwest_client(&base_tls, base_tls.identity.as_ref(), total_timeout)
@@ -1383,6 +1593,7 @@ impl ApiClient {
             static_cert_auth: base_tls.identity.is_some(),
             base_tls,
             exec_identity: Arc::new(std::sync::Mutex::new(None)),
+            cert_rotation: None,
             request_timeout: Some(DEFAULT_REQUEST_TIMEOUT),
             stream_timeout: None,
             content: crate::content::ContentConfig::default(),
@@ -1483,6 +1694,7 @@ impl ApiClient {
             base_tls: self.base_tls.clone(),
             static_cert_auth: self.static_cert_auth,
             exec_identity: self.exec_identity.clone(),
+            cert_rotation: self.cert_rotation.clone(),
             request_timeout: self.request_timeout,
             stream_timeout: self.stream_timeout,
             content: self.content.clone(),
@@ -1518,6 +1730,7 @@ impl ApiClient {
         out.async_token_source = None;
         out.basic_auth = None;
         out.exec_auth = None;
+        out.cert_rotation = None;
         out.static_cert_auth = false;
         out.exec_identity = Arc::new(std::sync::Mutex::new(None));
         out.extra_headers
@@ -1734,6 +1947,77 @@ impl ApiClient {
         self.token.clone()
     }
 
+    /// Present the client certificate of these files and follow its rotation
+    /// (`TLSConfig.ReloadTLSFiles`, transport/cache.go: `certRotatingDialer`):
+    /// the files are re-read on a TLS handshake and every
+    /// `CertCallbackRefreshDuration`, at most once a second, and a new pair
+    /// closes the connections made with the old one: requests in flight, bodies
+    /// and watches. An upgraded stream stays open, as upstream: `CloseAll` covers what
+    /// the transport dialed, while `websocket.RoundTripperFor` and
+    /// `spdy.RoundTripperFor` dial on their own with only `TLSConfigFor`.
+    pub fn with_client_cert_files(
+        self,
+        cert_file: impl Into<std::path::PathBuf>,
+        key_file: impl Into<std::path::PathBuf>,
+    ) -> Result<Self> {
+        self.with_client_cert_files_every(
+            cert_file,
+            key_file,
+            crate::cert_rotation::CERT_CALLBACK_REFRESH_DURATION,
+        )
+    }
+
+    /// [`Self::with_client_cert_files`] with an explicit poll period (tests).
+    pub fn with_client_cert_files_every(
+        mut self,
+        cert_file: impl Into<std::path::PathBuf>,
+        key_file: impl Into<std::path::PathBuf>,
+        refresh: std::time::Duration,
+    ) -> Result<Self> {
+        let (cert_file, key_file) = (cert_file.into(), key_file.into());
+        // `loadTLSFiles` reads the files, so an unreadable one fails here. What
+        // they hold is not checked until a handshake asks for the certificate.
+        for file in [&cert_file, &key_file] {
+            std::fs::read(file).with_context(|| format!("reading {}", file.display()))?;
+        }
+        let reload: CertReload = Box::new(crate::cert_rotation::caching_certificate_loader(
+            crate::cert_rotation::file_reloader(cert_file, key_file),
+        ));
+        let rotator = Arc::new(crate::cert_rotation::ClientCertRotator::new(reload));
+        // So that a pair good now is what a later one replaces. A bad one fails
+        // the handshake, and `run` retries and logs it.
+        let _ = rotator.load_client_cert();
+        let rotation = Arc::new(CertRotation {
+            rotator: rotator.clone(),
+            rotated: tokio::sync::watch::channel(()).0,
+            clients: Arc::downgrade(&self.exec_identity),
+            task: std::sync::OnceLock::new(),
+        });
+        let weak = Arc::downgrade(&rotation);
+        let runtime = ROTATION_RUNTIME
+            .as_ref()
+            .map_err(|e| anyhow::anyhow!("starting certificate rotation: {e}"))?;
+        let task = runtime.spawn(async move {
+            rotator
+                .run(refresh, |_| {
+                    if let Some(rotation) = weak.upgrade() {
+                        rotation.rotate();
+                    }
+                })
+                .await
+        });
+        let _ = rotation.task.set(task.abort_handle());
+        let tls = self.base_tls.presenting(
+            self.base_tls.identity.clone(),
+            Some(Arc::new(RotatingCert(rotation.clone()))),
+        )?;
+        self.base_tls = Arc::new(tls);
+        self.cert_rotation = Some(rotation);
+        // A certificate is configured: it wins over an exec plugin.
+        self.static_cert_auth = true;
+        Ok(self)
+    }
+
     /// Authenticate requests through an exec credential plugin
     /// (`UpdateTransportConfig` installs `exec.roundTripper`, exec.go:176-214).
     pub fn with_exec_authenticator(mut self, a: Arc<crate::exec_auth::Authenticator>) -> Self {
@@ -1796,6 +2080,11 @@ impl ApiClient {
         // transport/config.go:105-107).
         if !username.is_empty() {
             self = self.with_basic_auth(username, password)?;
+        }
+        // `ReloadTLSFiles` (transport/transport.go `loadTLSFiles`): every
+        // client of a certificate configured as files follows its rotation.
+        if let Some((cert, key)) = config.client_cert_files() {
+            self = self.with_client_cert_files(cert, key)?;
         }
         if let Some(path) = user.token_file.as_deref().filter(|p| !p.is_empty()) {
             self = self.with_bearer_token_file(path)?;
@@ -1873,6 +2162,16 @@ impl ApiClient {
         reqwest::RequestBuilder,
         Option<Arc<crate::exec_auth::Credentials>>,
     )> {
+        // A rotating file certificate: the request goes through the client
+        // that presents the current one. It wins over an exec plugin.
+        if self.cert_rotation.is_some() {
+            // The certificate comes from the resolver in `base_tls`.
+            let client = self.identity_client(String::new(), kind)?;
+            let built = request
+                .build()
+                .context("building request for the client certificate")?;
+            return Ok((reqwest::RequestBuilder::from_parts(client, built), None));
+        }
         let Some(auth) = &self.exec_auth else {
             return Ok((request, None));
         };
@@ -1944,33 +2243,42 @@ impl ApiClient {
         cert: &crate::exec_auth::ClientCert,
         kind: ClientKind,
     ) -> Result<Client> {
-        let mut identity_pem = cert.certificate_pem.clone();
-        if !identity_pem.ends_with('\n') {
-            identity_pem.push('\n');
-        }
-        identity_pem.push_str(&cert.key_pem);
+        self.identity_client(
+            identity_pem(cert.certificate_pem.as_bytes(), cert.key_pem.as_bytes()),
+            kind,
+        )
+    }
+
+    /// The client presenting `identity_pem`, built on its first use.
+    fn identity_client(&self, identity_pem: String, kind: ClientKind) -> Result<Client> {
         let timeouts = (self.request_timeout, self.stream_timeout);
         let mut guard = self.exec_identity.lock().unwrap();
         if guard
             .as_ref()
             .is_none_or(|c| c.identity_pem != identity_pem || c.timeouts != timeouts)
         {
-            let identity = ClientIdentity::from_pem(identity_pem.as_bytes())
-                .context("building client identity from the exec plugin's certificate")?;
+            let identity = match &self.cert_rotation {
+                // `RotatingCert` presents it.
+                Some(_) => None,
+                None => Some(
+                    ClientIdentity::from_pem(identity_pem.as_bytes())
+                        .context("building client identity from the client certificate")?,
+                ),
+            };
             *guard = Some(ExecIdentityClients {
                 client: build_reqwest_client(
                     &self.base_tls,
-                    Some(&identity),
+                    identity.as_ref(),
                     self.request_timeout,
                 )?,
                 stream_client: build_reqwest_client(
                     &self.base_tls,
-                    Some(&identity),
+                    identity.as_ref(),
                     self.stream_timeout,
                 )?,
                 upgrade_client: build_reqwest_client_with(
                     &self.base_tls,
-                    Some(&identity),
+                    identity.as_ref(),
                     None,
                     true,
                 )?,
@@ -2168,23 +2476,11 @@ impl ApiClient {
         let Some(ctx) = self.context.clone() else {
             return Ok(response);
         };
-        let head = response_head(&response);
-        let chunks = Box::pin(response.bytes_stream());
-        let cancelled = Box::pin(async move { ctx.cancelled().await });
-        let body = futures::stream::unfold(Some((chunks, cancelled)), |state| async {
-            let (mut chunks, mut cancelled) = state?;
-            tokio::select! {
-                biased;
-                () = &mut cancelled => {
-                    Some((Err(std::io::Error::other("context canceled")), None))
-                }
-                chunk = chunks.next() => {
-                    let chunk = chunk?.map_err(std::io::Error::other);
-                    Some((chunk, Some((chunks, cancelled))))
-                }
-            }
-        });
-        Ok(head.body(reqwest::Body::wrap_stream(body))?.into())
+        fail_body_on(
+            response,
+            async move { ctx.cancelled().await },
+            "context canceled",
+        )
     }
 
     /// The `ResponseSize` half of `Request.Do` (rest/request.go:1141-1144):
@@ -2214,6 +2510,32 @@ impl ApiClient {
             })),
         };
         Ok(head.body(body)?.into())
+    }
+
+    /// One attempt of [`Self::send_attempts`]. With a rotating certificate,
+    /// `connDialer.CloseAll` fails the attempt in flight and the reading of
+    /// its body; the retry loop treats that like any lost connection, on a
+    /// client built after the rotation.
+    async fn attempt(
+        &self,
+        request: reqwest::RequestBuilder,
+        stream: bool,
+        timeout: Option<std::time::Duration>,
+    ) -> Result<reqwest::Response> {
+        let Some(rotating) = &self.cert_rotation else {
+            return self.round_trip(request, timeout).await;
+        };
+        // One subscription, taken before the client, covers the request and
+        // its body: no rotation can fall between them.
+        let closed = rotating.rotated.subscribe();
+        let (request, _) = self.with_exec_creds(request, stream).await?;
+        tokio::select! {
+            biased;
+            () = rotation(closed.clone()) => Err(anyhow::anyhow!(CONNECTION_CLOSED)),
+            result = self.round_trip(request, timeout) => {
+                fail_body_on(result?, rotation(closed), CONNECTION_CLOSED)
+            }
+        }
     }
 
     async fn send_attempts(
@@ -2259,7 +2581,7 @@ impl ApiClient {
             } else {
                 self.request_timeout
             };
-            let result = self.round_trip(current, timeout).await;
+            let result = self.attempt(current, stream, timeout).await;
             if let Some(size) = size {
                 crate::metrics::request_size(verb, host, size);
             }

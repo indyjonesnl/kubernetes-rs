@@ -1215,8 +1215,7 @@ pub async fn run_api_mode(
             let ca = cfg.get_ca_cert_pem()?;
             let insecure = cfg.should_skip_tls_verify().unwrap_or(false);
             // Client cert/key for mTLS auth (#1578).
-            let cert = cfg.get_client_cert_pem()?;
-            let key = cfg.get_client_key_pem()?;
+            let (cert, key) = cfg.static_client_cert_pem()?;
             kubeconfig = Some(cfg);
             (server, ca, insecure, cert, key)
         } else {

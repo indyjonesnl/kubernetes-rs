@@ -4,7 +4,12 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use kubernetes_rs_client::cert_rotation::{file_reloader, CertKeyPair, ClientCertRotator};
+use kubernetes_rs_client::cert_rotation::{
+    caching_certificate_loader, file_reloader, CertKeyPair, ClientCertRotator,
+};
+use kubernetes_rs_client::http::ApiClient;
+use kubernetes_rs_client::kubeconfig::KubeConfig;
+use kubernetes_rs_client::watch::watch_stream;
 
 /// A fresh self-signed (cert PEM, key PEM).
 fn material(cn: &str) -> (String, String) {
@@ -195,6 +200,57 @@ fn file_reloader_validates_and_errors_on_missing() {
     assert!(file_reloader(&c, &k)().is_err());
 }
 
+/// `cachingCertificateLoader` (transport/transport.go:376-403): a load, failed
+/// or not, is reused for a second.
+#[test]
+fn a_certificate_load_is_cached_for_a_second() {
+    let (a, b) = (material("a"), material("b"));
+    let cur = Arc::new(Mutex::new(Some(a.clone())));
+    let c2 = cur.clone();
+    let load = caching_certificate_loader(move || match &*c2.lock().unwrap() {
+        Some(m) => Ok(pair(m)),
+        None => Err(anyhow::anyhow!("unreadable")),
+    });
+    let stale = || std::thread::sleep(Duration::from_millis(1100));
+
+    *cur.lock().unwrap() = None;
+    assert_eq!(load().unwrap(), pair(&a));
+    stale();
+    assert!(load().is_err());
+    *cur.lock().unwrap() = Some(b.clone());
+    assert!(load().is_err());
+    stale();
+    assert_eq!(load().unwrap(), pair(&b));
+}
+
+/// `loadTLSFiles` reloads when the data fields are empty, not only absent.
+#[test]
+fn empty_inline_certificate_data_leaves_the_files_rotating() {
+    let config = KubeConfig::parse(
+        r#"
+apiVersion: v1
+kind: Config
+current-context: x
+clusters: [{name: c, cluster: {server: "https://127.0.0.1:6443"}}]
+contexts: [{name: x, context: {cluster: c, user: u}}]
+users:
+- name: u
+  user:
+    client-certificate: /c.pem
+    client-key: /k.pem
+    client-certificate-data: ""
+    client-key-data: ""
+"#,
+    )
+    .unwrap();
+    assert_eq!(
+        config.client_cert_files(),
+        Some(("/c.pem".to_string(), "/k.pem".to_string()))
+    );
+    // Files are not parsed when the client is constructed.
+    assert_eq!(config.static_client_cert_pem().unwrap(), (None, None));
+}
+
 #[tokio::test]
 async fn run_calls_on_rotation_after_the_file_changes() {
     let (a, b) = (material("a"), material("b"));
@@ -241,4 +297,248 @@ async fn a_pending_retry_survives_a_later_failure() {
         _ = tokio::time::sleep(Duration::from_millis(16)) => {}
     }
     assert_eq!(*attempts.lock().unwrap(), vec![0, 5, 10, 15]);
+}
+
+/// `connDialer.CloseAll`: a rotation ends the watches opened with the old
+/// certificate.
+#[tokio::test]
+async fn a_rotation_ends_open_watches() {
+    use futures::StreamExt;
+
+    let watch = axum::routing::get(|| async {
+        axum::body::Body::from_stream(futures::stream::pending::<Result<Vec<u8>, std::io::Error>>())
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        axum::serve(listener, axum::Router::new().route("/x", watch))
+            .await
+            .unwrap();
+    });
+    let d = tempfile::tempdir().unwrap();
+    let (c, k) = (d.path().join("c.pem"), d.path().join("k.pem"));
+    let write = |m: (String, String)| {
+        std::fs::write(&c, m.0).unwrap();
+        std::fs::write(&k, m.1).unwrap();
+    };
+    write(material("a"));
+    let client = ApiClient::with_tls(&url, false, None, None, None, None)
+        .unwrap()
+        .with_client_cert_files_every(&c, &k, Duration::from_millis(10))
+        .unwrap();
+    let mut stream = Box::pin(
+        watch_stream::<serde_json::Value>(&client, "/x", None)
+            .await
+            .unwrap(),
+    );
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), stream.next())
+            .await
+            .is_err(),
+        "the watch stays open without a rotation"
+    );
+    write(material("b"));
+    let end = tokio::time::timeout(Duration::from_secs(10), stream.next()).await;
+    assert!(end.expect("the watch must end").is_none());
+}
+
+/// `connDialer.CloseAll` closes idle connections too: after a rotation the next
+/// request does not reuse the pooled one.
+#[tokio::test]
+async fn a_rotation_drops_idle_pooled_connections() {
+    use axum::extract::ConnectInfo;
+    use std::net::SocketAddr;
+
+    let peer = axum::routing::get(|ConnectInfo(peer): ConnectInfo<SocketAddr>| async move {
+        axum::Json(peer.port())
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        let app = axum::Router::new().route("/x", peer);
+        axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await
+        .unwrap();
+    });
+    let d = tempfile::tempdir().unwrap();
+    let (c, k) = (d.path().join("c.pem"), d.path().join("k.pem"));
+    let write = |m: (String, String)| {
+        std::fs::write(&c, m.0).unwrap();
+        std::fs::write(&k, m.1).unwrap();
+    };
+    write(material("a"));
+    let client = ApiClient::with_tls(&url, false, None, None, None, None)
+        .unwrap()
+        .with_client_cert_files_every(&c, &k, Duration::from_millis(10))
+        .unwrap();
+
+    let first: u16 = client.get("/x").await.unwrap();
+    let reused: u16 = client.get("/x").await.unwrap();
+    assert_eq!(first, reused, "the connection is pooled");
+
+    write(material("b"));
+    // Past the one-second certificate cache and a poll of the rotator.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let after: u16 = client.get("/x").await.unwrap();
+    assert_ne!(first, after);
+}
+
+/// The rotator polls on its own (transport/cache.go `go
+/// dynamicCertDialer.run`), for a client built outside any runtime too.
+#[test]
+fn a_client_built_outside_a_runtime_still_rotates() {
+    use futures::StreamExt;
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let d = tempfile::tempdir().unwrap();
+    let (c, k) = (d.path().join("c.pem"), d.path().join("k.pem"));
+    let write = |m: (String, String)| {
+        std::fs::write(&c, m.0).unwrap();
+        std::fs::write(&k, m.1).unwrap();
+    };
+    write(material("a"));
+    let client = ApiClient::with_tls(&url, false, None, None, None, None)
+        .unwrap()
+        .with_client_cert_files_every(&c, &k, Duration::from_millis(10))
+        .unwrap();
+
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        let watch = axum::routing::get(|| async {
+            axum::body::Body::from_stream(
+                futures::stream::pending::<Result<Vec<u8>, std::io::Error>>(),
+            )
+        });
+        let listener = tokio::net::TcpListener::from_std(listener).unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, axum::Router::new().route("/x", watch))
+                .await
+                .unwrap();
+        });
+        let mut stream = Box::pin(
+            watch_stream::<serde_json::Value>(&client, "/x", None)
+                .await
+                .unwrap(),
+        );
+        write(material("b"));
+        let end = tokio::time::timeout(Duration::from_secs(10), stream.next()).await;
+        assert!(end.expect("the watch must end").is_none());
+    });
+}
+
+/// `CloseAll` covers what the transport dialed. A websocket is dialed by its
+/// own round tripper (transport/websocket/roundtripper.go), so it stays open.
+#[tokio::test]
+async fn a_rotation_leaves_upgraded_connections_open() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        let (mut conn, _) = listener.accept().await.unwrap();
+        let mut buf = [0u8; 4096];
+        let _ = conn.read(&mut buf).await;
+        conn.write_all(
+            b"HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n",
+        )
+        .await
+        .unwrap();
+        // Echo.
+        while let Ok(n @ 1..) = conn.read(&mut buf).await {
+            conn.write_all(&buf[..n]).await.unwrap();
+        }
+    });
+    let d = tempfile::tempdir().unwrap();
+    let (c, k) = (d.path().join("c.pem"), d.path().join("k.pem"));
+    let write = |m: (String, String)| {
+        std::fs::write(&c, m.0).unwrap();
+        std::fs::write(&k, m.1).unwrap();
+    };
+    write(material("a"));
+    let client = ApiClient::with_tls(&url, false, None, None, None, None)
+        .unwrap()
+        .with_client_cert_files_every(&c, &k, Duration::from_millis(10))
+        .unwrap();
+    let mut upgraded = client
+        .websocket_upgrade_request("/x", "dGhlIHNhbXBsZSBub25jZQ==", &[])
+        .await
+        .unwrap()
+        .upgrade()
+        .await
+        .unwrap();
+    write(material("b"));
+    // Past the one-second certificate cache and a poll of the rotator.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    upgraded.write_all(b"x").await.unwrap();
+    let mut buf = [0u8; 1];
+    upgraded.read_exact(&mut buf).await.unwrap();
+    assert_eq!(&buf, b"x");
+}
+
+/// A rotation fails the attempt in flight with "use of closed network
+/// connection", which `Request.request` retries for a GET alone
+/// (rest/request.go `isErrRetryableFunc`).
+#[tokio::test]
+async fn a_rotation_fails_requests_in_flight_and_a_get_is_retried() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    let calls = Arc::new(AtomicUsize::new(0));
+    let (gets, posts) = (calls.clone(), calls.clone());
+    // The first GET and the POST are never answered.
+    let route = axum::routing::get(move || async move {
+        if gets.fetch_add(1, Ordering::SeqCst) < 2 {
+            std::future::pending::<()>().await;
+        }
+        axum::Json(1)
+    })
+    .post(move || async move {
+        posts.fetch_add(1, Ordering::SeqCst);
+        std::future::pending::<()>().await;
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        axum::serve(listener, axum::Router::new().route("/x", route))
+            .await
+            .unwrap();
+    });
+    let d = tempfile::tempdir().unwrap();
+    let (c, k) = (d.path().join("c.pem"), d.path().join("k.pem"));
+    let write = |m: (String, String)| {
+        std::fs::write(&c, m.0).unwrap();
+        std::fs::write(&k, m.1).unwrap();
+    };
+    write(material("a"));
+    let client = ApiClient::with_tls(&url, false, None, None, None, None)
+        .unwrap()
+        .with_client_cert_files_every(&c, &k, Duration::from_millis(10))
+        .unwrap();
+
+    let body = 1;
+    let rotate = async {
+        while calls.load(Ordering::SeqCst) < 2 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        write(material("b"));
+    };
+    let (got, posted, ()) = tokio::time::timeout(Duration::from_secs(20), async {
+        tokio::join!(
+            client.get::<u32>("/x"),
+            client.post::<_, u32>("/x", &body),
+            rotate
+        )
+    })
+    .await
+    .expect("the rotation must end both attempts");
+    assert_eq!(got.unwrap(), 1);
+    let error = format!("{:#}", posted.unwrap_err());
+    assert!(
+        error.contains("use of closed network connection"),
+        "{error}"
+    );
 }

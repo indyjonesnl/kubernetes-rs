@@ -1010,8 +1010,7 @@ pub async fn run_api_mode(
             let insecure = cfg.should_skip_tls_verify().unwrap_or(false);
             // Client cert/key for mTLS auth (#1578): required when the
             // api-server authenticates clients by certificate.
-            let cert = cfg.get_client_cert_pem()?;
-            let key = cfg.get_client_key_pem()?;
+            let (cert, key) = cfg.static_client_cert_pem()?;
             // For the exec plugin's cluster info (`ConfigToExecCluster`).
             if args.insecure_skip_tls_verify {
                 cfg.override_insecure_skip_tls_verify()?;

@@ -4,15 +4,13 @@
 //! `loadClientCert`, `certsEqual` and `run` (re-check every
 //! `CertCallbackRefreshDuration`, retrying a failed load with the workqueue's per-item exponential backoff).
 //!
-//! Slice 1: the reload/compare/poll controller. Upstream's reaction to a
-//! rotation is `connDialer.CloseAll()`, which here is the caller-supplied
-//! `on_rotation` hook; wiring it to rebuild [`crate::http::ApiClient`]'s HTTP
-//! connections with the new identity is a follow-up, because the client's
-//! `reqwest::Client` identity is fixed at construction.
+//! Upstream's reaction to a rotation is `connDialer.CloseAll()`, which here is
+//! the caller-supplied `on_rotation` hook;
+//! [`crate::http::ApiClient::with_client_cert_files`] supplies it.
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 
@@ -149,6 +147,16 @@ impl CertKeyPair {
     pub fn key_pem(&self) -> &[u8] {
         &self.key_pem
     }
+
+    /// The pair as rustls presents it on a handshake.
+    pub(crate) fn certified_key(&self) -> Result<rustls::sign::CertifiedKey> {
+        let certs =
+            rustls_pemfile::certs(&mut self.cert_pem.as_slice()).collect::<Result<Vec<_>, _>>()?;
+        let key =
+            rustls_pemfile::private_key(&mut self.key_pem.as_slice())?.context("no private key")?;
+        let signer = rustls::crypto::aws_lc_rs::sign::any_supported_type(&key)?;
+        Ok(rustls::sign::CertifiedKey::new(certs, signer))
+    }
 }
 
 /// `certsEqual`.
@@ -181,6 +189,28 @@ pub fn file_reloader(
         let read = |p: &Path| std::fs::read(p).with_context(|| format!("reading {}", p.display()));
         CertKeyPair::new(read(&c)?, read(&k)?)
             .map_err(|e| anyhow::anyhow!("loading client cert/key pair: {e}"))
+    }
+}
+
+/// `cachingCertificateLoader` (transport/transport.go:376-403): the files are
+/// read at most once a second however many connections are opened, and a failed
+/// load is kept for as long as a good one. As upstream, the first load happens
+/// here.
+pub fn caching_certificate_loader(
+    reload: impl Fn() -> Result<CertKeyPair>,
+) -> impl Fn() -> Result<CertKeyPair> {
+    let entry = |reload: &dyn Fn() -> Result<CertKeyPair>| {
+        let cert = reload().map_err(|e| format!("{e:#}"));
+        (cert, Instant::now())
+    };
+    let current = Mutex::new(entry(&reload));
+    move || {
+        let mut current = current.lock().unwrap_or_else(|p| p.into_inner());
+        // `certificateCacheEntry.isStale` (transport.go:366-369).
+        if current.1.elapsed() > Duration::from_secs(1) {
+            *current = entry(&reload);
+        }
+        current.0.clone().map_err(anyhow::Error::msg)
     }
 }
 

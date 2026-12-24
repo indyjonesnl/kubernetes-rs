@@ -536,6 +536,30 @@ impl KubeConfig {
         )
     }
 
+    /// The client certificate and key files, when both are configured as files
+    /// only: `ReloadTLSFiles` (`loadTLSFiles`, transport/transport.go), inline
+    /// data taking precedence over a file.
+    pub fn client_cert_files(&self) -> Option<(String, String)> {
+        let user = self.get_user(self.get_current_context().ok()?).ok()?;
+        // `len(...) == 0`: an empty value counts as unset.
+        let set = |v: &Option<String>| v.clone().filter(|v| !v.is_empty());
+        if set(&user.client_certificate_data).is_some() || set(&user.client_key_data).is_some() {
+            return None;
+        }
+        Some((set(&user.client_certificate)?, set(&user.client_key)?))
+    }
+
+    /// The certificate and key to construct a client with. A pair configured as
+    /// files is neither (`ReloadTLSFiles`): it is not parsed at construction,
+    /// and `ApiClient::with_kubeconfig_credentials`, which the caller must
+    /// apply, loads it on each handshake (`TLSConfigFor`, transport.go).
+    pub fn static_client_cert_pem(&self) -> Result<(Option<String>, Option<String>)> {
+        if self.client_cert_files().is_some() {
+            return Ok((None, None));
+        }
+        Ok((self.get_client_cert_pem()?, self.get_client_key_pem()?))
+    }
+
     /// Get the client key as PEM text, if the kubeconfig user provides one for
     /// mTLS auth. Prefers inline `client-key-data` (base64 PEM); otherwise reads
     /// the `client-key` file path. Returns `None` when neither is set. Same
@@ -559,7 +583,8 @@ impl KubeConfig {
         field: &str,
     ) -> Result<Option<String>> {
         use anyhow::Context as _;
-        if let Some(data) = data_b64 {
+        // Empty counts as unset (`len(data) > 0`, `len(file) > 0`).
+        if let Some(data) = data_b64.filter(|d| !d.is_empty()) {
             use base64::Engine;
             let decoded = base64::engine::general_purpose::STANDARD
                 .decode(data.trim())
@@ -568,7 +593,7 @@ impl KubeConfig {
                 .with_context(|| format!("{field}-data is not valid UTF-8 PEM"))?;
             return Ok(Some(pem));
         }
-        if let Some(path) = file_path {
+        if let Some(path) = file_path.filter(|p| !p.is_empty()) {
             let pem =
                 std::fs::read_to_string(path).with_context(|| format!("reading {field} {path}"))?;
             return Ok(Some(pem));

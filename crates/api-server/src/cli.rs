@@ -1042,26 +1042,11 @@ pub async fn run_cli() -> Result<()> {
     let mut reload_controller = None;
     let transformers = match &args.upstream.encryption_provider_config {
         Some(path) => {
-            let (set, hash) = crate::encryption_config::load_encryption_config_with_hash(path)
-                .map_err(|e| anyhow::anyhow!("--encryption-provider-config: {e}"))?;
-            info!("Encryption at rest configured from {path}");
-            let handle = kubernetes_rs_storage::transform::TransformerHandle::new(Arc::new(set));
-            // etcd.go:304 `start-encryption-provider-config-automatic-reload`.
-            if args.upstream.encryption_provider_config_automatic_reload == Some(true) {
-                use crate::encryption_reload as er;
-                let api_server_id = std::env::var("HOSTNAME").unwrap_or_default();
-                crate::encryption_config_metrics::record_encryption_config_last_config_info(
-                    &api_server_id,
-                    &hash,
-                );
-                reload_controller = Some(er::DynamicEncryptionConfigContent::new(
-                    "encryption-provider-config-automatic-reload-controller",
-                    path,
-                    handle.clone(),
-                    &hash,
-                    &api_server_id,
-                ));
-            }
+            let (handle, controller) = crate::encryption_reload::load_transformers(
+                path,
+                args.upstream.encryption_provider_config_automatic_reload == Some(true),
+            )?;
+            reload_controller = controller;
             Some(handle)
         }
         None => None,

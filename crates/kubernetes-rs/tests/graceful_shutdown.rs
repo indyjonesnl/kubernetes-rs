@@ -265,3 +265,48 @@ async fn retry_after_and_watch_termination_grace_period() {
         .assert_exits_cleanly_within(Duration::from_secs(20))
         .await;
 }
+
+/// `--encryption-provider-config` reaches the storage the all-in-one writes
+/// through (etcd.go `maybeApplyResourceTransformers`): a Secret is not in the
+/// database in plain text.
+#[tokio::test(flavor = "multi_thread")]
+async fn encryption_provider_config_encrypts_secrets_at_rest() {
+    let config_dir = tempfile::tempdir().unwrap();
+    let config = config_dir.path().join("encryption.yaml");
+    std::fs::write(
+        &config,
+        "apiVersion: apiserver.config.k8s.io/v1\nkind: EncryptionConfiguration\nresources:\n- resources: [secrets]\n  providers:\n  - aescbc:\n      keys:\n      - name: key1\n        secret: a2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2s=\n",
+    )
+    .unwrap();
+    let mut server = AllInOne::spawn(&[&format!(
+        "--encryption-provider-config={}",
+        config.display()
+    )]);
+    server.wait_for_components().await;
+    let created = server
+        .client()
+        .post(format!(
+            "{}/api/v1/namespaces/default/secrets",
+            server.base
+        ))
+        .header("content-type", "application/json")
+        .body(r#"{"apiVersion":"v1","kind":"Secret","metadata":{"name":"at-rest"},"stringData":{"k":"plaintext-marker"}}"#)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(created.status(), reqwest::StatusCode::CREATED);
+    server.terminate();
+    server.assert_exits_cleanly_within(SHUTDOWN_LIMIT).await;
+
+    // The database and its write-ahead log.
+    let stored: Vec<u8> = ["db", "db-wal"]
+        .iter()
+        .filter_map(|f| std::fs::read(server.dir.path().join(f)).ok())
+        .flatten()
+        .collect();
+    let contains = |needle: &[u8]| stored.windows(needle.len()).any(|w| w == needle);
+    assert!(contains(b"k8s:enc:aescbc:v1:key1:"));
+    // `data.k` is base64 in the stored object.
+    assert!(!contains(b"cGxhaW50ZXh0LW1hcmtlcg=="));
+    assert!(!contains(b"plaintext-marker"));
+}

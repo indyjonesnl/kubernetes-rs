@@ -58,6 +58,7 @@ mod oracle_selectable_fields;
 mod oracle_selectors;
 mod robfig_cron;
 mod service_test;
+mod taints;
 mod tls_min_version;
 mod volume_integration_test;
 mod wait_backoff;

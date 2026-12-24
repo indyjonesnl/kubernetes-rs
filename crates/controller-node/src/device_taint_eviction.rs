@@ -54,7 +54,7 @@ use futures::StreamExt;
 use kubernetes_rs_common::resources::devicetaintrule::DeviceTaintRule;
 use kubernetes_rs_common::resources::dra::{
     AllocationResult, Device, DeviceRequestAllocationResult, DeviceTaint, DeviceTaintEffect,
-    DeviceToleration, ResourceClaim, ResourceSlice, TolerationOperator,
+    ResourceClaim, ResourceSlice,
 };
 use kubernetes_rs_common::resources::pod::PodResourceClaim;
 use kubernetes_rs_common::resources::{EventSource, EventType, ObjectReference, Pod, PodCondition};
@@ -141,26 +141,7 @@ pub fn claim_key(claim: &ResourceClaim) -> ClaimKey {
 // resourceclaim helpers
 // ---------------------------------------------------------------------------
 
-/// `resourceclaim.ToleratesTaint` (`devicetoleration.go:35`): whether the
-/// toleration tolerates the taint. Callers must separately check the effect
-/// and only react to known effects; unknown effects and `None` are ignored.
-pub fn tolerates_taint(toleration: &DeviceToleration, taint: &DeviceTaint) -> bool {
-    // `toleration.Effect != "" && toleration.Effect != taint.Effect`.
-    if toleration.effect.is_some() && toleration.effect != taint.effect {
-        return false;
-    }
-    if !toleration.key.is_empty() && toleration.key != taint.key {
-        return false;
-    }
-    match &toleration.operator {
-        // Empty operator means Equal, set by defaulting.
-        None | Some(TolerationOperator::Equal) => {
-            toleration.value.as_deref().unwrap_or("") == taint.value.as_deref().unwrap_or("")
-        }
-        Some(TolerationOperator::Exists) => true,
-        Some(TolerationOperator::Unknown(_)) => false,
-    }
-}
+pub use kubernetes_rs_common::taints::device_toleration_tolerates_taint as tolerates_taint;
 
 /// Why `resourceclaim.Name` found no usable claim name (a returned error
 /// upstream, which the caller treats as "not created yet or unsupported").

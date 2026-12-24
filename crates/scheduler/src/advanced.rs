@@ -1,5 +1,9 @@
 use kubernetes_rs_common::quantity::parse_resource_value;
 use kubernetes_rs_common::resources::{Node, Pod, Taint, Toleration, TopologySpreadConstraint};
+use kubernetes_rs_common::taints::{
+    comparison_operators_enabled, find_matching_untolerated_taint, is_do_not_schedule_taint,
+    toleration_tolerates_taint,
+};
 use std::collections::HashMap;
 use tracing::debug;
 
@@ -12,77 +16,40 @@ pub use kubernetes_rs_common::affinity::{
     check_node_affinity, check_pod_anti_affinity, match_selector, matches_pod_affinity_term,
 };
 
-/// Check if pod tolerates all node taints
+/// Check if pod tolerates all node taints (`FindMatchingUntoleratedTaint` with
+/// `DoNotScheduleTaintsFilterFunc`).
 pub fn check_taints_tolerations(node: &Node, pod: &Pod) -> bool {
-    let node_taints = match &node.spec {
-        Some(spec) => match &spec.taints {
-            Some(taints) => taints,
-            None => return true, // No taints, pod can be scheduled
-        },
-        None => return true, // No spec, no taints
-    };
-
-    let pod_tolerations = match &pod.spec.as_ref().unwrap().tolerations {
-        Some(tolerations) => tolerations,
-        None => {
-            // No tolerations, check if there are any NoSchedule or NoExecute taints
-            return !node_taints
-                .iter()
-                .any(|t| t.effect == "NoSchedule" || t.effect == "NoExecute");
-        }
-    };
-
-    // Check each taint to see if there's a matching toleration
-    for taint in node_taints {
-        if !taint_is_tolerated(taint, pod_tolerations) {
+    let taints = node
+        .spec
+        .as_ref()
+        .and_then(|s| s.taints.as_deref())
+        .unwrap_or(&[]);
+    let tolerations = pod
+        .spec
+        .as_ref()
+        .and_then(|s| s.tolerations.as_deref())
+        .unwrap_or(&[]);
+    match find_matching_untolerated_taint(
+        taints,
+        tolerations,
+        is_do_not_schedule_taint,
+        comparison_operators_enabled(),
+    ) {
+        Some(taint) => {
             debug!(
                 "Pod {} does not tolerate taint {:?} on node {}",
                 pod.metadata.name, taint, node.metadata.name
             );
-            return false;
+            false
         }
+        None => true,
     }
-
-    true
 }
 
-/// Check if a specific taint is tolerated by any of the tolerations
-fn taint_is_tolerated(taint: &Taint, tolerations: &[Toleration]) -> bool {
-    // PreferNoSchedule is a soft constraint, always tolerated for hard scheduling
-    if taint.effect == "PreferNoSchedule" {
-        return true;
-    }
-
-    for toleration in tolerations {
-        if toleration_matches_taint(toleration, taint) {
-            return true;
-        }
-    }
-
-    false
-}
-
-/// `Toleration.ToleratesTaint`
-/// (`staging/src/k8s.io/api/core/v1/toleration.go:52-77`), with
-/// `TaintTolerationComparisonOperators` off (the 1.35 default), so `Gt` and
-/// `Lt` tolerate nothing. An empty effect and an empty key match any; an
-/// empty operator is `Equal`, which compares values with absent as empty.
+/// `Toleration.ToleratesTaint` as the scheduler calls it, with the
+/// `TaintTolerationComparisonOperators` gate.
 pub fn toleration_matches_taint(toleration: &Toleration, taint: &Taint) -> bool {
-    let effect = toleration.effect.as_deref().unwrap_or("");
-    if !effect.is_empty() && effect != taint.effect {
-        return false;
-    }
-    let key = toleration.key.as_deref().unwrap_or("");
-    if !key.is_empty() && key != taint.key {
-        return false;
-    }
-    match toleration.operator.as_deref().unwrap_or("") {
-        "" | "Equal" => {
-            toleration.value.as_deref().unwrap_or("") == taint.value.as_deref().unwrap_or("")
-        }
-        "Exists" => true,
-        _ => false,
-    }
+    toleration_tolerates_taint(toleration, taint, comparison_operators_enabled())
 }
 
 /// Check pod affinity requirements

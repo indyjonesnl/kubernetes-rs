@@ -875,6 +875,9 @@ pub struct CriContainerRuntime {
     /// `kubeGenericRuntimeManager.seccompDefault`: `RuntimeDefault` for a
     /// container with no seccomp profile.
     seccomp_default: bool,
+    /// `!singleProcessOOMKill` on cgroup v2: containers are created and resized
+    /// with `memory.oom.group`.
+    memory_oom_group: bool,
     /// Node name, the `nodeRef` of upstream's DNS `Configurer` (node events).
     pub node_name: String,
     /// Node IPs (upstream `Configurer.nodeIPs`) used for the localhost
@@ -1056,6 +1059,7 @@ impl CriContainerRuntime {
             cluster_domain: "cluster.local".to_string(),
             resolv_conf: "/etc/resolv.conf".to_string(),
             seccomp_default: false,
+            memory_oom_group: false,
             node_name: String::new(),
             node_ips: Vec::new(),
             host_ips: Arc::new(std::sync::Mutex::new(Vec::new())),
@@ -1306,6 +1310,13 @@ impl CriContainerRuntime {
     #[must_use]
     pub fn with_seccomp_default(mut self, seccomp_default: bool) -> Self {
         self.seccomp_default = seccomp_default;
+        self
+    }
+
+    /// See [`crate::config::memory_oom_group`].
+    #[must_use]
+    pub fn with_memory_oom_group(mut self, memory_oom_group: bool) -> Self {
+        self.memory_oom_group = memory_oom_group;
         self
     }
 
@@ -2866,7 +2877,7 @@ impl CriContainerRuntime {
         }
 
         if let Some(resources) = cfg.linux.as_mut().and_then(|l| l.resources.as_mut()) {
-            self.configure_memory_qos(resources, container);
+            self.configure_cgroup_unified(resources, container);
         }
 
         // Create each subPath directory before the runtime bind-mounts it.
@@ -4738,13 +4749,21 @@ impl CriContainerRuntime {
 
     /// Update a container's cgroup limits in place (in-place pod resize). Matches
     /// the container by name; no-op if it is not found.
-    fn configure_memory_qos(
+    /// The cgroup v2 `unified` entries of `generateLinuxContainerResources`:
+    /// MemoryQoS and `memory.oom.group`.
+    fn configure_cgroup_unified(
         &self,
         resources: &mut v1::LinuxContainerResources,
         container: &Container,
     ) {
         if let Some(qos) = self.memory_qos {
             qos.configure(resources, container);
+        }
+        // `calculateLinuxResources` (kuberuntime_container_linux.go:313-321).
+        if self.memory_oom_group {
+            resources
+                .unified
+                .insert("memory.oom.group".to_string(), "1".to_string());
         }
     }
 
@@ -4768,7 +4787,7 @@ impl CriContainerRuntime {
         };
         // `generateContainerResources` enforces MemoryQoS on a resize too
         // (kuberuntime_container_linux.go:250-260).
-        self.configure_memory_qos(&mut resources, container);
+        self.configure_cgroup_unified(&mut resources, container);
         // The exact container of the kubelet's runtime status
         // (`kubeContainerStatus.ID`, passed through `doPodResizeAction`).
         if let Some(id) = container_id {

@@ -1395,6 +1395,7 @@ pub async fn run_cli() -> Result<()> {
             args.seccomp_default,
             config_file.as_ref(),
         ))
+        .with_single_process_oom_kill(config_file.as_ref().and_then(|c| c.single_process_oom_kill))
         .with_pod_manifest_path(pod_manifest_path)
         .with_event_storage(event_storage.clone())
         .with_heartbeat_storage(heartbeat_storage.clone())

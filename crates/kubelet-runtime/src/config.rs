@@ -774,6 +774,16 @@ pub struct KubeletConfiguration {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seccomp_default: Option<bool>,
 
+    /// `singleProcessOOMKill` (v1beta1/types.go): if true, containers do not get
+    /// `memory.oom.group`, so the kernel OOM killer takes one process instead of
+    /// the whole cgroup. Unset means false on cgroup v2 (kubelet.go:738-750).
+    #[serde(
+        default,
+        rename = "singleProcessOOMKill",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub single_process_oom_kill: Option<bool>,
+
     /// `localStorageCapacityIsolation` (v1beta1/types.go:894-903): local
     /// ephemeral storage isolation. Defaults to true (v1beta1/defaults.go:301).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -861,6 +871,27 @@ pub fn validate_memory_swap(
         }
     }
     Ok(())
+}
+
+/// `validateKubeletOSConfiguration` (validation_linux.go:40-42): cgroup v1
+/// has no `memory.oom.group`, so it cannot be asked for.
+pub fn validate_single_process_oom_kill(
+    single_process_oom_kill: Option<bool>,
+    cgroup2: bool,
+) -> Result<()> {
+    if !cgroup2 && single_process_oom_kill == Some(false) {
+        anyhow::bail!(
+            "invalid configuration: singleProcessOOMKill must not be explicitly set to false when using cgroup v1"
+        );
+    }
+    Ok(())
+}
+
+/// Whether containers get `memory.oom.group` (kubelet.go:738-750 and
+/// kuberuntime_container_linux.go:314): cgroup v2 unless
+/// `singleProcessOOMKill` is true.
+pub fn memory_oom_group(single_process_oom_kill: Option<bool>, cgroup2: bool) -> bool {
+    cgroup2 && single_process_oom_kill != Some(true)
 }
 
 /// Allowed `--node-labels` prefixes (`kubeletLabelNamespaces`, well_known_labels.go:52-55).
@@ -1440,6 +1471,7 @@ impl Default for KubeletConfiguration {
             run_once: false,
             fail_swap_on: None,
             seccomp_default: None,
+            single_process_oom_kill: None,
             memory_throttling_factor: None,
             local_storage_capacity_isolation: None,
             memory_swap: MemorySwapConfiguration::default(),
@@ -2377,6 +2409,14 @@ impl KubeletConfiguration {
         if let Err(e) = validate_memory_swap(
             Some(&self.memory_swap),
             local_gates.enabled_by_name("NodeSwap"),
+        ) {
+            errs.push(e.to_string());
+        }
+
+        // validation_linux.go:40-42.
+        if let Err(e) = validate_single_process_oom_kill(
+            self.single_process_oom_kill,
+            crate::swap_util::is_cgroup2_unified_mode(),
         ) {
             errs.push(e.to_string());
         }

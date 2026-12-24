@@ -18,6 +18,7 @@ mod image_pull_manager_cache;
 mod image_pull_manager_core;
 mod image_pull_manager_wiring;
 mod image_pull_metrics;
+mod image_pull_metrics_wiring;
 mod image_pull_policies;
 mod image_pull_policy_verify;
 mod image_pull_throttle;

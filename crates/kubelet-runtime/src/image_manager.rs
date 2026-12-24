@@ -23,8 +23,8 @@
 //!
 //! The parallel/serial pullers of `puller.go` are in [`image_puller`].
 //!
-//! Not ported: `KubeletEnsureSecretPulledImages` credential verification
-//! (the `pullmanager` policy and manager) and `throttleImagePulling`.
+//! Not ported: `podPullingTimeRecorder` (there is no pod startup latency
+//! tracker yet).
 
 // Declared here (not in lib.rs) to avoid a lib.rs edit collision; file is src/image_pull_manager.rs.
 #[path = "image_pull_manager.rs"]

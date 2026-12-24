@@ -536,6 +536,26 @@ mod tests {
         assert_eq!(p["spec"]["enableServiceLinks"], true);
     }
 
+    /// `dropInitContainerAnnotations` also runs on the way out of the internal
+    /// type (pkg/apis/core/v1/conversion.go:391-398), so a patch adding one does
+    /// not survive.
+    #[tokio::test]
+    async fn defaulter_drops_init_container_annotations_a_patch_added() {
+        let mut p = serde_json::json!({
+            "apiVersion": "v1", "kind": "Pod",
+            "metadata": {"name": "p", "annotations": {
+                "pod.beta.kubernetes.io/init-containers": "[]", "keep": "me"}},
+            "spec": {"containers": [{"name": "c", "image": "i"}]}
+        });
+        SchemeObjectDefaulter
+            .default_object(&apps_deployments(), &mut p)
+            .await;
+        assert_eq!(
+            p["metadata"]["annotations"],
+            serde_json::json!({"keep": "me"})
+        );
+    }
+
     #[test]
     fn type_converters_cover_served_kinds_only() {
         let c = RegistryTypeConverters;

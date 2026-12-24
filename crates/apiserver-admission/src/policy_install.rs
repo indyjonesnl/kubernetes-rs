@@ -597,6 +597,10 @@ impl ObjectDefaulter for SchemeObjectDefaulter {
                 default_typed(object, r::apiregistration::set_defaults_api_service)
             }
             ("", "Pod") => default_typed::<r::Pod>(object, |p| {
+                // A patch can add them after decode; upstream drops them again
+                // on the way out (`Convert_core_Pod_To_v1_Pod`,
+                // pkg/apis/core/v1/conversion.go:391-398).
+                kubernetes_rs_common::defaults::drop_init_container_annotations(&mut p.metadata);
                 if let Some(spec) = p.spec.as_mut() {
                     d::apply_pod_spec_defaults(spec);
                     d::apply_pod_defaults(spec);

@@ -415,6 +415,16 @@ pub struct KubeletConfiguration {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub healthz_port: Option<i32>,
 
+    /// `maxOpenFiles` (types.go): `RLIMIT_NOFILE` of the kubelet process.
+    /// Unset or 0 is 1000000 (v1beta1/defaults.go:214-216).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_open_files: Option<i64>,
+
+    /// `oomScoreAdj` (types.go): `oom_score_adj` of the kubelet process.
+    /// Unset is -999 (v1beta1/defaults.go:131-133).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oom_score_adj: Option<i32>,
+
     /// `healthzBindAddress`; unset or empty is `127.0.0.1`
     /// (v1beta1/defaults.go:128-130).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1230,6 +1240,8 @@ impl Default for KubeletConfiguration {
             cluster_service_cidr: None,
             enable_debugging_handlers: None,
             healthz_port: None,
+            max_open_files: None,
+            oom_score_adj: None,
             healthz_bind_address: None,
             enable_profiling_handler: None,
             enable_contention_profiling: None,
@@ -1714,6 +1726,17 @@ impl KubeletConfiguration {
                     "invalid configuration: healthzPort (--healthz-port) {port} must be between 1 and 65535, inclusive"
                 ));
             }
+        }
+        // validation.go:120-129.
+        if let Some(n) = self.max_open_files.filter(|n| *n < 0) {
+            errs.push(format!(
+                "invalid configuration: maxOpenFiles (--max-open-files) {n} must not be a negative number"
+            ));
+        }
+        if let Some(n) = self.oom_score_adj.filter(|n| !(-1000..=1000).contains(n)) {
+            errs.push(format!(
+                "invalid configuration: oomScoreAdj (--oom-score-adj) {n} must be between -1000 and 1000, inclusive"
+            ));
         }
         // Validate paths exist if specified
         if let Some(root_dir) = &self.root_dir {

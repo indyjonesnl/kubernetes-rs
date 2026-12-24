@@ -246,6 +246,16 @@ pub struct Args {
     #[arg(long)]
     pub kube_api_content_type: Option<String>,
 
+    /// `--max-open-files` (options.go:481): files the kubelet process may
+    /// open; overrides `maxOpenFiles` (default 1000000).
+    #[arg(long, allow_negative_numbers = true)]
+    pub max_open_files: Option<i64>,
+
+    /// `--oom-score-adj` (options.go:431): `oom_score_adj` of the kubelet
+    /// process; overrides `oomScoreAdj` (default -999).
+    #[arg(long, allow_negative_numbers = true)]
+    pub oom_score_adj: Option<i32>,
+
     /// `--event-qps` (options.go:424): QPS to limit event creations; overrides
     /// `eventRecordQPS` (default 50, 0 means client-go's 5).
     #[arg(long, allow_negative_numbers = true)]
@@ -616,6 +626,7 @@ pub fn load_config_file(args: &Args, path: &str) -> Result<KubeletConfiguration>
     }
     apply_image_pull_flags(args, &mut config);
     apply_healthz_flags(args, &mut config);
+    apply_process_limit_flags(args, &mut config);
     config.validate()?;
     Ok(config)
 }
@@ -627,6 +638,43 @@ fn apply_healthz_flags(args: &Args, config: &mut KubeletConfiguration) {
     }
     if let Some(v) = args.healthz_bind_address {
         config.healthz_bind_address = Some(v.to_string());
+    }
+}
+
+fn apply_process_limit_flags(args: &Args, config: &mut KubeletConfiguration) {
+    if let Some(v) = args.max_open_files {
+        config.max_open_files = Some(v);
+    }
+    if let Some(v) = args.oom_score_adj {
+        config.oom_score_adj = Some(v);
+    }
+}
+
+/// `(oomScoreAdj, maxOpenFiles)` of the kubelet process: the flags over the
+/// config file over the v1beta1 defaults (defaults.go:131-133, 214-216; a
+/// file's `maxOpenFiles: 0` is the default, a flag's 0 is not).
+pub fn process_limits(args: &Args, config: Option<&KubeletConfiguration>) -> (i32, i64) {
+    let oom_score_adj = args
+        .oom_score_adj
+        .or(config.and_then(|c| c.oom_score_adj))
+        .unwrap_or(-999);
+    let max_open_files = args
+        .max_open_files
+        .or(config.and_then(|c| c.max_open_files).filter(|n| *n != 0))
+        .unwrap_or(1_000_000);
+    (oom_score_adj, max_open_files)
+}
+
+/// `ApplyOOMScoreAdj(0, ..)` (server.go:896-899) and `rlimit.SetNumFiles`
+/// (server.go:1251-1254). Neither failure stops the kubelet.
+fn apply_process_limits(oom_score_adj: i32, max_open_files: i64) {
+    use kubernetes_rs_common::process::{apply_oom_score_adj_at, set_num_files};
+
+    if let Err(e) = apply_oom_score_adj_at(std::path::Path::new("/proc"), oom_score_adj) {
+        info!("Failed to ApplyOOMScoreAdj: {e}");
+    }
+    if let Err(e) = set_num_files(max_open_files as u64) {
+        tracing::error!("Failed to set rlimit on max file handles: {e}");
     }
 }
 
@@ -723,12 +771,17 @@ pub async fn run_cli() -> Result<()> {
         // ValidateKubeletConfiguration (validation.go:153-155) rejects it, with
         // or without a config file: run the same validation on the flag-built
         // default config rather than an early exit.
-        if args.runonce.is_some() || args.healthz_port.is_some() {
+        if args.runonce.is_some()
+            || args.healthz_port.is_some()
+            || args.max_open_files.is_some()
+            || args.oom_score_adj.is_some()
+        {
             let mut flags = KubeletConfiguration {
                 run_once: args.runonce.unwrap_or_default(),
                 ..Default::default()
             };
             apply_healthz_flags(&args, &mut flags);
+            apply_process_limit_flags(&args, &mut flags);
             flags.validate()?;
         }
         None
@@ -952,6 +1005,7 @@ pub async fn run_cli() -> Result<()> {
         .is_none_or(|c| c.debug_flags_handler_enabled());
 
     let healthz_address = healthz_listen_address(&args, config_file.as_ref());
+    let (oom_score_adj, max_open_files) = process_limits(&args, config_file.as_ref());
     let dns_settings = resolve_dns_settings(&args, config_file.as_ref());
     let logging_args = args.logging.clone();
     let runtime_config = RuntimeConfig::build(
@@ -972,6 +1026,7 @@ pub async fn run_cli() -> Result<()> {
         &logging_args,
     )?;
     kubernetes_rs_common::dump::install_panic_hook("kubelet");
+    apply_process_limits(oom_score_adj, max_open_files);
 
     info!(
         "Starting kubernetes-rs Kubelet {}",

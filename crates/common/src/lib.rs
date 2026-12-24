@@ -48,6 +48,7 @@ pub mod pdbhelper;
 pub mod pod_drop_disabled;
 pub mod pod_warnings;
 pub mod podutil;
+pub mod process;
 pub mod protobuf;
 pub mod qos;
 pub mod query;

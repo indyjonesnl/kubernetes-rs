@@ -86,6 +86,52 @@ mod feature_gates_flag_tests {
         );
     }
 
+    /// `--oom-score-adj` / `--max-open-files` over the config file over the
+    /// v1beta1 defaults (defaults.go:131-133, 214-216).
+    #[test]
+    fn process_limits_come_from_flags_file_and_defaults() {
+        use kubernetes_rs_kubelet::cli::process_limits;
+
+        let args = |argv: &[&str]| {
+            let mut v = vec!["kubelet"];
+            v.extend_from_slice(argv);
+            Args::try_parse_from(v).unwrap()
+        };
+        let file: KubeletConfiguration = serde_yaml::from_str(
+            "apiVersion: kubelet.config.k8s.io/v1beta1\nkind: KubeletConfiguration\n\
+             oomScoreAdj: -500\nmaxOpenFiles: 4096\n",
+        )
+        .unwrap();
+        assert_eq!(process_limits(&args(&[]), None), (-999, 1_000_000));
+        assert_eq!(process_limits(&args(&[]), Some(&file)), (-500, 4096));
+        assert_eq!(
+            process_limits(
+                &args(&["--oom-score-adj=-1", "--max-open-files=10"]),
+                Some(&file)
+            ),
+            (-1, 10)
+        );
+    }
+
+    /// `ValidateKubeletConfiguration` (validation.go:120-129).
+    #[test]
+    fn process_limits_are_validated() {
+        let config = KubeletConfiguration {
+            max_open_files: Some(-1),
+            oom_score_adj: Some(1001),
+            ..Default::default()
+        };
+        let err = config.validate().unwrap_err().to_string();
+        assert!(
+            err.contains("maxOpenFiles (--max-open-files) -1 must not be a negative number"),
+            "{err}"
+        );
+        assert!(
+            err.contains("oomScoreAdj (--oom-score-adj) 1001 must be between -1000 and 1000"),
+            "{err}"
+        );
+    }
+
     /// `--node-labels` (options.go:110) is a `ConfigurationMap`: the comma form
     /// and the repeated flag both accumulate into the same label map.
     #[test]

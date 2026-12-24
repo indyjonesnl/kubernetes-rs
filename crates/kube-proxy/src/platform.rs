@@ -12,8 +12,8 @@
 
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Duration;
 
+pub use kubernetes_rs_common::process::apply_oom_score_adj_at;
 use kubernetes_rs_storage::Storage;
 use tokio::task::JoinHandle;
 
@@ -22,28 +22,6 @@ use crate::conntrack_sysctl::{
     setup_conntrack, ConntrackError, RealConntracker, READ_ONLY_SYSFS_MESSAGE,
 };
 use crate::service_health::{StorageEventRecorder, KUBE_PROXY_COMPONENT};
-
-/// `applyOOMScoreAdj(0, value)` against `proc_root` (`/proc`), `maxTries = 2`.
-pub fn apply_oom_score_adj_at(proc_root: &Path, value: i32) -> std::io::Result<()> {
-    let path = proc_root.join("self").join("oom_score_adj");
-    let mut last = None;
-    for i in 0..2 {
-        match std::fs::write(&path, value.to_string()) {
-            Ok(()) => return Ok(()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                tracing::debug!(path = %path.display(), "oom_score_adj file does not exist");
-                return Err(e);
-            }
-            Err(e) => {
-                last = Some(e);
-                if i == 0 {
-                    std::thread::sleep(Duration::from_millis(100));
-                }
-            }
-        }
-    }
-    Err(last.expect("two attempts were made"))
-}
 
 /// Apply `--oom-score-adj` to this process; failures are logged, not fatal.
 /// Linux only (oom_linux.go); a no-op elsewhere (oom_unsupported.go).

@@ -547,6 +547,181 @@ mod tests {
         port
     }
 
+    /// A plaintext server that answers 200 and reports every request it reads.
+    async fn spawn_capturing_http_server() -> (u16, tokio::sync::mpsc::UnboundedReceiver<String>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let tx = tx.clone();
+                tokio::spawn(async move {
+                    let mut buf = [0_u8; 2048];
+                    let n = socket.read(&mut buf).await.unwrap_or(0);
+                    let _ = socket
+                        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+                        .await;
+                    let _ = tx.send(String::from_utf8_lossy(&buf[..n]).to_lowercase());
+                });
+            }
+        });
+        (port, rx)
+    }
+
+    /// The lifecycle client's `CheckRedirect: RedirectChecker(false)`
+    /// (kubelet.go:591-596): a redirect to another hostname is not followed.
+    #[tokio::test]
+    async fn lifecycle_http_hook_does_not_follow_a_redirect_to_another_host() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let (target, mut requests) = spawn_capturing_http_server().await;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0_u8; 2048];
+            let _ = socket.read(&mut buf).await;
+            let response = format!(
+                "HTTP/1.1 302 Found\r\nLocation: http://localhost:{target}/next\r\n\
+                 Content-Length: 0\r\n\r\n"
+            );
+            let _ = socket.write_all(response.as_bytes()).await;
+        });
+        let runtime = CriContainerRuntime::connect(
+            "/tmp/kubernetes-rs-test-missing-cri.sock",
+            "/tmp/kubernetes-rs-test-logs",
+        )
+        .await
+        .unwrap();
+        let (pod, container) = lifecycle_test_pod_and_container();
+        let handler = lifecycle_http_get(
+            "HTTP",
+            IntOrString::Int(i32::from(port)),
+            &[("Authorization", "Bearer secret"), ("Cookie", "a=b")],
+        );
+
+        runtime
+            .run_lifecycle_handler(&pod, &container, "unused", &handler)
+            .await
+            .unwrap();
+
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        assert!(
+            requests.try_recv().is_err(),
+            "the other host must not be contacted"
+        );
+    }
+
+    fn lifecycle_http_get(
+        scheme: &str,
+        port: IntOrString,
+        headers: &[(&str, &str)],
+    ) -> kubernetes_rs_common::resources::pod::LifecycleHandler {
+        kubernetes_rs_common::resources::pod::LifecycleHandler {
+            exec: None,
+            http_get: Some(HTTPGetAction {
+                path: Some("/hook".to_string()),
+                port,
+                host: Some("127.0.0.1".to_string()),
+                scheme: Some(scheme.to_string()),
+                http_headers: Some(
+                    headers
+                        .iter()
+                        .map(
+                            |(name, value)| kubernetes_rs_common::resources::pod::HTTPHeader {
+                                name: name.to_string(),
+                                value: value.to_string(),
+                            },
+                        )
+                        .collect(),
+                ),
+            }),
+            tcp_socket: None,
+            sleep: None,
+        }
+    }
+
+    /// `newProbeRequest` (pkg/probe/http/request.go): an empty `Accept`
+    /// override removes the header, and the port may be a numeric string.
+    #[tokio::test]
+    async fn lifecycle_http_hook_builds_the_probe_request_headers() {
+        let (port, mut requests) = spawn_capturing_http_server().await;
+        let runtime = CriContainerRuntime::connect(
+            "/tmp/kubernetes-rs-test-missing-cri.sock",
+            "/tmp/kubernetes-rs-test-logs",
+        )
+        .await
+        .unwrap();
+        let (pod, container) = lifecycle_test_pod_and_container();
+        let port = IntOrString::String(port.to_string());
+
+        for headers in [&[("Accept", "")][..], &[("User-Agent", "mine")]] {
+            let handler = lifecycle_http_get("HTTP", port.clone(), headers);
+            runtime
+                .run_lifecycle_handler(&pod, &container, "unused", &handler)
+                .await
+                .unwrap();
+        }
+
+        let first = requests.recv().await.unwrap();
+        assert!(!first.contains("\r\naccept:"), "{first:?}");
+        assert!(
+            first.contains("user-agent: kube-lifecycle/1.35"),
+            "{first:?}"
+        );
+        let second = requests.recv().await.unwrap();
+        assert!(second.contains("accept: */*"), "{second:?}");
+        assert!(second.contains("user-agent: mine"), "{second:?}");
+        assert!(!second.contains("kube-lifecycle"), "{second:?}");
+    }
+
+    /// `runHTTPHandler` (pkg/kubelet/lifecycle/handlers.go): the plaintext
+    /// retry drops `Authorization` and is reported as `LifecycleHTTPFallback`.
+    #[tokio::test]
+    async fn lifecycle_http_fallback_drops_authorization_and_records_an_event() {
+        let (port, mut requests) = spawn_capturing_http_server().await;
+        let storage = Arc::new(StorageBackend::new_memory());
+        let runtime = CriContainerRuntime::connect(
+            "/tmp/kubernetes-rs-test-missing-cri.sock",
+            "/tmp/kubernetes-rs-test-logs",
+        )
+        .await
+        .unwrap()
+        .with_event_recorder(Arc::clone(&storage));
+        let (mut pod, container) = lifecycle_test_pod_and_container();
+        pod.metadata.namespace = Some("default".to_string());
+        pod.metadata.uid = "pod-uid".to_string();
+        let handler = lifecycle_http_get(
+            "HTTPS",
+            IntOrString::Int(i32::from(port)),
+            &[("Authorization", "Bearer secret")],
+        );
+
+        runtime
+            .run_lifecycle_handler(&pod, &container, "unused", &handler)
+            .await
+            .unwrap();
+
+        // The first thing read is the TLS ClientHello.
+        let _hello = requests.recv().await.unwrap();
+        let retry = requests.recv().await.unwrap();
+        assert!(retry.starts_with("get /hook"), "{retry:?}");
+        assert!(!retry.contains("authorization"), "{retry:?}");
+        let obj = kubernetes_rs_kubelet_core::events::pod_object_reference(&pod);
+        let event = recorded(&storage, &obj, "LifecycleHTTPFallback")
+            .await
+            .expect("fallback event recorded");
+        assert_eq!(
+            event.message,
+            format!(
+                "request to HTTPS lifecycle hook 127.0.0.1:{port} got HTTP response, \
+                 retry with HTTP succeeded"
+            )
+        );
+    }
+
     fn http_probe(path: &str, port: u16) -> Probe {
         Probe {
             http_get: Some(HTTPGetAction {

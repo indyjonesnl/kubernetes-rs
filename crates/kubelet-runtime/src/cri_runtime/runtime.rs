@@ -23,6 +23,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use chrono::Utc;
+use kubernetes_rs_common::resources::pod::HTTPHeader;
 use kubernetes_rs_common::resources::pod::{
     Container, ContainerState, ContainerStateRunning, ContainerStateTerminated,
     ContainerStateWaiting, ContainerStatus, Pod, Probe,
@@ -605,8 +606,8 @@ pub fn next_restart_attempt(pod: &Pod, container_name: &str) -> u32 {
         .unwrap_or(0)
 }
 
-fn is_https_to_http_error(err: &reqwest::Error) -> bool {
-    let mut current: Option<&(dyn std::error::Error + 'static)> = Some(err);
+fn is_https_to_http_error(err: &(dyn std::error::Error + 'static)) -> bool {
+    let mut current = Some(err);
     while let Some(source) = current {
         let message = source.to_string();
         if message.contains("server gave HTTP response to HTTPS client")
@@ -4045,9 +4046,8 @@ impl CriContainerRuntime {
         }
 
         if let Some(http) = handler.http_get.as_ref() {
-            let Some(port) = probe::resolve_port(container, &http.port) else {
-                anyhow::bail!("httpGet lifecycle handler: unresolved port");
-            };
+            let port = probe::resolve_container_port(container, &http.port)
+                .map_err(|e| anyhow::anyhow!("httpGet lifecycle handler: {e}"))?;
             let host = match http.host.clone() {
                 Some(h) if !h.is_empty() => h,
                 _ => self
@@ -4066,33 +4066,37 @@ impl CriContainerRuntime {
                 "http"
             };
             let path = http.path.as_deref().unwrap_or("/");
-            let url = probe::http_url(scheme, &host, port, path);
-            let client = reqwest::Client::builder()
-                .danger_accept_invalid_certs(true)
-                .timeout(HANDLER_TIMEOUT)
-                .user_agent("kube-lifecycle/1.35")
-                .build()?;
-            let mut req = client.get(&url);
-            if let Some(headers) = http.http_headers.as_ref() {
-                for h in headers {
-                    req = req.header(&h.name, &h.value);
+            let authority = probe::join_host_port(&host, port);
+            let mut headers = http.http_headers.clone().unwrap_or_default();
+            let send = |scheme: &str, headers: Vec<HTTPHeader>| {
+                let url = url::Url::parse(&probe::http_url(scheme, &host, port, path));
+                let authority = authority.clone();
+                async move {
+                    let request = probe_http::lifecycle_get(url?, authority, &headers);
+                    let response = tokio::time::timeout(HANDLER_TIMEOUT, request).await??;
+                    Ok::<_, Box<dyn std::error::Error + Send + Sync>>(response)
+                }
+            };
+            let Err(err) = send(scheme, headers.clone()).await else {
+                return Ok(());
+            };
+            // `isHTTPResponseError`: retry in plaintext, without credentials.
+            if scheme == "https" && is_https_to_http_error(err.as_ref()) {
+                headers.retain(|h| !h.name.eq_ignore_ascii_case("Authorization"));
+                if send("http", headers).await.is_ok() {
+                    self.emit_warning(
+                        pod,
+                        "LifecycleHTTPFallback",
+                        &format!(
+                            "request to HTTPS lifecycle hook {authority} got HTTP response, \
+                             retry with HTTP succeeded"
+                        ),
+                    )
+                    .await;
+                    return Ok(());
                 }
             }
-            match req.send().await {
-                Ok(_resp) => {}
-                Err(err) if scheme == "https" && is_https_to_http_error(&err) => {
-                    let fallback_url = probe::http_url("http", &host, port, path);
-                    let mut fallback = client.get(&fallback_url);
-                    if let Some(headers) = http.http_headers.as_ref() {
-                        for h in headers {
-                            fallback = fallback.header(&h.name, &h.value);
-                        }
-                    }
-                    fallback.send().await?;
-                }
-                Err(err) => return Err(err.into()),
-            }
-            return Ok(());
+            anyhow::bail!("httpGet lifecycle handler failed: {err}");
         }
 
         if let Some(tcp) = handler.tcp_socket.as_ref() {

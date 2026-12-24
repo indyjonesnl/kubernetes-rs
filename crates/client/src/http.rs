@@ -1968,6 +1968,22 @@ impl ApiClient {
         }
     }
 
+    /// `Request.tryThrottle(ctx)` (rest/request.go:666-697): wait for the
+    /// rate limiter, for no longer than the client's context lives.
+    async fn throttle(&self) -> Result<()> {
+        let wait = async { self.limiter.wait().await.map_err(anyhow::Error::from) };
+        let result = match &self.context {
+            None => wait.await,
+            // `rate.Limiter.wait` checks `ctx.Done()` before reserving.
+            Some(ctx) => tokio::select! {
+                biased;
+                () = ctx.cancelled() => Err(anyhow::anyhow!("context canceled")),
+                result = wait => result,
+            },
+        };
+        result.map_err(|e| anyhow::anyhow!("client rate limiter Wait returned an error: {e}"))
+    }
+
     /// `Request.request` retry loop (rest/request.go:1064-1121): send, and
     /// retry on 429 / 5xx carrying a `Retry-After` and, for GET, on a
     /// connection reset / probable EOF, up to `MAX_RETRIES` times (maxRetries
@@ -2128,7 +2144,7 @@ impl ApiClient {
                 delay = delay.max(ra.wait);
             }
             tokio::time::sleep(delay).await;
-            self.limiter.wait().await?;
+            self.throttle().await?;
             current = match next {
                 Some(n) => n,
                 None => unreachable!("checked above"),
@@ -2151,10 +2167,7 @@ impl ApiClient {
         accept: &str,
     ) -> Result<T, GetError> {
         let url = format!("{}{}", self.base_url, path);
-        self.limiter
-            .wait()
-            .await
-            .map_err(|e| GetError::Other(e.into()))?;
+        self.throttle().await.map_err(GetError::Other)?;
         let mut request = self.client.get(&url);
         if accept.is_empty() {
             request = self.with_accept(request);
@@ -2309,8 +2322,8 @@ impl ApiClient {
         body: &T,
     ) -> (u16, Result<R>) {
         let url = format!("{}{}", self.base_url, path);
-        if let Err(e) = self.limiter.wait().await {
-            return (0, Err(e.into()));
+        if let Err(e) = self.throttle().await {
+            return (0, Err(e));
         }
         let request = self.with_accept(self.client.post(&url));
         let mut request = match self.with_encoded_body(request, body) {
@@ -2353,7 +2366,7 @@ impl ApiClient {
 
     pub async fn put<T: Serialize, R: DeserializeOwned>(&self, path: &str, body: &T) -> Result<R> {
         let url = format!("{}{}", self.base_url, path);
-        self.limiter.wait().await?;
+        self.throttle().await?;
         let request = self.with_accept(self.client.put(&url));
         let mut request = self.with_encoded_body(request, body)?;
         request = self.with_user_agent(request);
@@ -2437,7 +2450,7 @@ impl ApiClient {
             url.push_str(&format!("{}{}", separator, qs.join("&")));
         }
 
-        self.limiter.wait().await?;
+        self.throttle().await?;
         let mut request = self.with_accept(self.client.delete(&url));
         request = self.with_user_agent(request);
 
@@ -2481,7 +2494,7 @@ impl ApiClient {
     /// Check if a resource exists (GET returns 200). Returns false on 404.
     pub async fn resource_exists(&self, path: &str) -> Result<bool> {
         let url = format!("{}{}", self.base_url, path);
-        self.limiter.wait().await?;
+        self.throttle().await?;
         let mut request = self.with_accept(self.client.get(&url));
         request = self.with_user_agent(request);
 
@@ -2516,7 +2529,7 @@ impl ApiClient {
         content_type: &str,
     ) -> Result<R> {
         let url = format!("{}{}", self.base_url, path);
-        self.limiter.wait().await?;
+        self.throttle().await?;
         let mut request = self
             .with_accept(self.client.patch(&url))
             .header("Content-Type", content_type)
@@ -2548,7 +2561,7 @@ impl ApiClient {
     /// Get a resource as plain text (for logs, etc.)
     pub async fn get_text(&self, path: &str) -> Result<String> {
         let url = format!("{}{}", self.base_url, path);
-        self.limiter.wait().await?;
+        self.throttle().await?;
         let mut request = self.with_accept(self.client.get(&url));
         request = self.with_user_agent(request);
 
@@ -2594,7 +2607,7 @@ impl ApiClient {
         headers: &[(String, String)],
     ) -> anyhow::Result<RawResponse> {
         let url = format!("{}{}", self.base_url, path);
-        self.limiter.wait().await?;
+        self.throttle().await?;
         let mut request = self.client.get(&url);
         // `setAcceptHeader` applies to every request; a caller's own `Accept`
         // replaces it, as `SetHeader` does.
@@ -2659,7 +2672,7 @@ impl ApiClient {
         accept: &str,
     ) -> anyhow::Result<serde_json::Value> {
         let url = format!("{}{}", self.base_url, path);
-        self.limiter.wait().await?;
+        self.throttle().await?;
         let mut request = self.client.get(&url).header("Accept", accept);
         request = self.with_user_agent(request);
 
@@ -3491,6 +3504,37 @@ pYMXass1aOZuRtmE5ibX9iPpBQ==
         let err = client.get::<serde_json::Value>("/x").await.unwrap_err();
         assert!(err.to_string().contains("context canceled"), "{err}");
         assert!(client.get_stream("/watch").await.is_err());
+    }
+
+    /// `tryThrottle(ctx)`: a request waiting for a rate limit token ends with
+    /// the client's context.
+    #[tokio::test]
+    async fn cancelling_the_context_ends_a_rate_limit_wait() {
+        use std::time::Duration;
+        let context = kubernetes_rs_common::signal::ShutdownContext::new();
+        // One token, the next in 1000s; nothing is ever sent.
+        let client = ApiClient::new("http://127.0.0.1:1", true, None)
+            .unwrap()
+            .with_rate_limit(0.001, 1.0)
+            .with_context(context.clone());
+        client.limiter.acquire().await;
+
+        // A clone of the client, sharing its (spent) token bucket.
+        let mut waiting = client.for_controller("");
+        waiting.limiter = Arc::clone(&client.limiter);
+        let waiting = tokio::spawn(async move { waiting.get::<serde_json::Value>("/x").await });
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(!waiting.is_finished());
+
+        context.cancel();
+        let result = tokio::time::timeout(Duration::from_secs(5), waiting)
+            .await
+            .expect("the wait ends");
+        let err = result.unwrap().unwrap_err().to_string();
+        assert!(
+            err.contains("client rate limiter Wait returned an error: context canceled"),
+            "{err}"
+        );
     }
 
     /// End to end over real HTTP: the limiter is wired into the request path,

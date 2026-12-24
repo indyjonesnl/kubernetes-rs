@@ -75,6 +75,8 @@ pub const KUBE_PROXY_BURST: f64 = 10.0;
 struct Bucket {
     tokens: f64,
     last_refill: Instant,
+    /// `lim.lastEvent`: when the latest reservation may act.
+    last_event: Instant,
 }
 
 /// A token bucket: `qps` tokens accrue per second, capped at `burst`.
@@ -121,6 +123,7 @@ impl RateLimiter {
                 // idle may spend its burst at once.
                 tokens: burst,
                 last_refill: Instant::now(),
+                last_event: Instant::now(),
             }),
         }
     }
@@ -151,30 +154,78 @@ impl RateLimiter {
             });
         }
 
-        let wait = {
+        let (time_to_act, wait) = {
             let mut bucket = self.bucket.lock().unwrap();
             let now = Instant::now();
-            let elapsed = now.saturating_duration_since(bucket.last_refill);
-            bucket.tokens = (bucket.tokens + elapsed.as_secs_f64() * self.qps).min(self.burst);
-            bucket.last_refill = now;
+            self.advance(&mut bucket, now);
 
-            if bucket.tokens >= 1.0 {
-                bucket.tokens -= 1.0;
-                Duration::ZERO
+            // Reserve the token now and wait for it to accrue, so
+            // concurrent callers queue in order instead of all sleeping
+            // for the same slot and thundering.
+            bucket.tokens -= 1.0;
+            let wait = if bucket.tokens < 0.0 {
+                Duration::from_secs_f64(-bucket.tokens / self.qps)
             } else {
-                // Reserve the token now and wait for it to accrue, so
-                // concurrent callers queue in order instead of all sleeping
-                // for the same slot and thundering.
-                let deficit = 1.0 - bucket.tokens;
-                bucket.tokens -= 1.0;
-                Duration::from_secs_f64(deficit / self.qps)
-            }
+                Duration::ZERO
+            };
+            bucket.last_event = now + wait;
+            (bucket.last_event, wait)
         };
 
         if !wait.is_zero() {
+            // Dropping the wait (the request's context cancelled) gives the
+            // token back (`rate.Limiter.wait`: `r.Cancel()` on `ctx.Done()`).
+            let reservation = Reservation {
+                limiter: self,
+                time_to_act,
+            };
             tokio::time::sleep(wait).await;
+            std::mem::forget(reservation);
         }
         Ok(())
+    }
+
+    fn advance(&self, bucket: &mut Bucket, now: Instant) {
+        let elapsed = now.saturating_duration_since(bucket.last_refill);
+        bucket.tokens = (bucket.tokens + elapsed.as_secs_f64() * self.qps).min(self.burst);
+        bucket.last_refill = now;
+    }
+}
+
+/// A token reserved by a caller that is still waiting for it. Holds only a
+/// reference and an instant, so [`std::mem::forget`] leaks nothing.
+struct Reservation<'a> {
+    limiter: &'a RateLimiter,
+    time_to_act: Instant,
+}
+
+/// `Reservation.CancelAt` (`x/time/rate/rate.go`).
+impl Drop for Reservation<'_> {
+    fn drop(&mut self) {
+        let qps = self.limiter.qps;
+        let mut bucket = self.limiter.bucket.lock().unwrap();
+        let now = Instant::now();
+        if self.time_to_act < now {
+            return;
+        }
+        // Tokens reserved after this one are not restored.
+        let later = bucket
+            .last_event
+            .saturating_duration_since(self.time_to_act);
+        let restore = 1.0 - later.as_secs_f64() * qps;
+        if restore <= 0.0 {
+            return;
+        }
+        self.limiter.advance(&mut bucket, now);
+        bucket.tokens = (bucket.tokens + restore).min(self.limiter.burst);
+        if self.time_to_act == bucket.last_event {
+            let previous = self
+                .time_to_act
+                .checked_sub(Duration::from_secs_f64(1.0 / qps));
+            if let Some(previous) = previous.filter(|p| *p >= now) {
+                bucket.last_event = previous;
+            }
+        }
     }
 }
 
@@ -319,5 +370,45 @@ mod tests {
             Duration::from_millis(900),
             "9 requests past the burst must serialise at 10 QPS"
         );
+    }
+
+    /// `rate_test.go` `TestSimpleCancel`, through a dropped `Wait`: the
+    /// cancelled caller's token goes to the next one.
+    #[tokio::test(start_paused = true)]
+    async fn a_cancelled_wait_gives_its_token_back() {
+        let limiter = RateLimiter::new(10.0, 1.0);
+        let start = Instant::now();
+        limiter.acquire().await;
+
+        let cancelled = tokio::time::timeout(Duration::from_millis(50), limiter.acquire()).await;
+        assert!(cancelled.is_err());
+
+        limiter.acquire().await;
+        assert_eq!(start.elapsed(), Duration::from_millis(100));
+    }
+
+    /// `rate_test.go` `TestCancel0Tokens`: a token reserved after the
+    /// cancelled one keeps the cancelled one spent.
+    #[tokio::test(start_paused = true)]
+    async fn a_cancelled_wait_with_later_waiters_restores_nothing() {
+        let limiter = std::sync::Arc::new(RateLimiter::new(10.0, 1.0));
+        let start = Instant::now();
+        limiter.acquire().await;
+
+        let spawn_waiter = || {
+            let limiter = std::sync::Arc::clone(&limiter);
+            tokio::spawn(async move { limiter.acquire().await })
+        };
+        let first = spawn_waiter();
+        tokio::task::yield_now().await;
+        let second = spawn_waiter();
+        tokio::task::yield_now().await;
+        first.abort();
+        assert!(first.await.is_err());
+        second.await.unwrap();
+        assert_eq!(start.elapsed(), Duration::from_millis(200));
+
+        limiter.acquire().await;
+        assert_eq!(start.elapsed(), Duration::from_millis(300));
     }
 }

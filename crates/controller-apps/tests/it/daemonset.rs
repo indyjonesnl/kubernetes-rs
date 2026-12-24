@@ -745,6 +745,122 @@ mod tests {
         assert_eq!(status.updated_number_scheduled, Some(1));
     }
 
+    async fn set_ready(storage: &MemoryStorage, pod_name: &str) {
+        let key = format!("/registry/pods/default/{pod_name}");
+        let mut pod: Pod = storage.get(&key).await.unwrap();
+        pod.status = Some(
+            serde_json::from_value(serde_json::json!({
+                "phase": "Running",
+                "conditions": [{
+                    "type": "Ready",
+                    "status": "True",
+                    "lastTransitionTime": chrono::Utc::now().to_rfc3339(),
+                }],
+            }))
+            .unwrap(),
+        );
+        storage.update(&key, &pod).await.unwrap();
+    }
+
+    /// `updateDaemonSetStatus` (daemon_controller.go:1180-1186): a ready pod is
+    /// available only after `minReadySeconds`.
+    #[tokio::test]
+    async fn status_number_available_honours_min_ready_seconds() {
+        let (controller, storage, mut ds, pod_name) = one_pod_fixture("mr").await;
+        set_ready(&storage, &pod_name).await;
+        ds.spec.min_ready_seconds = Some(600);
+
+        controller.reconcile(&mut ds).await.unwrap();
+
+        let status = ds.status.unwrap();
+        assert_eq!(status.number_ready, 1);
+        assert_eq!(status.number_available, Some(0));
+        assert_eq!(status.number_unavailable, Some(1));
+    }
+
+    /// `updateDaemonSetStatus` (daemon_controller.go:1164-1198): a pod on a
+    /// node that should not run it counts only as `numberMisscheduled`.
+    #[tokio::test]
+    async fn status_counts_pods_on_ineligible_nodes_as_misscheduled() {
+        let (controller, storage, mut ds, pod_name) = one_pod_fixture("ms").await;
+        set_ready(&storage, &pod_name).await;
+        ds.spec.template.spec.node_selector =
+            Some(HashMap::from([("zone".to_string(), "other".to_string())]));
+
+        controller.reconcile(&mut ds).await.unwrap();
+
+        let status = ds.status.unwrap();
+        assert_eq!(status.number_misscheduled, 1);
+        assert_eq!(status.desired_number_scheduled, 0);
+        assert_eq!(status.current_number_scheduled, 0);
+        assert_eq!(status.number_ready, 0);
+        assert_eq!(status.updated_number_scheduled, Some(0));
+        assert_eq!(status.number_unavailable, Some(0));
+    }
+
+    /// `GetTargetNodeName` (daemon/util/daemonset_util.go:226-260): a pod not
+    /// yet bound belongs to the node its required affinity names.
+    #[tokio::test]
+    async fn status_counts_an_unbound_pod_on_its_affinity_node() {
+        let (controller, storage, mut ds, pod_name) = one_pod_fixture("af").await;
+        let key = format!("/registry/pods/default/{pod_name}");
+        let mut pod: Pod = storage.get(&key).await.unwrap();
+        let spec = pod.spec.as_mut().unwrap();
+        spec.node_name = None;
+        spec.affinity = Some(node_name_affinity("n1"));
+        storage.update(&key, &pod).await.unwrap();
+
+        controller.reconcile(&mut ds).await.unwrap();
+
+        let status = ds.status.unwrap();
+        assert_eq!(status.current_number_scheduled, 1);
+        assert_eq!(status.updated_number_scheduled, Some(1));
+        let pods: Vec<Pod> = storage.list("/registry/pods/default/").await.unwrap();
+        assert_eq!(ds_pods(&pods, "af").len(), 1, "no second pod for the node");
+    }
+
+    /// `podByCreationTimestampAndPhase` (daemon_controller.go:1347-1361): a
+    /// bound pod comes before an older unbound one of the same node.
+    #[tokio::test]
+    async fn a_bound_pod_precedes_an_older_unbound_one() {
+        let (controller, storage, mut ds, pod_name) = one_pod_fixture("bp").await;
+        set_ready(&storage, &pod_name).await;
+        let mut pod: Pod = storage
+            .get(&format!("/registry/pods/default/{pod_name}"))
+            .await
+            .unwrap();
+        pod.metadata.name = "bp-unbound".to_string();
+        pod.metadata.uid = "bp-unbound".to_string();
+        pod.metadata.resource_version = None;
+        pod.metadata.creation_timestamp = Some(chrono::Utc::now() - chrono::Duration::hours(1));
+        pod.status = None;
+        let spec = pod.spec.as_mut().unwrap();
+        spec.node_name = None;
+        spec.affinity = Some(node_name_affinity("n1"));
+        storage
+            .create("/registry/pods/default/bp-unbound", &pod)
+            .await
+            .unwrap();
+
+        controller.reconcile(&mut ds).await.unwrap();
+
+        assert_eq!(ds.status.unwrap().number_ready, 1);
+        let bound: Pod = storage
+            .get(&format!("/registry/pods/default/{pod_name}"))
+            .await
+            .unwrap();
+        assert!(bound.metadata.deletion_timestamp.is_none());
+    }
+
+    fn node_name_affinity(node: &str) -> kubernetes_rs_common::resources::pod::Affinity {
+        serde_json::from_value(serde_json::json!({"nodeAffinity": {
+            "requiredDuringSchedulingIgnoredDuringExecution": {"nodeSelectorTerms": [
+                {"matchFields": [{"key": "metadata.name", "operator": "In", "values": [node]}]}
+            ]}
+        }}))
+        .unwrap()
+    }
+
     #[test]
     fn test_resolve_max_unavailable_absolute() {
         // None defaults to 1

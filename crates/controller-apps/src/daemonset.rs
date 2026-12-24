@@ -2,6 +2,7 @@ use crate::controller_ref_manager::{
     get_controller_of, recheck_deletion_timestamp, CanAdoptFn, ControllerKind,
     ControllerRefManager, PatchControl, StoragePatchControl,
 };
+use crate::daemonset_util::get_target_node_name;
 use crate::pod_control::{
     FAILED_CREATE_POD_REASON, FAILED_DELETE_POD_REASON, SUCCESSFUL_CREATE_POD_REASON,
     SUCCESSFUL_DELETE_POD_REASON,
@@ -20,7 +21,7 @@ use kubernetes_rs_common::types::{
     label_selector_as_selector, ObjectMeta, OwnerReference, Phase, Selector,
 };
 use kubernetes_rs_controller_core::worker_pool::spawn_workers;
-use kubernetes_rs_controller_support::controller_utils::is_pod_available;
+use kubernetes_rs_controller_support::controller_utils::{is_pod_available, is_pod_ready};
 use kubernetes_rs_controller_support::expectations::ControllerExpectations;
 use kubernetes_rs_controller_support::pod_creation::{
     is_namespace_terminating_rejection, slow_start_batches_capped,
@@ -139,6 +140,21 @@ fn allows_surge(ds: &DaemonSet) -> bool {
             .is_some_and(|p| p > 0),
         None => false,
     }
+}
+
+/// The order of `podByCreationTimestampAndPhase` (daemon_controller.go:1347-1361):
+/// bound pods first, then the older one, then by name.
+fn creation_and_phase_key(pod: &Pod) -> (bool, Option<chrono::DateTime<chrono::Utc>>, &str) {
+    let unbound = pod
+        .spec
+        .as_ref()
+        .and_then(|s| s.node_name.as_deref())
+        .is_none_or(str::is_empty);
+    (
+        unbound,
+        pod.metadata.creation_timestamp,
+        pod.metadata.name.as_str(),
+    )
 }
 
 /// `failedPodsBackoffKey` (pkg/controller/daemon/daemon_controller.go:1363-1365).
@@ -988,15 +1004,14 @@ impl<S: Storage + 'static> DaemonSetController<S> {
 
         let mut pods_by_node = std::collections::HashMap::new();
         // `daemonPodsRunning`: neither terminal nor terminating.
-        let mut running_by_node: std::collections::BTreeMap<&String, Vec<&Pod>> =
-            Default::default();
+        let mut running_by_node: std::collections::BTreeMap<String, Vec<&Pod>> = Default::default();
         // Pods this sync removes: failed/succeeded pods and pods on nodes that
         // no longer qualify (upstream `podsToDelete` from `podsShouldBeOnNode`).
         let mut pods_to_delete: Vec<String> = Vec::new();
         // The terminal ones, with their node, for `podsShouldBeOnNode` below.
-        let mut terminal_pods: Vec<(&Pod, &String)> = Vec::new();
+        let mut terminal_pods: Vec<(&Pod, String)> = Vec::new();
         for pod in daemonset_pods.iter() {
-            if let Some(node_name) = pod.spec.as_ref().and_then(|s| s.node_name.as_ref()) {
+            if let Ok(node_name) = get_target_node_name(pod) {
                 if !is_terminal(pod) {
                     pods_by_node.insert(node_name.clone(), pod.clone());
                     if pod.metadata.deletion_timestamp.is_none() {
@@ -1035,8 +1050,7 @@ impl<S: Storage + 'static> DaemonSetController<S> {
             } else if allows_surge(daemonset) {
                 pods.len()
             } else {
-                // `podByCreationTimestampAndPhase` (:1347-1361).
-                pods.sort_by_key(|p| (p.metadata.creation_timestamp, p.metadata.name.clone()));
+                pods.sort_by_key(|p| creation_and_phase_key(p));
                 1
             };
             for pod in pods.iter().skip(keep) {
@@ -1108,7 +1122,7 @@ impl<S: Storage + 'static> DaemonSetController<S> {
                 .map(|n| n.metadata.name.clone())
                 .filter(|n| {
                     !pods_by_node.contains_key(n)
-                        && !terminal_pods.iter().any(|(_, node)| *node == n)
+                        && !terminal_pods.iter().any(|(_, node)| node == n)
                 })
                 .collect();
             if let Err(e) = self
@@ -1158,7 +1172,7 @@ impl<S: Storage + 'static> DaemonSetController<S> {
             let mut current_pods_by_node: std::collections::HashMap<String, Vec<Pod>> =
                 std::collections::HashMap::new();
             for pod in daemonset_pods_now.iter() {
-                if let Some(node_name) = pod.spec.as_ref().and_then(|s| s.node_name.as_ref()) {
+                if let Ok(node_name) = get_target_node_name(pod) {
                     // `findUpdatedPodsOnNode` skips pods with a
                     // deletionTimestamp (update.go:267-269): a node whose only
                     // pod is terminating has "no pod" and counts as
@@ -1246,38 +1260,51 @@ impl<S: Storage + 'static> DaemonSetController<S> {
             .filter(|pod| Self::controls(daemonset, &pod.metadata))
             .collect();
 
-        let mut final_pods_by_node = std::collections::HashMap::new();
+        // `updateDaemonSetStatus` (daemon_controller.go:1150-1208), over
+        // `getNodesToDaemonPods(includeDeletedTerminal=false)` (:747).
+        let mut final_pods_by_node: std::collections::HashMap<String, Vec<&Pod>> =
+            Default::default();
         for pod in daemonset_pods_after.iter() {
-            if let Some(node_name) = pod.spec.as_ref().and_then(|s| s.node_name.as_ref()) {
-                final_pods_by_node.insert(node_name.clone(), pod.clone());
+            if is_terminal(pod) && pod.metadata.deletion_timestamp.is_some() {
+                continue;
+            }
+            if let Ok(node_name) = get_target_node_name(pod) {
+                final_pods_by_node.entry(node_name).or_default().push(pod);
             }
         }
 
-        // Update status with accurate counts
-        let current_number_scheduled = final_pods_by_node.len() as i32;
+        let min_ready_seconds = daemonset.spec.min_ready_seconds.unwrap_or(0);
+        let now = chrono::Utc::now();
         let desired_number_scheduled = eligible_nodes.len() as i32;
-        let number_ready = final_pods_by_node
-            .values()
-            .filter(|pod| {
-                // K8s numberReady counts pods with Ready condition True, not just Running phase
-                pod.status
-                    .as_ref()
-                    .and_then(|s| s.conditions.as_ref())
-                    .map(|conditions| {
-                        conditions
-                            .iter()
-                            .any(|c| c.condition_type == "Ready" && c.status == "True")
-                    })
-                    .unwrap_or(false)
-            })
-            .count() as i32;
-
-        // Count pods with the current template hash as "updated"
-        // Use final_pods_by_node (re-fetched after create/delete) for accurate count
-        let updated_count = final_pods_by_node
-            .values()
-            .filter(|pod| is_pod_updated(pod, &template_hash, template_generation))
-            .count() as i32;
+        let mut current_number_scheduled = 0;
+        let mut number_misscheduled = 0;
+        let mut number_ready = 0;
+        let mut number_available = 0;
+        let mut updated_count = 0;
+        for node in &nodes {
+            let node_name = node.metadata.name.as_str();
+            let Some(pods) = final_pods_by_node.get(node_name) else {
+                continue;
+            };
+            if !eligible_node_names.contains(node_name) {
+                number_misscheduled += 1;
+                continue;
+            }
+            // The first pod in that order speaks for the node.
+            let Some(pod) = pods.iter().min_by_key(|p| creation_and_phase_key(p)) else {
+                continue;
+            };
+            current_number_scheduled += 1;
+            if is_pod_ready(pod) {
+                number_ready += 1;
+                if is_pod_available(pod, min_ready_seconds, now) {
+                    number_available += 1;
+                }
+            }
+            if is_pod_updated(pod, &template_hash, template_generation) {
+                updated_count += 1;
+            }
+        }
 
         // Garbage-collect old ControllerRevisions beyond revisionHistoryLimit.
         // Mirrors upstream `cleanupHistory` (pkg/controller/daemon/update.go):
@@ -1286,19 +1313,22 @@ impl<S: Storage + 'static> DaemonSetController<S> {
         self.cleanup_history(daemonset, &template_hash, &daemonset_pods_after)
             .await;
 
-        // Preserve existing conditions from current status (merge pattern)
-        let existing_conditions = daemonset.status.as_ref().and_then(|s| s.conditions.clone());
+        // Preserve what this sync does not compute (upstream updates a
+        // DeepCopy of the status).
+        let existing = daemonset.status.as_ref();
+        let existing_conditions = existing.and_then(|s| s.conditions.clone());
+        let collision_count = existing.and_then(|s| s.collision_count);
 
         let new_status = Some(DaemonSetStatus {
             desired_number_scheduled,
             current_number_scheduled,
             number_ready,
-            number_misscheduled: 0,
-            number_available: Some(number_ready),
-            number_unavailable: Some(desired_number_scheduled - number_ready),
+            number_misscheduled,
+            number_available: Some(number_available),
+            number_unavailable: Some(desired_number_scheduled - number_available),
             updated_number_scheduled: Some(updated_count),
             observed_generation: daemonset.metadata.generation,
-            collision_count: None,
+            collision_count,
             conditions: existing_conditions,
         });
 
@@ -1314,6 +1344,15 @@ impl<S: Storage + 'static> DaemonSetController<S> {
             // `UpdateStatus` on the ds it was handed. A Conflict propagates so
             // the worker requeues rate-limited (#2153).
             self.storage.update_status_cas(&key, daemonset).await?;
+        }
+
+        // "Resync the DaemonSet after MinReadySeconds as a last line of
+        // defense to guard against clock-skew" (:1210-1213).
+        if min_ready_seconds > 0 && number_ready != number_available {
+            let key = format!("daemonsets/{}/{}", namespace, daemonset.metadata.name);
+            self.queue
+                .add_after(key, Duration::from_secs(min_ready_seconds as u64))
+                .await;
         }
 
         match deferred_err {

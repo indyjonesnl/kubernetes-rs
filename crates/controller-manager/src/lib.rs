@@ -604,8 +604,9 @@ where
     }
 
     if let Some(s) = client("EphemeralVolume", "Ephemeral volume controller") {
+        let ephemeral_workers = workers(config.concurrent_syncs.concurrent_ephemeralvolume_syncs);
         handles.push(tokio::spawn(async move {
-            let c = Arc::new(EphemeralVolumeController::new(s));
+            let c = Arc::new(EphemeralVolumeController::new(s).with_workers(ephemeral_workers));
             if let Err(e) = c.run().await {
                 error!("Ephemeral volume controller error: {}", e);
             }

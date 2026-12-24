@@ -1668,7 +1668,11 @@ pub async fn run_cli() -> Result<()> {
     });
 
     // Start generic ephemeral volume controller (ephemeral.NewController)
-    let ephemeral_volume_controller = Arc::new(EphemeralVolumeController::new(storage.clone()));
+    let ephemeral_volume_controller = Arc::new(
+        EphemeralVolumeController::new(storage.clone()).with_workers(workers(
+            args.concurrent_syncs_flags.concurrent_ephemeralvolume_syncs,
+        )),
+    );
     spawn_controller!("Ephemeral volume controller", leader_elector, {
         let controller = ephemeral_volume_controller.clone();
         async move {

@@ -85,6 +85,20 @@ mod tests {
             .unwrap()
     }
 
+    /// `Run` starts exactly `workers` workers
+    /// (`--concurrent-ephemeralvolume-syncs`).
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn run_processes_the_queue_with_the_given_workers() {
+        for (workers, claims) in [(0, 0), (2, 1)] {
+            let (s, c) = setup(&[pod("test-pod", "ns", "u1", false, true)], &[]).await;
+            let handle = tokio::spawn(std::sync::Arc::new(c.with_workers(workers)).run());
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            handle.abort();
+            assert_eq!(pvcs(&s).await.len(), claims, "{workers} workers");
+        }
+    }
+
     #[tokio::test]
     #[serial_test::serial]
     async fn creates_the_claim_owned_by_the_pod() {

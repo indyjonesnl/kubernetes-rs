@@ -48,6 +48,7 @@ fn has_ephemeral_volume(pod: &Pod) -> bool {
 pub struct EphemeralVolumeController<S: Storage> {
     storage: Arc<S>,
     recorder: EventRecorder<S>,
+    workers: usize,
 }
 
 impl<S: Storage + 'static> EphemeralVolumeController<S> {
@@ -55,7 +56,16 @@ impl<S: Storage + 'static> EphemeralVolumeController<S> {
         Self {
             recorder: EventRecorder::new(Arc::clone(&storage)),
             storage,
+            // `ConcurrentEphemeralVolumeSyncs` default
+            // (volume/ephemeral/config/v1alpha1/defaults.go:33-35).
+            workers: 5,
         }
+    }
+
+    /// `--concurrent-ephemeralvolume-syncs`.
+    pub fn with_workers(mut self, workers: usize) -> Self {
+        self.workers = workers;
+        self
     }
 
     /// `syncHandler` for the pod `namespace/name`.
@@ -207,25 +217,29 @@ impl<S: Storage + 'static> EphemeralVolumeController<S> {
         info!("Starting ephemeral volume controller");
 
         let queue = WorkQueue::named("ephemeral_volume");
-        let worker = self.clone();
-        let wq = queue.clone();
-        tokio::spawn(async move {
-            while let Some(key) = wq.get().await {
-                let parts: Vec<&str> = key.splitn(3, '/').collect();
-                if parts.len() == 3 {
-                    match worker.sync_pod(parts[1], parts[2]).await {
-                        Ok(()) => wq.forget(&key).await,
-                        Err(e) => {
-                            error!("Ephemeral volume: {key} failed: {e}");
-                            wq.requeue_rate_limited(key.clone()).await;
+        // `Run` starts `workers` goroutines over the one queue
+        // (ephemeral/controller.go:187-191).
+        for _ in 0..self.workers {
+            let worker = self.clone();
+            let wq = queue.clone();
+            tokio::spawn(async move {
+                while let Some(key) = wq.get().await {
+                    let parts: Vec<&str> = key.splitn(3, '/').collect();
+                    if parts.len() == 3 {
+                        match worker.sync_pod(parts[1], parts[2]).await {
+                            Ok(()) => wq.forget(&key).await,
+                            Err(e) => {
+                                error!("Ephemeral volume: {key} failed: {e}");
+                                wq.requeue_rate_limited(key.clone()).await;
+                            }
                         }
+                    } else {
+                        wq.forget(&key).await;
                     }
-                } else {
-                    wq.forget(&key).await;
+                    wq.done(&key).await;
                 }
-                wq.done(&key).await;
-            }
-        });
+            });
+        }
 
         loop {
             self.enqueue(&queue, None).await;

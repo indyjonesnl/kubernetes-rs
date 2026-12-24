@@ -1363,7 +1363,7 @@ pub async fn run_cli() -> Result<()> {
     serve_secure(
         &args,
         controllers::metrics_handler(),
-        effective_version,
+        effective_version.clone(),
         flags,
         healthz.clone(),
     )
@@ -1417,6 +1417,31 @@ pub async fn run_cli() -> Result<()> {
             "Leader election enabled - starting in follower mode"
         );
 
+        // controllermanager.go:323-348, before the main lock is started.
+        let coordinated = kubernetes_rs_common::feature_gates::enabled(
+            kubernetes_rs_common::feature_gates::Feature::CoordinatedLeaderElection,
+        );
+        if coordinated {
+            let (spec, synced) =
+                crate::healthz::coordinated_lease_candidate(&effective_version, &healthz);
+            let candidate = kubernetes_rs_storage::lease_candidate::LeaseCandidateController::new(
+                storage.clone(),
+                "kube-system",
+                identity.clone(),
+                spec,
+            )
+            .with_synced_flag(synced);
+            // `go leaseCandidate.Run(ctx)` (cmd/kube-controller-manager/app/
+            // controllermanager.go:348), where `ctx` is `context.Background()`
+            // (:136): as the elector below, it is never cancelled and ends
+            // with the process.
+            tokio::spawn(async move {
+                candidate
+                    .run(kubernetes_rs_common::signal::ShutdownContext::new())
+                    .await
+            });
+        }
+
         // OnStoppedLeading (cmd/kube-controller-manager/app/controllermanager.go:367-369):
         // "leaderelection lost", then `klog.FlushAndExit(.., 1)`, so every
         // controller stops with the process; the restart policy brings it
@@ -1454,7 +1479,7 @@ pub async fn run_cli() -> Result<()> {
                     on_new_leader: None,
                 },
                 watch_dog: healthz_watchdog.clone(),
-                coordinated: false,
+                coordinated,
             },
         )?);
 

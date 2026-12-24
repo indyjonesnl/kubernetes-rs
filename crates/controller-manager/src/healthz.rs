@@ -15,17 +15,54 @@
 //!   kube-controller-manager controller implements `HealthCheckable`, so no
 //!   other per-controller check exists to port.
 //!
-//! Not ported: the `CoordinatedLeaderElection` informer-sync check, which
-//! belongs to the `LeaseCandidate` controller this tree does not have yet.
+//! * `cmd/kube-controller-manager/app/controllermanager.go:323-348` — with
+//!   leader election and `CoordinatedLeaderElection`, a `LeaseCandidate` for
+//!   `kube-controller-manager` and its informer-sync check
+//!   ([`coordinated_lease_candidate`]).
 
 use crate::{ControllerManagerConfig, NAMESPACE_CONTROLLER_CLIENT};
-use kubernetes_rs_middleware::healthz::{named_check, HealthChecker};
+use kubernetes_rs_common::compatibility::EffectiveVersion;
+use kubernetes_rs_common::feature_gates::Version;
+use kubernetes_rs_common::resources::coordination::{LeaseCandidateSpec, OLDEST_EMULATION_VERSION};
+use kubernetes_rs_middleware::healthz::{
+    informer_sync_healthz, named_check, HealthChecker, MutableHealthzHandler,
+};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
 /// `NewLeaderHealthzAdaptor(time.Second * 20)`
 /// (`cmd/kube-controller-manager/app/controllermanager.go:209`).
 pub const HEALTHZ_WATCHDOG_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// The `leaderelection.NewCandidate` half of coordinated leader election
+/// (controllermanager.go:323-346): the candidate's spec, the `informer-sync`
+/// check added to `healthz`, and the flag the candidate controller sets once
+/// its informer has synced.
+pub fn coordinated_lease_candidate(
+    effective_version: &EffectiveVersion,
+    healthz: &MutableHealthzHandler,
+) -> (LeaseCandidateSpec, Arc<AtomicBool>) {
+    // `FinalizeVersion`: major.minor.patch.
+    let finalize = |v: Version| format!("{v}.0");
+    let synced = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&synced);
+    healthz.add_health_checkers(vec![Arc::new(informer_sync_healthz(move || {
+        if flag.load(Ordering::SeqCst) {
+            Vec::new()
+        } else {
+            vec!["*v1beta1.LeaseCandidate".to_string()]
+        }
+    }))]);
+    let spec = LeaseCandidateSpec {
+        lease_name: "kube-controller-manager".to_string(),
+        binary_version: finalize(effective_version.binary_version()),
+        emulation_version: finalize(effective_version.emulation_version()),
+        strategy: OLDEST_EMULATION_VERSION.to_string(),
+        ..Default::default()
+    };
+    (spec, synced)
+}
 
 /// `controllerhealthz.NamedPingChecker` for each controller name.
 pub fn named_ping_checks(names: &[&str]) -> Vec<Arc<dyn HealthChecker>> {

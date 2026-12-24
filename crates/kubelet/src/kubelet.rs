@@ -1527,6 +1527,10 @@ impl Kubelet {
         let runtime = CriContainerRuntime::connect(&socket, log_root)
             .await
             .map_err(|e| anyhow::anyhow!("connecting to CRI runtime at {socket}: {e}"))?
+            .with_memory_oom_group(crate::config::memory_oom_group(
+                None,
+                crate::swap_util::is_cgroup2_unified_mode(),
+            ))
             .with_static_pods(static_pods.clone())
             .with_volumes(volumes)
             .with_userns_manager(userns_manager)
@@ -2249,6 +2253,20 @@ impl Kubelet {
             .expect("runtime handle is unshared at construction time");
         rt.memory_qos =
             crate::memory_qos::MemoryQos::detect(throttling_factor, system_reserved, kube_reserved);
+        self
+    }
+
+    /// `singleProcessOOMKill`. Call right after construction, like
+    /// [`Self::with_resolv_conf`].
+    pub fn with_single_process_oom_kill(mut self, single_process_oom_kill: Option<bool>) -> Self {
+        let rt = Arc::get_mut(&mut self.runtime)
+            .expect("runtime handle is unshared at construction time");
+        let memory_oom_group = crate::config::memory_oom_group(
+            single_process_oom_kill,
+            crate::swap_util::is_cgroup2_unified_mode(),
+        );
+        let updated = rt.clone().with_memory_oom_group(memory_oom_group);
+        *rt = updated;
         self
     }
 

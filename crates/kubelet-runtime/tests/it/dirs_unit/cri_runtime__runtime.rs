@@ -403,6 +403,125 @@ mod tests {
         assert_eq!(unified["memory.high"], (96 * 1024 * 1024).to_string());
     }
 
+    /// `TestGenerateLinuxContainerResourcesWithSingleProcessOOMKill`
+    /// (kuberuntime_container_linux_test.go): `memory.oom.group` unless
+    /// `singleProcessOOMKill`, on cgroup v2 only.
+    #[tokio::test]
+    async fn a_resize_sends_memory_oom_group_unless_single_process_oom_kill() {
+        use kubernetes_rs_kubelet_runtime::config::memory_oom_group;
+        for (single_process, cgroup2, want) in [
+            (None, true, Some("1")),
+            (Some(false), true, Some("1")),
+            (Some(true), true, None),
+            (None, false, None),
+        ] {
+            let fake = kubernetes_rs_cri::fake::FakeCri::new();
+            let dir = tempfile::tempdir().unwrap();
+            let sock = dir.path().join("cri.sock");
+            fake.serve(&sock);
+            fake.add_container("c1", &[], v1::ContainerState::ContainerRunning);
+            let runtime = CriContainerRuntime::connect(&sock, dir.path().to_str().unwrap())
+                .await
+                .expect("connect to fake CRI")
+                .with_memory_oom_group(memory_oom_group(single_process, cgroup2));
+            let container: Container = serde_json::from_value(serde_json::json!({
+                "name": "app",
+                "image": "busybox",
+                "resources": {"limits": {"memory": "128Mi"}}
+            }))
+            .unwrap();
+            let pod = Pod::new(
+                "oom",
+                PodSpec {
+                    containers: vec![container.clone()],
+                    ..Default::default()
+                },
+            );
+
+            runtime
+                .update_container_resources(&pod, &container, Some("c1"))
+                .await
+                .unwrap();
+
+            let unified = fake.resource_updates()[0].linux.clone().unwrap().unified;
+            assert_eq!(
+                unified.get("memory.oom.group").map(String::as_str),
+                want,
+                "{single_process:?} cgroup2={cgroup2}"
+            );
+        }
+    }
+
+    /// The `CreateContainer` request carries it too
+    /// (`generateLinuxContainerResources` serves create and resize).
+    #[tokio::test]
+    async fn create_container_sends_memory_oom_group_unless_single_process_oom_kill() {
+        use kubernetes_rs_kubelet_runtime::config::memory_oom_group;
+        for (single_process, cgroup2, want) in [
+            (None, true, Some("1")),
+            (Some(true), true, None),
+            (None, false, None),
+        ] {
+            let fake = kubernetes_rs_cri::fake::FakeCri::new();
+            fake.add_image("busybox:latest");
+            let dir = tempfile::tempdir().unwrap();
+            let sock = dir.path().join("cri.sock");
+            fake.serve(&sock);
+            let runtime = CriContainerRuntime::connect(&sock, dir.path().to_str().unwrap())
+                .await
+                .expect("connect to fake CRI")
+                .with_memory_oom_group(memory_oom_group(single_process, cgroup2));
+            let pod: Pod = serde_json::from_value(serde_json::json!({
+                "apiVersion": "v1", "kind": "Pod",
+                "metadata": {"name": "p", "namespace": "default", "uid": "uid-o"},
+                "spec": {"containers": [
+                    {"name": "app", "image": "busybox:latest", "imagePullPolicy": "Never"}
+                ]}
+            }))
+            .unwrap();
+
+            runtime.start_pod(&pod).await.unwrap();
+
+            let unified = fake.create_configs()[0]
+                .linux
+                .clone()
+                .and_then(|l| l.resources)
+                .unwrap()
+                .unified;
+            assert_eq!(
+                unified.get("memory.oom.group").map(String::as_str),
+                want,
+                "{single_process:?} cgroup2={cgroup2}"
+            );
+        }
+    }
+
+    /// `validateKubeletOSConfiguration` (validation_linux.go) and the field
+    /// name of the config file.
+    #[test]
+    fn single_process_oom_kill_is_read_and_validated() {
+        use kubernetes_rs_kubelet_runtime::config::{
+            validate_single_process_oom_kill, KubeletConfiguration,
+        };
+        let config: KubeletConfiguration = serde_json::from_value(serde_json::json!({
+            "apiVersion": "kubelet.config.k8s.io/v1beta1",
+            "kind": "KubeletConfiguration",
+            "singleProcessOOMKill": true
+        }))
+        .unwrap();
+        assert_eq!(config.single_process_oom_kill, Some(true));
+
+        assert!(validate_single_process_oom_kill(Some(false), true).is_ok());
+        assert!(validate_single_process_oom_kill(None, false).is_ok());
+        assert!(validate_single_process_oom_kill(Some(true), false).is_ok());
+        assert_eq!(
+            validate_single_process_oom_kill(Some(false), false)
+                .unwrap_err()
+                .to_string(),
+            "invalid configuration: singleProcessOOMKill must not be explicitly set to false when using cgroup v1"
+        );
+    }
+
     #[tokio::test]
     async fn apply_readiness_updates_restartable_init_sidecars_only() {
         let fake = kubernetes_rs_cri::fake::FakeCri::new();

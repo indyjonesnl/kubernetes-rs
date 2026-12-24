@@ -159,6 +159,30 @@ fn create_rsa_2048_is_rejected() {
     assert_has(&errs, "RSA keys must have modulus size 3072 or 4096");
 }
 
+/// Go's `x509.ParsePKIXPublicKey` has no minimum modulus size, so a tiny key gets
+/// the validator's size error, not "must be a valid PKIX-serialized public key".
+#[test]
+fn create_rsa_512_is_rejected_for_its_size() {
+    const RSA512_PUB: &str = "MFwwDQYJKoZIhvcNAQEBBQADSwAwSAJBAOud+TFdb2r3o5GuSBuMyB5Etqe7sv9YO0JdFhFiTmh/izPbllPDMVXOo3ECh4erpbYU5PX1YLvyhyL8DQoW1VUCAwEAAQ==";
+    let errs = validate_pod_certificate_request_create(&pcr(b64d(RSA512_PUB), vec![0; 64]));
+    assert_eq!(errs.len(), 1, "{:?}", msgs(&errs));
+    assert_has(&errs, "512-bit modulus");
+    assert_has(&errs, "RSA keys must have modulus size 3072 or 4096");
+}
+
+/// Go parses an even modulus; `rsa.VerifyPSS` (`checkPublicKey`) then refuses it.
+#[test]
+fn create_rsa_even_modulus_fails_proof_of_possession() {
+    let mut key = b64d(RSA3072_PUB);
+    // The key ends in the modulus' last byte, then INTEGER 65537 (02 03 01 00 01).
+    let last = key.len() - 6;
+    assert_eq!(key[last + 1..], [2, 3, 1, 0, 1]);
+    key[last] &= !1;
+    let errs = validate_pod_certificate_request_create(&pcr(key, b64d(RSA3072_SIG_MAX_SALT)));
+    assert_eq!(errs.len(), 1, "{:?}", msgs(&errs));
+    assert_has(&errs, "could not verify proof-of-possession signature");
+}
+
 #[test]
 fn create_garbage_public_key_is_rejected() {
     let errs = validate_pod_certificate_request_create(&pcr(vec![1, 2, 3], vec![]));

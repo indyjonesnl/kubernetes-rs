@@ -721,16 +721,16 @@ fn x509_key_pair(cert_pem: &[u8], key_pem: &[u8]) -> Result<()> {
     let der = key.contents();
     // Go's parsePrivateKey tries PKCS#1, then PKCS#8, then SEC1, whatever the
     // PEM type says.
-    let rsa_der: Option<&[u8]> = if rsa::pkcs1::RsaPrivateKey::try_from(der).is_ok() {
+    let rsa_der: Option<&[u8]> = if rsa::pkcs1::RsaPrivateKeyRef::try_from(der).is_ok() {
         Some(der)
     } else {
-        rsa::pkcs8::PrivateKeyInfo::try_from(der)
+        rsa::pkcs8::PrivateKeyInfoRef::try_from(der)
             .ok()
             .filter(|i| i.algorithm.oid == rsa::pkcs1::ALGORITHM_OID)
-            .map(|i| i.private_key)
+            .map(|i| i.private_key.as_bytes())
     };
     if let Some(rsa_der) = rsa_der {
-        let k = rsa::pkcs1::RsaPrivateKey::try_from(rsa_der)
+        let k = rsa::pkcs1::RsaPrivateKeyRef::try_from(rsa_der)
             .map_err(|e| anyhow!("tls: failed to parse private key: {e}"))?;
         let strip = |b: &[u8]| -> Vec<u8> {
             let i = b.iter().position(|x| *x != 0).unwrap_or(b.len());
@@ -746,12 +746,12 @@ fn x509_key_pair(cert_pem: &[u8], key_pem: &[u8]) -> Result<()> {
             _ => Err(mismatch()),
         };
     }
-    use rsa::pkcs8::DecodePrivateKey as _;
+    use p256::pkcs8::DecodePrivateKey as _;
     let ec_key = p256::SecretKey::from_sec1_der(der)
         .ok()
         .or_else(|| p256::SecretKey::from_pkcs8_der(der).ok());
     if let Some(k) = ec_key {
-        use rsa::pkcs8::EncodePublicKey as _;
+        use p256::pkcs8::EncodePublicKey as _;
         let spki = k.public_key().to_public_key_der()?;
         return if spki.as_bytes() == cert_spki {
             Ok(())

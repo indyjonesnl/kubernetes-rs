@@ -32,7 +32,8 @@ prometheus.workspace = true
 rand = "0.9"
 rand_core = { version = "0.6", features = ["getrandom"] }
 regex = "1.10"
-rsa = { version = "0.9", features = ["sha2"] }
+getrandom = { version = "0.4", features = ["sys_rng"] }
+rsa = "0.10"
 rustix = { version = "1", features = ["fs"] }
 serde.workspace = true
 serde_json.workspace = true

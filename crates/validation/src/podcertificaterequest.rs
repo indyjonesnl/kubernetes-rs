@@ -227,16 +227,14 @@ pub fn validate_pod_certificate_request_create(req: &PodCertificateRequest) -> E
                         errs.push(pop_err());
                     }
                 }
-                PublicKey::Rsa(pk) => {
-                    use rsa::traits::PublicKeyParts;
-                    let bits = pk.size() * 8;
+                PublicKey::Rsa { bits, key } => {
                     if bits != 3072 && bits != 4096 {
                         errs.push(Error::invalid(
                             &pkix_path(),
                             format!("{bits}-bit modulus"),
                             "RSA keys must have modulus size 3072 or 4096",
                         ));
-                    } else if !verify_rsa_pss(&pk, &digest, sig) {
+                    } else if !key.is_some_and(|pk| verify_rsa_pss(&pk, &digest, sig)) {
                         errs.push(pop_err());
                     }
                 }
@@ -267,7 +265,12 @@ enum PublicKey {
     Ed25519(ed25519_dalek::VerifyingKey),
     /// Verifies an ASN.1/DER signature over a prehashed digest.
     Ecdsa(EcdsaVerifier),
-    Rsa(rsa::RsaPublicKey),
+    Rsa {
+        /// `pub.Size() * 8`.
+        bits: usize,
+        /// `None` for a key Go parses but `rsa.VerifyPSS` then refuses.
+        key: Option<rsa::PublicKey>,
+    },
     /// A key on a curve Go's `x509.ParsePKIXPublicKey` accepts but the
     /// validator rejects (P-224): `pub.Curve.Params().Name`.
     UnsupportedCurve(&'static str),
@@ -296,9 +299,7 @@ fn parse_pkix_public_key(der: &[u8]) -> Result<PublicKey, PkixError> {
             .map(PublicKey::Ed25519)
             .map_err(|_| PkixError::Invalid),
         OID_X25519 => Err(PkixError::UnknownType),
-        OID_RSA => rsa::RsaPublicKey::from_public_key_der(der)
-            .map(PublicKey::Rsa)
-            .map_err(|_| PkixError::Invalid),
+        OID_RSA => parse_rsa_public_key(der),
         OID_EC => {
             let curve = spki
                 .algorithm
@@ -357,6 +358,38 @@ fn parse_pkix_public_key(der: &[u8]) -> Result<PublicKey, PkixError> {
     }
 }
 
+/// The `oidPublicKeyRSA` arm of Go's `parsePublicKey` (crypto/x509/parser.go:314):
+/// NULL parameters, a positive modulus and a positive exponent that fits an
+/// `int`. It does not check the modulus size or parity, whereas the `rsa`
+/// crate's own SPKI decoder rejects moduli under 1024 bits; going through it would
+/// report a small key as malformed instead of as the wrong size.
+fn parse_rsa_public_key(der: &[u8]) -> Result<PublicKey, PkixError> {
+    let spki =
+        rsa::pkcs8::SubjectPublicKeyInfoRef::try_from(der).map_err(|_| PkixError::Invalid)?;
+    if spki.algorithm != rsa::pkcs1::ALGORITHM_ID {
+        return Err(PkixError::Invalid);
+    }
+    let parts = spki
+        .subject_public_key
+        .as_bytes()
+        .and_then(|b| rsa::pkcs1::RsaPublicKeyRef::try_from(b).ok())
+        .ok_or(PkixError::Invalid)?;
+    // Big-endian, without leading zeroes (except for zero itself).
+    let (n, e) = (parts.modulus.as_bytes(), parts.public_exponent.as_bytes());
+    let zero = |b: &[u8]| b.iter().all(|x| *x == 0);
+    if zero(n) || zero(e) || e.len() > 8 || (e.len() == 8 && e[0] & 0x80 != 0) {
+        return Err(PkixError::Invalid);
+    }
+    let uint = |b: &[u8]| rsa::BoxedUint::from_be_slice(b, b.len() as u32 * 8).ok();
+    let key = uint(n)
+        .zip(uint(e))
+        .and_then(|(n, e)| rsa::PublicKey::new(n, e).ok());
+    Ok(PublicKey::Rsa {
+        bits: n.len() * 8,
+        key,
+    })
+}
+
 /// Go's `ecdsa.VerifyASN1` reads the digest as a big-endian integer (hashToNat),
 /// so a SHA-256 digest is valid for any curve. RustCrypto's `verify_prehash`
 /// rejects a digest shorter than half the field size (P-521: 33 bytes), so the
@@ -385,29 +418,30 @@ fn mgf1_xor(db: &mut [u8], seed: &[u8]) {
 /// `emsaPSSVerify` (:147) with `sLen = pssSaltLengthAutodetect` (:145), where
 /// the salt length is recovered from the position of the 0x01 delimiter in DB
 /// (:197-204).
-fn verify_rsa_pss(pk: &rsa::RsaPublicKey, digest: &[u8], sig: &[u8]) -> bool {
+fn verify_rsa_pss(pk: &rsa::PublicKey, digest: &[u8], sig: &[u8]) -> bool {
     use rsa::traits::PublicKeyParts;
-    use rsa::BigUint;
     const H_LEN: usize = 32;
 
-    // checkPublicKey (rsa.go:336): odd modulus, 2 <= e, e odd.
-    let (n, e) = (pk.n(), pk.e());
-    let odd = |x: &BigUint| x.to_bytes_be().last().is_some_and(|b| b & 1 == 1);
-    if !odd(n) || *e < BigUint::from(2u8) || !odd(e) {
-        return false;
-    }
+    // checkPublicKey (rsa.go:329): odd modulus, 2 <= e, e odd. `PublicKey::new`
+    // enforces all three.
+    let n = pk.n().as_ref();
     // len(sig) != pub.Size() -> ErrVerification
     if sig.len() != pk.size() {
         return false;
     }
-    let em_bits = n.bits() - 1;
+    let em_bits = n.bit_width() as usize - 1;
     let em_len = em_bits.div_ceil(8);
     // encrypt(pub, sig): sig^e mod n, error if sig >= n.
-    let c = BigUint::from_bytes_be(sig);
-    if &c >= n {
+    let Ok(c) = rsa::BoxedUint::from_be_slice(sig, pk.n_bits_precision()) else {
+        return false;
+    };
+    if c >= *n {
         return false;
     }
-    let m = c.modpow(e, n).to_bytes_be();
+    let Ok(m) = rsa::hazmat::rsa_encrypt(pk, &c) else {
+        return false;
+    };
+    let m = m.to_be_bytes_trimmed_vartime();
     // Left-pad to the modulus size, then strip leading zeroes beyond emLen
     // (:352-357).
     let mut em = vec![0u8; pk.size().saturating_sub(m.len())];

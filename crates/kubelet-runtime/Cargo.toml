@@ -46,7 +46,6 @@ rand = "0.9"
 rcgen = { workspace = true }
 regex = "1.10"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
-rsa = { version = "0.9", features = ["sha2"] }
 rustix = { version = "1", features = ["fs"] }
 rustls = { workspace = true }
 serde.workspace = true

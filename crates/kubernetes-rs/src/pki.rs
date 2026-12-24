@@ -141,8 +141,8 @@ fn write_private(path: &Path, content: &str) -> Result<()> {
 }
 
 /// RSA 2048, kubeadm's default `EncryptionAlgorithm`.
-fn new_key() -> Result<(rsa::RsaPrivateKey, KeyPair, String)> {
-    let key = rsa::RsaPrivateKey::new(&mut rsa::rand_core::OsRng, 2048)?;
+fn new_key() -> Result<(rsa::PrivateKey, KeyPair, String)> {
+    let key = rsa::PrivateKey::new(&mut getrandom::SysRng, 2048)?;
     let pem = key.to_pkcs8_pem(LineEnding::LF)?.to_string();
     let pair = KeyPair::from_pem(&pem)?;
     Ok((key, pair, pem))

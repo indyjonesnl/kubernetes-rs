@@ -294,6 +294,10 @@ pub struct Args {
     #[command(flatten)]
     pub logging: kubernetes_rs_logging::LoggingArgs,
 
+    /// `--show-hidden-metrics-for-version`, `--disabled-metrics`.
+    #[command(flatten)]
+    pub metrics: kubernetes_rs_common::metrics_options::MetricsOptions,
+
     /// Controller sync interval in seconds
     #[arg(long, default_value = "5")]
     pub sync_interval: u64,
@@ -1222,6 +1226,13 @@ pub async fn run_cli() -> Result<()> {
         &args.log_level,
         &args.logging,
     )?;
+
+    // `s.Metrics.Validate()` / `Apply()` (options/options.go).
+    let errs = args.metrics.validate();
+    if !errs.is_empty() {
+        anyhow::bail!("{}", aggregate_errors(&errs));
+    }
+    args.metrics.apply();
 
     // `Validate` (options/generic.go:114-122): unknown controller names fail startup.
     let controllers_errs =

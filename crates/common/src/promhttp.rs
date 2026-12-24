@@ -191,6 +191,9 @@ pub fn encode(families: &[MetricFamily], accept: &str) -> prometheus::Result<(St
     // model/metric.go:353-359 preserves legacy-valid metric/label names,
     // which prometheus validates when these collectors are registered.
     let _ = escaping;
+    // `--disabled-metrics` applies to every registry.
+    let families = crate::metrics_options::enabled_families(families);
+    let families = families.as_ref();
     let mut body = Vec::new();
     match encoding.as_str() {
         "delimited" => prometheus::ProtobufEncoder::new().encode(families, &mut body)?,

@@ -2026,7 +2026,10 @@ pub async fn normalize_content_type_middleware(
             // `doTransformObject` on each event object (a Status is left
             // alone by the body). PartialObjectMetadataList can never
             // describe a single event object (`asPartialObjectMetadataList`
-            // returns NotAcceptable, `doEncode` then keeps the object as is).
+            // returns NotAcceptable and `doEncode` keeps the object, which the
+            // meta.k8s.io codecs then cannot encode: `WatchServer.HandleHTTP`
+            // ends the stream).
+            let list_target = neg.target == AsTarget::PartialObjectMetadataList;
             let transform: Box<dyn FnMut(serde_json::Value) -> serde_json::Value + Send> =
                 match neg.target {
                     AsTarget::PartialObjectMetadata => {
@@ -2040,14 +2043,30 @@ pub async fn normalize_content_type_middleware(
                             .get::<table_include_object::WatchTableConvertor>()
                             .cloned(),
                     )),
-                    AsTarget::PartialObjectMetadataList => return Ok(response),
+                    // JSON is still passed through untransformed.
+                    AsTarget::PartialObjectMetadataList => match neg.wire {
+                        AsWire::Protobuf => Box::new(|v| v),
+                        _ => return Ok(response),
+                    },
                 };
             let (mut parts, body) = response.into_parts();
             parts.headers.remove(axum::http::header::CONTENT_LENGTH);
-            return Ok(Response::from_parts(
-                parts,
-                Body::new(WatchEventTransformBody::new(body, transform)),
-            ));
+            let mut events = WatchEventTransformBody::new(body, transform);
+            // Never a Table here: negotiation serves it as JSON or YAML only
+            // (`AllowsMediaTypeTransform`, endpoints/handlers/rest.go).
+            if matches!(neg.wire, AsWire::Protobuf) {
+                events = events.with_protobuf();
+                if list_target {
+                    events = events.with_unencodable_objects();
+                }
+                parts.headers.insert(
+                    axum::http::header::CONTENT_TYPE,
+                    axum::http::HeaderValue::from_static(
+                        "application/vnd.kubernetes.protobuf;stream=watch",
+                    ),
+                );
+            }
+            return Ok(Response::from_parts(parts, Body::new(events)));
         }
         if response.status() == StatusCode::OK {
             let response_ct = response
@@ -2165,24 +2184,14 @@ pub async fn normalize_content_type_middleware(
                                         // decoder fail ("illegal wireType"),
                                         // silently breaking metadata-only
                                         // informers (cainjector, the GC).
-                                        // Table has no protobuf wire form
-                                        // upstream, so it keeps the JSON body.
-                                        let pb = match neg.target {
-                                            AsTarget::PartialObjectMetadata
-                                            | AsTarget::PartialObjectMetadataList => {
-                                                kubernetes_rs_protobuf::encode_partial_object_metadata_k8s(
-                                                    &converted,
-                                                    neg.target.name(),
-                                                )
-                                            }
-                                            AsTarget::Table => {
-                                                wrap_json_in_protobuf_with_type_meta(
-                                                    &converted_json,
-                                                    group_version,
-                                                    neg.target.name(),
-                                                )
-                                            }
-                                        };
+                                        // Never a Table: negotiation serves it
+                                        // as JSON or YAML only
+                                        // (`AllowsMediaTypeTransform`,
+                                        // endpoints/handlers/rest.go).
+                                        let pb = kubernetes_rs_protobuf::encode_partial_object_metadata_k8s(
+                                            &converted,
+                                            neg.target.name(),
+                                        );
                                         (
                                             pb,
                                             format!(
@@ -2293,8 +2302,8 @@ impl AsTarget {
 
 /// Wire format requested alongside an `as=<Target>` parameter. JSON is the
 /// default and matches the original Table / PartialObjectMetadata path;
-/// Protobuf wraps the converted JSON in the K8s `k8s\0` Unknown envelope
-/// with TypeMeta set to `meta.k8s.io/v1.<Target>`.
+/// Protobuf (PartialObjectMetadata(List) only) is the message in the K8s
+/// `k8s\0` Unknown envelope.
 #[derive(Debug, Clone, Copy)]
 enum AsWire {
     Json,
@@ -2438,6 +2447,11 @@ pub struct WatchEventTransformBody {
     /// Transformed events waiting to be handed to the client.
     pub ready: std::collections::VecDeque<bytes::Bytes>,
     pub inner_done: bool,
+    /// Write length-delimited protobuf `WatchEvent` frames instead of JSON
+    /// lines.
+    pub protobuf: bool,
+    /// No event object can be encoded, only a `Status`.
+    pub unencodable_objects: bool,
 }
 
 impl WatchEventTransformBody {
@@ -2451,13 +2465,61 @@ impl WatchEventTransformBody {
             partial: Vec::new(),
             ready: std::collections::VecDeque::new(),
             inner_done: false,
+            protobuf: false,
+            unencodable_objects: false,
         }
+    }
+
+    /// The first event carrying anything but a `Status` ends the protobuf
+    /// stream without being written: `watchEncoder.Encode` fails and
+    /// `WatchServer.HandleHTTP` returns (endpoints/handlers/watch.go).
+    pub fn with_unencodable_objects(mut self) -> Self {
+        self.unencodable_objects = true;
+        self
+    }
+
+    /// The protobuf stream serializer (`application/vnd.kubernetes.protobuf`
+    /// `;stream=watch`): each event is a `WatchEvent` behind a 4-byte
+    /// big-endian length (`framer.NewLengthDelimitedFrameWriter`), its object
+    /// encoded as protobuf (`watchEmbeddedEncoder`, endpoints/handlers/
+    /// response.go). Only for transforms with a protobuf form.
+    pub fn with_protobuf(mut self) -> Self {
+        self.protobuf = true;
+        self
+    }
+
+    fn protobuf_frame(&mut self, line: &[u8]) -> Option<bytes::Bytes> {
+        let mut event: serde_json::Value = serde_json::from_slice(line).ok()?;
+        let object = event.get_mut("object")?.take();
+        let event_type = event["type"].as_str()?;
+        // `doTransformObject`: a Status is never transformed.
+        let object = if object["kind"] == "Status" {
+            let status = serde_json::from_value(object).ok()?;
+            kubernetes_rs_protobuf::encode_status_protobuf(&status)
+        } else if self.unencodable_objects {
+            self.inner_done = true;
+            return None;
+        } else {
+            kubernetes_rs_protobuf::encode_partial_object_metadata_k8s(
+                &(self.transform)(object),
+                "PartialObjectMetadata",
+            )
+        };
+        let message = kubernetes_rs_protobuf::encode_watch_event(event_type, &object);
+        let mut frame = u32::try_from(message.len()).ok()?.to_be_bytes().to_vec();
+        frame.extend(message);
+        Some(bytes::Bytes::from(frame))
     }
 
     /// One event line (no trailing newline) in, the transformed line (with
     /// newline) out. Anything that is not a JSON watch event is forwarded
     /// verbatim.
     fn transform_line(&mut self, line: &[u8]) -> bytes::Bytes {
+        if self.protobuf {
+            // The handlers write watch events only; one that cannot be encoded
+            // is dropped.
+            return self.protobuf_frame(line).unwrap_or_default();
+        }
         let rewritten = serde_json::from_slice::<serde_json::Value>(line)
             .ok()
             .and_then(|mut event| {
@@ -2484,7 +2546,13 @@ impl WatchEventTransformBody {
                 continue;
             }
             let out = self.transform_line(line);
-            self.ready.push_back(out);
+            if !out.is_empty() {
+                self.ready.push_back(out);
+            }
+            if self.inner_done {
+                self.partial.clear();
+                break;
+            }
         }
     }
 }
@@ -2594,54 +2662,6 @@ fn extract_items(value: &serde_json::Value) -> (Vec<serde_json::Value>, serde_js
         }
         (vec![value.clone()], metadata)
     }
-}
-
-/// Wrap JSON bytes in the K8s protobuf envelope with TypeMeta:
-/// "k8s\0" + Unknown{typeMeta: {apiVersion, kind}, raw: json, contentType: "application/json"}
-fn wrap_json_in_protobuf_with_type_meta(json: &[u8], api_version: &str, kind: &str) -> Vec<u8> {
-    // K8s runtime.Unknown protobuf message:
-    //   field 1 (typeMeta, TypeMeta): nested message
-    //     field 1 (apiVersion, string)
-    //     field 2 (kind, string)
-    //   field 2 (raw, bytes): the JSON payload
-    //   field 3 (contentEncoding, string): empty
-    //   field 4 (contentType, string): "application/json"
-    let content_type = b"application/json";
-    let mut msg = Vec::with_capacity(json.len() + 80);
-
-    // Field 1: TypeMeta (nested message) — tag = (1 << 3) | 2 = 0x0a
-    if !api_version.is_empty() || !kind.is_empty() {
-        let mut type_meta = Vec::new();
-        if !api_version.is_empty() {
-            // TypeMeta field 1: apiVersion — tag = (1 << 3) | 2 = 0x0a
-            type_meta.push(0x0a);
-            encode_protobuf_varint(&mut type_meta, api_version.len() as u64);
-            type_meta.extend_from_slice(api_version.as_bytes());
-        }
-        if !kind.is_empty() {
-            // TypeMeta field 2: kind — tag = (2 << 3) | 2 = 0x12
-            type_meta.push(0x12);
-            encode_protobuf_varint(&mut type_meta, kind.len() as u64);
-            type_meta.extend_from_slice(kind.as_bytes());
-        }
-        msg.push(0x0a);
-        encode_protobuf_varint(&mut msg, type_meta.len() as u64);
-        msg.extend_from_slice(&type_meta);
-    }
-
-    // Field 2: raw bytes (the JSON) — tag = (2 << 3) | 2 = 0x12
-    msg.push(0x12);
-    encode_protobuf_varint(&mut msg, json.len() as u64);
-    msg.extend_from_slice(json);
-    // Field 4: contentType — tag = (4 << 3) | 2 = 0x22
-    msg.push(0x22);
-    encode_protobuf_varint(&mut msg, content_type.len() as u64);
-    msg.extend_from_slice(content_type);
-
-    let mut buf = Vec::with_capacity(msg.len() + 4);
-    buf.extend_from_slice(b"k8s\0");
-    buf.extend_from_slice(&msg);
-    buf
 }
 
 /// Wrap JSON bytes in the K8s protobuf envelope: "k8s\0" + Unknown{raw: json}

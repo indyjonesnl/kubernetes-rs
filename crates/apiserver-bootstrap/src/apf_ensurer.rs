@@ -234,12 +234,14 @@ pub async fn reconcile_until<S: Storage>(
     period: Duration,
     stop: impl std::future::Future<Output = ()>,
 ) {
+    // `wait.PollImmediateUntil` (storage_flowcontrol.go:154-165): the first
+    // round runs at once.
     let reconcile = async {
         loop {
-            tokio::time::sleep(period).await;
             if let Err(e) = ensure_apf_configuration(storage).await {
                 warn!("APF bootstrap ensurer ran into error, will retry later: {e}");
             }
+            tokio::time::sleep(period).await;
         }
     };
     tokio::select! {
@@ -260,14 +262,43 @@ pub fn spawn_apf_config_producer_hook<S: Storage + 'static>(
         APF_CONFIG_PRODUCER_HOOK,
         async move {
             let mut stop = Box::pin(stop);
-            let initialize =
-                crate::poll_until(Duration::from_secs(300), Duration::from_secs(1), || {
-                    let storage = storage.clone();
-                    async move { ensure_apf_configuration(storage.as_ref()).await }
-                });
+            // `wait.PollImmediateUntilWithContext` under a 5 minute context
+            // (storage_flowcontrol.go:130-147). The deadline is the context's,
+            // so it bounds the immediate attempt and any attempt in flight:
+            // `wait::poll`'s own timeout starts only after the immediate one.
+            let initialize = tokio::time::timeout(
+                Duration::from_secs(300),
+                kubernetes_rs_common::wait::poll::<std::convert::Infallible, _>(
+                    std::future::pending::<()>(),
+                    true,
+                    Duration::from_secs(1),
+                    Duration::ZERO,
+                    || {
+                        let storage = storage.clone();
+                        async move {
+                            match ensure_apf_configuration(storage.as_ref()).await {
+                                Ok(()) => Ok(true),
+                                Err(e) => {
+                                    warn!("APF bootstrap ensurer ran into error, will retry later: {e}");
+                                    Ok(false)
+                                }
+                            }
+                        }
+                    },
+                ),
+            );
             tokio::select! {
                 () = &mut stop => return Ok(()),
-                initialized = initialize => initialized?,
+                // The condition never errors, so a failure is
+                // `wait.ErrWaitTimeout`.
+                initialized = initialize => {
+                    if !matches!(initialized, Ok(Ok(()))) {
+                        return Err(anyhow::anyhow!(
+                            "unable to initialize APF bootstrap configuration: \
+                             timed out waiting for the condition"
+                        ));
+                    }
+                }
             }
             tokio::spawn(async move {
                 reconcile_until(storage.as_ref(), Duration::from_secs(60), stop).await

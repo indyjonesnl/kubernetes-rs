@@ -201,3 +201,21 @@ async fn the_periodic_round_restores_objects_and_stops_on_shutdown() {
         .expect("exits on stop")
         .unwrap();
 }
+
+/// `wait.PollImmediateUntil` (storage_flowcontrol.go:154-165): the periodic
+/// round does not wait a period before its first pass.
+#[tokio::test]
+async fn the_periodic_round_runs_at_once() {
+    use std::time::Duration;
+    let s = MemoryStorage::new();
+    reconcile_until(
+        &s,
+        Duration::from_secs(3600),
+        tokio::time::sleep(Duration::from_millis(500)),
+    )
+    .await;
+    assert!(s
+        .get::<FlowSchema>(&build_key("flowschemas", None, "probes"))
+        .await
+        .is_ok());
+}

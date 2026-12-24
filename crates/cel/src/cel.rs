@@ -368,7 +368,7 @@ fn compile_failure_in(expression: &str, execute: bool) -> Option<String> {
     // returning `Err`.
     let source = expression.to_string();
     let program = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        crate::cel_struct::compile_program(&source)
+        crate::cel_struct::compile_program(&source, true)
     })) {
         Ok(Ok(p)) => p,
         Ok(Err(e)) => {
@@ -391,8 +391,7 @@ fn compile_failure_in(expression: &str, execute: bool) -> Option<String> {
 
     // The CEL crate's parser accepts some expressions Kubernetes rejects.
     // Executing with an empty context catches the genuinely invalid ones.
-    let ctx = cel::Context::default();
-    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| program.execute(&ctx))) {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| program.execute_empty())) {
         Ok(Ok(_)) => None,
         Ok(Err(e)) => {
             (!is_missing_declaration(&e.to_string())).then(|| format!("compilation failed: {e}"))

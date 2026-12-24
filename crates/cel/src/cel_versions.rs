@@ -421,7 +421,7 @@ fn gated_macro_failure(expression: &str, set: &EnvSet, env: EnvType) -> Option<S
 pub fn probe_failure(expression: &str, set: &EnvSet, env: EnvType) -> Option<String> {
     let source = expression.to_string();
     let program = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        crate::cel_struct::compile_program(&source)
+        crate::cel_struct::compile_program(&source, set.two_var_comprehensions(env))
     }))
     .ok()?
     .ok()?;
@@ -449,7 +449,7 @@ fn first_undeclared(e: &IdedExpr, set: &EnvSet, env: EnvType) -> Option<String> 
             if c.target.is_some() && c.args.len() == 2 && c.func_name == "existsOne" {
                 return Some(c.func_name.clone());
             }
-            // The compile has no two-variable macros, so
+            // Without the two-variable macros,
             // `all`/`exists`/`existsOne` with an iteration and a value
             // variable (comprehensions.go:56-75, three arguments) stay plain
             // calls; they are the `TwoVarComprehensions` library's.

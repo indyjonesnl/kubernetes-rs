@@ -13,23 +13,78 @@
 use cel::common::ast::{operators, CallExpr, EntryExpr, Expr, IdedExpr, LiteralValue};
 use cel::common::types::{CelInt, CelList, Kind, DYN_TYPE};
 use cel::common::value::{CowVal, Val};
-use cel::objects::{Key, Map};
+use cel::objects::{Key, Map, Opaque};
 use cel::{Env, ExecutionError, Value};
 use kubernetes_rs_cel_checker::parser::MAP_INSERT;
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 /// The range of a lowered comprehension.
 pub(crate) const PAIRS_FN: &str = "@pairs";
 /// The one variable of a lowered comprehension, suffixed to be unique.
 pub(crate) const PAIR_VAR_PREFIX: &str = "@pair";
 
-/// Declare `@pairs` and `cel.@mapInsert` (`ext/comprehensions.go` `mapInsert`:
+/// The accumulator of `transformMap` / `transformMapEntry`, and its conversion
+/// to the map the comprehension yields.
+pub(crate) const MUTABLE_MAP_FN: &str = "@mutableMap";
+pub(crate) const FREEZE_FN: &str = "@freeze";
+
+/// `traits.MutableMapper` (`common/types/map.go` `NewMutableMap`), which the
+/// fold inserts into in place.
+#[derive(Debug, Default)]
+struct MutableMap(Mutex<HashMap<Key, Value>>);
+
+impl MutableMap {
+    fn entries(&self) -> MutexGuard<'_, HashMap<Key, Value>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl PartialEq for MutableMap {
+    fn eq(&self, other: &Self) -> bool {
+        std::ptr::eq(self, other)
+    }
+}
+
+impl Eq for MutableMap {}
+
+impl Opaque for MutableMap {
+    fn runtime_type_name(&self) -> &str {
+        "kubernetes.MutableMap"
+    }
+}
+
+fn mutable_map<'b, 'v>(_: Vec<CowVal<'b, 'v>>) -> Result<CowVal<'b, 'v>, ExecutionError> {
+    let map = Value::Opaque(Arc::new(MutableMap::default()));
+    Ok(CowVal::Owned(Box::<dyn Val>::try_from(map)?))
+}
+
+/// `MutableMapper.ToImmutableMap`; anything else (an error that was folded
+/// into the accumulator) is left as it is.
+fn freeze<'b, 'v>(mut args: Vec<CowVal<'b, 'v>>) -> Result<CowVal<'b, 'v>, ExecutionError> {
+    let arg = args
+        .pop()
+        .ok_or_else(|| ExecutionError::no_such_overload(FREEZE_FN, Vec::new()))?;
+    let Ok(Value::Opaque(opaque)) = Value::try_from(arg.as_ref()) else {
+        return Ok(arg);
+    };
+    let Some(mutable) = opaque.downcast_ref::<MutableMap>() else {
+        return Ok(arg);
+    };
+    let map = std::mem::take(&mut *mutable.entries());
+    let map = Value::Map(Map { map: Arc::new(map) });
+    Ok(CowVal::Owned(Box::<dyn Val>::try_from(map)?))
+}
+
+/// Declare `@pairs`, the accumulator functions and `cel.@mapInsert` (`ext/comprehensions.go` `mapInsert`:
 /// one entry, or every entry of a map).
 pub(crate) fn register(env: &mut Env) {
     let declare = |e: Result<(), cel::DeclarationError>| {
         e.unwrap_or_else(|e| panic!("cannot declare a two-variable comprehension function: {e}"))
     };
     declare(env.add_overload(PAIRS_FN, "two_var_pairs", vec![DYN_TYPE], pairs));
+    declare(env.add_overload(MUTABLE_MAP_FN, "two_var_mutable_map", vec![], mutable_map));
+    declare(env.add_overload(FREEZE_FN, "two_var_freeze", vec![DYN_TYPE], freeze));
     declare(env.add_overload(
         MAP_INSERT,
         "cel_map_insert_map_key_value",
@@ -72,7 +127,7 @@ fn map_insert<'b, 'v>(args: Vec<CowVal<'b, 'v>>) -> Result<CowVal<'b, 'v>, Execu
     let fail = |message: String| ExecutionError::function_error(MAP_INSERT, message);
     let mut args = args.iter().map(|a| Value::try_from(a.as_ref()));
     let mut next = || args.next().transpose();
-    let Some(Value::Map(target)) = next()? else {
+    let Some(Value::Opaque(target)) = next()? else {
         return Err(ExecutionError::no_such_overload(MAP_INSERT, Vec::new()));
     };
     let entries: Vec<(Key, Value)> = match (next()?, next()?) {
@@ -93,20 +148,24 @@ fn map_insert<'b, 'v>(args: Vec<CowVal<'b, 'v>>) -> Result<CowVal<'b, 'v>, Execu
         }
         _ => return Err(ExecutionError::no_such_overload(MAP_INSERT, Vec::new())),
     };
-    let mut map = (*target.map).clone();
+    let mutable = target
+        .downcast_ref::<MutableMap>()
+        .ok_or_else(|| ExecutionError::no_such_overload(MAP_INSERT, Vec::new()))?;
+    let mut map = mutable.entries();
     for (key, value) in entries {
         if has_key(&map, &key) {
             return Err(fail(format!("insert failed: key {key} already exists")));
         }
         map.insert(key, value);
     }
-    let map = Value::Map(Map { map: Arc::new(map) });
-    Ok(CowVal::Owned(Box::<dyn Val>::try_from(map)?))
+    drop(map);
+    let target = Value::Opaque(target.clone());
+    Ok(CowVal::Owned(Box::<dyn Val>::try_from(target)?))
 }
 
 /// `Mapper.Find` (`common/types/map.go`): an int key and a uint key of the same
 /// number are the same key.
-fn has_key(map: &std::collections::HashMap<Key, Value>, key: &Key) -> bool {
+fn has_key(map: &HashMap<Key, Value>, key: &Key) -> bool {
     let other = match key {
         Key::Int(i) => u64::try_from(*i).ok().map(Key::Uint),
         Key::Uint(u) => i64::try_from(*u).ok().map(Key::Int),
@@ -146,6 +205,23 @@ fn lower_node(e: &mut IdedExpr, last_id: &mut u64) {
     let vars = [(first.as_str(), 0), (second.as_str(), 1)];
     substitute(&mut c.loop_cond, &vars, &pair, last_id);
     substitute(&mut c.loop_step, &vars, &pair, last_id);
+    if matches!(&c.accu_init.expr, Expr::Map(m) if m.entries.is_empty()) {
+        // `transformMap` and `transformMapEntry`: a mutable accumulator.
+        c.accu_init.expr = Expr::Call(CallExpr {
+            func_name: MUTABLE_MAP_FN.to_string(),
+            target: None,
+            args: Vec::new(),
+        });
+        let result = std::mem::take(&mut c.result);
+        c.result = IdedExpr {
+            id: fresh(last_id),
+            expr: Expr::Call(CallExpr {
+                func_name: FREEZE_FN.to_string(),
+                target: None,
+                args: vec![result],
+            }),
+        };
+    }
 }
 
 /// Replace each free use of `vars` in `e` by its element of `pair`.

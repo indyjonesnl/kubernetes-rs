@@ -1,7 +1,10 @@
 //! Two-variable comprehensions at evaluation. The expressions are cel-go's own
 //! (`ext/comprehensions_test.go` `TestTwoVarComprehensions`).
 
+use kubernetes_rs_cel::cel::compile_failure;
+use kubernetes_rs_cel::cel_authz::compile_authorization_expression;
 use kubernetes_rs_cel::cel_cost::{eval_with_cost, CostOptions};
+use kubernetes_rs_cel::cel_dra::{compile_selector, SelectorCompilation};
 use kubernetes_rs_cel::cel_struct::{compile, execute, new_context_for};
 use serde_json::json;
 
@@ -89,4 +92,38 @@ fn cost_is_that_of_the_one_variable_form() {
     ] {
         assert_eq!(cost(two), cost(one), "{two}");
     }
+}
+
+/// The environments that only check an expression (authorization webhook
+/// `matchConditions`, DRA selectors, policy expressions) have
+/// `ext.TwoVarComprehensions` too (`apiserver/pkg/cel/environment/base.go`).
+#[test]
+fn compile_checks_expand_the_two_variable_macros() {
+    assert!(compile_authorization_expression(
+        "request.groups.exists(i, g, i > 0 && g == 'a') || \
+         request.extra.transformList(k, v, k).size() > 0",
+    )
+    .is_ok());
+    match compile_selector("[1].transformList(i, v, 'a' + 1).size() > 0") {
+        SelectorCompilation::Invalid(detail) => assert!(detail.contains("_+_"), "{detail}"),
+        SelectorCompilation::Ok { .. } => panic!("the type error in the macro body is lost"),
+    }
+    assert_eq!(
+        compile_failure("{'a': 1}.transformMap(k, v, v).size() == 1"),
+        None
+    );
+    // The body is evaluated by the probe, not reported as undeclared.
+    assert!(compile_failure("[1].all(i, v, 'a' + 1 == 2)").is_some());
+}
+
+/// The mutable accumulator of `transformMap` costs what the `{}` literal does
+/// (nothing: it is constant), then each `mapInsert` and the read of the result.
+#[test]
+fn cost_of_a_map_transform() {
+    let program = compile("[1, 2, 3].transformMap(i, v, v)").unwrap();
+    let ctx = new_context_for(&program);
+    let (result, cost) = eval_with_cost(program.expression(), &ctx, CostOptions::default());
+    result.unwrap();
+    // 3 * (accu + i + v + call) + accu
+    assert_eq!(cost, 13);
 }

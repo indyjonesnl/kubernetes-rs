@@ -23,7 +23,7 @@
 
 use crate::cel::ErrorValue;
 use crate::cel_struct::OBJECT_ITERABLE_FN;
-use crate::cel_two_var::{PAIRS_FN, PAIR_VAR_PREFIX};
+use crate::cel_two_var::{FREEZE_FN, MUTABLE_MAP_FN, PAIRS_FN, PAIR_VAR_PREFIX};
 use crate::cel_unstructured::{self, Schemas, Shape};
 use cel::common::ast::{
     operators, CallExpr, ComprehensionExpr, EntryExpr, Expr, IdedEntryExpr, IdedExpr, ListExpr,
@@ -713,6 +713,16 @@ impl<'a> Tracker<'a> {
         if f == PAIRS_FN && c.args.len() == 1 {
             self.walk(&c.args[0], ctx)?;
             return resolve(ctx, e);
+        }
+        // The `{}` a `transformMap` accumulator starts as, mutable: a constant
+        // (`InterpretableConst`), which costs nothing.
+        if f == MUTABLE_MAP_FN && c.args.is_empty() {
+            return resolve(ctx, e);
+        }
+        // Its result is the accumulator, which costs what reading it does.
+        if f == FREEZE_FN && c.args.len() == 1 {
+            let accu = self.walk(&c.args[0], ctx)?;
+            return resolve_call(ctx, e, c, &[accu]);
         }
         if is_index(c) {
             if matches!(&c.args[0].expr, Expr::Ident(n) if n.starts_with(PAIR_VAR_PREFIX)) {

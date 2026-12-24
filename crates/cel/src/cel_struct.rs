@@ -68,7 +68,9 @@ const JSON_PATCH_STRING_FN: &str = "__jsonPatchString";
 const OBJECT_FIELD_FN: &str = "__objectField";
 /// Guard on a comprehension range, a `size` argument and the right operand of
 /// `in`: the field view of a struct (see the module docs).
-pub(crate) const OBJECT_ITERABLE_FN: &str = "__objectIterable";
+/// The guard [`compile`] puts around what may be an `Object{}`: it returns its
+/// argument for every other value.
+pub const OBJECT_ITERABLE_FN: &str = "__objectIterable";
 /// Guard on the value of an optional (`?field:`) struct field, whose flag the
 /// 0.15 `Expr::Struct` evaluator does not honour: an absent optional becomes
 /// [`OMIT_FIELD`], which `new_value` drops.
@@ -385,22 +387,63 @@ fn check_string_keys(v: &Value) -> Result<(), ExecutionError> {
     }
 }
 
+/// A parsed expression that is checked, not evaluated: what
+/// [`cel::Program`] holds, with the two-variable comprehensions that type
+/// cannot run.
+pub(crate) struct ParsedProgram {
+    expression: IdedExpr,
+    source_info: cel::common::ast::SourceInfo,
+}
+
+impl ParsedProgram {
+    pub(crate) fn expression(&self) -> &IdedExpr {
+        &self.expression
+    }
+
+    pub(crate) fn source_info(&self) -> &cel::common::ast::SourceInfo {
+        &self.source_info
+    }
+
+    /// Evaluate against the standard library and no variables.
+    pub(crate) fn execute_empty(&self) -> cel::ResolveResult {
+        static ENV: LazyLock<Arc<Env>> = LazyLock::new(|| {
+            let mut env = Env::stdlib();
+            crate::cel_two_var::register(&mut env);
+            Arc::new(env)
+        });
+        let mut expression = self.expression.clone();
+        crate::cel_two_var::lower(&mut expression);
+        Context::with_env(Arc::clone(&ENV)).resolve(&expression)
+    }
+}
+
 /// [`cel::Program::compile`] with the macros of the checker's parser
 /// (`kubernetes_rs_cel_checker::parser`) instead of the `cel` crate's, which
 /// word their errors differently, accept the accumulator as an iteration
 /// variable and expand a two-argument `existsOne`. The caller has no
-/// environment, so only the macros every compatibility version has are
-/// expanded; the errors of the others are `cel_versions::compile_failure`'s.
-pub(crate) fn compile_program(source: &str) -> Result<cel::Program, cel::ParseErrors> {
-    static ENV: LazyLock<Env> = LazyLock::new(|| {
+/// environment, so callers without one expand the macros of the stored
+/// expressions environment; `two_var` is `ext.TwoVarComprehensions`, which a
+/// compatibility version before 1.32 does not have.
+pub(crate) fn compile_program(
+    source: &str,
+    two_var: bool,
+) -> Result<ParsedProgram, cel::ParseErrors> {
+    fn env(two_var: bool) -> Env {
         // No optional syntax, as with `Program::compile`.
         let mut env = Env::default().with_optional_support(false);
-        for m in kubernetes_rs_cel_checker::parser::macros(false, false) {
+        for m in kubernetes_rs_cel_checker::parser::macros(false, two_var) {
             env.add_macro(m).expect("distinct macros");
         }
         env
-    });
-    ENV.compile(source)
+    }
+    static ENVS: [LazyLock<Env>; 2] = [LazyLock::new(|| env(false)), LazyLock::new(|| env(true))];
+    ENVS[usize::from(two_var)]
+        .parser()
+        .parse_with_source_info(source)
+        .map(|(expression, source_info)| ParsedProgram {
+            expression,
+            source_info,
+        })
 }
 
 /// Parse `source`, check its struct initializers and collect the struct types

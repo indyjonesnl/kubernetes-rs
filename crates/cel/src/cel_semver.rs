@@ -245,6 +245,12 @@ fn wrap(v: Version) -> Value {
     Value::Opaque(Arc::new(SemverVal(v)))
 }
 
+/// `semver.Parse` into an `apiservercel.Semver` value, for a host that binds
+/// one as a variable (DRA `version` attributes, `cel/compile.go:235-240`).
+pub fn semver_value(s: &str) -> Result<Value, String> {
+    parse(s).map(wrap)
+}
+
 fn as_semver(v: &Value) -> Option<&Version> {
     match v {
         Value::Opaque(o) => o.downcast_ref::<SemverVal>().map(|s| &s.0),

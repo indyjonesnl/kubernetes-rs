@@ -85,6 +85,10 @@ pub fn selectors_match(
         String,
         kubernetes_rs_common::resources::dra::DeviceAttribute,
     > = std::collections::BTreeMap::new();
+    static NO_CAPACITY: std::collections::BTreeMap<
+        String,
+        kubernetes_rs_common::resources::dra::DeviceCapacity,
+    > = std::collections::BTreeMap::new();
     for (i, selector) in selectors.iter().enumerate() {
         let Some(cel) = &selector.cel else {
             return Err(format!("{}: no CEL expression", owner.prefix(i)));
@@ -101,7 +105,7 @@ pub fn selectors_match(
                 driver: &device_id.driver,
                 attributes: device.attributes.as_ref().unwrap_or(&NO_ATTRIBUTES),
                 allow_multiple_allocations: device.allow_multiple_allocations,
-                has_capacity: device.capacity.as_ref().is_some_and(|c| !c.is_empty()),
+                capacity: device.capacity.as_ref().unwrap_or(&NO_CAPACITY),
             })
             .map_err(|e| format!("{}: CEL runtime error: {e}", owner.prefix(i)))?;
         if !matches {

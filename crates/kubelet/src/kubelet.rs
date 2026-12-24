@@ -660,6 +660,8 @@ pub struct Kubelet {
     pub node_allocatable: crate::machine_info::SharedAllocatable,
     /// `rebootEvent sync.Once` (nodestatus/setters.go:243-253).
     reboot_event_recorded: std::sync::atomic::AtomicBool,
+    /// `lastNodeUnschedulable`: what the last node status sync saw.
+    last_node_unschedulable: std::sync::atomic::AtomicBool,
     /// Runtime/network health fed by the CRI `Status` RPC; gates NodeReady.
     /// Upstream: `Kubelet.runtimeState` (pkg/kubelet/runtime.go).
     pub runtime_state: Arc<crate::runtime_state::RuntimeState>,
@@ -1541,6 +1543,7 @@ impl Kubelet {
             pods_per_core: 0,
             node_allocatable,
             reboot_event_recorded: std::sync::atomic::AtomicBool::new(false),
+            last_node_unschedulable: std::sync::atomic::AtomicBool::new(false),
             update_pod_cidr_mux: tokio::sync::Mutex::new(()),
             runtime_state,
             node_event_recorder,
@@ -2443,6 +2446,8 @@ impl Kubelet {
 
     pub async fn run(self: &Arc<Self>) -> Result<()> {
         info!("Kubelet started for node: {}", self.node_name);
+        // `kl.BirthCry()` (`cmd/kubelet/app/server.go`, `RunKubelet`).
+        self.birth_cry().await;
 
         // `watchdog.NewHealthChecker` + `healthChecker.Start(ctx)`
         // (`cmd/kubelet/app/server.go:606-612`): a misconfigured watchdog is
@@ -3227,6 +3232,22 @@ impl Kubelet {
     /// `NewContainerManager` (`container_manager_linux.go:226-232`), for a
     /// node with swap on whose tmpfs lacks `noswap`.
     pub async fn record_memory_backed_volumes_on_disk(&self) {
+        self.record_node_event(
+            kubernetes_rs_common::resources::EventType::Warning,
+            "PossibleMemoryBackedVolumesOnDisk",
+            "The tmpfs noswap option is not supported. Memory-backed volumes (e.g. secrets, emptyDirs, etc.) \
+             might be swapped to disk and should no longer be considered secure.",
+        )
+        .await;
+    }
+
+    /// `recordEvent` (`kubelet_node_status.go`): an event on this node.
+    async fn record_node_event(
+        &self,
+        event_type: kubernetes_rs_common::resources::EventType,
+        reason: &str,
+        message: &str,
+    ) {
         let node_ref = kubernetes_rs_common::resources::ObjectReference {
             api_version: Some("v1".to_string()),
             kind: Some("Node".to_string()),
@@ -3238,10 +3259,46 @@ impl Kubelet {
             &self.node_event_recorder,
             &node_ref,
             Some(&self.node_name),
-            kubernetes_rs_common::resources::EventType::Warning,
-            "PossibleMemoryBackedVolumesOnDisk",
-            "The tmpfs noswap option is not supported. Memory-backed volumes (e.g. secrets, emptyDirs, etc.) \
-             might be swapped to disk and should no longer be considered secure.",
+            event_type,
+            reason,
+            message,
+        )
+        .await;
+    }
+
+    /// `BirthCry` (`kubelet.go:3165-3168`).
+    pub async fn birth_cry(&self) {
+        self.record_node_event(
+            kubernetes_rs_common::resources::EventType::Normal,
+            "Starting",
+            "Starting kubelet.",
+        )
+        .await;
+    }
+
+    /// `recordNodeSchedulableEvent` (`kubelet_node_status.go:649-662`).
+    async fn record_node_schedulable_event(&self, node: &Node) {
+        let unschedulable = node
+            .spec
+            .as_ref()
+            .and_then(|s| s.unschedulable)
+            .unwrap_or(false);
+        if self
+            .last_node_unschedulable
+            .swap(unschedulable, std::sync::atomic::Ordering::SeqCst)
+            == unschedulable
+        {
+            return;
+        }
+        let event = if unschedulable {
+            "NodeNotSchedulable"
+        } else {
+            "NodeSchedulable"
+        };
+        crate::runtime_state::record_node_status_event(
+            &self.node_event_recorder,
+            &self.node_name,
+            event,
         )
         .await;
     }
@@ -3255,17 +3312,7 @@ impl Kubelet {
         {
             return;
         }
-        let node_ref = kubernetes_rs_common::resources::ObjectReference {
-            api_version: Some("v1".to_string()),
-            kind: Some("Node".to_string()),
-            name: Some(self.node_name.clone()),
-            namespace: Some(String::new()),
-            ..Default::default()
-        };
-        crate::volume_plugins::util::node_expander::record_event(
-            &self.node_event_recorder,
-            &node_ref,
-            Some(&self.node_name),
+        self.record_node_event(
             kubernetes_rs_common::resources::EventType::Warning,
             "Rebooted",
             &format!(
@@ -3596,6 +3643,9 @@ impl Kubelet {
         // `originalNode` of tryUpdateNodeStatus: change detection compares
         // against it (kubelet_node_status.go:483-531).
         let original_node = node.clone();
+
+        // One of upstream's `setNodeStatusFuncs`.
+        self.record_node_schedulable_event(&node).await;
 
         // The pressure conditions report what the eviction manager's last
         // `synchronize` observed (`IsUnderMemoryPressure` and friends).
@@ -4378,6 +4428,15 @@ impl Kubelet {
             }
             Err(e) => {
                 error!("Container GC failed: {}", e);
+                // `StartGarbageCollection` (`kubelet.go:1629-1631`).
+                if !evict_non_deleted_pods {
+                    self.record_node_event(
+                        kubernetes_rs_common::resources::EventType::Warning,
+                        "ContainerGCFailed",
+                        &e.to_string(),
+                    )
+                    .await;
+                }
             }
         }
         // `GarbageCollect` runs this whatever the two steps above returned.

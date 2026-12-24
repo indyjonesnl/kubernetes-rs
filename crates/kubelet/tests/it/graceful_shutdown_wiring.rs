@@ -1378,3 +1378,156 @@ fn removed_pod_is_killed_with_its_effective_grace_period() {
         }
     })
 }
+
+/// Events the kubelet wrote with this reason, as (type, message, involved kind).
+async fn events_with_reason(t: &TestKubelet, reason: &str) -> Vec<(String, String, String)> {
+    let events: Vec<kubernetes_rs_common::resources::Event> =
+        t.storage.list("/registry/events/").await.unwrap();
+    events
+        .into_iter()
+        .filter(|e| e.reason == reason)
+        .map(|e| {
+            (
+                format!("{:?}", e.event_type),
+                e.message,
+                e.involved_object.kind.unwrap_or_default(),
+            )
+        })
+        .collect()
+}
+
+fn warning(message: &str, kind: &str) -> (String, String, String) {
+    (
+        format!("{:?}", kubernetes_rs_common::resources::EventType::Warning),
+        message.to_string(),
+        kind.to_string(),
+    )
+}
+
+fn normal(message: &str, kind: &str) -> (String, String, String) {
+    (
+        format!("{:?}", kubernetes_rs_common::resources::EventType::Normal),
+        message.to_string(),
+        kind.to_string(),
+    )
+}
+
+#[test]
+#[serial_test::serial]
+fn a_failing_pre_stop_hook_records_an_event() {
+    // `executePreStopHook` (kuberuntime_container.go:771-778): a fixed message,
+    // so a hook's output cannot leak Secret data into events.
+    run(|| async {
+        let t = new_test_kubelet().await;
+        let p = multi_container_pod("hooked", "uid-prestop", &[("app", true)]);
+        store(&t, &p).await;
+        t.kubelet.sync_pod(&p).await.unwrap();
+        t.fake.set_exec_exit_code("sleep", 1);
+
+        t.kubelet.runtime.stop_pod_for(&p, 30).await.unwrap();
+
+        assert_eq!(
+            events_with_reason(&t, "FailedPreStopHook").await,
+            vec![warning("PreStopHook failed", "Pod")]
+        );
+    });
+}
+
+#[test]
+#[serial_test::serial]
+fn a_pre_stop_hook_failing_after_the_grace_period_records_an_event() {
+    // The hook goroutine outlives the grace wait (kuberuntime_container.go:
+    // 768-789): the stop does not wait for it, its failure is still recorded.
+    run(|| async {
+        let t = new_test_kubelet().await;
+        let p = multi_container_pod("slow-hook", "uid-prestop-late", &[("app", true)]);
+        store(&t, &p).await;
+        t.kubelet.sync_pod(&p).await.unwrap();
+        t.fake.set_exec_exit_code("sleep", 1);
+        t.fake.block_rpc("ExecSync");
+
+        t.kubelet.runtime.stop_pod_for(&p, 1).await.unwrap();
+        assert!(events_with_reason(&t, "FailedPreStopHook").await.is_empty());
+
+        t.fake.release_rpc("ExecSync");
+        let mut events = Vec::new();
+        for _ in 0..100 {
+            events = events_with_reason(&t, "FailedPreStopHook").await;
+            if !events.is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(events, vec![warning("PreStopHook failed", "Pod")]);
+    });
+}
+
+#[test]
+#[serial_test::serial]
+fn a_failing_container_gc_records_an_event() {
+    // `StartGarbageCollection` (kubelet.go:1629-1631).
+    run(|| async {
+        let t = new_test_kubelet().await;
+        t.fake.fail_list_containers("list boom");
+
+        t.kubelet.container_gc().await;
+
+        let events = events_with_reason(&t, "ContainerGCFailed").await;
+        assert_eq!(events.len(), 1, "{events:?}");
+        assert!(events[0].1.contains("list boom"), "{events:?}");
+        assert_eq!(events[0].2, "Node");
+    });
+}
+
+#[test]
+#[serial_test::serial]
+fn a_change_of_node_schedulability_records_an_event() {
+    // `recordNodeSchedulableEvent` (kubelet_node_status.go:649-662): only a
+    // change is recorded, starting from schedulable.
+    run(|| async {
+        let t = new_test_kubelet().await;
+        let key = "/registry/nodes/node-test";
+        let node = kubernetes_rs_common::resources::Node::new("node-test");
+        t.storage.create(key, &node).await.unwrap();
+        t.kubelet.update_node_status().await.unwrap();
+        assert!(events_with_reason(&t, "NodeSchedulable").await.is_empty());
+
+        for unschedulable in [true, false] {
+            let mut node: kubernetes_rs_common::resources::Node = t.storage.get(key).await.unwrap();
+            node.spec.get_or_insert_with(Default::default).unschedulable = Some(unschedulable);
+            t.storage.update(key, &node).await.unwrap();
+            t.kubelet.update_node_status().await.unwrap();
+        }
+
+        assert_eq!(
+            events_with_reason(&t, "NodeNotSchedulable").await,
+            vec![normal(
+                "Node node-test status is now: NodeNotSchedulable",
+                "Node"
+            )]
+        );
+        assert_eq!(
+            events_with_reason(&t, "NodeSchedulable").await,
+            vec![normal(
+                "Node node-test status is now: NodeSchedulable",
+                "Node"
+            )]
+        );
+    });
+}
+
+#[test]
+#[serial_test::serial]
+fn the_birth_cry_records_a_starting_event() {
+    // `BirthCry` (kubelet.go:3165-3168).
+    run(|| async {
+        let t = new_test_kubelet().await;
+
+        t.kubelet.birth_cry().await;
+
+        assert_eq!(
+            events_with_reason(&t, "Starting").await,
+            vec![normal("Starting kubelet.", "Node")]
+        );
+    });
+}

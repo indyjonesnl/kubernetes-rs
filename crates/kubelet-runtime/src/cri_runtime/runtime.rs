@@ -5262,9 +5262,9 @@ impl CriContainerRuntime {
         Ok(())
     }
 
-    /// `executePreStopHook` (kuberuntime_container.go:764-791): run the hook
-    /// for at most `grace_period` seconds and return the whole seconds it took.
-    /// A failing or overrunning hook never blocks the stop.
+    /// `executePreStopHook` (kuberuntime_container.go:764-791): run the hook,
+    /// wait for it for at most `grace_period` seconds and return the whole
+    /// seconds waited. A failing or overrunning hook never blocks the stop.
     async fn execute_pre_stop_hook(
         &self,
         pod: &Pod,
@@ -5275,18 +5275,37 @@ impl CriContainerRuntime {
     ) -> i64 {
         let start = std::time::Instant::now();
         let budget = std::time::Duration::from_secs(grace_period.max(0) as u64);
-        match tokio::time::timeout(
-            budget,
-            self.run_lifecycle_handler(pod, spec_c, container_id, handler),
-        )
-        .await
-        {
-            Ok(Ok(())) => {}
-            Ok(Err(e)) => warn!("container {}: preStop hook failed: {e}", spec_c.name),
-            Err(_) => warn!(
-                "container {}: preStop hook not completed in grace period {grace_period}s",
-                spec_c.name
-            ),
+        let (runtime, pod, spec_c, handler, id) = (
+            self.clone(),
+            pod.clone(),
+            spec_c.clone(),
+            handler.clone(),
+            container_id.to_string(),
+        );
+        let name = spec_c.name.clone();
+        // A task, not a bounded future: upstream's goroutine outlives the
+        // grace wait and still records a later failure.
+        let hook = tokio::spawn(async move {
+            if let Err(e) = runtime
+                .run_lifecycle_handler(&pod, &spec_c, &id, &handler)
+                .await
+            {
+                warn!("container {}: preStop hook failed: {e}", spec_c.name);
+                // The error stays out of the event so it cannot leak Secret
+                // data (kuberuntime_container.go:775-777).
+                runtime
+                    .emit_event(
+                        &pod,
+                        Some(&spec_c.name),
+                        crate::events::FAILED_PRE_STOP_HOOK,
+                        kubernetes_rs_common::resources::EventType::Warning,
+                        "PreStopHook failed",
+                    )
+                    .await;
+            }
+        });
+        if tokio::time::timeout(budget, hook).await.is_err() {
+            warn!("container {name}: preStop hook not completed in grace period {grace_period}s");
         }
         start.elapsed().as_secs() as i64
     }

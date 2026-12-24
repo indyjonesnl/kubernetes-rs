@@ -44,6 +44,7 @@ pub mod port_forward;
 pub mod proxy;
 pub mod replace;
 pub mod rollout;
+pub mod rollout_revisions;
 pub mod run;
 pub mod scale;
 pub mod set;

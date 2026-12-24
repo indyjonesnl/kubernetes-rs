@@ -80,7 +80,7 @@ pub fn pod_running_timeout(flag: &str) -> Result<Duration> {
 
 /// `labels.Selector.String()` of `metav1.LabelSelectorAsSelector(selector)`:
 /// requirements sorted by key, joined with `,`.
-fn label_selector_string(sel: Option<&Value>) -> Result<String> {
+pub(crate) fn label_selector_string(sel: Option<&Value>) -> Result<String> {
     // A nil selector selects nothing (`labels.Nothing()`); upstream prints "" for it.
     let Some(sel) = sel.filter(|s| !s.is_null()) else {
         return Ok(String::new());

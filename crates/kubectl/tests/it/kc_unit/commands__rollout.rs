@@ -170,17 +170,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_rollout_undo_non_deployment_returns_err() {
-        let client = make_test_client();
-        let result = rollout_undo(&client, "statefulset", "db", "default", None).await;
-        assert!(result.is_err());
-        assert!(result
-            .unwrap_err()
-            .to_string()
-            .contains("only supported for deployments"));
-    }
-
-    #[tokio::test]
     async fn test_rollout_restart_returns_err_on_unreachable() {
         let client = make_test_client();
         let result = rollout_restart(&client, "deployment", "nginx", "default").await;

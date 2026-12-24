@@ -1,3 +1,4 @@
+use super::rollout_revisions::{self, RevisionedKind};
 use crate::types::RolloutCommands;
 use anyhow::{Context, Result};
 use kubernetes_rs_client::http::ApiClient;
@@ -34,7 +35,8 @@ pub async fn execute(
             revision,
         } => {
             let ns = namespace.as_deref().unwrap_or(default_namespace);
-            rollout_history(client, &resource_type, &name, ns, revision).await?;
+            let (resource_type, name) = type_and_name(&resource_type, name.as_deref())?;
+            rollout_history(client, resource_type, name, ns, revision).await?;
         }
         RolloutCommands::Undo {
             resource_type,
@@ -43,7 +45,8 @@ pub async fn execute(
             to_revision,
         } => {
             let ns = namespace.as_deref().unwrap_or(default_namespace);
-            rollout_undo(client, &resource_type, &name, ns, to_revision).await?;
+            let (resource_type, name) = type_and_name(&resource_type, name.as_deref())?;
+            rollout_undo(client, resource_type, name, ns, to_revision).await?;
         }
         RolloutCommands::Restart {
             resource_type,
@@ -72,6 +75,20 @@ pub async fn execute(
     }
 
     Ok(())
+}
+
+/// `TYPE NAME` or `TYPE/NAME`, the two resource argument forms of
+/// `rollout history` and `rollout undo`.
+pub fn type_and_name<'a>(first: &'a str, name: Option<&'a str>) -> Result<(&'a str, &'a str)> {
+    match (first.split_once('/'), name) {
+        (None, Some(name)) => Ok((first, name)),
+        (Some((resource_type, name)), None) if !name.is_empty() => Ok((resource_type, name)),
+        (Some(_), Some(_)) => anyhow::bail!(
+            "there is no need to specify a resource type as a separate argument when passing \
+             arguments in resource/name form"
+        ),
+        _ => anyhow::bail!("required resource not specified"),
+    }
 }
 
 /// Options of `kubectl rollout status` (rollout_status.go `RolloutStatusOptions`).
@@ -542,6 +559,20 @@ pub async fn rollout_history(
     namespace: &str,
     revision: Option<i32>,
 ) -> Result<()> {
+    let number = i64::from(revision.unwrap_or(0));
+    if number < 0 {
+        anyhow::bail!("revision must be a positive integer: {number}");
+    }
+    if let Some(kind) = RevisionedKind::parse(resource_type) {
+        let info = rollout_revisions::view_history(client, kind, namespace, name, number).await?;
+        let with_revision = match number {
+            0 => String::new(),
+            n => format!("with revision #{n}"),
+        };
+        println!("{}/{name} {with_revision}\n{info}", kind.resource());
+        return Ok(());
+    }
+
     let (_api_base, _) = get_resource_api_path(resource_type, namespace, name)?;
     let rs_path = format!("/apis/apps/v1/namespaces/{}/replicasets", namespace);
 
@@ -622,6 +653,14 @@ pub async fn rollout_undo(
     namespace: &str,
     to_revision: Option<i32>,
 ) -> Result<()> {
+    if let Some(kind) = RevisionedKind::parse(resource_type) {
+        let to_revision = i64::from(to_revision.unwrap_or(0));
+        let operation =
+            rollout_revisions::rollback(client, kind, namespace, name, to_revision).await?;
+        println!("{}/{name} {operation}", kind.resource());
+        return Ok(());
+    }
+
     let (api_path, _) = get_resource_api_path(resource_type, namespace, name)?;
 
     if resource_type != "deployment" {

@@ -2284,6 +2284,16 @@ impl Kubelet {
         Ok(self)
     }
 
+    /// `cpuCFSQuota` / `cpuCFSQuotaPeriod`. Call right after construction,
+    /// like [`Self::with_resolv_conf`].
+    pub fn with_cpu_cfs(mut self, cpu_cfs: crate::cri_runtime::translate::CpuCfs) -> Self {
+        let rt = Arc::get_mut(&mut self.runtime)
+            .expect("runtime handle is unshared at construction time");
+        let updated = rt.clone().with_cpu_cfs(cpu_cfs);
+        *rt = updated;
+        self
+    }
+
     /// `--seccomp-default` / `seccompDefault`. Call right after construction,
     /// like [`Self::with_resolv_conf`].
     pub fn with_seccomp_default(mut self, seccomp_default: bool) -> Self {

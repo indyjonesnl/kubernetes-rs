@@ -164,6 +164,20 @@ mod tests {
         assert!(!resolve_seccomp_default(None, Some(&off)));
     }
 
+    /// options.go:468-469: the flags override `cpuCFSQuota` in `--config`.
+    #[test]
+    fn cpu_cfs_quota_flag_overrides_the_file() {
+        use clap::Parser;
+        use kubernetes_rs_kubelet::cli::{cpu_cfs, Args};
+        let off: KubeletConfiguration = serde_yaml::from_str("cpuCFSQuota: false").unwrap();
+        let args =
+            |flags: &[&str]| Args::try_parse_from(["kubelet"].iter().chain(flags.iter())).unwrap();
+        assert!(!cpu_cfs(&args(&[]), Some(&off)).quota);
+        assert!(cpu_cfs(&args(&["--cpu-cfs-quota"]), Some(&off)).quota);
+        assert!(!cpu_cfs(&args(&["--cpu-cfs-quota=false"]), None).quota);
+        assert!(cpu_cfs(&args(&[]), None).quota);
+    }
+
     // ---- validation ----
 
     #[test]

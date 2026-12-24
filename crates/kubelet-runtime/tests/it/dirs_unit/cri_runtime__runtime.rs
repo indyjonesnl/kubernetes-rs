@@ -496,6 +496,91 @@ mod tests {
         }
     }
 
+    /// `calculateLinuxResources` (kuberuntime_container_linux.go:296-310):
+    /// quota and period only under `cpuCFSQuota`, the period from
+    /// `cpuCFSQuotaPeriod`, for the sandbox, its overhead, create and resize.
+    #[tokio::test]
+    async fn cpu_cfs_quota_and_period_reach_every_cri_resources() {
+        use kubernetes_rs_kubelet_runtime::cri_runtime::translate::CpuCfs;
+        let tuned = CpuCfs {
+            quota: true,
+            period_us: 5_000,
+        };
+        let off = CpuCfs {
+            quota: false,
+            period_us: 5_000,
+        };
+        // (cfs, container with a 500m limit, without one, sandbox, overhead)
+        for (cfs, limited, unlimited, sandbox, overhead) in [
+            (
+                CpuCfs::default(),
+                (100_000, 50_000),
+                (100_000, 0),
+                (100_000, 50_000),
+                (100_000, 10_000),
+            ),
+            (
+                tuned,
+                (5_000, 2_500),
+                (5_000, 0),
+                (5_000, 2_500),
+                (5_000, 1_000),
+            ),
+            (off, (0, 0), (0, 0), (0, 0), (0, 0)),
+        ] {
+            let fake = kubernetes_rs_cri::fake::FakeCri::new();
+            fake.add_image("busybox:latest");
+            let dir = tempfile::tempdir().unwrap();
+            let sock = dir.path().join("cri.sock");
+            fake.serve(&sock);
+            let runtime = CriContainerRuntime::connect(&sock, dir.path().to_str().unwrap())
+                .await
+                .expect("connect to fake CRI")
+                .with_cpu_cfs(cfs);
+            let pod: Pod = serde_json::from_value(serde_json::json!({
+                "apiVersion": "v1", "kind": "Pod",
+                "metadata": {"name": "p", "namespace": "default", "uid": "uid-c"},
+                "spec": {
+                    "overhead": {"cpu": "100m"},
+                    "containers": [
+                        {"name": "a", "image": "busybox:latest", "imagePullPolicy": "Never",
+                         "resources": {"limits": {"cpu": "500m"}}},
+                        {"name": "b", "image": "busybox:latest", "imagePullPolicy": "Never"}
+                    ]
+                }
+            }))
+            .unwrap();
+            let pair =
+                |r: &v1::LinuxContainerResources| -> (i64, i64) { (r.cpu_period, r.cpu_quota) };
+
+            let linux = runtime
+                .pod_sandbox_config(&pod)
+                .await
+                .unwrap()
+                .linux
+                .unwrap();
+            assert_eq!(pair(&linux.resources.unwrap()), sandbox, "{cfs:?}");
+            assert_eq!(pair(&linux.overhead.unwrap()), overhead, "{cfs:?}");
+
+            runtime.start_pod(&pod).await.unwrap();
+            let created: Vec<_> = fake
+                .create_configs()
+                .into_iter()
+                .map(|c| pair(&c.linux.unwrap().resources.unwrap()))
+                .collect();
+            assert_eq!(created, [limited, unlimited], "{cfs:?}");
+
+            fake.add_container("c1", &[], v1::ContainerState::ContainerRunning);
+            let container = &pod.spec.as_ref().unwrap().containers[0];
+            runtime
+                .update_container_resources(&pod, container, Some("c1"))
+                .await
+                .unwrap();
+            let resized = fake.resource_updates()[0].linux.clone().unwrap();
+            assert_eq!(pair(&resized), limited, "{cfs:?}");
+        }
+    }
+
     /// `TestApplySandboxResources` (kuberuntime_sandbox_linux_test.go).
     #[tokio::test]
     async fn the_sandbox_config_carries_pod_resources_and_overhead() {

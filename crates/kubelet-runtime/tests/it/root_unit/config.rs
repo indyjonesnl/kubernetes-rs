@@ -158,6 +158,41 @@ mod tests {
         );
     }
 
+    /// `validation_test.go` "specify CPUCFSQuotaPeriod without enabling
+    /// CPUCFSQuotaPeriod" and "invalid CPUCFSQuotaPeriod", and the gate of
+    /// `calculateLinuxResources` (kuberuntime_container_linux.go:300).
+    #[test]
+    fn cpu_cfs_fields_are_read_and_validated() {
+        let mk = |yaml: &str| -> KubeletConfiguration {
+            serde_yaml::from_str(&format!(
+                "apiVersion: kubelet.config.k8s.io/v1beta1\nkind: KubeletConfiguration\n{yaml}"
+            ))
+            .unwrap()
+        };
+        assert_eq!(
+            mk("cpuCFSQuotaPeriod: 200ms\n")
+                .validate()
+                .unwrap_err()
+                .to_string(),
+            "invalid configuration: cpuCFSQuotaPeriod (--cpu-cfs-quota-period) {200ms} requires feature gate CustomCPUCFSQuotaPeriod"
+        );
+        assert_eq!(
+            mk("featureGates: {CustomCPUCFSQuotaPeriod: true}\ncpuCFSQuotaPeriod: 2s\n")
+                .validate()
+                .unwrap_err()
+                .to_string(),
+            "invalid configuration: cpuCFSQuotaPeriod (--cpu-cfs-quota-period) {2s} must be between 1ms and 1sec, inclusive"
+        );
+        mk("featureGates: {CustomCPUCFSQuotaPeriod: true}\ncpuCFSQuotaPeriod: 25ms\n")
+            .validate()
+            .unwrap();
+        let off = mk("cpuCFSQuota: false\n").effective_cpu_cfs();
+        assert!(!off.quota);
+        let default = KubeletConfiguration::default().effective_cpu_cfs();
+        assert!(default.quota);
+        assert_eq!(default.period_us, 100_000);
+    }
+
     #[test]
     fn test_upstream_duration_fields_and_defaults() {
         // Defaults per SetDefaults_KubeletConfiguration (defaults.go).

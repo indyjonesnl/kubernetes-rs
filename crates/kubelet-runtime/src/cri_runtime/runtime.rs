@@ -878,6 +878,8 @@ pub struct CriContainerRuntime {
     /// `!singleProcessOOMKill` on cgroup v2: containers are created and resized
     /// with `memory.oom.group`.
     memory_oom_group: bool,
+    /// `cpuCFSQuota` / `cpuCFSQuotaPeriod`.
+    cpu_cfs: translate::CpuCfs,
     /// Node name, the `nodeRef` of upstream's DNS `Configurer` (node events).
     pub node_name: String,
     /// Node IPs (upstream `Configurer.nodeIPs`) used for the localhost
@@ -1060,6 +1062,7 @@ impl CriContainerRuntime {
             resolv_conf: "/etc/resolv.conf".to_string(),
             seccomp_default: false,
             memory_oom_group: false,
+            cpu_cfs: Default::default(),
             node_name: String::new(),
             node_ips: Vec::new(),
             host_ips: Arc::new(std::sync::Mutex::new(Vec::new())),
@@ -1337,6 +1340,13 @@ impl CriContainerRuntime {
         self
     }
 
+    /// `--cpu-cfs-quota` and `--cpu-cfs-quota-period`.
+    #[must_use]
+    pub fn with_cpu_cfs(mut self, cpu_cfs: translate::CpuCfs) -> Self {
+        self.cpu_cfs = cpu_cfs;
+        self
+    }
+
     /// Override the host resolver file used as the DNS base (`--resolv-conf`).
     #[must_use]
     pub fn with_resolv_conf(mut self, path: &str) -> Self {
@@ -1611,7 +1621,7 @@ impl CriContainerRuntime {
         )
         .map_err(|e| anyhow::anyhow!("sandbox cgroup parent for pod {}: {e}", pod.metadata.name))?;
         cfg.dns_config = Some(self.pod_dns(pod).await?);
-        self.configure_sandbox_unified(&mut cfg);
+        self.configure_sandbox_resources(pod, &mut cfg);
         self.apply_sandbox_user_namespace(pod, &mut cfg).await?;
         Ok(cfg)
     }
@@ -2265,7 +2275,7 @@ impl CriContainerRuntime {
         )
         .map_err(|e| anyhow::anyhow!("sandbox cgroup parent for pod {}: {e}", pod.metadata.name))?;
         sandbox_cfg.dns_config = Some(self.pod_dns(pod).await?);
-        self.configure_sandbox_unified(&mut sandbox_cfg);
+        self.configure_sandbox_resources(pod, &mut sandbox_cfg);
         self.apply_sandbox_user_namespace(pod, &mut sandbox_cfg)
             .await?;
         let mut cri = self.cri.clone();
@@ -2896,6 +2906,7 @@ impl CriContainerRuntime {
         }
 
         if let Some(resources) = cfg.linux.as_mut().and_then(|l| l.resources.as_mut()) {
+            translate::apply_container_cpu_cfs(resources, pod, container, self.cpu_cfs);
             self.configure_cgroup_unified(resources, container);
         }
 
@@ -3185,7 +3196,7 @@ impl CriContainerRuntime {
         )
         .map_err(|e| anyhow::anyhow!("sandbox cgroup parent for pod {}: {e}", pod.metadata.name))?;
         sandbox_cfg.dns_config = Some(self.pod_dns(pod).await?);
-        self.configure_sandbox_unified(&mut sandbox_cfg);
+        self.configure_sandbox_resources(pod, &mut sandbox_cfg);
         self.apply_sandbox_user_namespace(pod, &mut sandbox_cfg)
             .await?;
         // Append volume-derived supplemental groups to the sandbox SC too
@@ -4787,9 +4798,11 @@ impl CriContainerRuntime {
         }
     }
 
-    /// `memory.oom.group` for the sandbox and its overhead, which upstream
-    /// computes with the containers' `calculateLinuxResources`.
-    fn configure_sandbox_unified(&self, config: &mut v1::PodSandboxConfig) {
+    /// The CFS settings and `memory.oom.group` for the sandbox and its
+    /// overhead, which upstream computes with the containers'
+    /// `calculateLinuxResources`.
+    fn configure_sandbox_resources(&self, pod: &Pod, config: &mut v1::PodSandboxConfig) {
+        translate::apply_sandbox_cpu_cfs(config, pod, self.cpu_cfs);
         let Some(linux) = config.linux.as_mut().filter(|_| self.memory_oom_group) else {
             return;
         };
@@ -4825,6 +4838,7 @@ impl CriContainerRuntime {
         };
         // `generateContainerResources` enforces MemoryQoS on a resize too
         // (kuberuntime_container_linux.go:250-260).
+        translate::apply_container_cpu_cfs(&mut resources, pod, container, self.cpu_cfs);
         self.configure_cgroup_unified(&mut resources, container);
         // The exact container of the kubelet's runtime status
         // (`kubeContainerStatus.ID`, passed through `doPodResizeAction`).

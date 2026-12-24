@@ -120,6 +120,17 @@ pub struct Args {
           require_equals = true, action = clap::ArgAction::Set)]
     pub seccomp_default: Option<bool>,
 
+    /// Enforce CPU limits with the CFS quota (upstream `--cpu-cfs-quota`,
+    /// default true). An explicit flag overrides `cpuCFSQuota` in `--config`.
+    #[arg(long, value_name = "BOOL", num_args = 0..=1, default_missing_value = "true",
+          require_equals = true, action = clap::ArgAction::Set)]
+    pub cpu_cfs_quota: Option<bool>,
+
+    /// CFS quota period (upstream `--cpu-cfs-quota-period`, default 100ms);
+    /// other values need the `CustomCPUCFSQuotaPeriod` feature gate.
+    #[arg(long, value_parser = parse_go_duration_flag)]
+    pub cpu_cfs_quota_period: Option<std::time::Duration>,
+
     /// Root directory for managing kubelet files (volume data, plugin state, etc.)
     #[arg(long, value_name = "DIR")]
     pub root_dir: Option<String>,
@@ -689,8 +700,29 @@ fn apply_flag_precedence(
     apply_server_flags(args, &mut config);
     apply_healthz_flags(args, &mut config);
     apply_process_limit_flags(args, &mut config);
+    apply_cpu_cfs_flags(args, &mut config);
     config.validate()?;
     Ok(config)
+}
+
+/// `--cpu-cfs-quota` and `--cpu-cfs-quota-period` (options.go:468-469).
+fn apply_cpu_cfs_flags(args: &Args, config: &mut KubeletConfiguration) {
+    if let Some(v) = args.cpu_cfs_quota {
+        config.cpu_cfs_quota = Some(v);
+    }
+    if let Some(v) = args.cpu_cfs_quota_period {
+        config.cpu_cfs_quota_period = Some(v);
+    }
+}
+
+/// The CFS settings the runtime gets, flags over the config file.
+pub fn cpu_cfs(
+    args: &Args,
+    config: Option<&KubeletConfiguration>,
+) -> crate::cri_runtime::translate::CpuCfs {
+    let mut merged = config.cloned().unwrap_or_default();
+    apply_cpu_cfs_flags(args, &mut merged);
+    merged.effective_cpu_cfs()
 }
 
 /// The server half of `kubeletConfigFlagPrecedence` (server.go:408-431).
@@ -931,6 +963,7 @@ pub async fn run_cli() -> Result<()> {
             || args.healthz_port.is_some()
             || args.max_open_files.is_some()
             || args.oom_score_adj.is_some()
+            || args.cpu_cfs_quota_period.is_some()
         {
             let mut flags = KubeletConfiguration {
                 run_once: args.runonce.unwrap_or_default(),
@@ -938,6 +971,7 @@ pub async fn run_cli() -> Result<()> {
             };
             apply_healthz_flags(&args, &mut flags);
             apply_process_limit_flags(&args, &mut flags);
+            apply_cpu_cfs_flags(&args, &mut flags);
             flags.validate()?;
         }
         None
@@ -1166,6 +1200,7 @@ pub async fn run_cli() -> Result<()> {
     let tls_files = serving_cert_files(&args, config_file.as_ref())?;
     let healthz_address = healthz_listen_address(&args, config_file.as_ref());
     let (oom_score_adj, max_open_files) = process_limits(&args, config_file.as_ref());
+    let cpu_cfs_settings = cpu_cfs(&args, config_file.as_ref());
     let dns_settings = resolve_dns_settings(&args, config_file.as_ref());
     let logging_args = args.logging.clone();
     let runtime_config = RuntimeConfig::build(
@@ -1398,6 +1433,7 @@ pub async fn run_cli() -> Result<()> {
             config_file.as_ref(),
         ))
         .with_single_process_oom_kill(config_file.as_ref().and_then(|c| c.single_process_oom_kill))
+        .with_cpu_cfs(cpu_cfs_settings)
         .with_pod_logs_dir(config_file.as_ref().and_then(|c| c.pod_logs_dir.as_deref()))?
         .with_pod_manifest_path(pod_manifest_path)
         .with_event_storage(event_storage.clone())

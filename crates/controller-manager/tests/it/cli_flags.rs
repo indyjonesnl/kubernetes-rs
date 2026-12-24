@@ -688,10 +688,8 @@ mod api_mode_opt_in_controller_tests {
         let c = api_mode_config(&args, None, None, false).unwrap();
         assert_eq!(c.concurrent_syncs.concurrent_deployment_syncs, 11);
         assert_eq!(c.concurrent_syncs.concurrent_gc_syncs, 12);
-        assert_eq!(
-            c.concurrent_syncs.given(),
-            ["--concurrent-ephemeralvolume-syncs"]
-        );
+        assert_eq!(c.concurrent_syncs.concurrent_ephemeralvolume_syncs, 13);
+        assert!(c.concurrent_syncs.given().is_empty());
     }
 
     /// `--api-server-url` / `--kubeconfig` selects API mode, which builds the

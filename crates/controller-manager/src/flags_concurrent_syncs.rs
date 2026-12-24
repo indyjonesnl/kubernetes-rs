@@ -168,9 +168,6 @@ impl ConcurrentSyncsFlags {
     pub fn given(&self) -> Vec<&'static str> {
         let d = Self::default();
         let mut out = Vec::new();
-        if self.concurrent_ephemeralvolume_syncs != d.concurrent_ephemeralvolume_syncs {
-            out.push("--concurrent-ephemeralvolume-syncs");
-        }
         if self.concurrent_serviceaccount_token_syncs != d.concurrent_serviceaccount_token_syncs {
             out.push("--concurrent-serviceaccount-token-syncs");
         }

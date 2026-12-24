@@ -914,6 +914,62 @@ mod tests {
         let e = run_allocate(&slices, HashSet::new(), &claims, features()).unwrap_err();
         assert!(e.message.contains("exceeds the claim limit of 32"), "{e}");
     }
+
+    /// A ResourceSlice holds either `sharedCounters` or `devices`
+    /// (validation.go:706), so the counter sets of a partitionable pool live
+    /// in their own slice (pools_incubating.go `buildPool`).
+    #[test]
+    fn counter_sets_come_from_their_own_slice_of_the_pool() {
+        let spec = |name: &str, extra: serde_json::Value| -> ResourceSlice {
+            let mut spec = json!({
+                "driver": "d",
+                "pool": {"name": "p", "generation": 1, "resourceSliceCount": 3},
+            });
+            spec.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            serde_json::from_value(json!({"metadata": {"name": name}, "spec": spec})).unwrap()
+        };
+        let consumes = |name: &str, mem: &str| {
+            json!({"name": name, "consumesCounters":
+                [{"counterSet": "cs", "counters": {"mem": {"value": mem}}}]})
+        };
+        let slices = vec![
+            spec(
+                "counters",
+                json!({"allNodes": true, "sharedCounters":
+                    [{"name": "cs", "counters": {"mem": {"value": "4Gi"}}}]}),
+            ),
+            spec(
+                "local",
+                json!({"nodeName": "n1", "devices": [consumes("a", "2Gi"), consumes("b", "1Gi")]}),
+            ),
+            // Not visible from n1, but what it has allocated still counts.
+            spec(
+                "remote",
+                json!({"nodeName": "n2", "devices": [consumes("c", "3Gi")]}),
+            ),
+        ];
+        let claims = vec![claim(
+            json!({"requests": [{"name": "r", "exactly": {"deviceClassName": "gpu"}}]}),
+        )];
+        let features = Features {
+            partitionable_devices: true,
+            ..features()
+        };
+        let picked = |allocated: HashSet<DeviceId>| {
+            run_allocate(&slices, allocated, &claims, features)
+                .unwrap()
+                .map(|r| devices(&r[0]))
+        };
+
+        assert_eq!(picked(HashSet::new()), Some(vec![("r".into(), "a".into())]));
+        // 3Gi of 4Gi is taken on the other node: only b (1Gi) still fits.
+        assert_eq!(
+            picked([DeviceId::new("d", "p", "c")].into()),
+            Some(vec![("r".into(), "b".into())])
+        );
+    }
 }
 
 #[cfg(test)]

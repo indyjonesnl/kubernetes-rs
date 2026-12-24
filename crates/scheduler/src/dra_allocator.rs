@@ -48,7 +48,7 @@ pub struct Allocator<'a> {
     pub class_lister: &'a dyn DeviceClassLister,
     pub slices: &'a [ResourceSlice],
     pub cel_cache: &'a CelCache,
-    /// `availableCounters`, filled lazily per ResourceSlice.
+    /// `availableCounters`, filled lazily per resource pool.
     pub available_counters: Arc<AvailableCounters>,
 }
 
@@ -232,7 +232,7 @@ pub struct Run<'r> {
     /// One list of constraints per claim.
     pub constraints: Vec<Vec<Box<dyn Constraint>>>,
     /// The counters consumed by all devices that are in the process of being
-    /// allocated, keyed by ResourceSlice name.
+    /// allocated, keyed by resource pool name.
     pub consumed_counters: ConsumedCounters,
     /// One entry per request with no subrequests and one per subrequest.
     pub request_data: HashMap<RequestIndices, RequestData<'r>>,
@@ -498,12 +498,18 @@ impl<'r> Run<'r> {
         if !device.device.consumes_counters.is_empty() {
             // If a device consumes counters from a counter set, verify that
             // there is sufficient counters available.
+            let (driver, pool_name) = (&device.slice.spec.driver, &device.slice.spec.pool.name);
+            let pool = self
+                .pools
+                .iter()
+                .find(|p| &p.id.driver == driver && &p.id.pool == pool_name)
+                .ok_or_else(|| format!("pool {driver}/{pool_name} of a device is unknown"))?;
             let ok = check_available_counters(
                 &self.alloc.available_counters,
                 &mut self.consumed_counters,
                 &self.alloc.allocated_devices,
                 device.device,
-                device.slice,
+                pool,
             )?;
             if !ok {
                 // Insufficient counters.
@@ -635,7 +641,7 @@ impl<'r> Run<'r> {
             let _ = deallocate_counters_for_device(
                 &mut self.consumed_counters,
                 device.device,
-                device.slice,
+                &device.slice.spec.pool.name,
             );
         }
         // Truncate, but keep the underlying storage.

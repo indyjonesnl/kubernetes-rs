@@ -428,7 +428,10 @@ impl MetricsRegistry {
         use prometheus::Encoder;
         let encoder = prometheus::TextEncoder::new();
         let mut buffer = Vec::new();
-        encoder.encode(&self.families(), &mut buffer).unwrap();
+        // `--disabled-metrics` applies to every registry.
+        let families = self.families();
+        let families = crate::metrics_options::enabled_families(&families);
+        encoder.encode(&families, &mut buffer).unwrap();
         String::from_utf8(buffer).unwrap()
     }
 }
@@ -436,5 +439,28 @@ impl MetricsRegistry {
 impl Default for MetricsRegistry {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod disabled_metrics_tests {
+    use super::*;
+
+    /// `--disabled-metrics` (component-base/metrics/registry.go:138-143)
+    /// removes a family from the `/metrics` this registry serves.
+    #[test]
+    fn gather_leaves_out_disabled_metrics() {
+        let off = prometheus::IntCounter::new("gather_disabled_off_total", "help").unwrap();
+        let on = prometheus::IntCounter::new("gather_disabled_on_total", "help").unwrap();
+        prometheus::default_registry()
+            .register(Box::new(off))
+            .unwrap();
+        prometheus::default_registry()
+            .register(Box::new(on))
+            .unwrap();
+        crate::metrics_options::set_disabled_metric("gather_disabled_off_total");
+        let body = MetricsRegistry::new().gather();
+        assert!(!body.contains("gather_disabled_off_total"), "{body}");
+        assert!(body.contains("gather_disabled_on_total"), "{body}");
     }
 }

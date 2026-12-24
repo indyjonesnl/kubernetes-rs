@@ -1018,6 +1018,24 @@ mod tests {
     }
 
     /// `TestParseWatchCacheSizes` (etcd_test.go:212).
+    /// `s.Metrics.AddFlags` (pkg/controlplane/apiserver/options/options.go).
+    #[test]
+    fn metrics_flags_are_accepted() {
+        let args = Args::try_parse_from([
+            "api-server",
+            "--disabled-metrics=a_total,b_total",
+            "--disabled-metrics",
+            "c_total",
+            "--show-hidden-metrics-for-version=1.34",
+        ])
+        .unwrap();
+        assert_eq!(
+            args.metrics.disabled_metrics,
+            ["a_total", "b_total", "c_total"]
+        );
+        assert!(args.metrics.validate().is_empty());
+    }
+
     #[test]
     fn parse_watch_cache_sizes_matches_upstream() {
         let v = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();

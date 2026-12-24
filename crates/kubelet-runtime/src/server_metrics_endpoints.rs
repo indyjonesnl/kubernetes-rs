@@ -40,7 +40,7 @@ pub enum ProbeType {
 }
 
 impl ProbeType {
-    fn as_str(self) -> &'static str {
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             ProbeType::Readiness => "Readiness",
             ProbeType::Liveness => "Liveness",
@@ -54,8 +54,8 @@ impl ProbeType {
 pub enum ProbeResult {
     Successful,
     Failed,
-    /// Not produced yet: `probe_container` is boolean, upstream's Unknown
-    /// comes from `results.Unknown` probers.
+    /// Not produced yet: upstream's Unknown comes from `results.Unknown`
+    /// probers.
     Unknown,
 }
 

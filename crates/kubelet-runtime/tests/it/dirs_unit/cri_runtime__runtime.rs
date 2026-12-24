@@ -825,7 +825,8 @@ mod tests {
         pod.metadata.uid = "pod-uid".to_string();
 
         let healthy = runtime
-            .probe_container(
+            .probe(
+                ProbeType::Readiness,
                 &pod,
                 &container,
                 "",
@@ -853,7 +854,61 @@ mod tests {
         );
         assert!(event
             .message
-            .contains("Probe terminated redirects, Response body:"));
+            .starts_with("Readiness probe warning: Probe terminated redirects, Response body:"));
+    }
+
+    /// The `Unhealthy` event `prober.probe` records for one probe of `pod`.
+    async fn unhealthy_message(probe_type: ProbeType, probe: &Probe) -> Option<String> {
+        let storage = Arc::new(StorageBackend::new_memory());
+        let runtime = CriContainerRuntime::connect(
+            "/tmp/kubernetes-rs-test-missing-cri.sock",
+            "/tmp/kubernetes-rs-test-logs",
+        )
+        .await
+        .unwrap()
+        .with_event_recorder(Arc::clone(&storage));
+        let container = probe_test_container();
+        let mut pod = Pod::new(
+            "probe-events",
+            PodSpec {
+                containers: vec![container.clone()],
+                ..Default::default()
+            },
+        );
+        pod.metadata.namespace = Some("default".to_string());
+        pod.metadata.uid = "pod-uid".to_string();
+        let _ = runtime.probe(probe_type, &pod, &container, "", probe).await;
+        let obj =
+            kubernetes_rs_kubelet_core::events::container_object_reference(&pod, &container.name);
+        recorded(
+            &storage,
+            &obj,
+            kubernetes_rs_kubelet_core::events::CONTAINER_UNHEALTHY,
+        )
+        .await
+        .map(|e| e.message)
+    }
+
+    #[tokio::test]
+    async fn failed_probe_records_unhealthy_with_the_prober_output() {
+        let port = spawn_http_probe_redirect_server().await;
+        let message =
+            unhealthy_message(ProbeType::Liveness, &http_probe("/redirect-local", port)).await;
+        assert_eq!(
+            message.as_deref(),
+            Some("Liveness probe failed: HTTP probe failed with statuscode: 500")
+        );
+    }
+
+    #[tokio::test]
+    async fn errored_probe_records_unhealthy_with_the_error() {
+        let mut probe = http_probe("/healthz", 80);
+        probe.http_get.as_mut().unwrap().port = IntOrString::String("missing".to_string());
+        let message = unhealthy_message(ProbeType::Startup, &probe).await;
+        assert_eq!(
+            message.as_deref(),
+            Some("Startup probe errored and resulted in unknown state: port missing not found")
+        );
     }
     #[test]
     fn runtime_version_string_uses_cri_name_and_version() {

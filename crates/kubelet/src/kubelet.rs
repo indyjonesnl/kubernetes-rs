@@ -6972,24 +6972,6 @@ impl Kubelet {
                     ""
                 };
                 warn!("Container {name} of pod {namespace}/{pod_name} failed a probe{suffix}");
-                self.runtime
-                    .emit_event(
-                        pod,
-                        Some(name),
-                        crate::events::CONTAINER_UNHEALTHY,
-                        kubernetes_rs_common::resources::EventType::Warning,
-                        &format!("Container {name} failed a probe{suffix}"),
-                    )
-                    .await;
-                self.runtime
-                    .emit_event(
-                        pod,
-                        Some(name),
-                        crate::events::KILLING_CONTAINER,
-                        kubernetes_rs_common::resources::EventType::Normal,
-                        &format!("Stopping container {name}{suffix}"),
-                    )
-                    .await;
                 if will_restart {
                     restart.insert(name.clone());
                 }

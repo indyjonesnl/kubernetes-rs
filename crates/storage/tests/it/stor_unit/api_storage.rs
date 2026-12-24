@@ -75,6 +75,43 @@ mod tests {
         );
     }
 
+    /// A watch that cannot be established must not end at once: every consumer
+    /// re-watches when its stream ends, so that is a busy loop (#6289). The
+    /// reflector waits its backoff (800ms doubling, jittered) between
+    /// `ListAndWatch` calls (`client-go/tools/cache/reflector.go:282`, `:368`).
+    async fn streams_ended_in(window: std::time::Duration, from_revision: bool) -> usize {
+        // Nothing listens on the discard port: every connect is refused.
+        let client = ApiClient::new("http://127.0.0.1:9", true, None).unwrap();
+        let storage = ApiStorage::new(Arc::new(client));
+        let mut ended = 0;
+        let rewatch = async {
+            loop {
+                let prefix = "/registry/services/";
+                let mut watch = if from_revision {
+                    storage.watch_from_revision(prefix, 1).await.unwrap()
+                } else {
+                    storage.watch(prefix).await.unwrap()
+                };
+                while let Some(Ok(_)) = watch.next().await {}
+                ended += 1;
+            }
+        };
+        let _ = tokio::time::timeout(window, rewatch).await;
+        ended
+    }
+
+    #[tokio::test]
+    async fn failing_shared_watch_backs_off_before_ending() {
+        let ended = streams_ended_in(std::time::Duration::from_secs(2), false).await;
+        assert!((1..=2).contains(&ended), "{ended} watches ended in 2s");
+    }
+
+    #[tokio::test]
+    async fn failing_dedicated_watch_backs_off_before_ending() {
+        let ended = streams_ended_in(std::time::Duration::from_secs(2), true).await;
+        assert!((1..=2).contains(&ended), "{ended} watches ended in 2s");
+    }
+
     #[test]
     fn object_path_namespaced_and_cluster() {
         assert_eq!(

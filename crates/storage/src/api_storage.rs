@@ -46,6 +46,7 @@ use kubernetes_rs_client::api_status::{
     is_already_exists, is_bad_request, is_conflict, is_forbidden, is_gone, is_invalid,
     is_not_found, is_resource_expired, is_unsupported_media_type,
 };
+use kubernetes_rs_client::backoff::ExponentialBackoffManager;
 use kubernetes_rs_client::http::{ApiClient, GetError, KubernetesList};
 use kubernetes_rs_client::watch::{watch_stream, WatchEvent as ClientWatchEvent};
 use kubernetes_rs_common::patch::PatchType;
@@ -69,6 +70,26 @@ const SHARED_WATCH_BUFFER: usize = 256;
 /// Registry of live shared upstream watches, keyed by resolved collection path.
 type SharedWatches = Arc<Mutex<HashMap<String, broadcast::Sender<Arc<WatchEvent>>>>>;
 
+/// The reflector's `backoffManager` for each collection path. It outlives the
+/// watches, so repeated failures keep growing the delay.
+type WatchBackoffs = Arc<Mutex<HashMap<String, ExponentialBackoffManager>>>;
+
+/// Wait out the backoff of `path` before a failed watch ends.
+///
+/// `BackoffUntil` runs `ListAndWatch` again only after the backoff
+/// (`client-go/tools/cache/reflector.go:368-372`). Here the consumers own that
+/// loop and run it again as soon as their stream ends, so the wait happens
+/// before the end reaches them (#6289).
+async fn watch_backoff(backoffs: &WatchBackoffs, path: &str) {
+    let delay = backoffs
+        .lock()
+        .await
+        .entry(path.to_string())
+        .or_insert_with(ExponentialBackoffManager::for_reflector)
+        .next_backoff();
+    tokio::time::sleep(delay).await;
+}
+
 /// Discovery cache: `plural -> (api_root, namespaced)`, shared between
 /// per-controller views (see [`ApiStorage::with_client`]).
 type DynamicTypes = Arc<RwLock<Option<HashMap<String, (String, bool)>>>>;
@@ -88,6 +109,7 @@ pub struct ApiStorage {
     /// the ~50 controller watch() calls collapse to ~one HTTP connection per
     /// resource type (idle-RAM, #1138).
     shared_watches: SharedWatches,
+    watch_backoffs: WatchBackoffs,
 }
 
 impl ApiStorage {
@@ -97,6 +119,7 @@ impl ApiStorage {
             informers: None,
             dynamic: Arc::new(RwLock::new(None)),
             shared_watches: Arc::new(Mutex::new(HashMap::new())),
+            watch_backoffs: Arc::default(),
         }
     }
 
@@ -112,6 +135,7 @@ impl ApiStorage {
             informers: self.informers.clone(),
             dynamic: Arc::clone(&self.dynamic),
             shared_watches: Arc::clone(&self.shared_watches),
+            watch_backoffs: Arc::clone(&self.watch_backoffs),
         }
     }
 
@@ -1311,6 +1335,7 @@ impl ApiStorage {
                 rt,
                 namespaced,
                 rv,
+                self.watch_backoffs.clone(),
             ));
         }
 
@@ -1329,6 +1354,7 @@ impl ApiStorage {
                         namespaced,
                         tx,
                         self.shared_watches.clone(),
+                        self.watch_backoffs.clone(),
                     ));
                     rx
                 }
@@ -1423,6 +1449,7 @@ fn dedicated_watch(
     rt: String,
     namespaced: bool,
     rv: String,
+    backoffs: WatchBackoffs,
 ) -> WatchStream {
     let (out, rx) = tokio::sync::mpsc::channel::<Result<WatchEvent>>(SHARED_WATCH_BUFFER);
     tokio::spawn(async move {
@@ -1430,6 +1457,7 @@ fn dedicated_watch(
         let raw = match watch_stream::<Value>(&client, &url, Some(&rv)).await {
             Ok(s) => s,
             Err(e) => {
+                watch_backoff(&backoffs, &path).await;
                 let _ = out.send(Err(Error::Network(e.to_string()))).await;
                 return;
             }
@@ -1445,6 +1473,9 @@ fn dedicated_watch(
                 Err(e) => Err(Error::Network(e.to_string())),
             };
             let failed = item.is_err();
+            if failed {
+                watch_backoff(&backoffs, &path).await;
+            }
             if out.send(item).await.is_err() || failed {
                 return;
             }
@@ -1463,7 +1494,8 @@ fn dedicated_watch(
 /// and a watch that ends without an expiry is re-established from it
 /// (`reflector.go:526-527`) with the subscribers none the wiser. A 410
 /// (`isExpiredError`, `reflector.go:561`) ends the task so subscribers relist.
-/// A connection that ends having made no progress also ends it (no hot loop).
+/// A connection that ends having made no progress also ends it. Either way the
+/// subscribers see the end only after [`watch_backoff`].
 ///
 /// Exits (and deregisters itself) when the upstream cannot be resumed or when
 /// no subscribers remain — at which point any surviving/late subscriber sees
@@ -1475,6 +1507,7 @@ async fn shared_upstream(
     namespaced: bool,
     tx: broadcast::Sender<Arc<WatchEvent>>,
     registry: SharedWatches,
+    backoffs: WatchBackoffs,
 ) {
     let url = watch_url(&path);
     let mut last_rv: Option<String> = None;
@@ -1510,6 +1543,10 @@ async fn shared_upstream(
         if last_rv.is_none() || last_rv == started_at {
             break;
         }
+    }
+    // Nothing to pace when every subscriber is already gone.
+    if tx.receiver_count() > 0 {
+        watch_backoff(&backoffs, &path).await;
     }
     remove_shared(&registry, &path, &tx).await;
 }

@@ -137,7 +137,7 @@ fn path_join(parts: &[String]) -> String {
 /// Go `path.Clean` (`path/path.go`): lexical shortest equivalent path.
 /// Collapses `//`, drops `.` and resolves `..`; `..` at the root of a
 /// rooted path is dropped, and an empty result is `.`.
-fn go_path_clean(path: &str) -> String {
+pub(crate) fn go_path_clean(path: &str) -> String {
     if path.is_empty() {
         return ".".to_string();
     }

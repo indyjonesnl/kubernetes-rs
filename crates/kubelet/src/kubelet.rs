@@ -2270,6 +2270,16 @@ impl Kubelet {
         self
     }
 
+    /// `podLogsDir`. Call right after construction, like
+    /// [`Self::with_resolv_conf`].
+    pub fn with_pod_logs_dir(mut self, pod_logs_dir: Option<&str>) -> Result<Self> {
+        let rt = Arc::get_mut(&mut self.runtime)
+            .expect("runtime handle is unshared at construction time");
+        let updated = rt.clone().with_pod_logs_dir(pod_logs_dir)?;
+        *rt = updated;
+        Ok(self)
+    }
+
     /// `--seccomp-default` / `seccompDefault`. Call right after construction,
     /// like [`Self::with_resolv_conf`].
     pub fn with_seccomp_default(mut self, seccomp_default: bool) -> Self {

@@ -784,6 +784,12 @@ pub struct KubeletConfiguration {
     )]
     pub single_process_oom_kill: Option<bool>,
 
+    /// `podLogsDir` (v1beta1/types.go:120-125): root directory of the pod log
+    /// files. Upstream defaults it to `/var/log/pods`; unset here keeps
+    /// `<volume dir>/pod-logs`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pod_logs_dir: Option<String>,
+
     /// `localStorageCapacityIsolation` (v1beta1/types.go:894-903): local
     /// ephemeral storage isolation. Defaults to true (v1beta1/defaults.go:301).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -892,6 +898,31 @@ pub fn validate_single_process_oom_kill(
 /// `singleProcessOOMKill` is true.
 pub fn memory_oom_group(single_process_oom_kill: Option<bool>, cgroup2: bool) -> bool {
     cgroup2 && single_process_oom_kill != Some(true)
+}
+
+/// `validateKubeletConfiguration`'s `podLogsDir` checks (validation.go:375-393).
+/// An empty value is defaulted upstream, so it is not an error here.
+pub fn validate_pod_logs_dir(dir: &str) -> Vec<String> {
+    let mut errs = Vec::new();
+    if dir.is_empty() {
+        return errs;
+    }
+    if !Path::new(dir).is_absolute() {
+        errs.push(format!(
+            "invalid configuration: pod logs path {dir:?} must be absolute path"
+        ));
+    }
+    if crate::cgroup_name::go_path_clean(dir) != dir {
+        errs.push(format!(
+            "invalid configuration: pod logs path {dir:?} must be normalized"
+        ));
+    }
+    if !dir.is_ascii() {
+        errs.push(format!(
+            "invalid configuration: pod logs path {dir:?} mut contains ASCII characters only"
+        ));
+    }
+    errs
 }
 
 /// Allowed `--node-labels` prefixes (`kubeletLabelNamespaces`, well_known_labels.go:52-55).
@@ -1204,13 +1235,14 @@ pub fn validate_client_connection(
 }
 
 /// [`KubeletConfiguration::resolve_relative_paths`]'s fields in a raw document.
-const PATH_FIELD_POINTERS: [&str; 6] = [
+const PATH_FIELD_POINTERS: [&str; 7] = [
     "/authentication/x509/clientCAFile",
     "/tlsCertFile",
     "/tlsPrivateKeyFile",
     "/resolvConf",
     "/volumePluginDir",
     "/staticPodPath",
+    "/podLogsDir",
 ];
 
 /// The directory relative paths are resolved against: that of the absolute,
@@ -1375,6 +1407,7 @@ impl Default for KubeletConfiguration {
             root_dir: None,
             volume_dir: None,
             volume_plugin_dir: None,
+            pod_logs_dir: None,
             static_pod_path: None,
             sync_frequency: None,
             file_check_frequency: None,
@@ -1875,6 +1908,7 @@ impl KubeletConfiguration {
             self.resolv_conf.as_mut(),
             self.volume_plugin_dir.as_mut(),
             self.static_pod_path.as_mut(),
+            self.pod_logs_dir.as_mut(),
         ]
         .into_iter()
         .flatten()
@@ -2420,6 +2454,10 @@ impl KubeletConfiguration {
         ) {
             errs.push(e.to_string());
         }
+        // validation.go:375-393.
+        errs.extend(validate_pod_logs_dir(
+            self.pod_logs_dir.as_deref().unwrap_or_default(),
+        ));
 
         // validation.go:347-349. The "required" check before it cannot fire:
         // the factor is defaulted.

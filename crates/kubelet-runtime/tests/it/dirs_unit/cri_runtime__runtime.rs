@@ -522,6 +522,72 @@ mod tests {
         );
     }
 
+    /// `podLogsDir` is the root of every sandbox `LogDirectory`
+    /// (`BuildPodLogsDirectory`, kuberuntime/helpers.go).
+    #[tokio::test]
+    async fn pod_logs_dir_is_created_and_holds_the_sandbox_log_directory() {
+        use std::os::unix::fs::PermissionsExt;
+        let fake = kubernetes_rs_cri::fake::FakeCri::new();
+        fake.add_image("busybox:latest");
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("cri.sock");
+        fake.serve(&sock);
+        let logs = dir.path().join("custom/pods");
+        let logs = logs.to_str().unwrap();
+        let runtime = CriContainerRuntime::connect(&sock, dir.path().to_str().unwrap())
+            .await
+            .expect("connect to fake CRI")
+            .with_pod_logs_dir(Some(logs))
+            .unwrap();
+        let mode = std::fs::metadata(logs).unwrap().permissions().mode();
+        assert_eq!(mode & 0o007, 0, "{mode:o}");
+
+        let pod: Pod = serde_json::from_value(serde_json::json!({
+            "apiVersion": "v1", "kind": "Pod",
+            "metadata": {"name": "p", "namespace": "default", "uid": "uid-l"},
+            "spec": {"containers": [
+                {"name": "app", "image": "busybox:latest", "imagePullPolicy": "Never"}
+            ]}
+        }))
+        .unwrap();
+        runtime.start_pod(&pod).await.unwrap();
+
+        assert!(std::path::Path::new(logs)
+            .join("default_p_uid-l/app")
+            .is_dir());
+    }
+
+    /// `validateKubeletConfiguration` (validation.go:375-393) and
+    /// `KubeletConfigurationPathRefs` (helpers.go).
+    #[test]
+    fn pod_logs_dir_is_validated_and_resolved_against_the_config_file() {
+        use kubernetes_rs_kubelet_runtime::config::{validate_pod_logs_dir, KubeletConfiguration};
+        assert!(validate_pod_logs_dir("/var/log/pods").is_empty());
+        assert!(validate_pod_logs_dir("").is_empty());
+        assert_eq!(
+            validate_pod_logs_dir("logs"),
+            ["invalid configuration: pod logs path \"logs\" must be absolute path"]
+        );
+        assert_eq!(
+            validate_pod_logs_dir("/var/log/pods/"),
+            ["invalid configuration: pod logs path \"/var/log/pods/\" must be normalized"]
+        );
+        assert_eq!(validate_pod_logs_dir("/var/l\u{f6}g").len(), 1);
+
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("config.yaml");
+        std::fs::write(
+            &file,
+            "apiVersion: kubelet.config.k8s.io/v1beta1\nkind: KubeletConfiguration\npodLogsDir: logs\n",
+        )
+        .unwrap();
+        let config = KubeletConfiguration::from_file(&file).unwrap();
+        assert_eq!(
+            config.pod_logs_dir.as_deref(),
+            dir.path().join("logs").to_str()
+        );
+    }
+
     #[tokio::test]
     async fn apply_readiness_updates_restartable_init_sidecars_only() {
         let fake = kubernetes_rs_cri::fake::FakeCri::new();

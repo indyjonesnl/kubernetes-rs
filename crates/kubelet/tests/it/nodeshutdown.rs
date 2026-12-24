@@ -82,6 +82,10 @@ impl FakeClock {
             })),
         })
     }
+    /// `FakeClock.HasWaiters`: whether a timer is registered.
+    fn has_waiters(&self) -> bool {
+        !self.inner.lock().unwrap().waiters.is_empty()
+    }
     fn step(&self, d: Duration) {
         let due = {
             let mut i = self.inner.lock().unwrap();
@@ -830,6 +834,13 @@ fn test_manager_impl_process_shutdown_event_kill_pod_func_take_too_long() {
             ]
         }),
         Arc::new(move |_, _, _, _| {
+            // The group's timer is created after its kills are started, as
+            // upstream's: a step taken before that would never fire it.
+            let deadline = std::time::Instant::now() + secs(10);
+            while !fc.has_waiters() && std::time::Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            assert!(fc.has_waiters(), "the group timer was never registered");
             fc.step(secs(60));
             Ok(())
         }),

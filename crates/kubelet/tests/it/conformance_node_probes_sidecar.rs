@@ -10,11 +10,12 @@
 //! `prober_manager.go` `UpdatePodStatus` (not started => not ready).
 
 use kubernetes_rs_common::resources::pod::Probe;
-use kubernetes_rs_common::resources::{Container, ContainerStatus, Pod, PodSpec, PodStatus};
+use kubernetes_rs_common::resources::{Container, ContainerStatus, Event, Pod, PodSpec, PodStatus};
 use kubernetes_rs_cri::fake::FakeCri;
 use kubernetes_rs_cri::v1::ContainerState;
 use kubernetes_rs_kubelet::cri_runtime::translate::labels;
 use kubernetes_rs_kubelet::cri_runtime::CriContainerRuntime;
+use kubernetes_rs_storage::{Storage, StorageBackend};
 
 const SIDECAR_ID: &str = "sidecar-1";
 
@@ -149,6 +150,28 @@ async fn sidecar_startup_probe_honors_initial_delay_and_probe_grace() {
         vec![5],
         "killed with the startup probe's terminationGracePeriodSeconds"
     );
+}
+
+/// `killContainer` records `Killing` with the message of
+/// `computeInitContainerActions` (kuberuntime_container.go:1141).
+#[tokio::test]
+async fn probe_kill_of_a_sidecar_records_killing() {
+    let startup = exec_probe_with(&["/bin/false"], serde_json::json!({"failureThreshold": 1}));
+    let mut pod = sidecar_pod(Some(startup), None, None);
+    let (fake, rt, _tmp) = runtime_with_sidecar(&mut pod, 60).await;
+    fake.set_exec_exit_code("/bin/false", 1);
+    let storage = std::sync::Arc::new(StorageBackend::new_memory());
+    let rt = rt.with_event_recorder(storage.clone());
+
+    rt.check_liveness(&pod).await.unwrap();
+
+    let events: Vec<Event> = storage.list("/registry/events/default/").await.unwrap();
+    let killing: Vec<&str> = events
+        .iter()
+        .filter(|e| e.reason == "Killing")
+        .map(|e| e.message.as_str())
+        .collect();
+    assert_eq!(killing, ["Init container sidecar failed startup probe"]);
 }
 
 /// "should be restarted startup probe fails" (container_probe.go:1043): a

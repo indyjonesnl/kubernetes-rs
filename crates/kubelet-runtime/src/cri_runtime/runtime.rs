@@ -221,6 +221,107 @@ impl std::error::Error for CreateContainerFailed {
     }
 }
 
+/// The kill message of `computePodActions`
+/// (kuberuntime_manager.go:1299-1320) and, for sidecars,
+/// `computeInitContainerActions` (kuberuntime_container.go:1141,1184).
+fn probe_kill_message(pod: &Pod, failure: &ProbeFailure) -> String {
+    let ProbeFailure {
+        container: name,
+        probe,
+        ..
+    } = failure;
+    let spec = pod.spec.as_ref();
+    let Some(container) = spec.and_then(|s| s.containers.iter().find(|c| &c.name == name)) else {
+        return format!("Init container {name} failed {probe} probe");
+    };
+    let restart_policy = container
+        .restart_policy
+        .as_deref()
+        .or(spec.and_then(|s| s.restart_policy.as_deref()));
+    let suffix = if restart_policy != Some("Never") {
+        ", will be restarted"
+    } else {
+        ""
+    };
+    format!("Container {name} failed {probe} probe{suffix}")
+}
+
+/// `probe.Result` and output of one attempt (pkg/probe/probe.go). `Unknown`
+/// is the `Err` of the prober.
+enum ProbeOutcome {
+    Success,
+    Warning(String),
+    Failure(String),
+}
+
+impl ProbeOutcome {
+    /// A warning counts as success.
+    fn passed(&self) -> bool {
+        !matches!(self, ProbeOutcome::Failure(_))
+    }
+}
+
+/// `maxReadLength` (pkg/probe/exec/exec.go).
+const MAX_EXEC_PROBE_OUTPUT: usize = 10 * 1024;
+
+/// `grpcProber.Probe` (pkg/probe/grpc/grpc.go): dial `grpc.health.v1` and
+/// expect `SERVING`. Every error is a failure.
+async fn grpc_probe(addr: String, service: String, timeout: std::time::Duration) -> ProbeOutcome {
+    let limit = kubernetes_rs_common::go_duration::format_go_duration(timeout.as_nanos() as i64);
+    let deadline = tokio::time::Instant::now() + timeout;
+    let connect = async {
+        tonic::transport::Channel::from_shared(format!("http://{addr}"))
+            .map_err(|e| e.to_string())?
+            .connect()
+            .await
+            .map_err(|e| e.to_string())
+    };
+    let channel = match tokio::time::timeout_at(deadline, connect).await {
+        Ok(Ok(channel)) => channel,
+        Ok(Err(e)) => {
+            return ProbeOutcome::Failure(format!(
+                "error: failed to connect service at {addr:?}: {e}"
+            ))
+        }
+        Err(_elapsed) => {
+            return ProbeOutcome::Failure(format!(
+                "timeout: failed to connect service {addr:?} within {limit}: \
+                 context deadline exceeded"
+            ))
+        }
+    };
+    let mut client = tonic_health::pb::health_client::HealthClient::new(channel);
+    let check = client.check(tonic_health::pb::HealthCheckRequest { service });
+    let timed_out = || {
+        ProbeOutcome::Failure(format!(
+            "timeout: health rpc did not complete within {limit}"
+        ))
+    };
+    match tokio::time::timeout_at(deadline, check).await {
+        Ok(Ok(resp)) => {
+            let resp = resp.into_inner();
+            if grpc_status_healthy(resp.status) {
+                ProbeOutcome::Success
+            } else {
+                ProbeOutcome::Failure(format!(
+                    "service unhealthy (responded with {:?})",
+                    resp.status().as_str_name()
+                ))
+            }
+        }
+        Ok(Err(status)) => match status.code() {
+            tonic::Code::Unimplemented => ProbeOutcome::Failure(format!(
+                "error: this server does not implement the grpc health protocol \
+                 (grpc.health.v1.Health): {}",
+                status.message()
+            )),
+            tonic::Code::DeadlineExceeded => timed_out(),
+            _ => ProbeOutcome::Failure(format!("error: health rpc probe failed: {status}")),
+        },
+        Err(_elapsed) => timed_out(),
+    }
+}
+
 /// A regular container that failed its startup or liveness probe.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProbeFailure {
@@ -229,6 +330,8 @@ pub struct ProbeFailure {
     pub container_id: String,
     /// [`set_termination_grace_period`] for the failed probe.
     pub grace_period_seconds: i64,
+    /// The probe that failed: `liveness` or `startup`.
+    pub probe: &'static str,
 }
 
 /// Per-probe threshold-tracking state for the liveness/startup probe state
@@ -3774,6 +3877,57 @@ impl CriContainerRuntime {
         self.sandbox_id_for_pod(pod).await.ok().flatten().is_some()
     }
 
+    /// `prober.probe` (pkg/kubelet/prober/prober.go:82-122): only a prober
+    /// error is retried, and what the last attempt did not pass cleanly is
+    /// recorded as an `Unhealthy` or `ProbeWarning` event.
+    pub async fn probe(
+        &self,
+        probe_type: ProbeType,
+        pod: &Pod,
+        container: &kubernetes_rs_common::resources::pod::Container,
+        container_id: &str,
+        probe: &kubernetes_rs_common::resources::pod::Probe,
+    ) -> Result<bool> {
+        // `runProbeWithRetries`: every attempt runs against the worker's
+        // container id.
+        let mut result = self.run_probe(pod, container, container_id, probe).await;
+        for _ in 1..MAX_PROBE_RETRIES {
+            if result.is_ok() {
+                break;
+            }
+            result = self.run_probe(pod, container, container_id, probe).await;
+        }
+        let kind = probe_type.as_str();
+        let event = match &result {
+            Ok(ProbeOutcome::Success) => None,
+            Ok(ProbeOutcome::Warning(output)) => Some((
+                crate::events::CONTAINER_PROBE_WARNING,
+                format!("{kind} probe warning: {output}"),
+            )),
+            Ok(ProbeOutcome::Failure(output)) => Some((
+                crate::events::CONTAINER_UNHEALTHY,
+                format!("{kind} probe failed: {output}"),
+            )),
+            Err(e) => {
+                // The prober's own error text, without our variant prefix.
+                let e = match e {
+                    CriRuntimeError::Probe(message) => message.clone(),
+                    other => other.to_string(),
+                };
+                Some((
+                    crate::events::CONTAINER_UNHEALTHY,
+                    format!("{kind} probe errored and resulted in unknown state: {e}"),
+                ))
+            }
+        };
+        if let Some((reason, message)) = event {
+            let warning = kubernetes_rs_common::resources::EventType::Warning;
+            self.emit_event(pod, Some(&container.name), reason, warning, &message)
+                .await;
+        }
+        result.map(|outcome| outcome.passed())
+    }
+
     /// `probe_container` plus the metric half of `worker.doProbe`
     /// (pkg/kubelet/prober/worker.go:355-365): a prober error is thrown away
     /// without a metric, otherwise `ProberResults` (and `ProberDuration` unless
@@ -3787,20 +3941,9 @@ impl CriContainerRuntime {
         probe: &kubernetes_rs_common::resources::pod::Probe,
     ) -> Result<bool> {
         let start = std::time::Instant::now();
-        // `runProbeWithRetries` (pkg/kubelet/prober/prober.go): only a prober
-        // error is retried; success and failure are final. Every attempt runs
-        // against the worker's container id.
-        let mut result = self
-            .probe_container(pod, container, container_id, probe)
+        let result = self
+            .probe(probe_type, pod, container, container_id, probe)
             .await;
-        for _ in 1..MAX_PROBE_RETRIES {
-            if result.is_ok() {
-                break;
-            }
-            result = self
-                .probe_container(pod, container, container_id, probe)
-                .await;
-        }
         if let Ok(ok) = &result {
             observe_probe(
                 probe_type,
@@ -3831,6 +3974,7 @@ impl CriContainerRuntime {
     ///   `SERVING`. Unreachable / NOT_SERVING / errored = failure.
     ///
     /// A probe with no action configured is treated as success (nothing to check).
+    /// No events are recorded; [`Self::probe`] does that.
     pub async fn probe_container(
         &self,
         pod: &Pod,
@@ -3838,12 +3982,25 @@ impl CriContainerRuntime {
         container_id: &str,
         probe: &kubernetes_rs_common::resources::pod::Probe,
     ) -> Result<bool> {
+        let outcome = self.run_probe(pod, container, container_id, probe).await?;
+        Ok(outcome.passed())
+    }
+
+    /// `prober.runProbe` (pkg/kubelet/prober/prober.go:141-200): the result and
+    /// output of one attempt.
+    async fn run_probe(
+        &self,
+        pod: &Pod,
+        container: &kubernetes_rs_common::resources::pod::Container,
+        container_id: &str,
+        probe: &kubernetes_rs_common::resources::pod::Probe,
+    ) -> Result<ProbeOutcome> {
         let timeout =
             std::time::Duration::from_secs(probe.timeout_seconds.unwrap_or(1).max(1) as u64);
 
         if let Some(exec) = probe.exec.as_ref() {
             if exec.command.is_empty() {
-                return Ok(true);
+                return Ok(ProbeOutcome::Success);
             }
             let mut cri = self.cri.clone();
             // `ExpandContainerCommandOnlyStatic` (`runProbe`, prober.go):
@@ -3866,26 +4023,38 @@ impl CriContainerRuntime {
             // kubelet exec prober — the in-container process is left to the
             // runtime to reap.
             let timeout_secs = probe.timeout_seconds.unwrap_or(1).max(1) as i64;
-            let exit = match tokio::time::timeout(
+            // `ErrCommandTimedOut` (cri-client remote_runtime.go:535), which
+            // pkg/probe/exec/exec.go reports as a failure, not an error.
+            let timed_out = || {
+                ProbeOutcome::Failure(format!(
+                    "command timed out: {:?} timed out after {timeout_secs}s",
+                    cmd.join(" ")
+                ))
+            };
+            let outcome = match tokio::time::timeout(
                 timeout,
                 cri.exec_sync(container_id, &cmd, timeout_secs),
             )
             .await
             {
-                Ok(Ok(resp)) => Some(resp.exit_code),
-                // A runtime that enforced the timeout itself answers
-                // `DeadlineExceeded`: `ErrCommandTimedOut`
-                // (cri-client remote_runtime.go `execSyncV1`), which
-                // pkg/probe/exec/exec.go reports as a failure, not an error.
+                Ok(Ok(resp)) if exec_probe_passed(Some(resp.exit_code)) => ProbeOutcome::Success,
+                // `RunInContainer` returns stdout then stderr.
+                Ok(Ok(resp)) => {
+                    let mut output = resp.stdout;
+                    output.extend(resp.stderr);
+                    output.truncate(MAX_EXEC_PROBE_OUTPUT);
+                    ProbeOutcome::Failure(String::from_utf8_lossy(&output).into_owned())
+                }
+                // A runtime that enforced the timeout itself.
                 Ok(Err(CriError::Rpc { source, .. }))
                     if source.code() == tonic::Code::DeadlineExceeded =>
                 {
-                    None
+                    timed_out()
                 }
                 Ok(Err(e)) => return Err(e.into()),
-                Err(_elapsed) => None,
+                Err(_elapsed) => timed_out(),
             };
-            return Ok(exec_probe_passed(exit));
+            return Ok(outcome);
         }
 
         if let Some(tcp) = probe.tcp_socket.as_ref() {
@@ -3897,11 +4066,12 @@ impl CriContainerRuntime {
                 None => published_pod_ip(pod),
             };
             let addr = probe::join_host_port(dial_host(&host), port);
-            let ok = tokio::time::timeout(timeout, tokio::net::TcpStream::connect(&addr))
-                .await
-                .map(|r| r.is_ok())
-                .unwrap_or(false);
-            return Ok(ok);
+            let connect = tokio::net::TcpStream::connect(&addr);
+            return Ok(match tokio::time::timeout(timeout, connect).await {
+                Ok(Ok(_)) => ProbeOutcome::Success,
+                Ok(Err(e)) => ProbeOutcome::Failure(format!("dial tcp {addr}: {e}")),
+                Err(_elapsed) => ProbeOutcome::Failure(format!("dial tcp {addr}: i/o timeout")),
+            });
         }
 
         if let Some(http) = probe.http_get.as_ref() {
@@ -3924,65 +4094,45 @@ impl CriContainerRuntime {
             let path = http.path.as_deref().unwrap_or("/");
             let url = probe::http_url(scheme, dial_host(&host), port, path);
 
-            let Ok(url) = url::Url::parse(&url) else {
-                return Ok(false);
-            };
+            // `NewRequestForHTTPGetAction` failing is a prober error.
+            let url = url::Url::parse(&url)
+                .map_err(|e| CriRuntimeError::Probe(format!("parse {url:?}: {e}")))?;
+            let target = url.to_string();
             let request = probe_http::get(
                 url,
                 probe::join_host_port(&host, port),
                 http.http_headers.as_deref().unwrap_or_default(),
             );
-            let ok = match tokio::time::timeout(timeout, request).await {
-                Ok(Ok(resp)) => {
-                    if (300..400).contains(&resp.status) {
-                        self.emit_event(
-                            pod,
-                            Some(&container.name),
-                            crate::events::CONTAINER_PROBE_WARNING,
-                            kubernetes_rs_common::resources::EventType::Warning,
-                            &format!("Probe terminated redirects, Response body: {}", resp.body),
-                        )
-                        .await;
-                    }
-                    (200..400).contains(&resp.status)
-                }
-                _ => false,
-            };
-            return Ok(ok);
+            // `DoHTTPProbe` (pkg/probe/http/http.go): transport errors are
+            // failures, not errors.
+            return Ok(match tokio::time::timeout(timeout, request).await {
+                Ok(Ok(resp)) if (200..300).contains(&resp.status) => ProbeOutcome::Success,
+                Ok(Ok(resp)) if (300..400).contains(&resp.status) => ProbeOutcome::Warning(
+                    format!("Probe terminated redirects, Response body: {}", resp.body),
+                ),
+                Ok(Ok(resp)) => ProbeOutcome::Failure(format!(
+                    "HTTP probe failed with statuscode: {}",
+                    resp.status
+                )),
+                Ok(Err(e)) => ProbeOutcome::Failure(format!("Get {target:?}: {e}")),
+                Err(_elapsed) => ProbeOutcome::Failure(format!(
+                    "Get {target:?}: context deadline exceeded \
+                     (Client.Timeout exceeded while awaiting headers)"
+                )),
+            });
         }
 
         if let Some(grpc) = probe.grpc.as_ref() {
             let Some(port) = probe::resolve_port(container, &grpc.port) else {
-                return Ok(false);
+                return Err(CriRuntimeError::Probe("grpc port not found".into()));
             };
-            let endpoint = format!(
-                "http://{}",
-                probe::join_host_port(dial_host(&published_pod_ip(pod)), port)
-            );
+            let addr = probe::join_host_port(dial_host(&published_pod_ip(pod)), port);
             let service = grpc.service.clone().unwrap_or_default();
-            // Dial grpc.health.v1 Health/Check from the node; SERVING = healthy.
-            // Connect + RPC are bounded by the probe timeout; any error (down,
-            // refused, NOT_SERVING) fails the probe (matches the kubelet grpc
-            // prober).
-            let check = async {
-                let channel = tonic::transport::Channel::from_shared(endpoint)
-                    .map_err(|e| anyhow::anyhow!("grpc probe endpoint: {e}"))?
-                    .connect()
-                    .await?;
-                let resp = tonic_health::pb::health_client::HealthClient::new(channel)
-                    .check(tonic_health::pb::HealthCheckRequest { service })
-                    .await?;
-                Ok::<i32, anyhow::Error>(resp.into_inner().status)
-            };
-            let healthy = matches!(
-                tokio::time::timeout(timeout, check).await,
-                Ok(Ok(status)) if grpc_status_healthy(status)
-            );
-            return Ok(healthy);
+            return Ok(grpc_probe(addr, service, timeout).await);
         }
 
         // No probe action configured.
-        Ok(true)
+        Ok(ProbeOutcome::Success)
     }
 
     /// Execute a container lifecycle handler (postStart / preStop): exec via CRI
@@ -4213,6 +4363,14 @@ impl CriContainerRuntime {
         if c.id != failure.container_id || c.state != v1::ContainerState::ContainerRunning as i32 {
             return false;
         }
+        self.emit_event(
+            pod,
+            Some(&failure.container),
+            crate::events::KILLING_CONTAINER,
+            kubernetes_rs_common::resources::EventType::Normal,
+            &probe_kill_message(pod, failure),
+        )
+        .await;
         if let Err(e) = self
             .kill_container(pod, &c, failure.grace_period_seconds, None)
             .await
@@ -4259,7 +4417,7 @@ impl CriContainerRuntime {
     /// runtime's current instance of the container is killed if it is running and
     /// a `Failure` result is stored for its id.
     async fn probe_kill(&self, pod: &Pod, container: &Container) -> Result<Option<ProbeFailure>> {
-        let failed: Vec<(String, i64)> = {
+        let failed: Vec<(String, i64, &'static str)> = {
             let states = self.probe_states.lock().unwrap();
             [
                 ("liveness", &container.liveness_probe),
@@ -4270,7 +4428,7 @@ impl CriContainerRuntime {
                 let probe = probe.as_ref()?;
                 let st = states.get(&self.probe_key(pod, &container.name, kind))?;
                 let grace = set_termination_grace_period(pod, Some(probe));
-                st.on_hold.then(|| (st.container_id.clone(), grace))
+                st.on_hold.then(|| (st.container_id.clone(), grace, kind))
             })
             .collect()
         };
@@ -4284,11 +4442,12 @@ impl CriContainerRuntime {
         else {
             return Ok(None);
         };
-        Ok(failed.into_iter().find(|(id, _)| *id == current.id).map(
-            |(container_id, grace_period_seconds)| ProbeFailure {
+        Ok(failed.into_iter().find(|(id, ..)| *id == current.id).map(
+            |(container_id, grace_period_seconds, probe)| ProbeFailure {
                 container: container.name.clone(),
                 container_id,
                 grace_period_seconds,
+                probe,
             },
         ))
     }

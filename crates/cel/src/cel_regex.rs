@@ -18,16 +18,19 @@
 //! U+1C89/U+1C8A, U+A7CC/U+A7CD, U+A7DA/U+A7DB and Garay
 //! U+10D50..U+10D65 / U+10D70..U+10D85 match each other here and not in Go.
 //!
-//! Not ported: `FindRegexOptimization` / `FindAllRegexOptimization`
-//! (`regex.go`, via `cel.OptimizeRegex`), which compile a constant pattern at
-//! program creation so an invalid one fails then. The `cel` crate has no
-//! program-creation hook; compiled patterns are cached instead.
+//! `FindRegexOptimization` / `FindAllRegexOptimization` (`regex.go`, via
+//! `cel.OptimizeRegex`) fail program creation on an invalid constant pattern:
+//! the `cel` crate has no program-creation hook, so the compile paths call
+//! [`constant_pattern_error`]. Compiled patterns are cached.
 
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, RwLock};
 
+use cel::common::ast::{Expr, IdedExpr, LiteralValue};
 use cel::extractors::{Arguments, This};
 use cel::{Context, ExecutionError, Value};
+use kubernetes_rs_cel_checker::validator::collect_calls;
+use kubernetes_rs_validation_base::field::{Error as FieldError, Path};
 use regex::Regex;
 
 type R = Result<Value, ExecutionError>;
@@ -227,6 +230,55 @@ const CACHE_MAX: usize = 256;
 static CACHE: LazyLock<RwLock<HashMap<String, Regex>>> =
     LazyLock::new(|| RwLock::new(HashMap::new()));
 
+fn build(pattern: &str) -> Result<Regex, String> {
+    kubernetes_rs_validation_base::go_regexp::compile(pattern).map_err(|e| e.to_string())?;
+    Regex::new(&translate(pattern)).map_err(|e| e.to_string())
+}
+
+/// The `Detail` prefix of an `env.Program` error (`compile.go:216`,
+/// `compilation.go:243`).
+pub const PROGRAM_FAILED: &str = "program instantiation failed: ";
+
+/// `FindRegexOptimization` / `FindAllRegexOptimization` (`regex.go`, via
+/// `cel.OptimizeRegex`): the error of the first `find` / `findAll` call in
+/// `expr` whose constant pattern does not compile.
+pub fn constant_pattern_error(expr: &IdedExpr) -> Option<String> {
+    ["find", "findAll"].iter().find_map(|func| {
+        let mut calls = Vec::new();
+        collect_calls(expr, func, &mut calls);
+        calls.into_iter().find_map(|call| {
+            let Expr::Call(c) = &call.expr else {
+                return None;
+            };
+            c.target.as_ref()?;
+            let Expr::Literal(LiteralValue::String(pattern)) = &c.args.first()?.expr else {
+                return None;
+            };
+            build(pattern.inner()).err()
+        })
+    })
+}
+
+/// Why building the program of `expression` fails, for the callers that
+/// compile from source. An expression that does not parse is not reported.
+pub fn program_failure(expression: &str) -> Option<String> {
+    // The parser with `OptionalTypes()`, so that `.?field` does not hide the
+    // calls; it never panics.
+    let compiled = crate::cel_struct::compile(expression).ok()?;
+    constant_pattern_error(compiled.expression()).map(|e| format!("{PROGRAM_FAILED}{e}"))
+}
+
+/// `convertCELErrorToValidationError` (admissionregistration
+/// validation.go:1073-1085): a program that cannot be instantiated is an
+/// internal error, every other compile failure an invalid value.
+pub fn compile_field_error(path: &Path, expression: &str, detail: String) -> FieldError {
+    if detail.starts_with(PROGRAM_FAILED) {
+        FieldError::internal(path, detail)
+    } else {
+        FieldError::invalid(path, expression.to_string(), detail)
+    }
+}
+
 /// `regexp.Compile`: Go's syntax check first (its error text), then the
 /// translated pattern. A pattern the `regex` crate cannot build (size limit)
 /// is also `Illegal regex`.
@@ -234,10 +286,8 @@ fn compile(func: &str, pattern: &str) -> Result<Regex, ExecutionError> {
     if let Some(re) = CACHE.read().ok().and_then(|c| c.get(pattern).cloned()) {
         return Ok(re);
     }
-    let illegal = |e: String| ExecutionError::function_error(func, format!("Illegal regex: {e}"));
-    kubernetes_rs_validation_base::go_regexp::compile(pattern)
-        .map_err(|e| illegal(e.to_string()))?;
-    let re = Regex::new(&translate(pattern)).map_err(|e| illegal(e.to_string()))?;
+    let re = build(pattern)
+        .map_err(|e| ExecutionError::function_error(func, format!("Illegal regex: {e}")))?;
     if let Ok(mut c) = CACHE.write() {
         if c.len() >= CACHE_MAX {
             c.clear();

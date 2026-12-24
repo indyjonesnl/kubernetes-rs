@@ -602,6 +602,11 @@ pub fn validate_selector_slice_in(
                     // A library the chosen environment does not carry:
                     // `envset.Env(envType)` omits it (`compile.go:166`).
                     errs.push(Error::invalid(&expr_path, cel.expression.clone(), detail));
+                } else if let Some(detail) =
+                    kubernetes_rs_cel::cel_regex::program_failure(&cel.expression)
+                {
+                    // `env.Program` (compile.go:187-194), an internal error.
+                    errs.push(Error::internal(&expr_path, detail));
                 } else {
                     // `CompileCELExpression` type-checks against the DRA
                     // environment and estimates the cost (compile.go:150-218);

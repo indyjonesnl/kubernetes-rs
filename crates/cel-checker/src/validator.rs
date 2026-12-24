@@ -214,7 +214,7 @@ pub fn validate_format_literals(expr: &IdedExpr, loc: &dyn Locator, errors: &mut
 }
 
 /// `ast.MatchDescendants(root, ast.FunctionMatcher(name))`: pre-order.
-fn collect_calls<'a>(e: &'a IdedExpr, name: &str, out: &mut Vec<&'a IdedExpr>) {
+pub fn collect_calls<'a>(e: &'a IdedExpr, name: &str, out: &mut Vec<&'a IdedExpr>) {
     match &e.expr {
         Expr::Call(c) => {
             if c.func_name == name {

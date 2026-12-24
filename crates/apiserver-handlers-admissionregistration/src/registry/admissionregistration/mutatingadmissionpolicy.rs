@@ -11,6 +11,7 @@ use std::sync::Arc;
 
 use kubernetes_rs_cel::cel_env::{mutation_env_failure, ExpectedOutput, MutationEnv};
 use kubernetes_rs_cel::cel_mutation_types::{observe_expression, PolicyExpression};
+use kubernetes_rs_cel::cel_regex::{compile_field_error, program_failure};
 use kubernetes_rs_cel::cel_versions::{self, EnvSet, EnvType};
 use kubernetes_rs_common::authz::Authorizer;
 use kubernetes_rs_common::resources::mutating_admission_policy::PatchType;
@@ -75,7 +76,8 @@ fn compile_error(
     // environment the expression compiles in (`CompileCELExpression` in
     // `envType`, compile.go:166-229).
     let probe = mutation_env_failure(expression, env, expected)
-        .or_else(|| cel_versions::compile_failure(expression, env_set, env_type));
+        .or_else(|| cel_versions::compile_failure(expression, env_set, env_type))
+        .or_else(|| program_failure(expression));
     // Default-off shadow run of the typed checker; never changes the result.
     observe_expression(
         policy.name,
@@ -97,7 +99,7 @@ fn compile_error(
         },
         &probe,
     );
-    probe.map(|detail| FieldError::invalid(fld_path, expression.to_string(), detail))
+    probe.map(|detail| compile_field_error(fld_path, expression, detail))
 }
 
 /// What the shadow checker needs to know about the policy being compiled.

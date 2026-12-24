@@ -5,6 +5,7 @@
 use std::sync::Arc;
 
 use kubernetes_rs_cel::cel_env::{mutation_env_failure, ExpectedOutput, MutationEnv};
+use kubernetes_rs_cel::cel_regex::{compile_field_error, program_failure};
 use kubernetes_rs_cel::cel_versions::{self, EnvSet, EnvType};
 use kubernetes_rs_common::authz::Authorizer;
 
@@ -21,7 +22,7 @@ use kubernetes_rs_validation::validating_admission_policy::{
     validate_validating_admission_policy, validate_validating_admission_policy_status_update,
     PreexistingExpressions, MAX_AUDIT_ANNOTATION_VALUE_EXPRESSION_LENGTH,
 };
-use kubernetes_rs_validation_base::field::{Error as FieldError, ErrorList, Path};
+use kubernetes_rs_validation_base::field::{ErrorList, Path};
 
 use super::authz::{authorize_param_kind, ParamAuthz};
 use kubernetes_rs_apiserver_registry::generic::Store;
@@ -109,7 +110,8 @@ fn message_expression_errors(
     ) {
         let env_type = env_type_of(stored, value);
         let probe = mutation_env_failure(compiled, env, expected)
-            .or_else(|| cel_versions::compile_failure(compiled, env_set, env_type));
+            .or_else(|| cel_versions::compile_failure(compiled, env_set, env_type))
+            .or_else(|| program_failure(compiled));
         // Default-off shadow run of the checker with the output type check
         // (`ReturnTypes()`); never changes the result.
         observe_expression(
@@ -129,7 +131,7 @@ fn message_expression_errors(
             &probe,
         );
         if let Some(detail) = probe {
-            errs.push(FieldError::invalid(&path, value.to_string(), detail));
+            errs.push(compile_field_error(&path, value, detail));
         }
     }
     let mut errs = ErrorList::new();
@@ -342,7 +344,8 @@ pub fn compile_errors_in(
         // expression `validateMatchCondition` passes (:988-991).
         let env_type = env_type_of(&preexisting.match_condition_expressions, expression);
         let probe = mutation_env_failure(expression, &env, ExpectedOutput::Bool)
-            .or_else(|| cel_versions::compile_failure(expression, env_set, env_type));
+            .or_else(|| cel_versions::compile_failure(expression, env_set, env_type))
+            .or_else(|| program_failure(expression));
         let path = Path::new("spec")
             .child("matchConditions")
             .index(i)
@@ -364,7 +367,7 @@ pub fn compile_errors_in(
             &probe,
         );
         if let Some(detail) = probe {
-            errs.push(FieldError::invalid(&path, expression.to_string(), detail));
+            errs.push(compile_field_error(&path, expression, detail));
         }
     }
     errs

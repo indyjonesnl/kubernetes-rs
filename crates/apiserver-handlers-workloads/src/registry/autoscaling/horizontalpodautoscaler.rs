@@ -12,10 +12,7 @@
 
 use std::sync::Arc;
 
-use kubernetes_rs_common::resources::{
-    HPAScalingPolicy, HPAScalingRules, HorizontalPodAutoscaler, HorizontalPodAutoscalerStatus,
-    MetricSpec, MetricTarget, ResourceMetricSource,
-};
+use kubernetes_rs_common::resources::{HorizontalPodAutoscaler, HorizontalPodAutoscalerStatus};
 use kubernetes_rs_storage::StorageBackend;
 use kubernetes_rs_validation::hpa::{
     validate_horizontal_pod_autoscaler, validate_horizontal_pod_autoscaler_status_update,
@@ -33,107 +30,7 @@ use kubernetes_rs_apiserver_registry::rest::{
 };
 use kubernetes_rs_common::fieldmanager::ResetFields;
 
-/// `autoscaling.DefaultCPUUtilization` (pkg/apis/autoscaling/annotations.go:34).
-const DEFAULT_CPU_UTILIZATION: i32 = 80;
-
-fn default_scale_up_rules() -> HPAScalingRules {
-    // defaultHPAScaleUpRules (pkg/apis/autoscaling/v2/defaults.go:30-47).
-    HPAScalingRules {
-        stabilization_window_seconds: Some(0),
-        select_policy: Some("Max".to_string()),
-        policies: Some(vec![
-            HPAScalingPolicy {
-                policy_type: "Pods".to_string(),
-                value: 4,
-                period_seconds: 15,
-            },
-            HPAScalingPolicy {
-                policy_type: "Percent".to_string(),
-                value: 100,
-                period_seconds: 15,
-            },
-        ]),
-        tolerance: None,
-    }
-}
-
-fn default_scale_down_rules() -> HPAScalingRules {
-    // defaultHPAScaleDownRules (defaults.go:48-62): the stabilization window
-    // stays unset, the controller's flag supplies it.
-    HPAScalingRules {
-        stabilization_window_seconds: None,
-        select_policy: Some("Max".to_string()),
-        policies: Some(vec![HPAScalingPolicy {
-            policy_type: "Percent".to_string(),
-            value: 100,
-            period_seconds: 15,
-        }]),
-        tolerance: None,
-    }
-}
-
-/// `copyHPAScalingRules` (defaults.go:121-137): every non-nil field of `from`
-/// overrides the default in `to`.
-fn copy_scaling_rules(from: Option<&HPAScalingRules>, mut to: HPAScalingRules) -> HPAScalingRules {
-    let Some(from) = from else { return to };
-    if from.select_policy.is_some() {
-        to.select_policy = from.select_policy.clone();
-    }
-    if from.stabilization_window_seconds.is_some() {
-        to.stabilization_window_seconds = from.stabilization_window_seconds;
-    }
-    if from.policies.is_some() {
-        to.policies = from.policies.clone();
-    }
-    if from.tolerance.is_some() {
-        to.tolerance = from.tolerance.clone();
-    }
-    to
-}
-
-/// The autoscaling/v2 defaulting a decoded HorizontalPodAutoscaler goes
-/// through: `SetDefaults_HorizontalPodAutoscaler`
-/// (pkg/apis/autoscaling/v2/defaults.go:64-100). Runs on create and update.
-pub fn convert_to_internal(hpa: &mut HorizontalPodAutoscaler) {
-    // The stored version, whichever one the request was written in
-    // (`autoscaling/v1` bodies are converted onto it, #2100).
-    hpa.type_meta.api_version = "autoscaling/v2".to_string();
-    hpa.type_meta.kind = "HorizontalPodAutoscaler".to_string();
-    let spec = &mut hpa.spec;
-    spec.min_replicas.get_or_insert(1);
-
-    if spec.metrics.as_ref().is_none_or(|m| m.is_empty()) {
-        spec.metrics = Some(vec![MetricSpec {
-            metric_type: "Resource".to_string(),
-            resource: Some(ResourceMetricSource {
-                name: "cpu".to_string(),
-                target: MetricTarget {
-                    target_type: "Utilization".to_string(),
-                    value: None,
-                    average_value: None,
-                    average_utilization: Some(DEFAULT_CPU_UTILIZATION),
-                },
-            }),
-            pods: None,
-            object: None,
-            external: None,
-            container_resource: None,
-        }]);
-    }
-
-    // SetDefaults_HorizontalPodAutoscalerBehavior: a behavior with any rule
-    // gets both directions fully populated.
-    if let Some(behavior) = spec.behavior.as_mut() {
-        behavior.scale_up = Some(copy_scaling_rules(
-            behavior.scale_up.as_ref(),
-            default_scale_up_rules(),
-        ));
-        behavior.scale_down = Some(copy_scaling_rules(
-            behavior.scale_down.as_ref(),
-            default_scale_down_rules(),
-        ));
-    }
-}
+pub use kubernetes_rs_apiserver_defaults::group_defaults::apply_horizontal_pod_autoscaler_defaults as convert_to_internal;
 
 /// `ValidateHorizontalPodAutoscaler` (validation.go:119-123): ObjectMeta with
 /// `NameIsDNSSubdomain`, then the spec.

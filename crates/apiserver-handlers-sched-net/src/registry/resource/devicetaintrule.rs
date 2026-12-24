@@ -26,15 +26,7 @@ use kubernetes_rs_common::fieldmanager::ResetFields;
 
 pub const API_VERSION: &str = "resource.k8s.io/v1alpha3";
 
-/// The v1alpha3 defaulting a decoded DeviceTaintRule goes through:
-/// `SetDefaults_DeviceTaint` (`pkg/apis/resource/v1alpha3/defaults.go:31-35`)
-/// sets `timeAdded` to the current time truncated to the second.
-pub fn convert_to_internal(rule: &mut DeviceTaintRule) {
-    if rule.spec.taint.time_added.is_none() {
-        let now = chrono::Utc::now();
-        rule.spec.taint.time_added = chrono::DateTime::from_timestamp(now.timestamp(), 0);
-    }
-}
+pub use kubernetes_rs_apiserver_defaults::group_defaults::apply_device_taint_rule_defaults as convert_to_internal;
 
 /// `deviceTaintRuleStrategy` (strategy.go:37-46), `names.SimpleNameGenerator`.
 pub struct Strategy;

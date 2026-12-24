@@ -5,6 +5,7 @@
 use kubernetes_rs_apiserver_admission::policy_install::SchemeObjectDefaulter;
 use kubernetes_rs_apiserver_admission::policy_mutating::ObjectDefaulter;
 use kubernetes_rs_common::admission::GroupVersionResource;
+use kubernetes_rs_common::feature_gates::{with_feature, Feature};
 use serde_json::{json, Value};
 
 async fn defaulted(mut object: Value) -> Value {
@@ -196,4 +197,116 @@ async fn defaults_remove_the_fields_they_clear() {
     .await;
     assert_eq!(got.pointer("/spec/sessionAffinityConfig"), None, "{got}");
     assert_eq!(got.pointer("/spec/customField"), Some(&json!(true)));
+}
+
+/// Kinds whose strategy shares these funcs with the registry (#6291).
+#[tokio::test]
+async fn defaults_the_kinds_of_the_registry_strategies() {
+    // (apiVersion, kind, rest of the object, JSON pointer, default)
+    let cases = [
+        (
+            "autoscaling/v2",
+            "HorizontalPodAutoscaler",
+            json!({"spec": {"scaleTargetRef": {"kind": "Deployment", "name": "d"},
+                            "maxReplicas": 3}}),
+            "/spec/minReplicas",
+            json!(1),
+        ),
+        (
+            "discovery.k8s.io/v1",
+            "EndpointSlice",
+            json!({"addressType": "IPv4", "endpoints": [], "ports": [{"port": 80}]}),
+            "/ports/0/protocol",
+            json!("TCP"),
+        ),
+        // kube-proxy ignores a port with no name at all.
+        (
+            "discovery.k8s.io/v1",
+            "EndpointSlice",
+            json!({"addressType": "IPv4", "endpoints": [], "ports": [{"port": 80}]}),
+            "/ports/0/name",
+            json!(""),
+        ),
+        (
+            "scheduling.k8s.io/v1",
+            "PriorityClass",
+            json!({"value": 1}),
+            "/preemptionPolicy",
+            json!("PreemptLowerPriority"),
+        ),
+        (
+            "storage.k8s.io/v1",
+            "StorageClass",
+            json!({"provisioner": "p"}),
+            "/volumeBindingMode",
+            json!("Immediate"),
+        ),
+        (
+            "storage.k8s.io/v1",
+            "CSIDriver",
+            json!({"spec": {}}),
+            "/spec/attachRequired",
+            json!(true),
+        ),
+        (
+            "apiregistration.k8s.io/v1",
+            "APIService",
+            json!({"spec": {"group": "g", "version": "v1",
+                            "service": {"namespace": "ns", "name": "s"},
+                            "groupPriorityMinimum": 1, "versionPriority": 1}}),
+            "/spec/service/port",
+            json!(443),
+        ),
+    ];
+    for (api_version, kind, mut object, pointer, want) in cases {
+        object["apiVersion"] = json!(api_version);
+        object["kind"] = json!(kind);
+        object["metadata"] = json!({"name": "n"});
+        let got = defaulted(object).await;
+        assert_eq!(got.pointer(pointer), Some(&want), "{kind} {pointer}: {got}");
+    }
+}
+
+/// `SetDefaults_DeviceTaint` (pkg/apis/resource/v1alpha3/defaults.go:31-35).
+#[tokio::test]
+async fn defaults_the_time_a_device_taint_was_added() {
+    let got = defaulted(json!({
+        "apiVersion": "resource.k8s.io/v1alpha3", "kind": "DeviceTaintRule",
+        "metadata": {"name": "n"},
+        "spec": {"taint": {"key": "k", "effect": "NoSchedule"}}
+    }))
+    .await;
+    assert!(got["spec"]["taint"]["timeAdded"].is_string(), "{got}");
+}
+
+/// `SetDefaults_HorizontalPodAutoscaler` of v1
+/// (pkg/apis/autoscaling/v1/defaults.go) defaults `minReplicas` alone.
+#[tokio::test]
+async fn an_autoscaling_v1_object_is_defaulted_as_v1() {
+    let object = json!({
+        "apiVersion": "autoscaling/v1", "kind": "HorizontalPodAutoscaler",
+        "metadata": {"name": "n"},
+        "spec": {"scaleTargetRef": {"kind": "Deployment", "name": "d"}, "maxReplicas": 3}
+    });
+    let mut want = object.clone();
+    want["spec"]["minReplicas"] = json!(1);
+    assert_eq!(defaulted(object).await, want);
+    let mut set = want.clone();
+    set["spec"]["minReplicas"] = json!(2);
+    assert_eq!(defaulted(set.clone()).await, set);
+}
+
+/// `SetDefaults_CSIDriver` (pkg/apis/storage/v1/defaults.go:67-70): no
+/// `seLinuxMount` with `SELinuxMountReadWriteOncePod` off.
+#[tokio::test]
+#[serial_test::serial]
+async fn a_csi_driver_has_no_se_linux_mount_default_with_its_gate_off() {
+    let _off = with_feature(Feature::SELinuxMountReadWriteOncePod, false);
+    let got = defaulted(json!({
+        "apiVersion": "storage.k8s.io/v1", "kind": "CSIDriver",
+        "metadata": {"name": "n"}, "spec": {}
+    }))
+    .await;
+    assert_eq!(got["spec"]["attachRequired"], json!(true), "{got}");
+    assert_eq!(got["spec"].get("seLinuxMount"), None, "{got}");
 }

@@ -9,7 +9,6 @@
 
 use std::sync::Arc;
 
-use kubernetes_rs_common::resources::csi::{FSGroupPolicy, VolumeLifecycleMode};
 use kubernetes_rs_common::resources::CSIDriver;
 use kubernetes_rs_storage::StorageBackend;
 use kubernetes_rs_validation::csidriver::{validate_csi_driver, validate_csi_driver_update};
@@ -25,25 +24,7 @@ use kubernetes_rs_apiserver_registry::rest::{
 /// `warningServiceAccountTokenInSecretsRecommended` (strategy.go:33).
 const WARNING_SERVICE_ACCOUNT_TOKEN_IN_SECRETS_RECOMMENDED: &str = "spec.serviceAccountTokenInSecrets is unset; if supported by this CSI driver, set to true to prevent possible logging of tokens in volume attributes";
 
-/// The v1 defaulting a decoded CSIDriver goes through: `SetDefaults_CSIDriver`
-/// (pkg/apis/storage/v1/defaults.go:43-71). Runs on create and update.
-pub fn convert_to_internal(driver: &mut CSIDriver) {
-    let s = &mut driver.spec;
-    s.attach_required.get_or_insert(true);
-    s.pod_info_on_mount.get_or_insert(false);
-    s.storage_capacity.get_or_insert(false);
-    s.fs_group_policy
-        .get_or_insert(FSGroupPolicy::ReadWriteOnceWithFSType);
-    if s.volume_lifecycle_modes
-        .as_ref()
-        .is_none_or(|v| v.is_empty())
-    {
-        s.volume_lifecycle_modes = Some(vec![VolumeLifecycleMode::Persistent]);
-    }
-    s.requires_republish.get_or_insert(false);
-    // `SELinuxMountReadWriteOncePod` is on.
-    s.se_linux_mount.get_or_insert(false);
-}
+pub use kubernetes_rs_apiserver_defaults::group_defaults::apply_csi_driver_defaults as convert_to_internal;
 
 /// `ValidateCSIDriver` (validation.go:427-432): ObjectMeta with
 /// `ValidateCSIDriverName` (`NameIsDNSSubdomain`), then the spec.

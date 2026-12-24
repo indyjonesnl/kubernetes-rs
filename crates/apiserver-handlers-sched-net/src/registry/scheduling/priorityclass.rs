@@ -27,13 +27,7 @@ use kubernetes_rs_apiserver_registry::rest::{
 pub const SYSTEM_PRIORITY_CLASS_NAMES: [&str; 2] =
     ["system-node-critical", "system-cluster-critical"];
 
-/// The v1 defaulting a decoded PriorityClass goes through:
-/// `SetDefaults_PriorityClass` (pkg/apis/scheduling/v1/defaults.go).
-pub fn convert_to_internal(pc: &mut PriorityClass) {
-    if pc.preemption_policy.is_none() {
-        pc.preemption_policy = Some("PreemptLowerPriority".to_string());
-    }
-}
+pub use kubernetes_rs_apiserver_defaults::group_defaults::apply_priority_class_defaults as convert_to_internal;
 
 /// `priorityClassStrategy` (strategy.go:32-38).
 pub struct Strategy;

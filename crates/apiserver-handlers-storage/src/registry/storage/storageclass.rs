@@ -4,7 +4,6 @@
 
 use std::sync::Arc;
 
-use kubernetes_rs_common::resources::volume::{PersistentVolumeReclaimPolicy, VolumeBindingMode};
 use kubernetes_rs_common::resources::StorageClass;
 use kubernetes_rs_storage::StorageBackend;
 use kubernetes_rs_validation::storageclass::{
@@ -18,16 +17,7 @@ use kubernetes_rs_apiserver_registry::rest::{
     RestUpdateStrategy,
 };
 
-/// The v1 defaulting a decoded StorageClass goes through:
-/// `SetDefaults_StorageClass` (pkg/apis/storage/v1/defaults.go:31-41).
-pub fn convert_to_internal(sc: &mut StorageClass) {
-    if sc.reclaim_policy.is_none() {
-        sc.reclaim_policy = Some(PersistentVolumeReclaimPolicy::Delete);
-    }
-    if sc.volume_binding_mode.is_none() {
-        sc.volume_binding_mode = Some(VolumeBindingMode::Immediate);
-    }
-}
+pub use kubernetes_rs_apiserver_defaults::group_defaults::apply_storage_class_defaults as convert_to_internal;
 
 /// `storageClassStrategy` (strategy.go:37-41).
 pub struct Strategy;

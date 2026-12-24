@@ -32,6 +32,7 @@ mod tests {
     use kubernetes_rs_controller_hpa::hpa_metrics_client::FakeMetricsClient;
     use kubernetes_rs_storage::MemoryStorage;
     use std::collections::HashMap;
+    use std::sync::Arc;
 
     fn controller_with_cpu_util(
         storage: std::sync::Arc<MemoryStorage>,
@@ -616,6 +617,111 @@ mod tests {
         let ext = status.external.expect("external status");
         // sum 90 / 3 replicas = 30, not the raw sum 90.
         assert_eq!(ext.current.average_value.as_deref(), Some("30"));
+    }
+
+    /// Replicas and current value of one `Resource` metric over two replicas
+    /// whose one pod reads `value` (80% of its request).
+    async fn resource_metric_of(
+        name: &str,
+        value: i64,
+        target: MetricTarget,
+        container: Option<&str>,
+    ) -> (i32, MetricValueStatus) {
+        let mut fake = FakeMetricsClient::new();
+        fake.resource.insert(
+            name.to_string(),
+            FakeMetricsClient::pods_info(&[("pod-a", value, Some(80))]),
+        );
+        let controller = HorizontalPodAutoscalerController::with_metrics_client(
+            seeded_storage().await,
+            Arc::new(fake),
+        );
+        let mut metric = utilization_metric(name, 80);
+        metric.resource.as_mut().unwrap().target = target.clone();
+        if let Some(container) = container {
+            metric.metric_type = "ContainerResource".to_string();
+            metric.resource = None;
+            metric.container_resource = Some(
+                serde_json::from_value(serde_json::json!({
+                    "name": name, "container": container, "target": target
+                }))
+                .unwrap(),
+            );
+        }
+        let hpa = hpa_with_metric(metric.clone());
+        let (replicas, status) = controller
+            .calculate_replicas_for_metric(&metric, 2, "default", &hpa)
+            .await
+            .unwrap();
+        let current = match container {
+            Some(_) => status.container_resource.unwrap().current,
+            None => status.resource.unwrap().current,
+        };
+        (replicas, current)
+    }
+
+    fn average_value_target(value: &str) -> MetricTarget {
+        MetricTarget {
+            target_type: "AverageValue".to_string(),
+            value: None,
+            average_value: Some(value.to_string()),
+            average_utilization: None,
+        }
+    }
+
+    /// `computeStatusForResourceMetricGeneric` (horizontal.go:612-622):
+    /// `GetRawResourceReplicas` compares the raw usage, whatever the requests.
+    #[tokio::test]
+    async fn average_value_resource_target_compares_raw_usage() {
+        for container in [None, Some("c")] {
+            let (replicas, current) =
+                resource_metric_of("cpu", 200, average_value_target("100m"), container).await;
+            assert_eq!(replicas, 4);
+            assert_eq!(current.average_value.as_deref(), Some("200m"));
+            assert_eq!(current.average_utilization, None);
+        }
+        // `buildQuantity` (horizontal.go:653-661): memory is BinarySI.
+        let (replicas, current) = resource_metric_of(
+            "memory",
+            (200 << 20) * 1000,
+            average_value_target("100Mi"),
+            None,
+        )
+        .await;
+        assert_eq!(replicas, 4);
+        assert_eq!(current.average_value.as_deref(), Some("200Mi"));
+        // The target keeps its fraction of a byte: 3 bytes against 1.5.
+        let (replicas, _) =
+            resource_metric_of("memory", 3000, average_value_target("1500m"), None).await;
+        assert_eq!(replicas, 4);
+    }
+
+    /// horizontal.go:640-649: a utilization status carries the raw usage too.
+    #[tokio::test]
+    async fn utilization_resource_status_reports_the_raw_usage() {
+        let target = utilization_metric("cpu", 80).resource.unwrap().target;
+        let (_, current) = resource_metric_of("cpu", 200, target, None).await;
+        assert_eq!(current.average_utilization, Some(80));
+        assert_eq!(current.average_value.as_deref(), Some("200m"));
+    }
+
+    /// horizontal.go:625-628.
+    #[tokio::test]
+    async fn resource_target_without_a_target_value_is_an_error() {
+        let storage = seeded_storage().await;
+        let controller = controller_with_cpu_util(storage, 80);
+        let mut metric = utilization_metric("cpu", 80);
+        metric.resource.as_mut().unwrap().target.average_utilization = None;
+        let hpa = hpa_with_metric(metric.clone());
+        let error = controller
+            .calculate_replicas_for_metric(&metric, 2, "default", &hpa)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "invalid resource metric source: neither an average utilization target \
+             nor an average value (usage) target was set"
+        );
     }
 
     #[tokio::test]

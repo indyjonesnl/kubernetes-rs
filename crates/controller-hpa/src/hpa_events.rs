@@ -66,7 +66,7 @@ pub(crate) fn metric_failure(
             let name = resource.unwrap_or_default();
             (
                 "FailedGetResourceMetric",
-                format!("failed to get {name} utilization: {error}"),
+                resource_error(metric.resource.as_ref().map(|r| &r.target), name, error),
                 format!("failed to get {name} resource metric value"),
             )
         }
@@ -75,7 +75,11 @@ pub(crate) fn metric_failure(
             let container = container.map(|c| c.container.as_str()).unwrap_or_default();
             (
                 "FailedGetContainerResourceMetric",
-                format!("failed to get {name} utilization: {error}"),
+                resource_error(
+                    metric.container_resource.as_ref().map(|r| &r.target),
+                    name,
+                    error,
+                ),
                 format!("failed to get {container} container metric value"),
             )
         }
@@ -96,6 +100,18 @@ pub(crate) fn metric_failure(
             format!("unknown metric source type \"{other}\""),
             String::new(),
         ),
+    }
+}
+
+/// The error of `computeStatusForResourceMetricGeneric` (horizontal.go:612-636);
+/// a target with no value set is reported as is.
+fn resource_error(target: Option<&MetricTarget>, resource: &str, error: &anyhow::Error) -> String {
+    match target {
+        Some(t) if t.average_value.is_some() => format!("failed to get {resource} usage: {error}"),
+        Some(t) if t.average_utilization.is_some() => {
+            format!("failed to get {resource} utilization: {error}")
+        }
+        _ => error.to_string(),
     }
 }
 

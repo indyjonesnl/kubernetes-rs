@@ -8,17 +8,15 @@ use anyhow::Result;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use kubernetes_rs_client::http::{ApiClient, GetError};
-use kubernetes_rs_common::quantity::parse_resource_value;
 use kubernetes_rs_common::resources::CrossVersionObjectReference;
 use kubernetes_rs_common::types::LabelSelector;
 use reqwest::Client;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-/// Per-pod metric reading. `value` is the raw metric in milli-units for cpu
-/// (e.g. 500 = 500m) and for custom (Pods) metrics (`Quantity.MilliValue()`,
-/// `metrics/client.go:97`), whole units for other resources (memory bytes);
-/// `utilization` is the percentage of the pod's request (resource metrics only).
+/// Per-pod metric reading. `value` is in milli-units (`Quantity.MilliValue()`,
+/// `metrics/client.go:97`); `utilization` is the percentage of the pod's request
+/// (resource metrics only).
 #[derive(Debug, Clone)]
 pub struct PodMetric {
     pub value: i64,
@@ -393,7 +391,7 @@ impl HttpMetricsClient {
                             .and_then(|u| u.get(resource))
                             .and_then(|v| v.as_str())
                         {
-                            usage += parse_quantity_milli(q, resource);
+                            usage += metric_milli_value(q);
                         }
                     }
                 }
@@ -423,8 +421,7 @@ impl HttpMetricsClient {
 
     /// Fetch each pod's resource `requests` denominator for `resource`, summed
     /// over either all containers (`container == None`) or just the named
-    /// container. Returns a pod-name -> request (millicores for cpu, bytes for
-    /// memory) map. Best-effort: a failed list yields an empty map (utilization
+    /// container. Returns a pod-name -> request (milli-units of the resource) map. Best-effort: a failed list yields an empty map (utilization
     /// then reported as unknown rather than fabricated).
     async fn fetch_pod_requests(
         &self,
@@ -464,7 +461,7 @@ impl HttpMetricsClient {
                             .and_then(|req| req.get(resource))
                             .and_then(|v| v.as_str())
                         {
-                            sum += parse_quantity_milli(q, resource);
+                            sum += metric_milli_value(q);
                         }
                     }
                 }
@@ -603,12 +600,9 @@ fn item_value(item: &serde_json::Value) -> i64 {
         .unwrap_or(0)
 }
 
-/// `Quantity.MilliValue()` for a custom / external / object metric sample
-/// (`metrics/client.go:97,162,190,213`: `val.MilliValue()`,
-/// `m.Value.MilliValue()`). Unlike the resource path (`parse_quantity_milli`,
-/// CPU millicores / memory bytes, only ever used as a ratio), these values
-/// surface in `status.currentMetrics` and are compared against targets read
-/// with `MetricTarget.*.MilliValue()`, so every one is in milli-units.
+/// `Quantity.MilliValue()` of a metric sample or request
+/// (`metrics/client.go:97,162,190,213`, `getPodMetrics`): every value is in
+/// milli-units, as the targets read with `MetricTarget.*.MilliValue()` are.
 /// Unparseable input reads as 0.
 pub fn metric_milli_value(q: &str) -> i64 {
     parse_milli(q).unwrap_or(0)
@@ -831,19 +825,4 @@ impl HttpMetricsClient {
 /// `schema.ParseGroupVersion(apiVersion).Group`.
 fn group_of(api_version: &str) -> &str {
     api_version.split_once('/').map_or("", |(g, _)| g)
-}
-
-/// Parse a k8s quantity to an integer in units consistent per resource so a
-/// usage/request ratio is meaningful: CPU in millicores, every other metric in
-/// its base unit (bytes for memory, whole items for a custom metric).
-///
-/// Unparseable input reads as 0 — a metrics sample the client cannot decode
-/// must not scale the target on a garbage value.
-///
-/// The CPU branch this replaced parsed the pre-`m` digits with `i64`, so a
-/// fractional millicore sample collapsed to 0, and the fallback branch took
-/// only the leading digit run, so a canonicalised `"1k"` custom metric read
-/// as 1.
-pub fn parse_quantity_milli(q: &str, resource: &str) -> i64 {
-    parse_resource_value(q, resource).unwrap_or(0)
 }

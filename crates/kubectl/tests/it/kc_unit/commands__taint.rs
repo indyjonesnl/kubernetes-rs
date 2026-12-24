@@ -1,97 +1,95 @@
-//! Unit tests moved from `src/commands/taint.rs`.
-#![allow(unused_imports, dead_code)]
+//! `taint/utils_test.go` and `parseTaints` (release-1.35).
 
-mod __parent {
-    pub use anyhow::{Context, Result};
-    pub use kubernetes_rs_client::http::ApiClient;
-    pub use serde_json::{json, Value};
+use kubernetes_rs_kubectl::commands::taint::*;
+use serde_json::{json, Value};
+
+fn taint(key: &str, value: &str, effect: &str) -> Taint {
+    Taint {
+        key: key.into(),
+        value: value.into(),
+        effect: effect.into(),
+    }
 }
 
-mod tests {
-    use super::__parent::*;
-    use kubernetes_rs_kubectl::commands::taint::*;
+fn specs(s: &[&str]) -> Vec<String> {
+    s.iter().map(|s| s.to_string()).collect()
+}
 
-    #[test]
-    fn test_parse_taint_with_value_and_effect() {
-        let spec = parse_taint("dedicated=special-user:NoSchedule").unwrap();
-        assert_eq!(spec.key, "dedicated");
-        assert_eq!(spec.value, Some("special-user".to_string()));
-        assert_eq!(spec.effect, Some("NoSchedule".to_string()));
-        assert!(!spec.remove);
-    }
+#[test]
+fn parse_taints_splits_additions_and_removals() {
+    let (add, remove) = parse_taints(&specs(&[
+        "a=b:NoSchedule",
+        "c:NoExecute",
+        "d=e:PreferNoSchedule-",
+        "example.com/f-",
+    ]))
+    .unwrap();
+    assert_eq!(
+        add,
+        [taint("a", "b", "NoSchedule"), taint("c", "", "NoExecute")]
+    );
+    assert_eq!(
+        remove,
+        [
+            taint("d", "", "PreferNoSchedule"),
+            taint("example.com/f", "", "")
+        ]
+    );
+}
 
-    #[test]
-    fn test_parse_taint_no_value() {
-        let spec = parse_taint("bar:NoSchedule").unwrap();
-        assert_eq!(spec.key, "bar");
-        assert_eq!(spec.value, None);
-        assert_eq!(spec.effect, Some("NoSchedule".to_string()));
-        assert!(!spec.remove);
+#[test]
+fn parse_taints_rejects_what_upstream_rejects() {
+    for (bad, message) in [
+        (&["a=b:Bad"][..], "invalid taint effect: Bad"),
+        (&["a"], "invalid taint spec: a"),
+        (&["a=b"], "invalid taint spec: a=b"),
+        (&["a=b=c:NoSchedule"], "invalid taint spec"),
+        (&["a:NoSchedule:x"], "invalid taint spec"),
+        (&["a=b c:NoSchedule"], "invalid taint spec"),
+        (&["-x:NoSchedule"], "invalid taint spec"),
+        (&["a=b-"], "invalid taint spec"),
+        (
+            &["a=b:NoSchedule", "a=c:NoSchedule"],
+            "duplicated taints with the same key and effect: a=c:NoSchedule",
+        ),
+    ] {
+        let err = parse_taints(&specs(bad)).unwrap_err().to_string();
+        assert!(err.contains(message), "{bad:?}: {err}");
     }
+}
 
-    #[test]
-    fn test_parse_taint_remove_with_effect() {
-        let spec = parse_taint("dedicated:NoSchedule-").unwrap();
-        assert_eq!(spec.key, "dedicated");
-        assert_eq!(spec.value, None);
-        assert_eq!(spec.effect, Some("NoSchedule".to_string()));
-        assert!(spec.remove);
-    }
+fn run(
+    old: &[Value],
+    overwrite: bool,
+    add: &[Taint],
+    remove: &[Taint],
+) -> Result<(&'static str, Vec<Value>), String> {
+    reorganize_taints(old, overwrite, add, remove).map_err(|e| e.to_string())
+}
 
-    #[test]
-    fn test_parse_taint_remove_key_only() {
-        let spec = parse_taint("dedicated-").unwrap();
-        assert_eq!(spec.key, "dedicated");
-        assert_eq!(spec.value, None);
-        assert_eq!(spec.effect, None);
-        assert!(spec.remove);
-    }
-
-    #[test]
-    fn test_parse_taint_invalid_effect() {
-        assert!(parse_taint("key=value:BadEffect").is_err());
-    }
-
-    #[test]
-    fn test_parse_taint_remove_with_value_and_effect() {
-        let spec = parse_taint("key=value:NoExecute-").unwrap();
-        assert_eq!(spec.key, "key");
-        assert_eq!(spec.value, Some("value".to_string()));
-        assert_eq!(spec.effect, Some("NoExecute".to_string()));
-        assert!(spec.remove);
-    }
-
-    #[test]
-    fn test_parse_taint_prefer_no_schedule() {
-        let spec = parse_taint("key=foo:PreferNoSchedule").unwrap();
-        assert_eq!(spec.effect, Some("PreferNoSchedule".to_string()));
-    }
-
-    #[test]
-    fn test_parse_taint_no_effect_no_dash_fails() {
-        // "key=value" without effect and without dash should fail
-        let result = parse_taint("key=value");
-        assert!(result.is_err());
-    }
-
-    #[test]
-    fn test_parse_taint_remove_with_value_no_effect() {
-        let spec = parse_taint("key=value-").unwrap();
-        assert_eq!(spec.key, "key");
-        assert_eq!(spec.value, Some("value".to_string()));
-        assert_eq!(spec.effect, None);
-        assert!(spec.remove);
-    }
-
-    #[test]
-    fn test_taint_spec_equality() {
-        let a = TaintSpec {
-            key: "node-role".to_string(),
-            value: Some("master".to_string()),
-            effect: Some("NoSchedule".to_string()),
-            remove: false,
-        };
-        let b = a.clone();
-        assert_eq!(a, b);
-    }
+#[test]
+fn reorganize_names_the_operation() {
+    let old = [json!({"key": "a", "value": "1", "effect": "NoSchedule"})];
+    let (op, new) = run(&old, false, &[taint("b", "", "NoExecute")], &[]).unwrap();
+    assert_eq!((op, new.len()), ("tainted", 2));
+    let (op, new) = run(&old, false, &[], &[taint("a", "", "")]).unwrap();
+    assert_eq!((op, new.len()), ("untainted", 0));
+    let (op, _) = run(
+        &old,
+        false,
+        &[taint("b", "", "NoExecute")],
+        &[taint("a", "", "NoSchedule")],
+    )
+    .unwrap();
+    assert_eq!(op, "modified");
+    let (op, new) = run(&old, true, &[taint("a", "2", "NoSchedule")], &[]).unwrap();
+    assert_eq!(op, "modified");
+    assert_eq!(
+        new,
+        [json!({"key": "a", "value": "2", "effect": "NoSchedule"})]
+    );
+    assert_eq!(
+        run(&old, false, &[], &[taint("a", "", "NoExecute")]).unwrap_err(),
+        "taint \"a:NoExecute\" not found"
+    );
 }

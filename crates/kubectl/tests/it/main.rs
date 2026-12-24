@@ -82,6 +82,7 @@ mod scale_wiring;
 mod set_env_builder;
 mod set_env_from;
 mod set_record;
+mod taint_selection;
 mod top_tests;
 mod version_command;
 mod wait_tests;

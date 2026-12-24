@@ -883,6 +883,10 @@ pub enum ApplyCommands {
         /// Namespace
         #[arg(short = 'n', long)]
         namespace: Option<String>,
+        /// Record current kubectl command in the resource annotation
+        /// (deprecated).
+        #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
+        record: Option<bool>,
     },
     /// Set the last-applied-configuration annotation on a resource to match the contents of a file
     SetLastApplied {

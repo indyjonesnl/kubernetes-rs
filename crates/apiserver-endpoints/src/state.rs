@@ -44,6 +44,9 @@ pub struct ApiServerState {
     /// unauthenticated requests are rejected with 401 instead of being
     /// admitted as `system:anonymous`. Defaults to true (upstream default).
     pub anonymous_enabled: bool,
+    /// `anonymous.conditions` of `--authentication-config`: the only paths
+    /// that may be anonymous. Empty means every path.
+    pub anonymous_paths: Arc<std::collections::HashSet<String>>,
     /// `--profiling`: whether the `/debug/pprof` and `/debug/flags` routes
     /// are installed (`--profiling=false` leaves them absent). Defaults to
     /// upstream's default (`EnableProfiling: true`, config.go:440).
@@ -177,6 +180,7 @@ impl ApiServerState {
             metrics,
             apf_debug: None,
             anonymous_enabled: true,
+            anonymous_paths: Default::default(),
             profiling_enabled: true,
             contention_profiling_enabled: false,
             cors: None,
@@ -209,6 +213,11 @@ impl ApiServerState {
 
     pub fn with_anonymous_enabled(mut self, enabled: bool) -> Self {
         self.anonymous_enabled = enabled;
+        self
+    }
+
+    pub fn with_anonymous_paths(mut self, paths: impl IntoIterator<Item = String>) -> Self {
+        self.anonymous_paths = Arc::new(paths.into_iter().collect());
         self
     }
 

@@ -586,7 +586,7 @@ fn parse_impersonation_headers(
             continue;
         }
         let raw_key = &name_str[IMPERSONATE_EXTRA_PREFIX.len()..];
-        let key = percent_decode_extra_key(&raw_key.to_ascii_lowercase());
+        let key = percent_decode(&raw_key.to_ascii_lowercase());
         if let Ok(v) = value.to_str() {
             extra.entry(key).or_default().push(v.to_string());
         }
@@ -685,9 +685,9 @@ fn split_sa_username(username: &str) -> Option<(String, String)> {
     Some((ns.to_string(), name.to_string()))
 }
 
-/// Best-effort percent-decode of an impersonation extra key. Upstream
-/// `url.PathUnescape`s the suffix; on malformed input it keeps the raw value.
-fn percent_decode_extra_key(encoded: &str) -> String {
+/// Best-effort `url.PathUnescape` (impersonation extra keys, request paths);
+/// on malformed input it keeps the raw value.
+fn percent_decode(encoded: &str) -> String {
     let bytes = encoded.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
@@ -1260,6 +1260,31 @@ fn unauthorized(request: &Request) -> Response {
     negotiated_error::error_negotiated(&status, request.headers(), request.uri().query())
 }
 
+/// `AnonymousAuthConfig.Conditions` as `anonymous.NewAuthenticator` holds them
+/// (`apiserver/pkg/authentication/request/anonymous/anonymous.go`): the exact
+/// request paths that may be anonymous. Empty means every path.
+#[derive(Clone, Default)]
+pub struct AnonymousAuthPaths(pub Arc<std::collections::HashSet<String>>);
+
+/// The request path before the router normalised it (a stripped trailing
+/// slash): the anonymous conditions compare `req.URL.Path` exactly.
+#[derive(Clone)]
+pub struct UnnormalizedPath(pub String);
+
+/// `Authenticator.AuthenticateRequest` (anonymous.go): whether the conditions
+/// let this request be anonymous.
+fn anonymous_path_allowed(request: &Request) -> bool {
+    let Some(AnonymousAuthPaths(paths)) = request.extensions().get::<AnonymousAuthPaths>() else {
+        return true;
+    };
+    let path = match request.extensions().get::<UnnormalizedPath>() {
+        Some(original) => original.0.as_str(),
+        None => request.uri().path(),
+    };
+    // Go's `URL.Path` is percent-decoded; `Uri::path` is not.
+    paths.is_empty() || paths.contains(&percent_decode(path))
+}
+
 /// Authentication middleware that extracts and validates JWT tokens.
 ///
 /// Mirrors upstream `pkg/serviceaccount/legacy.go` / `bound.go`: after a JWT
@@ -1288,7 +1313,8 @@ pub async fn auth_middleware(
     // unauthenticated request is allowed in as `system:anonymous`. Present
     // in the request extensions (wired by the router); absent means the
     // upstream default, anonymous enabled.
-    let anonymous_enabled = request.extensions().get::<bool>().copied().unwrap_or(true);
+    let anonymous_enabled = request.extensions().get::<bool>().copied().unwrap_or(true)
+        && anonymous_path_allowed(&request);
     let front_proxy = request
         .extensions()
         .get::<Option<request_header::FrontProxyConnection>>()
@@ -1437,7 +1463,7 @@ pub async fn auth_middleware(
         // the same negotiated 401 as every other authentication failure.
         // Upstream records this as `failure` (union.New returns err=nil,
         // ok=false for an empty error list, NewAggregate([]) -> nil).
-        warn!("Rejecting unauthenticated request: anonymous auth is disabled");
+        warn!("Rejecting unauthenticated request: anonymous auth is not allowed");
         record_failure(false);
         {
             filter_latency::track_failed(&request);

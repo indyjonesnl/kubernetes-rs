@@ -25,6 +25,14 @@ use std::net::IpAddr;
 /// (cmd/kube-apiserver/app/options/options.go `SecurePort`: 6443).
 pub const DEFAULT_SECURE_PORT: u16 = 6443;
 
+/// The resolved `AnonymousAuthConfig`.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct AnonymousAuth {
+    pub enabled: bool,
+    /// `conditions[].path`; empty means every path.
+    pub paths: Vec<String>,
+}
+
 #[derive(ClapArgs, Debug, Default)]
 pub struct UpstreamCompatArgs {
     /// The port on which to serve HTTPS (`--secure-port`, serving.go:166,
@@ -460,14 +468,24 @@ impl UpstreamCompatArgs {
 
     /// `--authentication-config`: load, validate (`ValidateAuthenticationConfiguration`,
     /// with `--service-account-issuer` as the disallowed issuers)
-    /// and install one JWT authenticator per `jwt` entry. Features not
-    /// implemented yet (`discoveryURL`, egress selector, `anonymous`) are
-    /// startup errors rather than silently ignored.
-    pub fn apply_authentication_config(&self, service_account_issuers: &[String]) -> Result<()> {
+    /// and install one JWT authenticator per `jwt` entry. The issuer's egress
+    /// selector is not implemented yet and is a startup error rather than
+    /// silently ignored.
+    ///
+    /// Returns the anonymous authenticator's configuration: the file's
+    /// `anonymous` section, else `--anonymous-auth` (authentication.go:589-600).
+    pub fn apply_authentication_config(
+        &self,
+        service_account_issuers: &[String],
+    ) -> Result<AnonymousAuth> {
         use crate::authentication_config as ac;
         use crate::oidc_authenticator as oidc;
+        let mut anonymous = AnonymousAuth {
+            enabled: self.anonymous_enabled(),
+            paths: vec![],
+        };
         let Some(path) = &self.authentication_config else {
-            return Ok(());
+            return Ok(anonymous);
         };
         if self.oidc_flags_set() {
             bail!("authentication-config file and oidc-* flags are mutually exclusive");
@@ -480,20 +498,21 @@ impl UpstreamCompatArgs {
         let unsupported = |what: &str| {
             anyhow::anyhow!("invalid authentication config: {what} is not supported yet")
         };
-        if cfg.anonymous.is_some() {
-            return Err(unsupported("anonymous"));
+        if let Some(file) = &cfg.anonymous {
+            if self.anonymous_auth.is_some() {
+                bail!("anonymous: Forbidden: --anonymous-auth flag cannot be set when anonymous field is configured in authentication configuration file");
+            }
+            anonymous = AnonymousAuth {
+                enabled: file.enabled,
+                paths: file.conditions.iter().map(|c| c.path.clone()).collect(),
+            };
         }
         let mut auths: Vec<
             std::sync::Arc<dyn kubernetes_rs_middleware::secure_serving::authn::TokenAuthenticator>,
         > = vec![];
         for j in &cfg.jwt {
-            if j.issuer
-                .discovery_url
-                .as_deref()
-                .is_some_and(|d| !d.is_empty())
-                || !j.issuer.egress_selector_type.is_empty()
-            {
-                return Err(unsupported("issuer.discoveryURL / egressSelectorType"));
+            if !j.issuer.egress_selector_type.is_empty() {
+                return Err(unsupported("issuer.egressSelectorType"));
             }
             let opts =
                 oidc::OidcOptions::from_jwt_authenticator(j).map_err(|e| anyhow::anyhow!(e))?;
@@ -506,7 +525,7 @@ impl UpstreamCompatArgs {
                 oidc::UnionTokenAuthenticator(auths),
             ));
         }
-        Ok(())
+        Ok(anonymous)
     }
 
     /// `validateOIDCOptions` (authentication.go:851-860) +
@@ -1540,7 +1559,7 @@ mod tests {
         let f = dir.join("c.yaml");
         std::fs::write(
             &f,
-            "apiVersion: apiserver.config.k8s.io/v1\nkind: AuthenticationConfiguration\njwt:\n- issuer: {url: 'https://a.example.com', audiences: [a], discoveryURL: 'https://d.example.com'}\n  claimMappings: {username: {claim: sub, prefix: ''}}\n",
+            "apiVersion: apiserver.config.k8s.io/v1\nkind: AuthenticationConfiguration\njwt:\n- issuer: {url: 'https://a.example.com', audiences: [a], egressSelectorType: cluster}\n  claimMappings: {username: {claim: sub, prefix: ''}}\n",
         )
         .unwrap();
         let a = Args::try_parse_from([
@@ -1550,7 +1569,46 @@ mod tests {
         .unwrap()
         .upstream;
         let e = a.apply_authentication_config(&[]).unwrap_err();
-        assert!(e.to_string().contains("discoveryURL"), "{e}");
+        assert!(e.to_string().contains("egressSelectorType"), "{e}");
+    }
+
+    /// authentication.go:589-600: the file's `anonymous` section replaces
+    /// `--anonymous-auth`, and giving both is an error.
+    #[test]
+    fn authentication_config_anonymous_section() {
+        let dir = std::env::temp_dir().join(format!("authn-anon-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("c.yaml");
+        std::fs::write(
+            &f,
+            "apiVersion: apiserver.config.k8s.io/v1\nkind: AuthenticationConfiguration\nanonymous:\n  enabled: true\n  conditions: [{path: /healthz}, {path: /livez}]\n",
+        )
+        .unwrap();
+        let file = format!("--authentication-config={}", f.display());
+        let a = Args::try_parse_from(["api-server", file.as_str()])
+            .unwrap()
+            .upstream;
+        assert_eq!(
+            a.apply_authentication_config(&[]).unwrap(),
+            AnonymousAuth {
+                enabled: true,
+                paths: vec!["/healthz".into(), "/livez".into()],
+            }
+        );
+        for flag in ["--anonymous-auth=true", "--anonymous-auth=false"] {
+            let a = Args::try_parse_from(["api-server", file.as_str(), flag])
+                .unwrap()
+                .upstream;
+            let e = a.apply_authentication_config(&[]).unwrap_err();
+            assert!(
+                e.to_string().contains("cannot be set when anonymous"),
+                "{e}"
+            );
+        }
+        let a = Args::try_parse_from(["api-server", "--anonymous-auth=false"])
+            .unwrap()
+            .upstream;
+        assert!(!a.apply_authentication_config(&[]).unwrap().enabled);
     }
 
     #[test]

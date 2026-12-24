@@ -466,6 +466,10 @@ pub fn validate_authentication_configuration(
         }
     }
     if let Some(a) = &c.anonymous {
+        let gate = "AnonymousAuthConfigurableEndpoints";
+        if !kubernetes_rs_common::feature_gates::gate_enabled(gate).unwrap_or(true) {
+            errs.push("anonymous: Forbidden: anonymous is not supported when AnonymousAuthConfigurableEndpoints feature gate is disabled".to_string());
+        }
         if !a.enabled && !a.conditions.is_empty() {
             errs.push(format!(
                 "anonymous.conditions: Invalid value: {:?}: enabled should be set to true when conditions are defined",

@@ -142,3 +142,30 @@ async fn concurrent_refreshes_share_one_fetch() {
     c.unwrap().unwrap();
     assert_eq!(p.key_fetches.load(Ordering::SeqCst), 1);
 }
+
+/// `issuer.discoveryURL` (oidc.go `discoveryURLRoundTripper`): the provider
+/// configuration is read from there, while tokens and the document still name
+/// the issuer URL, which need not serve anything.
+#[tokio::test]
+async fn discovery_url_replaces_the_well_known_location() {
+    const ISSUER: &str = "https://issuer.invalid";
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let document = json!({"issuer": ISSUER, "jwks_uri": format!("{base}/keys")});
+    let app = Router::new()
+        .route("/elsewhere", get(move || async move { Json(document) }))
+        .route("/keys", get(|| async { Json(jwks("rsa-pkcs1.key")) }));
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    let algs = ["RS256".to_string()];
+    let mut opts =
+        OidcOptions::from_flags(ISSUER, "c", "sub", "-", "", "", "", &algs, &[]).unwrap();
+    opts.discovery_url = Some(format!("{base}/elsewhere"));
+    let authn = OidcAuthenticator::from_options(opts).unwrap();
+    let user = authn
+        .authenticate_token(&token("rsa-pkcs1.key", ISSUER))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(user.user.username, "u");
+}

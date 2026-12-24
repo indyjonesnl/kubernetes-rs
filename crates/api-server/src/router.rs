@@ -1644,7 +1644,11 @@ pub fn build_router_with_lifecycle(
         .layer(Extension(state.unfiltered_authorizer.clone()))
         // `--anonymous-auth`, read by auth_middleware so an unauthenticated
         // request is admitted as `system:anonymous` only when it is allowed.
-        .layer(Extension(state.anonymous_enabled));
+        .layer(Extension(state.anonymous_enabled))
+        // The `anonymous.conditions` of `--authentication-config`.
+        .layer(Extension(middleware::AnonymousAuthPaths(
+            state.anonymous_paths.clone(),
+        )));
 
     // Combine routes and add shared state.
     let app = Router::new().merge(protected_routes);
@@ -1804,7 +1808,10 @@ async fn strip_trailing_slash(mut req: axum::extract::Request) -> axum::extract:
             })
             .build()
         {
+            let original = path.to_string();
             *req.uri_mut() = new_uri;
+            req.extensions_mut()
+                .insert(kubernetes_rs_middleware::UnnormalizedPath(original));
         }
     }
     req

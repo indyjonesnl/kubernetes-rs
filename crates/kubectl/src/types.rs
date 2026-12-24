@@ -584,60 +584,76 @@ pub enum RolloutCommands {
     },
     /// View rollout history
     History {
-        /// TYPE, or TYPE/NAME
-        resource_type: String,
-        /// Resource name, when not given as TYPE/NAME
-        name: Option<String>,
-        /// Namespace
-        #[arg(short = 'n', long)]
-        namespace: Option<String>,
-        /// Show details of a specific revision
-        #[arg(long)]
-        revision: Option<i32>,
+        #[command(flatten)]
+        resources: RolloutResourceArgs,
+        /// See the details, including podTemplate of the revision specified
+        #[arg(long, default_value_t = 0)]
+        revision: i64,
     },
     /// Rollback to a previous revision
     Undo {
-        /// TYPE, or TYPE/NAME
-        resource_type: String,
-        /// Resource name, when not given as TYPE/NAME
-        name: Option<String>,
-        /// Namespace
-        #[arg(short = 'n', long)]
-        namespace: Option<String>,
-        /// Revision to rollback to
-        #[arg(long)]
-        to_revision: Option<i32>,
+        #[command(flatten)]
+        resources: RolloutResourceArgs,
+        /// The revision to rollback to. Default to 0 (last revision)
+        #[arg(long, default_value_t = 0)]
+        to_revision: i64,
+        /// Must be "none", "server", or "client"
+        #[arg(long, default_value = "none", num_args = 0..=1, require_equals = true, default_missing_value = "unchanged")]
+        dry_run: String,
     },
     /// Restart a resource
     Restart {
-        /// Resource type
-        resource_type: String,
-        /// Resource name
-        name: String,
-        /// Namespace
-        #[arg(short = 'n', long)]
-        namespace: Option<String>,
+        #[command(flatten)]
+        resources: RolloutResourceArgs,
+        /// Name of the manager used to track field ownership
+        #[arg(long, default_value = "kubectl-rollout")]
+        field_manager: String,
     },
     /// Pause a resource rollout
     Pause {
-        /// Resource type
-        resource_type: String,
-        /// Resource name
-        name: String,
-        /// Namespace
-        #[arg(short = 'n', long)]
-        namespace: Option<String>,
+        #[command(flatten)]
+        resources: RolloutResourceArgs,
+        /// Name of the manager used to track field ownership
+        #[arg(long, default_value = "kubectl-rollout")]
+        field_manager: String,
     },
     /// Resume a paused resource
     Resume {
-        /// Resource type
-        resource_type: String,
-        /// Resource name
-        name: String,
-        /// Namespace
-        #[arg(short = 'n', long)]
-        namespace: Option<String>,
+        #[command(flatten)]
+        resources: RolloutResourceArgs,
+        /// Name of the manager used to track field ownership
+        #[arg(long, default_value = "kubectl-rollout")]
+        field_manager: String,
     },
+}
+
+/// The resource arguments and print flags `rollout history`, `undo`, `restart`,
+/// `pause` and `resume` share.
+#[derive(clap::Args, Debug, Clone, Default)]
+pub struct RolloutResourceArgs {
+    /// TYPE NAME | TYPE/NAME
+    pub args: Vec<String>,
+    /// Namespace
+    #[arg(short = 'n', long)]
+    pub namespace: Option<String>,
+    /// Filename identifying the resource to get from a server
+    #[arg(short = 'f', long = "filename", value_delimiter = ',')]
+    pub filename: Vec<String>,
+    /// Process the directory used in -f, --filename recursively
+    #[arg(short = 'R', long)]
+    pub recursive: bool,
+    /// Process the kustomization directory
+    #[arg(short = 'k', long)]
+    pub kustomize: Option<String>,
+    /// Selector (label query) to filter on
+    #[arg(short = 'l', long)]
+    pub selector: Option<String>,
+    /// Output format: json, yaml, name, jsonpath
+    #[arg(short = 'o', long)]
+    pub output: Option<String>,
+    /// Keep the managedFields when printing objects in JSON or YAML
+    #[arg(long)]
+    pub show_managed_fields: bool,
 }
 
 #[derive(Subcommand)]

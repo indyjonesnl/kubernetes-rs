@@ -699,11 +699,21 @@ mod tests {
             &[("Authorization", "Bearer secret")],
         );
 
+        use kubernetes_rs_kubelet_core::server_metrics::LIFECYCLE_HANDLER_HTTP_FALLBACKS;
+        let fallbacks = LIFECYCLE_HANDLER_HTTP_FALLBACKS.get();
+
         runtime
             .run_lifecycle_handler(&pod, &container, "unused", &handler)
             .await
             .unwrap();
 
+        // `metrics.LifecycleHandlerHTTPFallbacks.Inc()`
+        assert!(LIFECYCLE_HANDLER_HTTP_FALLBACKS.get() > fallbacks);
+        kubernetes_rs_kubelet_core::server_metrics::register();
+        assert!(prometheus::default_registry()
+            .gather()
+            .iter()
+            .any(|f| f.name() == "kubelet_lifecycle_handler_http_fallbacks_total"));
         // The first thing read is the TLS ClientHello.
         let _hello = requests.recv().await.unwrap();
         let retry = requests.recv().await.unwrap();

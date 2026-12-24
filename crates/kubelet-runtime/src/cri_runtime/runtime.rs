@@ -4234,6 +4234,8 @@ impl CriContainerRuntime {
             if scheme == "https" && is_https_to_http_error(err.as_ref()) {
                 headers.retain(|h| !h.name.eq_ignore_ascii_case("Authorization"));
                 if send("http", headers).await.is_ok() {
+                    kubernetes_rs_kubelet_core::server_metrics::LIFECYCLE_HANDLER_HTTP_FALLBACKS
+                        .inc();
                     self.emit_warning(
                         pod,
                         "LifecycleHTTPFallback",

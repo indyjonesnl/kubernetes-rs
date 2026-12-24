@@ -163,7 +163,7 @@ pub fn authorization_divergence(
 fn compile_authorization_expression_hand(expression: &str) -> Result<SelectorUsage, String> {
     let source = expression.to_string();
     let program = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        crate::cel_struct::compile_program(&source)
+        crate::cel_struct::compile_program(&source, true)
     })) {
         Ok(Ok(p)) => p,
         Ok(Err(e)) => return Err(format!("compilation failed: {e}")),

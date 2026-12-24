@@ -115,7 +115,7 @@ pub fn mutation_env_failure(
 ) -> Option<String> {
     let source = expression.to_string();
     let program = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        crate::cel_struct::compile_program(&source)
+        crate::cel_struct::compile_program(&source, true)
     })) {
         Ok(Ok(p)) => p,
         Ok(Err(e)) => return Some(format!("compilation failed: {e}")),
@@ -280,7 +280,7 @@ fn output_mismatch(root: &IdedExpr, expected: ExpectedOutput) -> Option<String> 
 pub fn output_type_failure(expression: &str, expected: ExpectedOutput) -> Option<String> {
     let source = expression.to_string();
     let program = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        crate::cel_struct::compile_program(&source)
+        crate::cel_struct::compile_program(&source, true)
     }))
     .ok()?
     .ok()?;

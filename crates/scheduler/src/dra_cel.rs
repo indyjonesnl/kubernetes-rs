@@ -25,7 +25,8 @@
 //! from a non-literal still errors with "no such key".
 
 use cel::common::ast::{EntryExpr, Expr, LiteralValue};
-use cel::{Context, IdedExpr, Program, Value};
+use cel::{IdedExpr, Value};
+use kubernetes_rs_cel::cel_struct::{self, CompiledExpression, OBJECT_ITERABLE_FN};
 use kubernetes_rs_common::resources::dra::DeviceAttribute;
 use std::collections::{BTreeMap, HashSet};
 
@@ -40,7 +41,7 @@ pub struct Device<'a> {
 
 /// `CompilationResult`: a parsed selector expression.
 pub struct CompilationResult {
-    program: Program,
+    program: CompiledExpression,
     literals: HashSet<String>,
     /// The expression mentions `capacity`, so it needs the `quantity()`
     /// library, which is not ported (see module docs). Only then does a
@@ -114,6 +115,14 @@ fn is_device(e: &IdedExpr, aliases: &[String]) -> bool {
     matches!(&e.expr, Expr::Ident(n) if aliases.iter().any(|a| a == n))
 }
 
+/// `e` without the guard `cel_struct::compile` puts around a range.
+fn unguarded(e: &IdedExpr) -> &IdedExpr {
+    match &e.expr {
+        Expr::Call(c) if c.func_name == OBJECT_ITERABLE_FN && c.args.len() == 1 => &c.args[0],
+        _ => e,
+    }
+}
+
 fn walk_capacity(expr: &IdedExpr, aliases: &mut Vec<String>) -> bool {
     fn entries(es: &[cel::common::ast::IdedEntryExpr], al: &mut Vec<String>) -> bool {
         es.iter().any(|e| match &e.expr {
@@ -145,7 +154,7 @@ fn walk_capacity(expr: &IdedExpr, aliases: &mut Vec<String>) -> bool {
             if walk_capacity(&c.iter_range, aliases) || walk_capacity(&c.accu_init, aliases) {
                 return true;
             }
-            let aliased = matches!(&c.iter_range.expr, Expr::List(l)
+            let aliased = matches!(&unguarded(&c.iter_range).expr, Expr::List(l)
                 if l.elements.iter().any(|e| is_device(e, aliases)));
             // Lexical scope: the loop variables shadow an outer alias of the
             // same name inside the body, and alias the device only when the
@@ -232,7 +241,8 @@ fn rewrite_bind(expr: &str) -> String {
 impl CompilationResult {
     /// Parse `expression`.
     pub fn compile(expression: &str) -> Result<Self, String> {
-        let program = Program::compile(&rewrite_bind(expression)).map_err(|e| e.to_string())?;
+        // `StoredExpressions` of the base environment (compile.go:174-186).
+        let program = cel_struct::compile(&rewrite_bind(expression))?;
         let uses_capacity = references_capacity(program.expression());
         Ok(Self {
             program,
@@ -270,16 +280,16 @@ impl CompilationResult {
             "attributes": attributes,
             "capacity": {},
         });
-        let mut ctx = Context::default();
+        let mut ctx = cel_struct::new_context_for(&self.program);
         ctx.add_variable("device", device)
             .map_err(|e| e.to_string())?;
-        match self.program.execute(&ctx) {
+        match cel_struct::execute(&self.program, &ctx) {
             Ok(Value::Bool(b)) => Ok(b),
             Ok(other) => Err(format!(
                 "CEL result of type {:?} could not be converted to bool",
                 other.type_of()
             )),
-            Err(e) => Err(e.to_string()),
+            Err(e) => Err(e),
         }
     }
 }
@@ -290,6 +300,18 @@ mod tests {
 
     fn attr(v: serde_json::Value) -> DeviceAttribute {
         serde_json::from_value(v).unwrap()
+    }
+
+    #[test]
+    fn base_environment_libraries_and_two_variable_macros() {
+        let attrs = [("model", serde_json::json!({"string": "GPU"}))];
+        for expr in [
+            "device.attributes['dra.example.com'].exists(k, v, k == 'model' && v == 'GPU')",
+            "device.attributes['dra.example.com'].transformList(k, v, k) == ['model']",
+            "device.attributes['dra.example.com'].model.lowerAscii() == 'gpu'",
+        ] {
+            assert_eq!(eval(expr, &attrs), Ok(true), "{expr}");
+        }
     }
 
     fn eval(expr: &str, attrs: &[(&str, serde_json::Value)]) -> Result<bool, String> {

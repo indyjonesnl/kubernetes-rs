@@ -734,6 +734,76 @@ mod healthz_server_flag_tests {
         assert!(Args::try_parse_from(["kubelet", "--metrics-port=1"]).is_err());
     }
 
+    /// `enableServer` (server.go:1267; v1beta1/defaults.go:74-76) and
+    /// `tlsCertFile` / `tlsPrivateKeyFile` (server.go:1100-1131) from the file,
+    /// with the flags over them (server.go:408-431).
+    #[test]
+    fn the_server_switch_and_serving_cert_come_from_flags_then_the_file() {
+        let file = config("enableServer: false\ntlsCertFile: /f.crt\ntlsPrivateKeyFile: /f.key\n");
+        let pair = |c: &str, k: &str| Some((c.to_string(), k.to_string()));
+        for (flags, file, enabled, files) in [
+            (&[][..], None, true, None),
+            (&[], Some(&file), false, pair("/f.crt", "/f.key")),
+            (
+                &["--enable-server", "--tls-cert-file=/a.crt"],
+                Some(&file),
+                true,
+                pair("/a.crt", "/f.key"),
+            ),
+            (&["--enable-server=false"], None, false, None),
+        ] {
+            let args = parse(flags);
+            assert_eq!(server_enabled(&args, file), enabled, "{flags:?}");
+            assert_eq!(serving_cert_files(&args, file).unwrap(), files, "{flags:?}");
+        }
+        // Upstream fails in ListenAndServeTLS when only one of them is set.
+        assert!(serving_cert_files(&parse(&["--tls-cert-file=/a.crt"]), None).is_err());
+    }
+
+    /// `resolveRelativePaths` over `KubeletConfigurationPathRefs`
+    /// (configfiles.go:82, helpers.go:22-31): relative to the file's directory.
+    #[test]
+    fn relative_paths_in_the_config_file_are_resolved_against_its_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("kubelet.yaml");
+        std::fs::write(
+            &path,
+            "apiVersion: kubelet.config.k8s.io/v1beta1\nkind: KubeletConfiguration\n\
+             tlsCertFile: pki/a.crt\ntlsPrivateKeyFile: /abs/a.key\nresolvConf: ''\n\
+             volumePluginDir: ./plugins\nauthentication:\n  x509:\n    clientCAFile: ca.crt\n",
+        )
+        .unwrap();
+        let c = KubeletConfiguration::parse_file(&path).unwrap();
+        let at = |p: &str| dir.path().join(p).display().to_string();
+        assert_eq!(c.tls_cert_file, Some(at("pki/a.crt")));
+        assert_eq!(c.tls_private_key_file.as_deref(), Some("/abs/a.key"));
+        assert_eq!(c.resolv_conf.as_deref(), Some(""));
+        assert_eq!(c.volume_plugin_dir, Some(at("plugins")));
+        let ca = c.authentication.and_then(|a| a.x509.client_ca_file);
+        assert_eq!(ca, Some(at("ca.crt")));
+    }
+
+    /// `loadConfigFile` makes the file name absolute before the paths are
+    /// resolved, and `filepath.Join` cleans `..` (configfiles.go:82).
+    #[test]
+    fn a_relative_config_file_name_still_yields_absolute_clean_paths() {
+        let mut file = tempfile::Builder::new()
+            .suffix(".yaml")
+            .tempfile_in(".")
+            .unwrap();
+        std::io::Write::write_all(
+            &mut file,
+            b"apiVersion: kubelet.config.k8s.io/v1beta1\nkind: KubeletConfiguration\n\
+              tlsCertFile: ../pki/./a.crt\n",
+        )
+        .unwrap();
+        let name = std::path::Path::new(file.path().file_name().unwrap());
+        let c = KubeletConfiguration::parse_file(name).unwrap();
+        let parent = std::env::current_dir().unwrap();
+        let want = parent.parent().unwrap().join("pki/a.crt");
+        assert_eq!(c.tls_cert_file, Some(want.display().to_string()));
+    }
+
     /// `--provider-id` over `providerID`; empty is unset (options.go:447,
     /// kubelet_node_status.go:364).
     #[test]

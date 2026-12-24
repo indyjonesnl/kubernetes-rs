@@ -309,6 +309,11 @@ pub struct Args {
     #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
     pub serialize_image_pulls: Option<bool>,
 
+    /// `--enable-server` (options.go:362): run the kubelet server; overrides
+    /// `enableServer`.
+    #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
+    pub enable_server: Option<bool>,
+
     /// `--tls-cert-file`: serving certificate for the kubelet API port, with
     /// `--tls-private-key-file`. When both are unset a self-signed pair is
     /// generated (cmd/kubelet/app/server.go).
@@ -687,6 +692,40 @@ fn apply_server_flags(args: &Args, config: &mut KubeletConfiguration) {
     }
     if let Some(v) = args.address {
         config.address = Some(v.to_string());
+    }
+    if let Some(v) = args.enable_server {
+        config.enable_server = Some(v);
+    }
+    if let Some(v) = &args.tls_cert_file {
+        config.tls_cert_file = Some(v.clone());
+    }
+    if let Some(v) = &args.tls_private_key_file {
+        config.tls_private_key_file = Some(v.clone());
+    }
+}
+
+/// Whether the kubelet server runs (server.go:1267): the flag over the config
+/// file over the v1beta1 default of true (defaults.go:74-76).
+pub fn server_enabled(args: &Args, config: Option<&KubeletConfiguration>) -> bool {
+    args.enable_server
+        .or(config.and_then(|c| c.enable_server))
+        .unwrap_or(true)
+}
+
+/// The configured serving certificate and key, the flags over the config file;
+/// `None` when neither is set, where a self-signed pair is used
+/// (`InitializeTLS`, server.go:1100-1131).
+pub fn serving_cert_files(
+    args: &Args,
+    config: Option<&KubeletConfiguration>,
+) -> anyhow::Result<Option<(String, String)>> {
+    let mut merged = config.cloned().unwrap_or_default();
+    apply_server_flags(args, &mut merged);
+    let set = |v: Option<String>| v.filter(|p| !p.is_empty());
+    match (set(merged.tls_cert_file), set(merged.tls_private_key_file)) {
+        (Some(cert), Some(key)) => Ok(Some((cert, key))),
+        (None, None) => Ok(None),
+        _ => anyhow::bail!("tlsCertFile and tlsPrivateKeyFile must be set together"),
     }
 }
 
@@ -1099,6 +1138,8 @@ pub async fn run_cli() -> Result<()> {
         .is_none_or(|c| c.debug_flags_handler_enabled());
 
     let server_address = server_listen_address(&args, config_file.as_ref())?;
+    let enable_server = server_enabled(&args, config_file.as_ref());
+    let tls_files = serving_cert_files(&args, config_file.as_ref())?;
     let healthz_address = healthz_listen_address(&args, config_file.as_ref());
     let (oom_score_adj, max_open_files) = process_limits(&args, config_file.as_ref());
     let dns_settings = resolve_dns_settings(&args, config_file.as_ref());
@@ -1537,8 +1578,6 @@ pub async fn run_cli() -> Result<()> {
     }
     let client_ca_file =
         (!authn_config.client_ca_file.is_empty()).then(|| authn_config.client_ca_file.clone());
-    let tls_cert_file = args.tls_cert_file.clone();
-    let tls_private_key_file = args.tls_private_key_file.clone();
     // Flags override the config file (`kubeletFlags` applied over
     // `KubeletConfiguration`).
     let tls_cipher_suites = args
@@ -1561,56 +1600,54 @@ pub async fn run_cli() -> Result<()> {
     if let Some((address, port)) = healthz_address {
         tokio::spawn(crate::healthz::serve(address, port));
     }
-    tokio::spawn(async move {
-        let _keep_auth_stop = _auth_stop_tx;
-        let app = server::build_server_router(
-            server_state,
-            metrics_clone,
-            kubelet_config_clone,
-            server::ServerRouterOptions {
-                enable_debugging_handlers,
-                enable_system_log_handler,
-                enable_system_log_query,
-                enable_profiling_handler,
-                enable_contention_profiling,
-                enable_debug_flags_handler,
-                checkpoints_dir,
-                logs_root: std::path::PathBuf::from(server_logs::NODE_LOG_DIR),
-            },
-        );
-        // server.go:312-314 `InstallAuthFilter`: wraps every route registered
-        // above (and /statusz).
-        let app = server_auth::install_auth_filter(app, Some(auth));
-        // server.go:1176 `ServeHTTP`: request metrics outside the auth filter.
-        let app = server::install_metrics_filter(
-            app,
-            server::MetricsBuckets::new_server(server::server_bucket_options(
-                enable_debugging_handlers,
-            )),
-            true,
-        );
+    // server.go:1267.
+    if enable_server {
+        tokio::spawn(async move {
+            let _keep_auth_stop = _auth_stop_tx;
+            let app = server::build_server_router(
+                server_state,
+                metrics_clone,
+                kubelet_config_clone,
+                server::ServerRouterOptions {
+                    enable_debugging_handlers,
+                    enable_system_log_handler,
+                    enable_system_log_query,
+                    enable_profiling_handler,
+                    enable_contention_profiling,
+                    enable_debug_flags_handler,
+                    checkpoints_dir,
+                    logs_root: std::path::PathBuf::from(server_logs::NODE_LOG_DIR),
+                },
+            );
+            // server.go:312-314 `InstallAuthFilter`: wraps every route registered
+            // above (and /statusz).
+            let app = server_auth::install_auth_filter(app, Some(auth));
+            // server.go:1176 `ServeHTTP`: request metrics outside the auth filter.
+            let app = server::install_metrics_filter(
+                app,
+                server::MetricsBuckets::new_server(server::server_bucket_options(
+                    enable_debugging_handlers,
+                )),
+                true,
+            );
 
-        // Serve the kubelet API port over HTTPS (#1644): a vanilla api-server
-        // proxies logs/exec/attach/metrics to `https://<nodeIP>:10250` and will
-        // not talk plain HTTP to a kubelet.
-        let tls_files = match (&tls_cert_file, &tls_private_key_file) {
-            (Some(c), Some(k)) => Some((c.as_str(), k.as_str())),
-            (None, None) => None,
-            _ => panic!("--tls-cert-file and --tls-private-key-file must be set together"),
-        };
-        let tls = serving_tls::kubelet_serving_tls_with_policy(
-            &tls_node_name,
-            client_ca_file.as_deref(),
-            tls_files,
-            Some(&tls_policy),
-        )
-        .expect("build kubelet serving TLS config");
-        axum_server::bind_rustls(server_address, tls.clone())
-            .acceptor(serving_tls::PeerCertAcceptor::new(tls))
-            .serve(app.into_make_service())
-            .await
-            .unwrap();
-    });
+            // Serve the kubelet API port over HTTPS (#1644): a vanilla api-server
+            // proxies logs/exec/attach/metrics to `https://<nodeIP>:10250` and will
+            // not talk plain HTTP to a kubelet.
+            let tls = serving_tls::kubelet_serving_tls_with_policy(
+                &tls_node_name,
+                client_ca_file.as_deref(),
+                tls_files.as_ref().map(|(c, k)| (c.as_str(), k.as_str())),
+                Some(&tls_policy),
+            )
+            .expect("build kubelet serving TLS config");
+            axum_server::bind_rustls(server_address, tls.clone())
+                .acceptor(serving_tls::PeerCertAcceptor::new(tls))
+                .serve(app.into_make_service())
+                .await
+                .unwrap();
+        });
+    }
 
     // `go k.ListenAndServePodResources(ctx)` (`cmd/kubelet/app/server.go:1273`,
     // `Kubelet.ListenAndServePodResources`, `kubelet.go:3206`). The pods come

@@ -6,7 +6,6 @@
 
 use std::sync::Arc;
 
-use kubernetes_rs_cel::cel_mutation_types::{observe_expression, PolicyExpression};
 use kubernetes_rs_cel::cel_regex::{compile_field_error, program_failure};
 use kubernetes_rs_cel::cel_versions::{self, EnvSet, EnvType};
 use kubernetes_rs_common::resources::admission_webhook::MatchCondition;
@@ -33,6 +32,7 @@ use kubernetes_rs_apiserver_registry::rest::{
 
 pub(super) use kubernetes_rs_cel::cel::compile_failure;
 use kubernetes_rs_cel::cel_env::{output_type_failure, ExpectedOutput};
+use kubernetes_rs_cel::cel_mutation_types::match_condition_type_failure;
 
 /// The compile half of `validateMatchCondition` (validation.go:984-997): each
 /// non-blank `matchConditions[j].expression` of each webhook, as a
@@ -72,33 +72,16 @@ pub fn match_condition_compile_errors_in<'a>(
             } else {
                 EnvType::NewExpressions
             };
-            let probe = compile_failure(expression)
-                .or_else(|| output_type_failure(expression, ExpectedOutput::Bool))
-                .or_else(|| cel_versions::compile_failure(expression, env_set, env_type))
-                .or_else(|| program_failure(expression));
             let path = Path::new("webhooks")
                 .index(i)
                 .child("matchConditions")
                 .index(j)
                 .child("expression");
-            // Default-off shadow run of the checker with the output type check
-            // (`matchconditions/matcher.go:49` `ReturnTypes()` is bool).
-            observe_expression(
-                "webhookconfiguration",
-                &path.to_string(),
-                env_set,
-                env_type,
-                &PolicyExpression {
-                    expression,
-                    has_params: false,
-                    has_authorizer: true,
-                    has_patch_types: false,
-                    expected: ExpectedOutput::Bool,
-                    variables: &[],
-                    no_variables: true,
-                },
-                &probe,
-            );
+            let probe = match_condition_type_failure(env_set, env_type, expression, false)
+                .or_else(|| compile_failure(expression))
+                .or_else(|| output_type_failure(expression, ExpectedOutput::Bool))
+                .or_else(|| cel_versions::compile_failure(expression, env_set, env_type))
+                .or_else(|| program_failure(expression));
             if let Some(detail) = probe {
                 errs.push(compile_field_error(&path, expression, detail));
             }

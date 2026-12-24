@@ -26,7 +26,8 @@
 //! `list(JSONPatch)` for `JSONPatchCondition` (`patch/json_patch.go:57`).
 //!
 //! The result is only compared with the untyped compile probe and logged
-//! (`cel_checker_shadow`); nothing is rejected.
+//! (`cel_checker_shadow`), except for `matchConditions`, whose verdict
+//! rejects ([`match_condition_type_failure`]).
 
 use crate::cel_env::ExpectedOutput;
 use crate::cel_policy_types::{
@@ -136,6 +137,40 @@ pub fn check_mutation_located(
         }
     }
     Some((errors, display))
+}
+
+/// `CompileCELExpression` of one `matchConditions[i].expression`
+/// (`ReturnTypes()` is bool, `matchconditions/matcher.go:49-51`), as
+/// `validateMatchConditionsExpression` runs it (validation.go:1100-1112): the
+/// stateless compiler, `params` only for a policy with a `paramKind`, the
+/// authorizer, no `variables` and no patch types. The detail of a type or
+/// output type failure; `None` when it compiles or does not parse (the syntax
+/// error is the parsing compile's to report).
+pub fn match_condition_type_failure(
+    set: &EnvSet,
+    env_type: EnvType,
+    expression: &str,
+    has_params: bool,
+) -> Option<String> {
+    let (errors, display) = check_mutation_located(
+        set,
+        env_type,
+        &PolicyExpression {
+            expression,
+            has_params,
+            has_authorizer: true,
+            has_patch_types: false,
+            expected: ExpectedOutput::Bool,
+            variables: &[],
+            no_variables: true,
+        },
+    )?;
+    match errors.as_slice() {
+        [] => None,
+        // The output type mismatch is not an issue of the checker.
+        [message] if *message == display => Some(display),
+        _ => Some(format!("compilation failed: {display}")),
+    }
 }
 
 /// A disagreement between the checker and the compile probe: `probe` is the

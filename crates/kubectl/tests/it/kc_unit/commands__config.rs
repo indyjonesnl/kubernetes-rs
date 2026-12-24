@@ -202,6 +202,9 @@ users:
                 certificate_authority: None,
                 certificate_authority_data: None,
                 insecure_skip_tls_verify: Some(true),
+                tls_server_name: None,
+                embed_certs: None,
+                proxy_url: None,
             },
             Some(path.to_str().unwrap()),
         )
@@ -222,7 +225,8 @@ users:
         let (_f, path) = create_test_kubeconfig();
         execute(
             ConfigCommands::SetContext {
-                name: "new-ctx".to_string(),
+                name: Some("new-ctx".to_string()),
+                current: false,
                 cluster: Some("test-cluster".to_string()),
                 user: Some("test-user".to_string()),
                 namespace: Some("custom-ns".to_string()),
@@ -300,7 +304,11 @@ users:
     async fn test_get_contexts() {
         let (_f, path) = create_test_kubeconfig();
         let result = execute(
-            ConfigCommands::GetContexts { output: None },
+            ConfigCommands::GetContexts {
+                names: vec![],
+                output: None,
+                no_headers: false,
+            },
             Some(path.to_str().unwrap()),
         )
         .await;
@@ -625,6 +633,9 @@ users:
                 certificate_authority: None,
                 certificate_authority_data: None,
                 insecure_skip_tls_verify: None,
+                tls_server_name: None,
+                embed_certs: None,
+                proxy_url: None,
             },
             Some(path.to_str().unwrap()),
         )
@@ -644,7 +655,8 @@ users:
         let (_f, path) = create_test_kubeconfig();
         execute(
             ConfigCommands::SetContext {
-                name: "test-ctx".to_string(),
+                name: Some("test-ctx".to_string()),
+                current: false,
                 cluster: None,
                 user: None,
                 namespace: Some("updated-ns".to_string()),
@@ -688,36 +700,27 @@ users:
     }
 
     #[tokio::test]
-    async fn test_set_cluster_with_ca_and_insecure() {
+    async fn test_set_cluster_rejects_ca_with_insecure() {
         let (_f, path) = create_test_kubeconfig();
-        execute(
+        let err = execute(
             ConfigCommands::SetCluster {
                 name: "new-cluster-full".to_string(),
                 server: Some("https://full:6443".to_string()),
                 certificate_authority: Some("/path/to/ca.crt".to_string()),
                 certificate_authority_data: Some("base64data".to_string()),
                 insecure_skip_tls_verify: Some(true),
+                tls_server_name: None,
+                embed_certs: None,
+                proxy_url: None,
             },
             Some(path.to_str().unwrap()),
         )
         .await
-        .unwrap();
-        let config = KubeConfig::load_from_file(&path).unwrap();
-        let cluster = config
-            .clusters
-            .iter()
-            .find(|c| c.name == "new-cluster-full")
-            .unwrap();
-        assert_eq!(cluster.cluster.server, "https://full:6443");
+        .unwrap_err();
         assert_eq!(
-            cluster.cluster.certificate_authority,
-            Some("/path/to/ca.crt".to_string())
+            err.to_string(),
+            "you cannot specify a certificate authority and insecure mode at the same time"
         );
-        assert_eq!(
-            cluster.cluster.certificate_authority_data,
-            Some("base64data".to_string())
-        );
-        assert_eq!(cluster.cluster.insecure_skip_tls_verify, Some(true));
     }
 
     #[tokio::test]
@@ -796,7 +799,8 @@ users:
         let (_f, path) = create_test_kubeconfig();
         execute(
             ConfigCommands::SetContext {
-                name: "minimal-ctx".to_string(),
+                name: Some("minimal-ctx".to_string()),
+                current: false,
                 cluster: None,
                 user: None,
                 namespace: None,

@@ -343,6 +343,23 @@ async fn rust_outcome(c: &Value) -> Outcome {
             r::scheduling::priorityclass::convert_to_internal,
             r::scheduling::priorityclass::Strategy
         ),
+        "PodTemplate" => k!(
+            res::PodTemplate,
+            r::core::podtemplate::convert_to_internal,
+            r::core::podtemplate::Strategy
+        ),
+        "ControllerRevision" => k!(
+            res::ControllerRevision,
+            noop,
+            r::apps::controllerrevision::Strategy
+        ),
+        "IngressClass" => k!(
+            res::IngressClass,
+            r::networking::ingressclass::convert_to_internal,
+            r::networking::ingressclass::Strategy
+        ),
+        "ServiceCIDR" => k!(res::ServiceCIDR, noop, r::networking::servicecidr::Strategy),
+        "IPAddress" => k!(res::IPAddress, noop, r::networking::ipaddress::Strategy),
         k => panic!("no Rust strategy wired for {k}"),
     }
 }

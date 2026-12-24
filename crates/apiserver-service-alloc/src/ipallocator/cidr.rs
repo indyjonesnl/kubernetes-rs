@@ -76,7 +76,7 @@ impl<S: Storage> MetaAllocator<S> {
         let mut present: HashMap<String, HashSet<String>> = HashMap::new();
         for sc in &service_cidrs {
             let Some(spec) = &sc.spec else { continue };
-            for cidr in &spec.cidrs {
+            for cidr in spec.cidrs() {
                 let Ok(prefix) = cidr.parse::<IpNet>() else {
                     tracing::info!("error parsing cidr {cidr}");
                     continue;

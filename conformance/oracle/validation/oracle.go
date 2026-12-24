@@ -37,6 +37,7 @@ import (
 	_ "k8s.io/kubernetes/pkg/apis/storage/install"
 
 	"k8s.io/kubernetes/pkg/registry/apps/daemonset"
+	"k8s.io/kubernetes/pkg/registry/apps/controllerrevision"
 	"k8s.io/kubernetes/pkg/registry/apps/deployment"
 	"k8s.io/kubernetes/pkg/registry/apps/replicaset"
 	"k8s.io/kubernetes/pkg/registry/apps/statefulset"
@@ -51,13 +52,17 @@ import (
 	"k8s.io/kubernetes/pkg/registry/core/persistentvolume"
 	"k8s.io/kubernetes/pkg/registry/core/persistentvolumeclaim"
 	"k8s.io/kubernetes/pkg/registry/core/pod"
+	"k8s.io/kubernetes/pkg/registry/core/podtemplate"
 	"k8s.io/kubernetes/pkg/registry/core/replicationcontroller"
 	"k8s.io/kubernetes/pkg/registry/core/resourcequota"
 	"k8s.io/kubernetes/pkg/registry/core/secret"
 	"k8s.io/kubernetes/pkg/registry/core/serviceaccount"
 	"k8s.io/kubernetes/pkg/registry/discovery/endpointslice"
 	"k8s.io/kubernetes/pkg/registry/networking/ingress"
+	"k8s.io/kubernetes/pkg/registry/networking/ingressclass"
+	"k8s.io/kubernetes/pkg/registry/networking/ipaddress"
 	"k8s.io/kubernetes/pkg/registry/networking/networkpolicy"
+	"k8s.io/kubernetes/pkg/registry/networking/servicecidr"
 	"k8s.io/kubernetes/pkg/registry/policy/poddisruptionbudget"
 	"k8s.io/kubernetes/pkg/registry/rbac/role"
 	"k8s.io/kubernetes/pkg/registry/rbac/rolebinding"
@@ -121,6 +126,11 @@ var strategies = map[string]both{
 	"rbac.authorization.k8s.io/Role":      role.Strategy,
 	"rbac.authorization.k8s.io/RoleBinding": rolebinding.Strategy,
 	"scheduling.k8s.io/PriorityClass":     priorityclass.Strategy,
+	"/PodTemplate":                        podtemplate.Strategy,
+	"apps/ControllerRevision":             controllerrevision.Strategy,
+	"networking.k8s.io/IngressClass":      ingressclass.Strategy,
+	"networking.k8s.io/ServiceCIDR":       servicecidr.Strategy,
+	"networking.k8s.io/IPAddress":         ipaddress.Strategy,
 }
 
 func decode(raw []byte) (runtime.Object, error) {

@@ -244,7 +244,7 @@ impl<S: Storage + 'static> RepairIpAddress<S> {
     fn is_ip_out_of_range(service_cidrs: &[ServiceCIDR], ip: &IpAddr) -> bool {
         !service_cidrs.iter().any(|sc| {
             sc.spec.as_ref().is_some_and(|spec| {
-                spec.cidrs.iter().any(|c| {
+                spec.cidrs().iter().any(|c| {
                     c.parse::<IpNet>()
                         .is_ok_and(|prefix| prefix_contains_ip(&prefix, ip))
                 })

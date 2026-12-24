@@ -903,7 +903,7 @@ mod tests {
         controller(&storage, default_cidrs()).sync().await.unwrap();
 
         let sc = stored(&storage).await;
-        assert_eq!(sc.spec.as_ref().unwrap().cidrs, default_cidrs());
+        assert_eq!(sc.spec.as_ref().unwrap().cidrs(), default_cidrs());
         let cond = ready(&sc).expect("Ready condition applied by syncStatus");
         assert_eq!(cond.status, "True");
         assert_eq!(cond.message, DEFAULT_SERVICE_CIDR_READY_MESSAGE);
@@ -935,7 +935,7 @@ mod tests {
         let dual = vec!["10.96.0.0/12".to_string(), "2001:db8::/112".to_string()];
         controller(&storage, dual.clone()).sync().await.unwrap();
 
-        assert_eq!(stored(&storage).await.spec.unwrap().cidrs, dual);
+        assert_eq!(stored(&storage).await.spec.unwrap().cidrs(), dual);
     }
 
     #[tokio::test]
@@ -957,7 +957,7 @@ mod tests {
 
         let sc = stored(&storage).await;
         assert_eq!(
-            sc.spec.as_ref().unwrap().cidrs,
+            sc.spec.as_ref().unwrap().cidrs(),
             vec!["10.0.0.0/16".to_string()],
             "a mismatch is reported, never silently rewritten"
         );

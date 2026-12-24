@@ -9,7 +9,7 @@ fn sc(cidrs: Vec<&str>) -> ServiceCIDR {
         type_meta: Default::default(),
         metadata: Default::default(),
         spec: Some(ServiceCIDRSpec {
-            cidrs: cidrs.into_iter().map(|s| s.to_string()).collect(),
+            cidrs: Some(cidrs.into_iter().map(|s| s.to_string()).collect()),
         }),
         status: None,
     };

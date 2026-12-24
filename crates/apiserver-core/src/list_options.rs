@@ -242,7 +242,7 @@ where
         record_list_snapshot(None);
         return storage.list_at_revision(prefix, rv).await;
     }
-    if let Some(rev) = crate::list_revision::list_snapshot_revision(storage).await {
+    if let Some(rev) = crate::list_revision::list_snapshot_revision(storage, prefix).await {
         if let Ok(items) = storage.list_at_revision(prefix, rev).await {
             record_list_snapshot(Some(rev));
             return Ok(items);

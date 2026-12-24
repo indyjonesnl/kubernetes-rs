@@ -51,6 +51,16 @@ pub trait WatchSource: Send + Sync + 'static {
     async fn is_revision_compacted(&self, _revision: i64) -> bool {
         false
     }
+
+    /// [`WatchSource::head_revision`] of the store holding `prefix`.
+    async fn head_revision_of(&self, _prefix: &str) -> i64 {
+        self.head_revision().await
+    }
+
+    /// [`WatchSource::is_revision_compacted`] on the store holding `prefix`.
+    async fn is_revision_compacted_of(&self, _prefix: &str, revision: i64) -> bool {
+        self.is_revision_compacted(revision).await
+    }
 }
 
 #[async_trait]
@@ -75,6 +85,18 @@ impl WatchSource for StorageBackend {
         // A probe failure must not be read as "compacted" — that would throw
         // away replay history the backend still has.
         Storage::is_revision_compacted(self, revision)
+            .await
+            .unwrap_or(false)
+    }
+
+    async fn head_revision_of(&self, prefix: &str) -> i64 {
+        Storage::current_revision_of(self, prefix)
+            .await
+            .unwrap_or(0)
+    }
+
+    async fn is_revision_compacted_of(&self, prefix: &str, revision: i64) -> bool {
+        Storage::is_revision_compacted_of(self, prefix, revision)
             .await
             .unwrap_or(false)
     }
@@ -384,7 +406,7 @@ impl WatchCache {
         // would be invisible to the ring forever.
         let start_floor = match desired_floor {
             Some(f) => f,
-            None => self.storage.head_revision().await,
+            None => self.storage.head_revision_of(prefix).await,
         };
         self.floors
             .write()
@@ -456,7 +478,11 @@ impl WatchCache {
                         // ring floor already 410-relist
                         // (`subscribe_from_checked`), which is upstream's
                         // "too old resource version" contract.
-                        Some(rev) if storage.is_revision_compacted(rev + 1).await => {
+                        Some(rev)
+                            if storage
+                                .is_revision_compacted_of(&prefix_owned, rev + 1)
+                                .await =>
+                        {
                             warn!(
                                 "WatchCache: {} resume revision {} is compacted — re-basing to the current tail; history in the gap is unrecoverable",
                                 prefix_owned,
@@ -492,7 +518,7 @@ impl WatchCache {
                                 Ok(None) => break, // stream ended → reconnect
                                 Err(_idle) => {
                                     if let Some(resume) = resume_rev {
-                                        let head = storage.head_revision().await;
+                                        let head = storage.head_revision_of(&prefix_owned).await;
                                         if head > resume {
                                             tracing::debug!(
                                                 "WatchCache: {} stream silent for {:?} while storage advanced ({} > {}) — reconnecting with replay",
@@ -803,7 +829,11 @@ impl WatchCache {
     /// ring).
     async fn backfill_ring(&self, prefix: &str, since: i64, floor: i64) -> i64 {
         use futures::StreamExt;
-        if self.storage.is_revision_compacted(since + 1).await {
+        if self
+            .storage
+            .is_revision_compacted_of(prefix, since + 1)
+            .await
+        {
             return floor;
         }
         let Ok(mut stream) = self.storage.watch_since(prefix, since + 1).await else {

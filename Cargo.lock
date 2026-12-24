@@ -3090,6 +3090,7 @@ dependencies = [
  "kubernetes-rs-middleware",
  "kubernetes-rs-storage",
  "serde_json",
+ "tokio",
  "tracing",
 ]
 

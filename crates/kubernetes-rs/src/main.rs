@@ -863,6 +863,9 @@ async fn async_main() -> Result<()> {
         args.etcd_compaction_interval,
         transformers,
     )
+    .await?
+    // The embedded api-server does not start without its etcd.
+    .wait_for_etcd()
     .await?;
     if args.in_process_bus {
         storage.enable_event_bus();

@@ -42,7 +42,13 @@ pub async fn request_info_middleware(
     if failed {
         return request_info_error(req.uri());
     }
-    with_request_info(info, next.run(req)).await
+    let (group, resource) = (info.api_group.clone(), info.resource.clone());
+    kubernetes_rs_storage::etcd_overrides::with_request_resource(
+        &group,
+        &resource,
+        with_request_info(info, next.run(req)),
+    )
+    .await
 }
 
 /// `responsewriters.InternalError` (handlers/responsewriters/errors.go:83) of

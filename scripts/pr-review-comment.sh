@@ -33,12 +33,12 @@ case "$verdict" in
   MERGEABLE | NOT_MERGEABLE) ;;
   *) echo "verdict must be MERGEABLE or NOT_MERGEABLE: $verdict" >&2; exit 2 ;;
 esac
-if ! printf '%s' "$head" | grep -Eq '^[0-9a-f]{40}$'; then
+if ! [[ "$head" =~ ^[0-9a-f]{40}$ ]]; then
   echo "reviewed-head-sha must be the full 40-hex sha: $head" >&2
   exit 2
 fi
 # pr-reviewer job ids are 12 lowercase hex characters.
-if ! printf '%s' "$job" | grep -Eq '^[0-9a-f]{12}$'; then
+if ! [[ "$job" =~ ^[0-9a-f]{12}$ ]]; then
   echo "job id must be the 12-hex job id: $job" >&2
   exit 2
 fi
@@ -53,7 +53,7 @@ cleaned="$(mktemp)"
 comment="$(mktemp)"
 trap 'rm -f "$cleaned" "$comment"' EXIT
 sed -E 's/[?&]utm_source=chatgpt\.com//g' "$body_file" >"$cleaned"
-if grep -Eiq '(^|[^[:alnum:].-])([[:alnum:]-]+\.)*chatgpt\.com([/:?#]|[^[:alnum:].-]|$)' "$cleaned"; then
+if grep -Eiq '(^|[^[:alnum:].-])([[:alnum:]-]+\.)*chatgpt\.com\.?([^[:alnum:].-]|$)' "$cleaned"; then
   echo "refusing: the review body mentions chatgpt.com; remove it first" >&2
   exit 2
 fi

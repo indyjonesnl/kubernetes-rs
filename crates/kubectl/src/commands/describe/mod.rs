@@ -3,6 +3,7 @@ pub mod events;
 pub mod network;
 pub mod rbac_hpa;
 pub mod storage;
+pub mod typed;
 pub mod workloads;
 
 use anyhow::Result;
@@ -244,8 +245,7 @@ pub async fn execute_with_settings(
         _ => {
             print!(
                 "{}",
-                describe_generic_to_string(client, resource_type, name, namespace, settings)
-                    .await?
+                describe_to_string(client, resource_type, name, namespace, settings).await?
             )
         }
     }
@@ -525,6 +525,36 @@ pub fn describe_namespace(namespace: &Namespace) {
     if let Some(ts) = namespace.metadata.creation_timestamp {
         let age = format_duration(Utc::now().signed_duration_since(ts));
         println!("\nAge:          {}", age);
+    }
+}
+
+/// `DescriberFor` the resource's `GroupKind`, else `GenericDescriberFor`.
+pub async fn describe_to_string(
+    client: &ApiClient,
+    resource_type: &str,
+    name: &str,
+    namespace: Option<&str>,
+    settings: DescriberSettings,
+) -> Result<String> {
+    let mut mapper = crate::discovery::RestMapper::from_server(client).await?;
+    let mapping = mapper
+        .resolve_or_refresh(client, resource_type)
+        .await
+        .ok_or_else(|| {
+            anyhow::anyhow!("the server doesn't have a resource type \"{resource_type}\"")
+        })?;
+    // Its describer does its own gets.
+    if (mapping.group.as_str(), mapping.kind.as_str()) == ("autoscaling", "HorizontalPodAutoscaler")
+    {
+        return typed::describe_horizontal_pod_autoscaler(
+            client, mapping, namespace, name, settings,
+        )
+        .await;
+    }
+    let obj = crate::ops::get_value(client, mapping, namespace, name).await?;
+    match typed::describe_typed(client, mapping, &obj, settings).await? {
+        Some(out) => Ok(out),
+        None => describe_generic_to_string(client, resource_type, name, namespace, settings).await,
     }
 }
 

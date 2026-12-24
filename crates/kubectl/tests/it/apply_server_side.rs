@@ -375,3 +375,84 @@ fn generate_name_cannot_be_applied() {
     );
     assert!(seen.lock().unwrap().is_empty());
 }
+
+/// `applyOneObject` records the command on the object before either kind of
+/// apply (apply.go:558), so the last-applied annotation carries it too.
+#[test]
+fn record_annotates_the_applied_object() {
+    const CAUSE: &str = "kubernetes.io/change-cause";
+    for server_side in [true, false] {
+        let (url, seen) = serve(|_, sent| {
+            if sent.method == "GET" {
+                return (
+                    "404 Not Found",
+                    json!({"kind": "Status", "apiVersion": "v1", "status": "Failure",
+                        "reason": "NotFound", "code": 404}),
+                );
+            }
+            ("200 OK", sent.body.clone())
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("cm.yaml");
+        std::fs::write(&file, CM).unwrap();
+        let mut command = Command::new(env!("CARGO_BIN_EXE_kubectl"));
+        command
+            .args(["--server", &url, "--cache-dir"])
+            .arg(dir.path().join("cache"))
+            .args(["apply", "--record", "-f"])
+            .arg(&file)
+            .env("KUBECONFIG", "/nonexistent");
+        if server_side {
+            command.arg("--server-side");
+        }
+        let out = command.output().unwrap();
+        assert!(out.status.success(), "{}", text(&out.stderr));
+        assert!(text(&out.stderr).contains("Flag --record has been deprecated"));
+        let seen = seen.lock().unwrap();
+        let sent = seen.iter().find(|s| s.method != "GET").unwrap();
+        let annotations = &sent.body["metadata"]["annotations"];
+        let cause = annotations[CAUSE].as_str().unwrap();
+        assert!(
+            cause.starts_with("kubectl apply ") && cause.contains(" --record=true"),
+            "{cause}"
+        );
+        if !server_side {
+            let last: Value =
+                serde_json::from_str(annotations[LAST_APPLIED].as_str().unwrap()).unwrap();
+            assert_eq!(last["metadata"]["annotations"][CAUSE], cause);
+        }
+    }
+}
+
+/// `replace` (replace.go:290) and `run` (run.go:624) record the object they
+/// send too.
+#[test]
+fn record_annotates_the_replaced_and_the_run_object() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("cm.yaml");
+    std::fs::write(&file, CM).unwrap();
+    let file = file.to_str().unwrap();
+    for args in [
+        &["replace", "--record", "-f", file][..],
+        &["run", "web", "--image=nginx", "--record"][..],
+    ] {
+        let (url, seen) = serve(|_, sent| ("200 OK", sent.body.clone()));
+        let out = Command::new(env!("CARGO_BIN_EXE_kubectl"))
+            .args(["--server", &url, "--cache-dir"])
+            .arg(dir.path().join("cache"))
+            .args(args)
+            .env("KUBECONFIG", "/nonexistent")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?}: {}", text(&out.stderr));
+        let seen = seen.lock().unwrap();
+        let sent = seen.iter().find(|s| s.method != "GET").unwrap();
+        let cause = sent.body["metadata"]["annotations"]["kubernetes.io/change-cause"]
+            .as_str()
+            .unwrap_or_default();
+        assert!(
+            cause.starts_with(&format!("kubectl {}", args[0])) && cause.contains(" --record=true"),
+            "{args:?}: {cause}"
+        );
+    }
+}

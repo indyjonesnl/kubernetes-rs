@@ -197,6 +197,8 @@ pub struct ReplaceOptions {
     pub save_config: bool,
     /// `--field-manager` (replace.go:99, :136; default `kubectl-replace`).
     pub field_manager: String,
+    /// `--record` (replace.go `ReplaceOptions.Recorder`).
+    pub recorder: crate::record::Recorder,
 }
 
 /// `cmdutil.AddFieldManagerFlagVar(cmd, &o.fieldManager, "kubectl-replace")`.
@@ -450,6 +452,7 @@ async fn run_replace(
     };
     for mut info in infos {
         create_or_update_annotation(opts, &mut info.object);
+        opts.recorder.record(&mut info.object);
         // `if o.DryRunStrategy == DryRunClient { return o.PrintObj(..) }`
         if !client_dry_run {
             let path = format!("{}{}", info.path(), replace_query(opts));
@@ -567,6 +570,7 @@ async fn force_replace(
     let mut count = 0;
     for mut info in infos {
         create_or_update_annotation(opts, &mut info.object);
+        opts.recorder.record(&mut info.object);
         let collection = format!(
             "{}{}",
             crate::ops::build_path(&info.mapping, info.namespace.as_deref(), None),

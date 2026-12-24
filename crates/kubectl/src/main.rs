@@ -318,6 +318,11 @@ enum Commands {
         #[arg(long)]
         validate: Option<String>,
 
+        /// Record current kubectl command in the resource annotation
+        /// (deprecated).
+        #[arg(long, hide = true, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
+        record: Option<bool>,
+
         /// Apply subcommands
         #[command(subcommand)]
         subcommand: Option<ApplyCommands>,
@@ -325,6 +330,11 @@ enum Commands {
 
     /// Replace a resource by file name or stdin
     Replace {
+        /// Record current kubectl command in the resource annotation
+        /// (deprecated).
+        #[arg(long, hide = true, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
+        record: Option<bool>,
+
         /// Path to YAML/JSON file (use - for stdin)
         #[arg(short = 'f', long)]
         file: String,
@@ -411,6 +421,11 @@ enum Commands {
         /// The method used to override the generated object: json, merge, or strategic.
         #[arg(long, default_value = "merge")]
         override_type: String,
+
+        /// Record current kubectl command in the resource annotation
+        /// (deprecated).
+        #[arg(long, hide = true, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
+        record: Option<bool>,
 
         /// Extra arguments (command or args for the container)
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
@@ -2027,6 +2042,7 @@ async fn main() -> Result<()> {
             subresource,
             output,
             validate,
+            record,
             subcommand,
         } => {
             // `-k` (builder.go:153): apply the built kustomization (apply.go uses
@@ -2076,6 +2092,7 @@ async fn main() -> Result<()> {
                     output: output.clone(),
                     // `cmdutil.GetValidationDirective`: `--validate` defaults to strict.
                     validate: validate.clone().or_else(|| Some("strict".to_string())),
+                    recorder: recorder(record),
                 };
                 commands::apply::execute_with_options(&client, &options).await?;
             } else {
@@ -2090,6 +2107,7 @@ async fn main() -> Result<()> {
             timeout,
             save_config,
             field_manager,
+            record,
         } => {
             let opts = commands::replace::ReplaceOptions {
                 dry_run,
@@ -2104,6 +2122,7 @@ async fn main() -> Result<()> {
                 // `ToRawKubeConfigLoader().Namespace()`: enforce only when `-n` was passed.
                 namespace: default_namespace.clone(),
                 enforce_namespace: cli.config_flags.namespace.is_some(),
+                recorder: recorder(record),
             };
             commands::replace::validate_options(&opts).map_err(anyhow::Error::msg)?;
             commands::replace::execute_with(&client, &file, &opts).await?;
@@ -2124,6 +2143,7 @@ async fn main() -> Result<()> {
             overrides,
             override_type,
             extra_args,
+            record,
         } => {
             // `DirectClientConfig.Namespace()` (client_config.go:399-406): enforce
             // only for a non-empty `-n` override.
@@ -2151,6 +2171,7 @@ async fn main() -> Result<()> {
                     override_type,
                     command,
                     args: extra_args,
+                    recorder: recorder(record),
                     ..Default::default()
                 },
                 dry_run.as_deref(),

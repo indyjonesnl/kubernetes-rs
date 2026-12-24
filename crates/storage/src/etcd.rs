@@ -164,6 +164,8 @@ const LEASE_REUSE_DURATION_PERCENT: f64 = 0.05;
 /// the same TTL, and one lease per event would be one `LeaseGrant` per event.
 /// Only the single previous lease is kept.
 struct LeaseManager {
+    /// `ReuseDurationSeconds`, `--lease-reuse-duration-seconds`.
+    max_reuse_seconds: i64,
     state: std::sync::Mutex<LeaseState>,
 }
 
@@ -175,15 +177,16 @@ struct LeaseState {
 }
 
 impl LeaseManager {
-    fn new() -> Self {
+    fn new(max_reuse_seconds: i64) -> Self {
         Self {
+            max_reuse_seconds,
             state: std::sync::Mutex::new(LeaseState::default()),
         }
     }
 
     /// `getReuseDurationSecondsLocked`.
-    fn reuse_duration_seconds(ttl: i64) -> i64 {
-        ((LEASE_REUSE_DURATION_PERCENT * ttl as f64) as i64).min(LEASE_REUSE_DURATION_SECONDS)
+    fn reuse_duration_seconds(&self, ttl: i64) -> i64 {
+        ((LEASE_REUSE_DURATION_PERCENT * ttl as f64) as i64).min(self.max_reuse_seconds)
     }
 
     /// The reusable previous lease for `ttl`, if there is one (the first half
@@ -191,12 +194,14 @@ impl LeaseManager {
     /// reuse window (`sufficient`), and carry fewer than the maximum object
     /// count. Every call counts as an attached object, success or failure.
     fn reusable(&self, ttl: i64, now: std::time::Instant) -> Option<i64> {
-        let reuse = Self::reuse_duration_seconds(ttl);
+        let reuse = self.reuse_duration_seconds(ttl);
         let mut st = self.state.lock().unwrap();
         st.attached_object_count += 1;
         let expiration = st.prev_expiration?;
         let valid = now + std::time::Duration::from_secs(ttl as u64) < expiration;
-        let sufficient = now + std::time::Duration::from_secs((ttl + reuse) as u64) > expiration;
+        let sufficient = now
+            + std::time::Duration::from_secs(ttl.saturating_add(reuse).max(0) as u64)
+            > expiration;
         (valid && sufficient && st.attached_object_count <= LEASE_MAX_OBJECT_COUNT)
             .then_some(st.prev_lease_id)
     }
@@ -205,7 +210,7 @@ impl LeaseManager {
     fn granted(&self, id: i64, ttl: i64, now: std::time::Instant) {
         let mut st = self.state.lock().unwrap();
         st.prev_lease_id = id;
-        st.prev_expiration = Some(now + std::time::Duration::from_secs(ttl as u64));
+        st.prev_expiration = Some(now + std::time::Duration::from_secs(ttl.max(0) as u64));
         st.attached_object_count = 1;
     }
 }
@@ -484,10 +489,18 @@ impl EtcdStorage {
             page_size: DEFAULT_LIST_PAGE_SIZE,
             compact_revision: compactor.compact_revision_handle(),
             _compactor: compactor,
-            leases: Arc::new(LeaseManager::new()),
+            leases: Arc::new(LeaseManager::new(LEASE_REUSE_DURATION_SECONDS)),
             sizes: Default::default(),
             transformers: None,
         })
+    }
+
+    /// `LeaseManagerConfig.ReuseDurationSeconds`
+    /// (`--lease-reuse-duration-seconds`, default 60): the cap on how long one
+    /// lease is reused for further TTL'd writes.
+    pub fn with_lease_reuse_duration_seconds(mut self, seconds: i64) -> Self {
+        self.leases = Arc::new(LeaseManager::new(seconds));
+        self
     }
 
     /// Apply the value transformers of `--encryption-provider-config` to every
@@ -622,7 +635,7 @@ impl EtcdStorage {
             Some(id) => id,
             None => {
                 // Grant a little extra, so the lease can be reused.
-                let granted_ttl = ttl + LeaseManager::reuse_duration_seconds(ttl);
+                let granted_ttl = ttl.saturating_add(self.leases.reuse_duration_seconds(ttl));
                 let mut client = self.client.clone();
                 let resp = client
                     .lease_grant(granted_ttl, None)
@@ -2064,5 +2077,26 @@ mod dial_options_tests {
         ] {
             assert!(options.contains(field), "{field} missing in {options}");
         }
+    }
+}
+
+#[cfg(test)]
+mod lease_reuse_tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    /// `--lease-reuse-duration-seconds` caps the reuse window
+    /// (`getReuseDurationSecondsLocked`, etcd3/lease_manager.go:126-133).
+    #[test]
+    fn the_configured_duration_caps_the_reuse_window() {
+        let leases = LeaseManager::new(10);
+        assert_eq!(leases.reuse_duration_seconds(3600), 10);
+        // 5% of the TTL where that is smaller.
+        assert_eq!(leases.reuse_duration_seconds(100), 5);
+
+        let now = Instant::now();
+        leases.granted(7, 3610, now);
+        assert_eq!(leases.reusable(3600, now + Duration::from_secs(9)), Some(7));
+        assert_eq!(leases.reusable(3600, now + Duration::from_secs(11)), None);
     }
 }

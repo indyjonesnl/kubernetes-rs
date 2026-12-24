@@ -229,4 +229,134 @@ mod tests {
         )]);
         assert!(build(&root).unwrap().is_empty());
     }
+
+    const DEPLOY: &str = "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\nspec:\n  selector:\n    matchLabels:\n      app: web\n  template:\n    metadata:\n      labels:\n        app: web\n    spec:\n      containers:\n      - name: c\n        image: registry:5000/nginx:1.0\n";
+
+    fn build_one(kustomization: &str) -> Vec<serde_yaml::Value> {
+        use kubernetes_rs_kubectl::commands::kustomize::build;
+        let (_d, root) = kz(&[
+            ("root/kustomization.yaml", kustomization),
+            ("root/d.yaml", DEPLOY),
+        ]);
+        build(&root).unwrap()
+    }
+
+    #[test]
+    fn native_build_common_labels_and_annotations() {
+        let docs = build_one(
+            "resources:\n- d.yaml\ncommonLabels:\n  env: prod\ncommonAnnotations:\n  note: hi\n",
+        );
+        let d = &docs[0];
+        assert_eq!(d["metadata"]["labels"]["env"].as_str(), Some("prod"));
+        assert_eq!(
+            d["spec"]["selector"]["matchLabels"]["env"].as_str(),
+            Some("prod")
+        );
+        assert_eq!(
+            d["spec"]["template"]["metadata"]["labels"]["env"].as_str(),
+            Some("prod")
+        );
+        assert_eq!(d["metadata"]["annotations"]["note"].as_str(), Some("hi"));
+        assert_eq!(
+            d["spec"]["template"]["metadata"]["annotations"]["note"].as_str(),
+            Some("hi")
+        );
+        // create: false selectors are not invented
+        assert!(d["spec"]["template"]["spec"].get("affinity").is_none());
+    }
+
+    #[test]
+    fn native_build_labels_select_only_what_they_include() {
+        let docs = build_one("resources:\n- d.yaml\nlabels:\n- pairs:\n    env: prod\n");
+        let d = &docs[0];
+        assert_eq!(d["metadata"]["labels"]["env"].as_str(), Some("prod"));
+        assert!(d["spec"]["selector"]["matchLabels"].get("env").is_none());
+        assert!(d["spec"]["template"]["metadata"]["labels"]
+            .get("env")
+            .is_none());
+
+        let docs = build_one(
+            "resources:\n- d.yaml\nlabels:\n- includeTemplates: true\n  pairs:\n    env: prod\n",
+        );
+        let d = &docs[0];
+        assert!(d["spec"]["selector"]["matchLabels"].get("env").is_none());
+        assert_eq!(
+            d["spec"]["template"]["metadata"]["labels"]["env"].as_str(),
+            Some("prod")
+        );
+    }
+
+    #[test]
+    fn native_build_replicas_and_images() {
+        let docs = build_one(
+            "resources:\n- d.yaml\nreplicas:\n- name: web\n  count: 3\nimages:\n- name: registry:5000/nginx\n  newName: mirror/nginx\n  newTag: \"2.0\"\n",
+        );
+        assert_eq!(docs[0]["spec"]["replicas"].as_i64(), Some(3));
+        assert_eq!(
+            docs[0]["spec"]["template"]["spec"]["containers"][0]["image"].as_str(),
+            Some("mirror/nginx:2.0")
+        );
+        let docs = build_one(
+            "resources:\n- d.yaml\nimageTags:\n- name: registry:5000/nginx\n  digest: sha256:abc\n",
+        );
+        assert_eq!(
+            docs[0]["spec"]["template"]["spec"]["containers"][0]["image"].as_str(),
+            Some("registry:5000/nginx@sha256:abc")
+        );
+    }
+
+    #[test]
+    fn native_build_transformer_errors() {
+        use kubernetes_rs_kubectl::commands::kustomize::build;
+        for (body, want) in [
+            (
+                "resources:\n- d.yaml\nreplicas:\n- name: nope\n  count: 1\n",
+                // As printed by kubectl kustomize v1.35, GVKs in sorted order.
+                "resource with name nope does not match a config with the following GVK \
+                 [Deployment.[noVer].[noGrp] StatefulSet.[noVer].[noGrp] \
+                 ReplicaSet.[noVer].[noGrp] ReplicationController.[noVer].[noGrp]]",
+            ),
+            (
+                "resources:\n- d.yaml\nimages:\n- nmae: x\n",
+                "invalid Kustomization",
+            ),
+            (
+                "resources:\n- d.yaml\ncommonLabels:\n  a: 1\n",
+                "invalid Kustomization",
+            ),
+            (
+                "resources:\n- d.yaml\nlabels:\n- pairs:\n    a: b\n  fields:\n  - path: metadata/labels\n    create: false\n",
+                "conflicting fieldspecs",
+            ),
+        ] {
+            let (_d, root) = kz(&[
+                ("root/kustomization.yaml", body),
+                ("root/d.yaml", DEPLOY),
+            ]);
+            let e = build(&root).unwrap_err().to_string();
+            assert!(e.contains(want), "{body}: {e}");
+        }
+    }
+
+    #[test]
+    fn native_build_transforms_list_items_of_nested_bases() {
+        use kubernetes_rs_kubectl::commands::kustomize::build;
+        let (_d, root) = kz(&[
+            ("root/kustomization.yaml", "resources:\n- base\ncommonLabels:\n  outer: o\n"),
+            (
+                "root/base/kustomization.yaml",
+                "resources:\n- list.yaml\ncommonLabels:\n  inner: i\n",
+            ),
+            (
+                "root/base/list.yaml",
+                "apiVersion: v1\nkind: List\nitems:\n- apiVersion: v1\n  kind: Service\n  metadata:\n    name: s\n",
+            ),
+        ]);
+        let docs = build(&root).unwrap();
+        assert_eq!(docs.len(), 1);
+        for key in ["outer", "inner"] {
+            assert!(docs[0]["metadata"]["labels"].get(key).is_some(), "{key}");
+            assert!(docs[0]["spec"]["selector"].get(key).is_some(), "{key}");
+        }
+    }
 }

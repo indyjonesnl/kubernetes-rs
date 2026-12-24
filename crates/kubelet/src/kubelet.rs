@@ -699,7 +699,7 @@ pub struct Kubelet {
     /// `boInitial` from `newCrashLoopBackOff` (10s, or 1s with
     /// `ReduceDefaultCrashLoopBackOffDecay`, clamped to the max).
     pub crash_loop_backoff_initial: Duration,
-    /// Port the kubelet API server listens on (the `--metrics-port` flag).
+    /// Port the kubelet API server listens on (the `--port` flag).
     /// Advertised in the node's `status.daemonEndpoints.kubeletEndpoint.Port`
     /// so the api-server proxies log/exec/metrics requests to the right port.
     /// Every node uses the standard 10250 (each kubelet has its own network
@@ -3251,7 +3251,7 @@ impl Kubelet {
             volumes_in_use: None,
             volumes_attached: None,
             // Advertise the port the kubelet API server actually listens on
-            // (the --metrics-port flag), so the api-server proxies log/exec/
+            // (the --port flag), so the api-server proxies log/exec/
             // metrics to the right port. Every node uses the standard 10250
             // (separate network namespaces, no clash); advertising the actual
             // bind port — rather than hardcoding 10250 — keeps the two in sync

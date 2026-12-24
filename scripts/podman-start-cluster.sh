@@ -135,7 +135,7 @@ podman run -d \
   --kubeconfig /root/.kubernetes-rs/certs/kubelet-node-1.conf \
   --cluster-dns 10.96.0.10 \
   --cluster-domain cluster.local \
-  --metrics-port 10250 \
+  --port 10250 \
   --sync-interval 3
 
 echo "Starting kubelet node-2..."
@@ -157,7 +157,7 @@ podman run -d \
   --kubeconfig /root/.kubernetes-rs/certs/kubelet-node-2.conf \
   --cluster-dns 10.96.0.10 \
   --cluster-domain cluster.local \
-  --metrics-port 10250 \
+  --port 10250 \
   --sync-interval 3
 
 # Start kube-proxy

@@ -297,7 +297,7 @@ mod tests {
                 "/usr/libexec/kubernetes/kubelet-plugins/volume/exec".to_string(),
             ),
             sync_frequency: Some(std::time::Duration::from_secs(15)),
-            metrics_bind_port: Some(10250),
+            port: Some(10250),
             log_level: Some("info".to_string()),
             cluster_service_cidr: Some("10.96.0.0/12".to_string()),
             ..Default::default()
@@ -316,7 +316,7 @@ mod tests {
         assert_eq!(loaded.root_dir, config.root_dir);
         assert_eq!(loaded.volume_dir, config.volume_dir);
         assert_eq!(loaded.sync_frequency, config.sync_frequency);
-        assert_eq!(loaded.metrics_bind_port, config.metrics_bind_port);
+        assert_eq!(loaded.port, config.port);
         assert_eq!(loaded.log_level, config.log_level);
     }
 
@@ -353,7 +353,7 @@ mod tests {
         assert_eq!(runtime.root_dir, cli_root);
         assert_eq!(runtime.volume_dir, cli_volumes);
         assert_eq!(runtime.sync_frequency, 20);
-        assert_eq!(runtime.metrics_bind_port, 9090);
+        assert_eq!(runtime.port, 9090);
         assert_eq!(runtime.log_level, "debug");
     }
 
@@ -373,7 +373,7 @@ mod tests {
         .unwrap();
 
         assert_eq!(runtime.sync_frequency, 10);
-        assert_eq!(runtime.metrics_bind_port, 8082);
+        assert_eq!(runtime.port, 10250);
         assert_eq!(runtime.log_level, "info");
         assert!(runtime.volume_dir.ends_with("volumes"));
     }

@@ -647,7 +647,7 @@ vs_swap_join_worker() {
     --cluster-dns "$clusterdns" \
     --cluster-domain cluster.local \
     --insecure-skip-tls-verify \
-    --metrics-port 10250 --sync-interval 3 >/dev/null
+    --port 10250 --sync-interval 3 >/dev/null
   docker cp "$kc" "${node_container}:/app/admin.conf" \
     || vs_die "failed to copy the node kubeconfig into $node_container" "$VS_EX_NOTUP"
   docker start "$node_container" >/dev/null

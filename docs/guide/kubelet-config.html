@@ -170,10 +170,16 @@
             <td>Pod sync interval in seconds</td>
           </tr>
           <tr>
-            <td><code>--metrics-port</code></td>
-            <td>u16</td>
-            <td><code>8082</code></td>
-            <td>Metrics and configz server port</td>
+            <td><code>--port</code></td>
+            <td>int</td>
+            <td><code>10250</code></td>
+            <td>Port the kubelet serves on</td>
+          </tr>
+          <tr>
+            <td><code>--address</code></td>
+            <td>IP</td>
+            <td><code>0.0.0.0</code></td>
+            <td>Address the kubelet serves on</td>
           </tr>
           <tr>
             <td><code>--cluster-dns</code></td>
@@ -233,7 +239,7 @@ rootDir: <span class="value">/var/lib/kubelet</span>
 volumeDir: <span class="value">/var/lib/kubelet/volumes</span>
 volumePluginDir: <span class="value">/usr/libexec/kubernetes/kubelet-plugins/volume/exec</span>
 syncFrequency: <span class="value">10</span>
-metricsBindPort: <span class="value">8082</span>
+port: <span class="value">10250</span>
 logLevel: <span class="value">info</span>
 clusterServiceCidr: <span class="value">10.96.0.0/12</span></code>
       </pre>
@@ -278,9 +284,14 @@ clusterServiceCidr: <span class="value">10.96.0.0/12</span></code>
             <td>Pod sync interval in seconds (must be &gt; 0)</td>
           </tr>
           <tr>
-            <td><code>metricsBindPort</code></td>
-            <td>u16</td>
-            <td>Port for the metrics server</td>
+            <td><code>port</code></td>
+            <td>int</td>
+            <td>Port the kubelet serves on (default 10250)</td>
+          </tr>
+          <tr>
+            <td><code>address</code></td>
+            <td>String</td>
+            <td>Address the kubelet serves on (default <code>0.0.0.0</code>)</td>
           </tr>
           <tr>
             <td><code>logLevel</code></td>

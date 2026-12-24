@@ -391,9 +391,15 @@ pub struct KubeletConfiguration {
     )]
     pub crash_loop_backoff: Option<CrashLoopBackOffConfig>,
 
-    /// Port for the metrics server
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub metrics_bind_port: Option<u16>,
+    /// `port` (types.go): port of the kubelet server. Unset or 0 is 10250
+    /// (v1beta1/defaults.go:89-91).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port: Option<i32>,
+
+    /// `address` (types.go): address the kubelet server listens on. Unset or
+    /// empty is `0.0.0.0` (v1beta1/defaults.go:86-88).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub address: Option<String>,
 
     /// Log verbosity level
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1245,7 +1251,8 @@ impl Default for KubeletConfiguration {
             tls_cipher_suites: None,
             tls_min_version: None,
             crash_loop_backoff: None,
-            metrics_bind_port: None,
+            port: None,
+            address: None,
             log_level: None,
             cluster_service_cidr: None,
             enable_debugging_handlers: None,
@@ -1731,6 +1738,14 @@ impl KubeletConfiguration {
                     .to_string(),
             );
         }
+        // validation.go:132-134; 0 is defaulted (defaults.go:89-91).
+        if let Some(port) = self.port {
+            if port != 0 && !(1..=65535).contains(&port) {
+                errs.push(format!(
+                    "invalid configuration: port (--port) {port} must be between 1 and 65535, inclusive"
+                ));
+            }
+        }
         // validation.go:78-80.
         if let Some(port) = self.healthz_port {
             if port != 0 && !(1..=65535).contains(&port) {
@@ -1778,13 +1793,6 @@ impl KubeletConfiguration {
                     "syncFrequency of {} seconds is unusually high (> 1 hour)",
                     sync_freq
                 );
-            }
-        }
-
-        // Validate metrics port
-        if let Some(port) = self.metrics_bind_port {
-            if port < 1024 {
-                tracing::warn!("metricsBindPort {} is a privileged port (< 1024)", port);
             }
         }
 
@@ -2192,8 +2200,8 @@ pub struct RuntimeConfig {
     /// Sync frequency in seconds
     pub sync_frequency: u64,
 
-    /// Metrics server port
-    pub metrics_bind_port: u16,
+    /// Port of the kubelet server
+    pub port: u16,
 
     /// Log level
     pub log_level: String,
@@ -2249,7 +2257,7 @@ impl RuntimeConfig {
         cli_volume_dir: Option<String>,
         cli_volume_plugin_dir: Option<String>,
         cli_sync_frequency: Option<u64>,
-        cli_metrics_port: Option<u16>,
+        cli_port: Option<u16>,
         cli_log_level: Option<String>,
         config_file: Option<KubeletConfiguration>,
         node_name: String,
@@ -2290,10 +2298,13 @@ impl RuntimeConfig {
             .or_else(|| config_file.as_ref().and_then(|c| c.sync_frequency_secs()))
             .unwrap_or(10);
 
-        // Determine metrics port
-        let metrics_bind_port = cli_metrics_port
-            .or_else(|| config_file.as_ref().and_then(|c| c.metrics_bind_port))
-            .unwrap_or(8082);
+        // The kubelet server's port (defaults.go:89-91).
+        let port = cli_port
+            .or_else(|| {
+                let port = config_file.as_ref().and_then(|c| c.port)?;
+                u16::try_from(port).ok().filter(|p| *p != 0)
+            })
+            .unwrap_or(10250);
 
         // Determine log level
         let log_level = cli_log_level
@@ -2324,7 +2335,7 @@ impl RuntimeConfig {
             volume_dir: PathBuf::from(volume_dir),
             volume_plugin_dir: PathBuf::from(volume_plugin_dir),
             sync_frequency,
-            metrics_bind_port,
+            port,
             log_level,
             node_name,
             etcd_endpoints,
@@ -2393,7 +2404,7 @@ impl RuntimeConfig {
             self.volume_dir.display(),
             self.volume_plugin_dir.display(),
             self.sync_frequency,
-            self.metrics_bind_port,
+            self.port,
             self.log_level,
             self.etcd_endpoints.join(", ")
         )

@@ -25,9 +25,9 @@ volumePluginDir: /usr/libexec/kubernetes/kubelet-plugins/volume/exec
 # Default: 10
 syncFrequency: 10
 
-# Port for the metrics server
-# Default: 8082
-metricsBindPort: 8082
+# Port the kubelet serves on
+# Default: 10250
+port: 10250
 
 # Log verbosity level
 # Valid values: trace, debug, info, warn, error

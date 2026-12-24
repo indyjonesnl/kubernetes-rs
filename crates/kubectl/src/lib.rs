@@ -10,5 +10,6 @@ pub mod plugin_handler;
 pub mod printers;
 pub mod record;
 pub mod resource_builder;
+pub mod template_flag;
 pub mod types;
 pub mod websocket;

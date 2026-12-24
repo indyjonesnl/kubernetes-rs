@@ -52,7 +52,20 @@ pub async fn execute(
     }
 
     if watch {
-        return execute_watch(client, &path, &type_filters, all_namespaces, no_headers).await;
+        // `ToPrinter` (events.go `ToOptions`) fails before anything is listed.
+        let printer = output
+            .filter(|o| matches!(*o, "json" | "yaml") || super::get::is_template_format(o))
+            .map(super::get::OutputFormat::from_str)
+            .transpose()?;
+        return execute_watch(
+            client,
+            &path,
+            &type_filters,
+            all_namespaces,
+            no_headers,
+            printer,
+        )
+        .await;
     }
 
     let items = list_all_events(client, &path).await?;
@@ -104,6 +117,14 @@ pub async fn execute(
             });
             println!("{}", serde_yaml::to_string(&output_list)?);
         }
+        Some(o) if super::get::is_template_format(o) => {
+            let output_list = serde_json::json!({
+                "apiVersion": "v1",
+                "kind": "EventList",
+                "items": sorted,
+            });
+            super::get::format_output(&output_list, &super::get::OutputFormat::from_str(o)?)?;
+        }
         _ => {
             // Table output
             if !no_headers {
@@ -135,6 +156,7 @@ async fn execute_watch(
     type_filters: &[String],
     all_namespaces: bool,
     no_headers: bool,
+    printer: Option<super::get::OutputFormat>,
 ) -> Result<()> {
     // First list existing events
     let events: Value = client
@@ -148,7 +170,7 @@ async fn execute_watch(
         .cloned()
         .unwrap_or_default();
 
-    if !no_headers {
+    if !no_headers && printer.is_none() {
         if all_namespaces {
             println!(
                 "{:<12} {:<8} {:<6} {:<40} {:<20} {:<}",
@@ -175,7 +197,7 @@ async fn execute_watch(
                 continue;
             }
         }
-        print_event_row(event, all_namespaces);
+        print_watched_event(event, all_namespaces, printer.as_ref())?;
     }
 
     // Get resource version for watch
@@ -199,7 +221,7 @@ async fn execute_watch(
 
     for line in text.lines() {
         if let Ok(watch_event) = serde_json::from_str::<Value>(line) {
-            if let Some(event) = watch_event.get("object") {
+            if let Some(event) = watched_event(&watch_event) {
                 if !type_filters.is_empty() {
                     let event_type = event
                         .get("type")
@@ -212,12 +234,42 @@ async fn execute_watch(
                         continue;
                     }
                 }
-                print_event_row(event, all_namespaces);
+                print_watched_event(event, all_namespaces, printer.as_ref())?;
             }
         }
     }
 
     Ok(())
+}
+
+/// `runWatch`'s guard: deletions (events expire after an hour) and objects
+/// that are not Events (a `Status`, a bookmark) are not printed.
+fn watched_event(watch_event: &Value) -> Option<&Value> {
+    let event_type = watch_event.get("type").and_then(Value::as_str)?;
+    if !matches!(event_type, "ADDED" | "MODIFIED") {
+        return None;
+    }
+    watch_event
+        .get("object")
+        .filter(|o| o.get("kind").and_then(Value::as_str).unwrap_or("Event") == "Event")
+}
+
+/// `runWatch`: every event goes through the selected printer, as a `v1.Event`.
+fn print_watched_event(
+    event: &Value,
+    all_namespaces: bool,
+    printer: Option<&super::get::OutputFormat>,
+) -> Result<()> {
+    let Some(format) = printer else {
+        print_event_row(event, all_namespaces);
+        return Ok(());
+    };
+    let mut event = event.clone();
+    if let Some(object) = event.as_object_mut() {
+        object.entry("apiVersion").or_insert_with(|| "v1".into());
+        object.entry("kind").or_insert_with(|| "Event".into());
+    }
+    super::get::format_output(&event, format)
 }
 
 pub fn parse_for_object(for_obj: &str) -> Result<(String, &str)> {

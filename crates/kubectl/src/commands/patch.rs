@@ -212,6 +212,9 @@ pub(crate) fn print_object(
         Some(OutputFormat::JsonPathAsJson(e)) => {
             write!(out, "{}", evaluate_jsonpath_with(&obj, e, true)?)?
         }
+        Some(OutputFormat::GoTemplate(printer)) => {
+            crate::commands::get::write_go_template(out, printer, &obj)?
+        }
         // Rejected by `printer`.
         Some(_) => bail!("unsupported output format"),
     }

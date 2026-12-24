@@ -105,11 +105,27 @@ pub async fn execute_with_options(client: &ApiClient, options: &ApplyOptions) ->
 
     // Build query-parameter suffix.
     let query = build_query_string(options);
+    // `ToPrinter` parses the template before anything is applied.
+    if let Some(o) = options
+        .output
+        .as_deref()
+        .filter(|o| super::get::is_template_format(o))
+    {
+        super::get::OutputFormat::from_str(o)?;
+    }
 
     // Build the REST mapper once, up front — discovery is a pair of HTTP
     // round-trips, so re-fetching it per document would be wasteful for
     // multi-document manifests.
     let mut mapper = RestMapper::from_server(client).await?;
+
+    // `shouldPrintObject`: any format but `name` prints once, after every
+    // object was applied (`printObjects`).
+    let print_at_end = options
+        .output
+        .as_deref()
+        .is_some_and(|o| !o.is_empty() && o != "name");
+    let mut applied: Vec<ApplyResult> = Vec::new();
 
     for path in &file_paths {
         // Read + split the single source into its YAML documents. Empty
@@ -118,8 +134,23 @@ pub async fn execute_with_options(client: &ApiClient, options: &ApplyOptions) ->
             let result = apply_resource(client, &mut mapper, &value, &query, options).await?;
 
             // Format output based on --output flag
-            format_output(&result, options);
+            if print_at_end {
+                applied.push(result);
+            } else {
+                format_output(&result, options)?;
+            }
         }
+    }
+
+    // Several objects are printed as one `v1.List`.
+    if applied.len() > 1 {
+        let items: Vec<Value> = applied.iter_mut().map(|r| r.response.take()).collect();
+        applied.truncate(1);
+        applied[0].response =
+            serde_json::json!({"apiVersion": "v1", "kind": "List", "metadata": {}, "items": items});
+    }
+    if let Some(result) = applied.first() {
+        format_output(result, options)?;
     }
 
     Ok(())
@@ -273,7 +304,7 @@ impl ApplyResult {
     }
 }
 
-pub fn format_output(result: &ApplyResult, options: &ApplyOptions) {
+pub fn format_output(result: &ApplyResult, options: &ApplyOptions) -> Result<()> {
     match options.output.as_deref() {
         Some("json") => {
             if let Ok(pretty) = serde_json::to_string_pretty(&result.response) {
@@ -287,6 +318,13 @@ pub fn format_output(result: &ApplyResult, options: &ApplyOptions) {
         }
         Some("name") => {
             println!("{}", result.resource_label());
+        }
+        // The template printers (`apply.go` `ToPrinter`).
+        Some(o) if super::get::is_template_format(o) => {
+            let mut object = result.response.clone();
+            super::diff::omit_managed_fields(&mut object);
+            // `printObjects` returns the printer's error.
+            super::get::format_output(&object, &super::get::OutputFormat::from_str(o)?)?;
         }
         _ => {
             // Default: standard kubectl output
@@ -305,6 +343,7 @@ pub fn format_output(result: &ApplyResult, options: &ApplyOptions) {
             println!("{} {action}{dry_run}", result.resource_label());
         }
     }
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------

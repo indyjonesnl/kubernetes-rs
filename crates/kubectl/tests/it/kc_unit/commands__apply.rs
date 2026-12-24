@@ -452,7 +452,7 @@ mod tests {
             response: json!({}),
         };
         let options = ApplyOptions::default();
-        format_output(&result, &options);
+        format_output(&result, &options).unwrap();
     }
 
     #[test]
@@ -465,7 +465,7 @@ mod tests {
             response: json!({}),
         };
         let options = ApplyOptions::default();
-        format_output(&result, &options);
+        format_output(&result, &options).unwrap();
     }
 
     #[test]
@@ -481,7 +481,7 @@ mod tests {
             output: Some("json".to_string()),
             ..Default::default()
         };
-        format_output(&result, &options);
+        format_output(&result, &options).unwrap();
     }
 
     #[test]
@@ -497,7 +497,7 @@ mod tests {
             output: Some("yaml".to_string()),
             ..Default::default()
         };
-        format_output(&result, &options);
+        format_output(&result, &options).unwrap();
     }
 
     #[test]
@@ -513,7 +513,7 @@ mod tests {
             output: Some("name".to_string()),
             ..Default::default()
         };
-        format_output(&result, &options);
+        format_output(&result, &options).unwrap();
     }
 
     #[test]
@@ -792,7 +792,7 @@ mod tests {
         };
         let options = ApplyOptions::default();
         // Should not panic
-        format_output(&result, &options);
+        format_output(&result, &options).unwrap();
     }
 
     #[test]
@@ -808,7 +808,7 @@ mod tests {
             output: Some("name".to_string()),
             ..Default::default()
         };
-        format_output(&result, &options);
+        format_output(&result, &options).unwrap();
     }
 
     #[test]

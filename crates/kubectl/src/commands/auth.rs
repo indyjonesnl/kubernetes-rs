@@ -394,6 +394,11 @@ pub async fn execute(
                 match fmt.as_str() {
                     "json" => println!("{}", serde_json::to_string_pretty(&result)?),
                     "yaml" => println!("{}", serde_yaml::to_string(&result)?),
+                    // A template that cannot be parsed fails the command
+                    // (`ToPrinter` in whoami.go `Complete`).
+                    o if super::get::is_template_format(o) => {
+                        super::get::format_output(&result, &super::get::OutputFormat::from_str(o)?)?
+                    }
                     _ => println!("{}", serde_json::to_string_pretty(&result)?),
                 }
             } else {

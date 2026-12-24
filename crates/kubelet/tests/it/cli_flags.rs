@@ -499,3 +499,84 @@ fn local_storage_capacity_isolation_flag_overrides_the_file() {
     let off = flag(&["kubelet", "--local-storage-capacity-isolation=false"]);
     assert!(!resolve(off, None));
 }
+
+/// `--healthz-port` / `--healthz-bind-address` and the localhost healthz server
+/// (`cmd/kubelet/app/server.go:905-914`).
+mod healthz_server_flag_tests {
+    use super::*;
+
+    fn parse(flags: &[&str]) -> Args {
+        Args::try_parse_from(std::iter::once("kubelet").chain(flags.iter().copied())).unwrap()
+    }
+
+    fn config(yaml: &str) -> KubeletConfiguration {
+        serde_yaml::from_str(&format!(
+            "apiVersion: kubelet.config.k8s.io/v1beta1\nkind: KubeletConfiguration\n{yaml}"
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn flags_override_the_config_file_over_the_defaults() {
+        let file = config("healthzPort: 1234\nhealthzBindAddress: '::'\n");
+        let off = config("healthzPort: 0\n");
+        let at = |address: &str, port| Some((address.to_string(), port));
+        for (flags, file, want) in [
+            (&[][..], None, at("127.0.0.1", 10248)),
+            (&[], Some(&file), at("::", 1234)),
+            (&[], Some(&off), None),
+            (&["--healthz-port=0"], Some(&file), None),
+            (
+                &["--healthz-port=99", "--healthz-bind-address=0.0.0.0"],
+                Some(&file),
+                at("0.0.0.0", 99),
+            ),
+        ] {
+            assert_eq!(
+                healthz_listen_address(&parse(flags), file),
+                want,
+                "{flags:?}"
+            );
+        }
+    }
+
+    /// `ValidateKubeletConfiguration` (validation.go:78-80).
+    #[test]
+    fn an_out_of_range_port_is_invalid() {
+        for port in [-1, 65536] {
+            let errors = config(&format!("healthzPort: {port}\n")).validation_errors();
+            assert!(
+                errors.contains(&format!(
+                    "invalid configuration: healthzPort (--healthz-port) {port} must be between 1 and 65535, inclusive"
+                )),
+                "{errors:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn healthz_answers_ok_on_its_own_plain_http_port() {
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let server = tokio::spawn(kubernetes_rs_kubelet::healthz::serve(
+            "127.0.0.1".to_string(),
+            port,
+        ));
+        let url = format!("http://127.0.0.1:{port}/healthz");
+        let mut response = None;
+        for _ in 0..100 {
+            response = reqwest::get(&url).await.ok();
+            if response.is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let response = response.expect("healthz server");
+        assert_eq!(response.status(), 200);
+        assert_eq!(response.text().await.unwrap(), "ok");
+        server.abort();
+    }
+}

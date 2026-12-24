@@ -50,6 +50,7 @@ mod ephemeral_containers_test;
 mod etc_hosts_hostaliases_test;
 mod eviction_notifier;
 mod eviction_test;
+mod flag_word_separators;
 mod graceful_shutdown_wiring;
 mod hosts_file_test;
 mod image_pull_records;

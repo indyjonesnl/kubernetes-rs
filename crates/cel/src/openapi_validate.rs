@@ -20,6 +20,7 @@
 //! `reflect.Float64` kinds, and `null` is Go's `nil`.
 
 use kubernetes_rs_common::correlated::Corr;
+use kubernetes_rs_common::go_json;
 use kubernetes_rs_resources::crd::{
     JSONSchemaProps, JSONSchemaPropsOrArray, JSONSchemaPropsOrBool, JSONSchemaPropsOrStringArray,
 };
@@ -64,7 +65,7 @@ fn as_f64(v: &Value) -> f64 {
 }
 
 // ---------------------------------------------------------------------------
-// Go formatting helpers (fmt %v, %q, encoding/json floats)
+// Go formatting helpers (fmt %v, %q)
 // ---------------------------------------------------------------------------
 
 /// `(digits, exp10)` of the shortest round-trip form: `d.ddd * 10^exp`.
@@ -144,75 +145,6 @@ fn go_fmt_v_f64(f: f64) -> String {
     } else {
         fmt_f(f < 0.0, &digits, exp)
     }
-}
-
-/// `encoding/json` float encoding (`floatEncoder`): `'f'` unless the
-/// exponent is `< -6` or `>= 21`, then `'e'` with a cleaned exponent.
-fn go_json_f64(f: f64) -> String {
-    if f == 0.0 {
-        return if f.is_sign_negative() {
-            "-0".into()
-        } else {
-            "0".into()
-        };
-    }
-    let (digits, exp) = shortest(f);
-    let abs_lt = exp < -6;
-    let abs_ge = exp >= 21;
-    if abs_lt || abs_ge {
-        fmt_e(f < 0.0, &digits, exp, true)
-    } else {
-        fmt_f(f < 0.0, &digits, exp)
-    }
-}
-
-/// `json.Marshal` of a decoded value (map keys sorted, HTML-escaped strings,
-/// Go float formatting).
-fn go_json(v: &Value) -> String {
-    match v {
-        Value::Null => "null".into(),
-        Value::Bool(b) => b.to_string(),
-        Value::Number(n) => match n.as_i64() {
-            Some(i) => i.to_string(),
-            None => go_json_f64(n.as_f64().unwrap_or(0.0)),
-        },
-        Value::String(s) => go_json_str(s),
-        Value::Array(a) => {
-            let items: Vec<String> = a.iter().map(go_json).collect();
-            format!("[{}]", items.join(","))
-        }
-        Value::Object(m) => {
-            let mut keys: Vec<&String> = m.keys().collect();
-            keys.sort();
-            let items: Vec<String> = keys
-                .iter()
-                .map(|k| format!("{}:{}", go_json_str(k), go_json(&m[*k])))
-                .collect();
-            format!("{{{}}}", items.join(","))
-        }
-    }
-}
-
-fn go_json_str(s: &str) -> String {
-    let mut out = String::from("\"");
-    for c in s.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            '<' => out.push_str("\\u003c"),
-            '>' => out.push_str("\\u003e"),
-            '&' => out.push_str("\\u0026"),
-            '\u{2028}' => out.push_str("\\u2028"),
-            '\u{2029}' => out.push_str("\\u2029"),
-            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-    out
 }
 
 /// `fmt.Sprintf("%v", x)` for a decoded JSON value.
@@ -1310,7 +1242,7 @@ fn data_bad_value(d: &Value) -> BadValue {
             None => BadValue::Marshaled(go_fmt_v_f64(n.as_f64().unwrap_or(0.0))),
         },
         Value::String(s) => BadValue::String(s.clone()),
-        other => BadValue::Marshaled(go_json(other)),
+        other => BadValue::Marshaled(go_json::marshal(other)),
     }
 }
 
@@ -1349,7 +1281,7 @@ fn to_field_errors(fld_path: &Path, result: Res) -> Vec<FieldError> {
                     .iter()
                     .map(|v| match v {
                         Value::String(s) => go_quote(s),
-                        other => go_quote(&go_json(other)),
+                        other => go_quote(&go_json::marshal(other)),
                     })
                     .collect();
                 let detail = if values.is_empty() {

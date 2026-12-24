@@ -219,3 +219,42 @@ mod create {
         );
     }
 }
+
+/// Hashes of `getPatch` output computed in Go (`HashControllerRevision`,
+/// pkg/controller/history/controller_history.go:92-104): `json.Marshal` escapes
+/// `<`, `>`, `&`, U+2028 and U+2029 in the hashed bytes.
+#[test]
+fn hash_matches_upstream_over_marshalled_data() {
+    let patch = |command: Option<&str>| {
+        let mut container = serde_json::json!({"name": "web", "image": "nginx"});
+        if let Some(command) = command {
+            container["command"] = serde_json::json!(["sh", "-c", command]);
+        }
+        serde_json::json!({"spec": {"template": {
+            "$patch": "replace",
+            "metadata": {"labels": {"app": "web"}},
+            "spec": {"containers": [container]},
+        }}})
+    };
+    let plain = rev("r", 1, patch(None));
+    assert_eq!(hash_controller_revision(&plain, None), "cb4d6c4bd");
+    assert_eq!(hash_controller_revision(&plain, Some(3)), "96fccfb99");
+    let escaped = rev("r", 1, patch(Some("a < b && c > d\u{2028}\u{2029}")));
+    assert_eq!(hash_controller_revision(&escaped, None), "78dccbdc4f");
+    assert_eq!(hash_controller_revision(&escaped, Some(3)), "778cd97bcb");
+}
+
+/// `HashControllerRevision` takes the data as it is: an `int64` that a
+/// `float64` cannot hold, as the DaemonSet `getPatch` keeps it
+/// (pkg/controller/daemon/update.go, `apimachinery/pkg/util/json`), is not
+/// rounded. Hashes computed in Go.
+#[test]
+fn hash_keeps_int64_precision() {
+    let data = serde_json::json!({"spec": {"template": {
+        "$patch": "replace",
+        "spec": {"terminationGracePeriodSeconds": 9_007_199_254_740_993_i64},
+    }}});
+    let revision = rev("r", 1, data);
+    assert_eq!(hash_controller_revision(&revision, None), "6f6c6b88dc");
+    assert_eq!(hash_controller_revision(&revision, Some(3)), "688c55dc86");
+}

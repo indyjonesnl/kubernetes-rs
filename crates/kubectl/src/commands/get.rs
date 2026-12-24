@@ -678,45 +678,6 @@ async fn watch_resources(
 }
 
 /// Why the fetch loop of `get` ends early.
-enum Stop {
-    Err(anyhow::Error),
-    Watch {
-        list_path: String,
-        name: Option<String>,
-        kind: String,
-    },
-}
-
-/// The builder checks of a watch: a single resource type
-/// (`SingleResourceType`), and a name neither across all namespaces nor with a
-/// selector (resource/builder.go).
-fn watch_target(
-    list_path: String,
-    kind: String,
-    name: Option<&str>,
-    resource_types: &[&str],
-    across_namespaces: bool,
-    has_selector: bool,
-) -> Stop {
-    let error = if resource_types.len() > 1 {
-        Some("you may only specify a single resource type")
-    } else if name.is_some() && across_namespaces {
-        Some("a resource cannot be retrieved by name across all namespaces")
-    } else if name.is_some() && has_selector {
-        Some("name cannot be provided when a selector is specified")
-    } else {
-        None
-    };
-    match error {
-        Some(message) => Stop::Err(anyhow::anyhow!("error: {message}")),
-        None => Stop::Watch {
-            list_path,
-            name: name.map(str::to_string),
-            kind,
-        },
-    }
-}
-
 /// The curated set of kinds expanded by `get all`. Mirrors the legacy behavior
 /// (pods, services, deployments, statefulsets, daemonsets, jobs, cronjobs).
 /// Kinds the server doesn't serve are skipped at resolve time.
@@ -957,7 +918,7 @@ fn encode_query(query: &str) -> String {
 pub async fn execute_enhanced(
     client: &ApiClient,
     resource_type: &str,
-    name: Option<&str>,
+    names: &[String],
     namespace: Option<&str>,
     all_namespaces: bool,
     output: Option<&str>,
@@ -972,7 +933,7 @@ pub async fn execute_enhanced(
     execute_enhanced_with(
         client,
         resource_type,
-        name,
+        names,
         namespace,
         all_namespaces,
         output,
@@ -993,7 +954,7 @@ pub async fn execute_enhanced(
 pub async fn execute_enhanced_with(
     client: &ApiClient,
     resource_type: &str,
-    name: Option<&str>,
+    names: &[String],
     namespace: Option<&str>,
     all_namespaces: bool,
     output: Option<&str>,
@@ -1056,104 +1017,127 @@ pub async fn execute_enhanced_with(
     // behavior). Each is resolved via the mapper; kinds the server doesn't
     // serve are silently skipped rather than erroring out.
     let is_all = resource_type.eq_ignore_ascii_case("all");
-
-    // Support comma-separated resource types: "pods,services"
-    let resource_types: Vec<&str> = if is_all {
-        ALL_RESOURCE_KINDS.to_vec()
+    let mut args = vec![if is_all {
+        ALL_RESOURCE_KINDS.join(",")
     } else {
-        resource_type.split(',').collect()
-    };
+        resource_type.to_string()
+    }];
+    args.extend_from_slice(names);
+    let requests = crate::resource_builder::resource_requests(&args)?;
+    let subresource = extras.subresource.as_deref().filter(|s| !s.is_empty());
+    let named = requests.iter().any(|(_, n)| n.is_some());
+
+    // resource/builder.go `visitorResult` and `visitBySelector`: these fail the
+    // whole command before any request.
+    let has_selector = [selector, field_selector]
+        .iter()
+        .any(|v| v.is_some_and(|v| !v.trim().is_empty()));
+    if named && has_selector {
+        if resource_type.contains('/') {
+            anyhow::bail!(
+                "selectors and the all flag cannot be used when passing resource/name arguments"
+            );
+        }
+        anyhow::bail!("name cannot be provided when a selector is specified");
+    }
+    if subresource.is_some() && requests.iter().any(|(_, n)| n.is_none()) {
+        anyhow::bail!("subresource cannot be used when bulk resources are specified");
+    }
+
+    // Every type is mapped before anything is fetched (builder.go `mappingFor`).
+    let mut resolved: Vec<(crate::discovery::ResourceMapping, Option<String>)> = Vec::new();
+    for (rtype, name) in requests {
+        // Under `get all` an unservable kind is skipped instead of failing the
+        // whole command.
+        let mapping = match mapper.resolve_or_refresh(client, &rtype).await.cloned() {
+            Some(m) => m,
+            None if is_all => continue,
+            None => anyhow::bail!("error: the server doesn't have a resource type \"{rtype}\""),
+        };
+        if name.is_some() && all_namespaces && mapping.namespaced {
+            anyhow::bail!("error: a resource cannot be retrieved by name across all namespaces");
+        }
+        resolved.push((mapping, name));
+    }
+
+    if watch || extras.watch_only {
+        // get.go watch(): `SingleResourceType`, and `Result.Watch` takes one
+        // source.
+        let Some((mapping, name)) = resolved.first() else {
+            return Ok(());
+        };
+        if resolved.iter().any(|(m, _)| !same_gvk(m, mapping)) {
+            anyhow::bail!("error: you may only specify a single resource type");
+        }
+        if resolved.len() > 1 {
+            anyhow::bail!(
+                "error: you may only watch a single resource or type of resource at a time"
+            );
+        }
+        let kind = if mapping.group.is_empty() {
+            mapping.kind.clone()
+        } else {
+            format!("{}.{}", mapping.kind, mapping.group)
+        };
+        // ops::list_path applies the all-namespaces cluster-wide override, so
+        // `get pods -A --watch` hits `/api/v1/pods`.
+        let list_path = crate::ops::list_path(mapping, namespace, all_namespaces);
+        return match watch_resources(
+            client,
+            &list_path,
+            name.as_deref(),
+            &watch_list_query,
+            &watch_query_string,
+            extras,
+            &kind,
+            output,
+            no_headers,
+        )
+        .await
+        {
+            // get.go:625-629: NotFound from the watch lookup is ignored with the flag.
+            Err(e) if ignore_not_found && kubernetes_rs_client::api_status::is_not_found(&e) => {
+                Ok(())
+            }
+            other => other,
+        };
+    }
 
     // get.go `Run`: `r.Infos()` fetches every requested resource before anything
     // is printed, which lets `multipleGVKsRequested(infos)` (:815) look at the
     // objects that were actually returned. Phase 1 fetches, phase 2 prints.
+    let human = is_human_output(output)?;
+    // `IntoSingleItemImplied`: exactly one object was asked for by name.
+    let single_implied = !is_all && named && resolved.len() == 1;
     let mut fetched: Vec<(crate::discovery::ResourceMapping, Fetched)> = Vec::new();
-    // A failing kind stops the fetch loop, but the kinds fetched before it are
-    // still printed first (as when printing and fetching were interleaved).
-    let mut stop: Option<Stop> = None;
-
-    for rtype in &resource_types {
-        // Support type/name syntax: "pod/nginx"
-        let (resolved_type, slash_name) = parse_resource_slash(rtype.trim());
-        let effective_name = slash_name.or(if resource_types.len() == 1 {
-            name
-        } else {
-            None
-        });
-
-        // Resolve the resource type via the discovery mapper. Under `get all`
-        // an unservable kind is skipped instead of failing the whole command.
-        let mapping = match mapper
-            .resolve_or_refresh(client, resolved_type)
-            .await
-            .cloned()
-        {
-            Some(m) => m,
-            None if is_all => continue,
-            None => {
-                stop = Some(Stop::Err(anyhow::anyhow!(
-                    "error: the server doesn't have a resource type \"{}\"",
-                    resolved_type
-                )));
-                break;
-            }
-        };
-
-        if watch || extras.watch_only {
-            // Build the watch collection path from the mapping. ops::list_path
-            // applies the all-namespaces cluster-wide override (no namespace
-            // segment), so `get pods -A --watch` hits `/api/v1/pods`.
-            let kind = if mapping.group.is_empty() {
-                mapping.kind.clone()
-            } else {
-                format!("{}.{}", mapping.kind, mapping.group)
-            };
-            stop = Some(watch_target(
-                crate::ops::list_path(&mapping, namespace, all_namespaces),
-                kind,
-                effective_name,
-                &resource_types,
-                mapping.namespaced && all_namespaces,
-                selector.is_some() || field_selector.is_some(),
-            ));
-            break;
-        }
-
+    // `ContinueOnError` (get.go:471): a failed request does not stop the others.
+    let mut errs: Vec<anyhow::Error> = Vec::new();
+    for (mapping, name) in resolved {
         match fetch_kind(
             client,
             &mapping,
-            effective_name,
+            name.as_deref(),
             namespace,
             all_namespaces,
             output,
             &query_string,
             sort_by,
-            extras.subresource.as_deref().filter(|s| !s.is_empty()),
+            subresource,
         )
         .await
         {
+            Ok(f) if human => push_human(&mut fetched, mapping, f),
             Ok(f) => fetched.push((mapping, f)),
-            // get.go:477-478 IgnoreErrors(IsNotFound) + ContinueOnError (:471):
-            // drop this resource's NotFound and keep going.
-            Err(e) if ignore_not_found && kubernetes_rs_client::api_status::is_not_found(&e) => {
-                continue
-            }
-            Err(e) => {
-                stop = Some(Stop::Err(e));
-                break;
-            }
+            // get.go:477-478 IgnoreErrors(IsNotFound).
+            Err(e) if ignore_not_found && kubernetes_rs_client::api_status::is_not_found(&e) => {}
+            Err(e) => errs.push(e),
         }
     }
 
     // get.go:484 `!o.IsHumanReadablePrinter` -> printGeneric.
-    let watching = matches!(stop, Some(Stop::Watch { .. }));
-    if !watching && !is_human_output(output)? {
-        // `IntoSingleItemImplied`: exactly one object was asked for by name.
-        let single_implied = !is_all
-            && resource_types.len() == 1
-            && (name.is_some() || parse_resource_slash(resource_types[0].trim()).1.is_some());
-        // A request that failed before anything was fetched prints no List.
-        if stop.is_none() || !fetched.is_empty() {
+    if !human {
+        // printGeneric returns at once when the single item failed.
+        if !(single_implied && !errs.is_empty()) {
             print_generic(
                 fetched,
                 output,
@@ -1164,10 +1148,7 @@ pub async fn execute_enhanced_with(
                 extras.show_managed_fields,
             )?;
         }
-        return match stop {
-            Some(Stop::Err(e)) => Err(e),
-            _ => Ok(()),
-        };
+        return crate::resource_builder::aggregate(errs).map_or(Ok(()), Err);
     }
 
     // get.go:815-826 multipleGVKsRequested(infos): the kind prefix is used only
@@ -1192,15 +1173,10 @@ pub async fn execute_enhanced_with(
     // Tracks whether any kind produced output (drives the blank-line separators
     // between non-empty kinds).
     let mut printed_any = false;
-    for (idx, (mapping, f)) in fetched.into_iter().enumerate() {
-        // `get all` and --ignore-not-found separate only from kinds that printed;
-        // the legacy comma-list behaviour puts a blank line before every kind
-        // after the first, printed or not.
-        let leading_separator = if is_all || ignore_not_found {
-            printed_any
-        } else {
-            idx > 0
-        };
+    for (mapping, f) in fetched {
+        // get.go: kinds are separated only after written output, and not with
+        // --no-headers.
+        let leading_separator = printed_any && !no_headers;
         let printed = render_kind(
             &mapping,
             f,
@@ -1218,7 +1194,7 @@ pub async fn execute_enhanced_with(
 
     // get.go:566-573: if no output was written, no error occurred and
     // NotFound is not being ignored, say so once for the whole command.
-    if !printed_any && !ignore_not_found && stop.is_none() {
+    if !printed_any && !ignore_not_found && errs.is_empty() {
         if !all_namespaces && all_namespaced {
             eprintln!(
                 "No resources found in {} namespace.",
@@ -1229,36 +1205,32 @@ pub async fn execute_enhanced_with(
         }
     }
 
-    match stop {
-        None => Ok(()),
-        Some(Stop::Err(e)) => Err(e),
-        Some(Stop::Watch {
-            list_path,
-            name,
-            kind,
-        }) => {
-            // get.go:625-629: NotFound from the watch lookup is ignored with the flag.
-            match watch_resources(
-                client,
-                &list_path,
-                name.as_deref(),
-                &watch_list_query,
-                &watch_query_string,
-                extras,
-                &kind,
-                output,
-                no_headers,
-            )
-            .await
-            {
-                Err(e)
-                    if ignore_not_found && kubernetes_rs_client::api_status::is_not_found(&e) =>
-                {
-                    Ok(())
-                }
-                other => other,
-            }
+    crate::resource_builder::aggregate(errs).map_or(Ok(()), Err)
+}
+
+fn same_gvk(a: &crate::discovery::ResourceMapping, b: &crate::discovery::ResourceMapping) -> bool {
+    (&a.group, &a.version, &a.kind) == (&b.group, &b.version, &b.kind)
+}
+
+/// get.go `shouldGetNewPrinterForMapping`: consecutive results of one kind
+/// share a printer, so their rows form one table under one header.
+fn push_human(
+    fetched: &mut Vec<(crate::discovery::ResourceMapping, Fetched)>,
+    mapping: crate::discovery::ResourceMapping,
+    f: Fetched,
+) {
+    let f = match f {
+        Fetched::Single(value) => match crate::printers::table::Table::from_value(&value) {
+            Some(table) => Fetched::Table(table),
+            None => Fetched::Single(value),
+        },
+        f => f,
+    };
+    match (fetched.last_mut(), f) {
+        (Some((last, Fetched::Table(table))), Fetched::Table(next)) if same_gvk(last, &mapping) => {
+            table.rows.extend(next.rows);
         }
+        (_, f) => fetched.push((mapping, f)),
     }
 }
 
@@ -1413,10 +1385,6 @@ async fn fetch_kind(
     use crate::printers::table::{Table, TABLE_ACCEPT};
 
     let human = is_human_output(output)?;
-    // resource/builder.go `visitorResult`: only named objects have subresources.
-    if name.is_none() && subresource.is_some() {
-        anyhow::bail!("subresource cannot be used when bulk resources are specified");
-    }
     if let Some(n) = name {
         // Single-resource GET. selectors are not forwarded to single-item
         // by-name GETs (they don't apply).
@@ -1432,7 +1400,10 @@ async fn fetch_kind(
             } else {
                 None
             };
-            let path = crate::ops::build_path(mapping, ns, Some(&target));
+            let mut path = crate::ops::build_path(mapping, ns, Some(&target));
+            if sort_by.is_some() {
+                path.push_str("?includeObject=Object");
+            }
             client
                 .get_with_accept(&path, TABLE_ACCEPT)
                 .await

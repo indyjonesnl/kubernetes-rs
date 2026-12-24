@@ -244,7 +244,8 @@ kubernetes-rs-kubelet [--hostname-override <NAME>] [OPTIONS]
 | `--volume-dir` | — | Directory for volume data |
 | `--volume-plugin-dir` | — | Directory where volume plugins are installed |
 | `--sync-interval` | — | Sync interval (seconds) |
-| `--metrics-port` | — | Metrics/read-only server port (`:10250` in compose) |
+| `--port` | `10250` | Port the kubelet serves on |
+| `--address` | `0.0.0.0` | Address the kubelet serves on |
 | `--cluster-dns` | *(none)* | Cluster DNS Service IP |
 | `--cluster-domain` | *(none)* | Cluster domain suffix |
 | `--network` | `kubernetes-rs-network` | Container network pods attach to |

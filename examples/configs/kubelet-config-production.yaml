@@ -20,5 +20,5 @@ logLevel: info
 # Standard sync interval
 syncFrequency: 10
 
-# Standard metrics port (Prometheus compatible)
-metricsBindPort: 10255
+# Port the kubelet serves on
+port: 10250

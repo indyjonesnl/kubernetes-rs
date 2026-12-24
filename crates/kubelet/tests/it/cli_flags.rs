@@ -629,6 +629,39 @@ mod healthz_server_flag_tests {
         }
     }
 
+    /// `--address` / `--port` over `address` / `port` over the defaults
+    /// (defaults.go:86-91), and validation.go:132-134.
+    #[test]
+    fn the_server_address_and_port_come_from_flags_then_the_file() {
+        let file = config("port: 1234\naddress: '::1'\n");
+        let zero = config("port: 0\naddress: ''\n");
+        for (flags, file, want) in [
+            (&[][..], None, "0.0.0.0:10250"),
+            (&[], Some(&zero), "0.0.0.0:10250"),
+            (&[], Some(&file), "[::1]:1234"),
+            (
+                &["--port=99", "--address=127.0.0.1"],
+                Some(&file),
+                "127.0.0.1:99",
+            ),
+        ] {
+            assert_eq!(
+                server_listen_address(&parse(flags), file)
+                    .unwrap()
+                    .to_string(),
+                want,
+                "{flags:?}"
+            );
+        }
+        for flag in ["--port=0", "--port=65536", "--port=-1"] {
+            assert!(
+                server_listen_address(&parse(&[flag]), None).is_err(),
+                "{flag}"
+            );
+        }
+        assert!(Args::try_parse_from(["kubelet", "--metrics-port=1"]).is_err());
+    }
+
     /// `ValidateKubeletConfiguration` (validation.go:78-80).
     #[test]
     fn an_out_of_range_port_is_invalid() {

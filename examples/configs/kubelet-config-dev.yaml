@@ -19,5 +19,5 @@ logLevel: debug
 # Faster sync for quicker feedback during development
 syncFrequency: 5
 
-# Standard metrics port
-metricsBindPort: 8082
+# Port the kubelet serves on
+port: 10250

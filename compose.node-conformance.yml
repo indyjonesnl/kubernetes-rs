@@ -179,7 +179,7 @@ services:
     # already be above kubelet's default disk-pressure thresholds. Keep memory
     # eviction enabled, but disable disk-based eviction for this harness so the
     # suite exercises pod behavior instead of host free-space variance.
-    command: ["--hostname-override", "node-1", "--fail-swap-on=false", "--etcd-servers", "http://rhino:2379", "--cluster-dns", "10.96.0.10", "--cluster-domain", "cluster.local", "--metrics-port", "10250", "--sync-interval", "3", "--eviction-hard", "memory.available<100Mi"]
+    command: ["--hostname-override", "node-1", "--fail-swap-on=false", "--etcd-servers", "http://rhino:2379", "--cluster-dns", "10.96.0.10", "--cluster-domain", "cluster.local", "--port", "10250", "--sync-interval", "3", "--eviction-hard", "memory.available<100Mi"]
 
   scheduler:
     build:
@@ -242,7 +242,7 @@ services:
       # 10250 is the single kubelet HTTP server port. The kubelet binary
       # merges metrics + /configz + the read-only server router (/healthz,
       # /pods, /runningpods, /stats/summary) onto one axum app behind
-      # `--metrics-port` (crates/kubelet/src/main.rs). The api-server's
+      # `--port` (crates/kubelet/src/cli.rs). The api-server's
       # node-proxy handler reaches the kubelet at whatever port
       # `node.status.daemonEndpoints.kubeletEndpoint.port` advertises —
       # set to 10250 in kubelet.rs:518-522. The earlier 10249/10250 split

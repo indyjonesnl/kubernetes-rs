@@ -44,7 +44,7 @@ kubelet \
   --root-dir=/var/lib/kubelet \
   --log-level=info \
   --sync-interval=10 \
-  --metrics-port=8082
+  --port=10250
 ```
 
 ### 2. Configuration File (Production)
@@ -116,7 +116,8 @@ kubelet --hostname-override=node-1 --config=config.yaml --volume-dir=/cli/volume
 | `--volume-plugin-dir` | path | `/usr/libexec/kubernetes/kubelet-plugins/volume/exec` | Directory for volume plugins |
 | `--log-level` | string | `info` | Log verbosity (trace, debug, info, warn, error) |
 | `--sync-interval` | uint64 | `10` | Pod sync frequency in seconds |
-| `--metrics-port` | uint16 | `8082` | Port for metrics server |
+| `--port` | int | `10250` | Port the kubelet serves on |
+| `--address` | IP | `0.0.0.0` | Address the kubelet serves on |
 
 ### Help and Version
 
@@ -146,7 +147,7 @@ volumePluginDir: /usr/libexec/kubernetes/kubelet-plugins/volume/exec
 syncFrequency: 10
 
 # Port for the metrics server
-metricsBindPort: 8082
+port: 10250
 
 # Log verbosity level
 logLevel: info
@@ -162,7 +163,8 @@ logLevel: info
 | `volumeDir` | string | No | Directory for volume data |
 | `volumePluginDir` | string | No | Directory for volume plugins |
 | `syncFrequency` | integer | No | Sync interval in seconds (must be > 0) |
-| `metricsBindPort` | integer | No | Metrics server port |
+| `port` | integer | No | Port the kubelet serves on (default 10250) |
+| `address` | string | No | Address the kubelet serves on (default `0.0.0.0`) |
 | `logLevel` | string | No | One of: trace, debug, info, warn, error |
 
 ### Validation Rules
@@ -188,7 +190,7 @@ rootDir: ./kubelet-data
 volumeDir: ./volumes
 logLevel: debug
 syncFrequency: 5
-metricsBindPort: 8082
+port: 10250
 ```
 
 ```bash
@@ -211,7 +213,7 @@ volumeDir: /var/lib/kubelet/volumes
 volumePluginDir: /usr/libexec/kubernetes/kubelet-plugins/volume/exec
 logLevel: info
 syncFrequency: 10
-metricsBindPort: 10255
+port: 10250
 ```
 
 ```bash

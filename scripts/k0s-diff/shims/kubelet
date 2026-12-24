@@ -30,7 +30,7 @@
 # (crates/kubelet-runtime/src/config.rs) types syncFrequency as u64 and hard-fails the
 # whole file on the type mismatch ("invalid type: string \"0s\", expected u64").
 # kubernetes-rs only reads a handful of fields from --config (rootDir, syncFreq,
-# metricsBindPort, logLevel) — we pass --root-dir explicitly and extract
+# port, logLevel) — we pass --root-dir explicitly and extract
 # clusterDNS/clusterDomain below — so dropping --config loses nothing reachable
 # and lets the kubelet start. This K8s-Duration parse gap is recorded for a
 # GitHub issue (see task-4-report.md).

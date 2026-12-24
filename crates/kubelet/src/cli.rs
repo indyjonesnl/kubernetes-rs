@@ -142,9 +142,14 @@ pub struct Args {
     #[arg(long)]
     pub sync_interval: Option<u64>,
 
-    /// Metrics server port
+    /// The port for the kubelet to serve on (upstream `--port`, default 10250).
+    #[arg(long, allow_negative_numbers = true)]
+    pub port: Option<i32>,
+
+    /// The IP address for the kubelet to serve on (upstream `--address`,
+    /// default `0.0.0.0`; `::` listens on all families).
     #[arg(long)]
-    pub metrics_port: Option<u16>,
+    pub address: Option<std::net::IpAddr>,
 
     /// The port of the localhost healthz endpoint, 0 to disable (upstream
     /// `--healthz-port`, default 10248).
@@ -637,10 +642,57 @@ pub fn load_config_file(args: &Args, path: &str) -> Result<KubeletConfiguration>
         config.run_once = v;
     }
     apply_image_pull_flags(args, &mut config);
+    apply_server_flags(args, &mut config);
     apply_healthz_flags(args, &mut config);
     apply_process_limit_flags(args, &mut config);
     config.validate()?;
     Ok(config)
+}
+
+/// The server half of `kubeletConfigFlagPrecedence` (server.go:408-431).
+fn apply_server_flags(args: &Args, config: &mut KubeletConfiguration) {
+    if let Some(v) = args.port {
+        config.port = Some(v);
+    }
+    if let Some(v) = args.address {
+        config.address = Some(v.to_string());
+    }
+}
+
+/// Where the kubelet server listens: the flags over the config file over the
+/// v1beta1 defaults (defaults.go:86-91). A `--port` of 0 is invalid
+/// (validation.go:132-134), a file's is the default.
+pub fn server_listen_address(
+    args: &Args,
+    config: Option<&KubeletConfiguration>,
+) -> anyhow::Result<std::net::SocketAddr> {
+    let port = match args.port {
+        Some(flag) => u16::try_from(flag)
+            .ok()
+            .filter(|p| *p != 0)
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "invalid configuration: port (--port) {flag} must be between 1 and 65535, inclusive"
+                )
+            })?,
+        None => config
+            .and_then(|c| c.port)
+            .and_then(|p| u16::try_from(p).ok())
+            .filter(|p| *p != 0)
+            .unwrap_or(10250),
+    };
+    let address = match args.address {
+        Some(flag) => flag,
+        None => match config.and_then(|c| c.address.as_deref()) {
+            None | Some("") => std::net::Ipv4Addr::UNSPECIFIED.into(),
+            Some(file) => file.parse().map_err(|_| {
+                anyhow::anyhow!(
+                    "invalid configuration: address (--address) {file:?} is not an IP address"
+                )
+            })?,
+        },
+    };
+    Ok(std::net::SocketAddr::new(address, port))
 }
 
 /// The healthz half of `kubeletConfigFlagPrecedence` (server.go:408-431).
@@ -1016,6 +1068,7 @@ pub async fn run_cli() -> Result<()> {
         .as_ref()
         .is_none_or(|c| c.debug_flags_handler_enabled());
 
+    let server_address = server_listen_address(&args, config_file.as_ref())?;
     let healthz_address = healthz_listen_address(&args, config_file.as_ref());
     let (oom_score_adj, max_open_files) = process_limits(&args, config_file.as_ref());
     let dns_settings = resolve_dns_settings(&args, config_file.as_ref());
@@ -1025,7 +1078,7 @@ pub async fn run_cli() -> Result<()> {
         args.volume_dir,
         args.volume_plugin_dir,
         args.sync_interval,
-        args.metrics_port,
+        Some(server_address.port()),
         args.log_level,
         config_file.clone(),
         node_name,
@@ -1195,7 +1248,8 @@ pub async fn run_cli() -> Result<()> {
         sync_frequency: Some(std::time::Duration::from_secs(
             runtime_config.sync_frequency,
         )),
-        metrics_bind_port: Some(runtime_config.metrics_bind_port),
+        port: Some(i32::from(server_address.port())),
+        address: Some(server_address.ip().to_string()),
         log_level: Some(runtime_config.log_level.clone()),
         cluster_service_cidr: None, // Not exposed in config endpoint
         ..Default::default()
@@ -1204,11 +1258,7 @@ pub async fn run_cli() -> Result<()> {
     let kubelet_config_clone = kubelet_config.clone();
 
     // Start metrics and config server
-    let metrics_addr = format!("0.0.0.0:{}", runtime_config.metrics_bind_port);
-    info!(
-        "Starting kubelet API server on {} (metrics + configz)",
-        metrics_addr
-    );
+    info!("Starting kubelet API server on {server_address} (metrics + configz)");
 
     // Create kubelet before starting the API server so /healthz can read
     // the live sync-loop monitor.
@@ -1235,7 +1285,7 @@ pub async fn run_cli() -> Result<()> {
             runtime_config.kubernetes_service_host.clone(),
             runtime_config.root_dir.clone(),
             eviction_manager,
-            runtime_config.metrics_bind_port,
+            runtime_config.port,
             dns_settings.allowed_unsafe_sysctls.clone(),
             node_ips,
             external_cloud_provider,
@@ -1498,7 +1548,6 @@ pub async fn run_cli() -> Result<()> {
         // Serve the kubelet API port over HTTPS (#1644): a vanilla api-server
         // proxies logs/exec/attach/metrics to `https://<nodeIP>:10250` and will
         // not talk plain HTTP to a kubelet.
-        let addr: std::net::SocketAddr = metrics_addr.parse().expect("valid metrics addr");
         let tls_files = match (&tls_cert_file, &tls_private_key_file) {
             (Some(c), Some(k)) => Some((c.as_str(), k.as_str())),
             (None, None) => None,
@@ -1511,7 +1560,7 @@ pub async fn run_cli() -> Result<()> {
             Some(&tls_policy),
         )
         .expect("build kubelet serving TLS config");
-        axum_server::bind_rustls(addr, tls.clone())
+        axum_server::bind_rustls(server_address, tls.clone())
             .acceptor(serving_tls::PeerCertAcceptor::new(tls))
             .serve(app.into_make_service())
             .await

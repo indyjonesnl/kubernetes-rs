@@ -318,10 +318,9 @@ async fn endpointslice_should_create_empty_slice_when_selector_matches_no_pods()
         slices[0].endpoints.is_empty(),
         "selector matches no pods → endpoints must be empty"
     );
-    assert!(
-        !slices[0].ports.is_empty(),
-        "ports must still be copied from the service"
-    );
+    // "Expected EndpointSlice to have 0 ports" without pods
+    // (test/e2e/network/endpointslice.go:721-722).
+    assert!(slices[0].ports.is_empty());
 }
 
 /// [sig-network] EndpointSlice should create Endpoints and EndpointSlices for Pods matching a Service [Conformance]

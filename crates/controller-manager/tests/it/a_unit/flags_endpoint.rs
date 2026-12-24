@@ -20,7 +20,6 @@ fn defaults_validate() {
     let f = parse(&[]);
     assert_eq!(f, EndpointFlags::default());
     assert!(f.validate().is_empty());
-    assert!(f.given().is_empty());
 }
 
 // options_test.go:1094-1171 expectedErrorSubString cases.
@@ -66,16 +65,6 @@ fn bounds_match_upstream_messages() {
     }
 }
 
-#[test]
-fn non_default_values_are_reported() {
-    let f = parse(&[
-        "--endpoint-updates-batch-period=500ms",
-        "--max-endpoints-per-slice=50",
-    ]);
-    assert_eq!(f.given(), vec!["--max-endpoints-per-slice"]);
-    assert!(f.validate().is_empty());
-}
-
 // ApplyTo (options/endpointcontroller.go, endpointslicecontroller.go).
 #[test]
 fn values_reach_the_controller_options() {
@@ -84,6 +73,7 @@ fn values_reach_the_controller_options() {
         "--endpoint-updates-batch-period=500ms",
         "--concurrent-service-endpoint-syncs=9",
         "--endpointslice-updates-batch-period=2s",
+        "--max-endpoints-per-slice=50",
     ]);
     let endpoints = f.endpoints_options();
     assert_eq!(endpoints.concurrent_syncs, 7);
@@ -91,7 +81,7 @@ fn values_reach_the_controller_options() {
     let slices = f.endpointslice_options();
     assert_eq!(slices.concurrent_syncs, 9);
     assert_eq!(slices.batch_period.as_secs(), 2);
-    assert!(f.given().is_empty());
+    assert_eq!(slices.max_endpoints_per_slice, 50);
 }
 
 // EndpointControllerOptions.Validate() accepts any worker count; Run's
@@ -125,8 +115,6 @@ fn negative_batch_periods_accepted() {
         -60_000_000_000
     );
     assert!(f.validate().is_empty());
-    // The periods are honoured, so none is reported as ignored.
-    assert!(f.given().is_empty());
     assert!(f.endpoints_options().batch_period.is_zero());
     assert!(f.endpointslice_options().batch_period.is_zero());
     assert!(f.mirroring_options().batch_period.is_zero());

@@ -5,10 +5,8 @@
 //! (`AddFlags`, `Validate`; the bounds are the `min*`/`max*` constants there).
 //! Defaults come from `pkg/controller/{endpoint,endpointslice,endpointslicemirroring}/config/v1alpha1/defaults.go`.
 //!
-//! The `--mirroring-*` flags configure the EndpointSlice mirroring controller
-//! (`mirroring_options`), as do the concurrency and batch period flags of the
-//! Endpoints and EndpointSlice controllers. `--max-endpoints-per-slice` is
-//! reported as accepted-but-ignored (see `given`).
+//! Each option struct's `ApplyTo` is a `*_options` method; the `--mirroring-*`
+//! flags configure the EndpointSlice mirroring controller (`mirroring_options`).
 
 use clap::Args;
 use kubernetes_rs_controller_endpoints::endpointslicemirroring::Options;
@@ -141,14 +139,14 @@ impl EndpointFlags {
     }
 
     /// `EndpointSliceControllerOptions.ApplyTo`
-    /// (options/endpointslicecontroller.go). `--max-endpoints-per-slice` needs
-    /// the slice reconciler's packing, which is not ported yet (#5700).
+    /// (options/endpointslicecontroller.go).
     pub fn endpointslice_options(&self) -> endpointslice::Options {
         endpointslice::Options {
             concurrent_syncs: self.concurrent_service_endpoint_syncs.max(1) as usize,
             batch_period: std::time::Duration::from_nanos(
                 self.endpointslice_updates_batch_period.max(0) as u64,
             ),
+            max_endpoints_per_slice: self.max_endpoints_per_slice.max(1) as usize,
         }
     }
 
@@ -161,16 +159,6 @@ impl EndpointFlags {
             batch_period: std::time::Duration::from_nanos(
                 self.mirroring_endpointslice_updates_batch_period.max(0) as u64,
             ),
-        }
-    }
-
-    /// Flags set to a non-default value that no controller honours yet.
-    pub fn given(&self) -> Vec<&'static str> {
-        let d = Self::default();
-        if self.max_endpoints_per_slice != d.max_endpoints_per_slice {
-            vec!["--max-endpoints-per-slice"]
-        } else {
-            Vec::new()
         }
     }
 }

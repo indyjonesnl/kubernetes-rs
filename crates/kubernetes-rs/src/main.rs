@@ -450,9 +450,6 @@ fn validate_endpoint_flags(args: &Args) -> Result<()> {
     if !errs.is_empty() {
         anyhow::bail!("invalid flags: {}", errs.join("; "));
     }
-    for flag in args.endpoint_flags.given() {
-        warn!("flag {flag} is accepted but ignored");
-    }
     Ok(())
 }
 
@@ -1223,6 +1220,7 @@ mod pv_recycler_flag_tests {
             "--endpoint-updates-batch-period=2s",
             "--concurrent-service-endpoint-syncs=9",
             "--endpointslice-updates-batch-period=3s",
+            "--max-endpoints-per-slice=50",
         ])
         .unwrap();
         let endpoints = a.endpoint_flags.endpoints_options();
@@ -1231,6 +1229,7 @@ mod pv_recycler_flag_tests {
         let slices = a.endpoint_flags.endpointslice_options();
         assert_eq!(slices.concurrent_syncs, 9);
         assert_eq!(slices.batch_period, std::time::Duration::from_secs(3));
+        assert_eq!(slices.max_endpoints_per_slice, 50);
     }
 
     /// `persistentvolumebindercontroller.go:37-42` names; defaults

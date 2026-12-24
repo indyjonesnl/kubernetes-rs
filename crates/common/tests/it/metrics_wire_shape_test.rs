@@ -23,10 +23,7 @@
 //! and resourceVersion were silently dropped and every generic metadata rule
 //! skipped these types (#1916).
 
-use kubernetes_rs_common::resources::{
-    ExternalMetricValue, ExternalMetricValueList, MetricValue, MetricValueList, NodeMetrics,
-    PodMetrics,
-};
+use kubernetes_rs_common::resources::{NodeMetrics, PodMetrics};
 use serde_json::json;
 
 #[test]
@@ -89,50 +86,6 @@ fn pod_metrics_decodes_without_type_meta_and_keeps_its_namespace() {
             .map(String::as_str),
         Some("web")
     );
-}
-
-/// `custom_metrics.MetricValue` and `external_metrics.ExternalMetricValue`
-/// carry `metav1.TypeMeta` and no `ObjectMeta`
-/// (`custom_metrics/types.go:49-68`, `external_metrics/types.go:40-59`), so only
-/// the decode half applies to them.
-#[test]
-fn the_custom_and_external_metric_values_decode_without_type_meta() {
-    let value: MetricValue = serde_json::from_value(json!({
-        "describedObject": { "kind": "Pod", "name": "web-0", "namespace": "default" },
-        "metric": { "name": "requests-per-second" },
-        "timestamp": "2026-09-08T10:05:00Z",
-        "value": "10",
-    }))
-    .expect("MetricValue must decode without apiVersion/kind");
-    assert_eq!(value.metric.name, "requests-per-second");
-
-    let external: ExternalMetricValue = serde_json::from_value(json!({
-        "metricName": "queue-depth",
-        "timestamp": "2026-09-08T10:05:00Z",
-        "value": "7",
-    }))
-    .expect("ExternalMetricValue must decode without apiVersion/kind");
-    assert_eq!(external.value, "7");
-}
-
-/// Both lists carry `metav1.ListMeta` upstream
-/// (`custom_metrics/types.go:38-44`), not a one-field bespoke struct — so a
-/// `resourceVersion` on the list survives.
-#[test]
-fn the_metric_lists_carry_a_real_list_meta() {
-    let list: MetricValueList = serde_json::from_value(json!({
-        "metadata": { "resourceVersion": "7" },
-        "items": [],
-    }))
-    .expect("MetricValueList must decode without apiVersion/kind");
-    assert_eq!(list.metadata.resource_version.as_deref(), Some("7"));
-
-    let list: ExternalMetricValueList = serde_json::from_value(json!({
-        "metadata": { "resourceVersion": "9" },
-        "items": [],
-    }))
-    .expect("ExternalMetricValueList must decode without apiVersion/kind");
-    assert_eq!(list.metadata.resource_version.as_deref(), Some("9"));
 }
 
 /// The wire form still names the type: a response must carry apiVersion/kind,

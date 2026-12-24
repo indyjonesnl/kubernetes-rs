@@ -13,14 +13,12 @@ pub mod controllerrevision;
 pub mod coordination;
 pub mod crd;
 pub mod csi;
-pub mod custom_metrics;
 pub mod deployment;
 pub mod devicetaintrule;
 pub mod dra;
 pub mod endpoints;
 pub mod endpointslice;
 pub mod event;
-pub mod external_metrics;
 pub mod flowcontrol;
 pub mod ingress;
 pub mod ingressclass;
@@ -124,9 +122,6 @@ pub use csi::{
     VolumeAttachmentSource, VolumeAttachmentSpec, VolumeAttachmentStatus, VolumeAttributesClass,
     VolumeError, VolumeLifecycleMode, VolumeNodeResources,
 };
-pub use custom_metrics::{
-    MetricSelector, MetricValue, MetricValueList, ObjectReference as MetricsObjectReference,
-};
 pub use deployment::{Deployment, DeploymentCondition, DeploymentSpec, DeploymentStatus};
 pub use dra::{
     AllocatedDeviceStatus, AllocationConfigSource, AllocationResult, CELDeviceSelector,
@@ -144,7 +139,6 @@ pub use dra::{
 pub use endpoints::{EndpointAddress, EndpointPort, EndpointReference, EndpointSubset, Endpoints};
 pub use endpointslice::{Endpoint, EndpointConditions, EndpointHints, EndpointSlice, ForZone};
 pub use event::{Event, EventList, EventSeries, EventSource, EventType, EventV1, EventV1List};
-pub use external_metrics::{ExternalMetricValue, ExternalMetricValueList};
 pub use flowcontrol::{
     ExemptPriorityLevelConfiguration, FlowDistinguisherMethod, FlowDistinguisherMethodType,
     FlowSchema, FlowSchemaCondition, FlowSchemaSpec, FlowSchemaStatus, FlowSchemaSubject,

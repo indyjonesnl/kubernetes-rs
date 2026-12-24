@@ -17,8 +17,8 @@
 //! `Option<Vec<T>>` or `#[serde(skip_serializing_if = "Vec::is_empty")]` from
 //! silently breaking every client.
 //!
-//! Custom list types (e.g. [`EventList`], DRA list types,
-//! [`MetricValueList`]) get the same coverage. If a future audit finds a list
+//! Custom list types (e.g. [`EventList`], DRA list types)
+//! get the same coverage. If a future audit finds a list
 //! type whose serialization emits `null` or omits `items`, mark the test
 //! `#[ignore]` with a link to the tracking issue.
 
@@ -26,13 +26,13 @@ use kubernetes_rs_common::resources::{
     Binding, CertificateSigningRequest, ClusterRole, ClusterRoleBinding, ComponentStatus,
     ConfigMap, ControllerRevision, CronJob, CustomResourceDefinition, DaemonSet, Deployment,
     DeviceClass, DeviceClassList, Endpoints, Event, EventList, FlowSchema, HorizontalPodAutoscaler,
-    IPAddress, Ingress, IngressClass, Job, Lease, LimitRange, MetricValue, MetricValueList,
-    Namespace, NetworkPolicy, Node, PersistentVolume, PersistentVolumeClaim, Pod,
-    PodDisruptionBudget, PriorityClass, PriorityLevelConfiguration, ReplicaSet,
-    ReplicationController, ResourceClaim, ResourceClaimList, ResourceClaimTemplate,
-    ResourceClaimTemplateList, ResourceQuota, ResourceSlice, ResourceSliceList, Role, RoleBinding,
-    RuntimeClass, Secret, Service, ServiceAccount, StatefulSet, StorageClass,
-    ValidatingAdmissionPolicy, VolumeAttachment, VolumeSnapshot, VolumeSnapshotClass,
+    IPAddress, Ingress, IngressClass, Job, Lease, LimitRange, Namespace, NetworkPolicy, Node,
+    PersistentVolume, PersistentVolumeClaim, Pod, PodDisruptionBudget, PriorityClass,
+    PriorityLevelConfiguration, ReplicaSet, ReplicationController, ResourceClaim,
+    ResourceClaimList, ResourceClaimTemplate, ResourceClaimTemplateList, ResourceQuota,
+    ResourceSlice, ResourceSliceList, Role, RoleBinding, RuntimeClass, Secret, Service,
+    ServiceAccount, StatefulSet, StorageClass, ValidatingAdmissionPolicy, VolumeAttachment,
+    VolumeSnapshot, VolumeSnapshotClass,
 };
 use kubernetes_rs_common::types::{List, ListMeta};
 use serde::{de::DeserializeOwned, Serialize};
@@ -444,23 +444,6 @@ fn empty_resource_slice_list_struct() {
 
     let encoded = serde_json::to_string(&list).unwrap();
     let decoded: ResourceSliceList = serde_json::from_str(&encoded).unwrap();
-    assert_eq!(decoded.items.len(), 0);
-}
-
-#[test]
-fn empty_metric_value_list_struct() {
-    let list = MetricValueList {
-        type_meta: kubernetes_rs_common::types::TypeMeta {
-            api_version: "custom.metrics.k8s.io/v1beta1".to_string(),
-            kind: "MetricValueList".to_string(),
-        },
-        metadata: kubernetes_rs_common::types::ListMeta::default(),
-        items: Vec::<MetricValue>::new(),
-    };
-    assert_value_items_is_empty_array("MetricValueList", &list);
-
-    let encoded = serde_json::to_string(&list).unwrap();
-    let decoded: MetricValueList = serde_json::from_str(&encoded).unwrap();
     assert_eq!(decoded.items.len(), 0);
 }
 

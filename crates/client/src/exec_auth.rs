@@ -59,11 +59,17 @@ pub struct PluginPolicy {
     pub allowlist: Option<Vec<AllowlistEntry>>,
 }
 
+impl PluginPolicy {
+    fn is_unset(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 /// `api.ExecConfig` (client-go/tools/clientcmd/api/types.go).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExecConfig {
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub api_version: String,
     #[serde(default)]
     pub command: String,
@@ -74,13 +80,13 @@ pub struct ExecConfig {
     #[serde(default)]
     pub env: Option<Vec<ExecEnvVar>>,
     /// `Never | IfAvailable | Always`; empty is rejected, as upstream.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub interactive_mode: String,
     #[serde(default)]
     pub provide_cluster_info: bool,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub install_hint: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "PluginPolicy::is_unset")]
     pub plugin_policy: PluginPolicy,
     /// `StdinUnavailable` (set by the client, not from kubeconfig YAML).
     #[serde(skip)]

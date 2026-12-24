@@ -1018,29 +1018,5 @@ pub enum ConfigCommands {
         namespace: Option<String>,
     },
     /// Set user credentials in kubeconfig
-    SetCredentials {
-        /// User name
-        name: String,
-        /// Bearer token
-        #[arg(long)]
-        token: Option<String>,
-        /// Username for basic auth
-        #[arg(long)]
-        username: Option<String>,
-        /// Password for basic auth
-        #[arg(long)]
-        password: Option<String>,
-        /// Path to client certificate file
-        #[arg(long)]
-        client_certificate: Option<String>,
-        /// Path to client key file
-        #[arg(long)]
-        client_key: Option<String>,
-        /// Base64-encoded client certificate data
-        #[arg(long)]
-        client_certificate_data: Option<String>,
-        /// Base64-encoded client key data
-        #[arg(long)]
-        client_key_data: Option<String>,
-    },
+    SetCredentials(Box<crate::commands::config_credentials::SetCredentialsArgs>),
 }

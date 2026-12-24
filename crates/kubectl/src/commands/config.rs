@@ -4,7 +4,6 @@ use anyhow::{Context as _, Result};
 use base64::Engine;
 use kubernetes_rs_client::kubeconfig::{
     relativize_path_with_no_backsteps, Cluster, ClusterEntry, Context, ContextEntry, KubeConfig,
-    User, UserEntry,
 };
 use std::path::{Path, PathBuf};
 
@@ -394,64 +393,8 @@ pub async fn execute(command: ConfigCommands, kubeconfig_path: Option<&str>) -> 
             let verb = if exists { "modified" } else { "created" };
             println!("Context \"{}\" {}.", name, verb);
         }
-        ConfigCommands::SetCredentials {
-            name,
-            token,
-            username,
-            password,
-            client_certificate,
-            client_key,
-            client_certificate_data,
-            client_key_data,
-        } => {
-            let mut config = KubeConfig::load_from_file(&config_path)?;
-            let user_entry = config.users.iter_mut().find(|u| u.name == name);
-            if let Some(entry) = user_entry {
-                if token.is_some() {
-                    entry.user.token = token;
-                }
-                if username.is_some() {
-                    entry.user.username = username;
-                }
-                if password.is_some() {
-                    entry.user.password = password;
-                }
-                if client_certificate.is_some() {
-                    entry.user.client_certificate = client_certificate;
-                }
-                if client_key.is_some() {
-                    entry.user.client_key = client_key;
-                }
-                if client_certificate_data.is_some() {
-                    entry.user.client_certificate_data = client_certificate_data;
-                }
-                if client_key_data.is_some() {
-                    entry.user.client_key_data = client_key_data;
-                }
-            } else {
-                config.users.push(UserEntry {
-                    name: name.clone(),
-                    user: User {
-                        client_certificate,
-                        client_certificate_data,
-                        client_key,
-                        client_key_data,
-                        token,
-                        token_file: None,
-                        username,
-                        password,
-                        auth_provider: None,
-                        exec: None,
-                        impersonate: None,
-                        impersonate_uid: None,
-                        impersonate_groups: Vec::new(),
-                        impersonate_user_extra: Default::default(),
-                    },
-                });
-            }
-            let yaml = serde_yaml::to_string(&config)?;
-            std::fs::write(&config_path, yaml)?;
-            println!("User \"{}\" set.", name);
+        ConfigCommands::SetCredentials(args) => {
+            crate::commands::config_credentials::run(&args, &config_path)?;
         }
     }
 

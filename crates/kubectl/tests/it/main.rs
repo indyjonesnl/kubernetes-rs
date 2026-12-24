@@ -16,6 +16,7 @@ mod cluster_info_services;
 mod command_tests;
 mod config_flags_tests;
 mod config_set;
+mod config_set_credentials;
 mod config_view;
 mod cp_file_spec;
 mod create_generator_flags;

@@ -825,6 +825,11 @@ mod tests {
     async fn a_bound_pod_precedes_an_older_unbound_one() {
         let (controller, storage, mut ds, pod_name) = one_pod_fixture("bp").await;
         set_ready(&storage, &pod_name).await;
+        // The scheduler binds it.
+        let key = format!("/registry/pods/default/{pod_name}");
+        let mut bound: Pod = storage.get(&key).await.unwrap();
+        bound.spec.as_mut().unwrap().node_name = Some("n1".to_string());
+        storage.update(&key, &bound).await.unwrap();
         let mut pod: Pod = storage
             .get(&format!("/registry/pods/default/{pod_name}"))
             .await
@@ -850,6 +855,88 @@ mod tests {
             .await
             .unwrap();
         assert!(bound.metadata.deletion_timestamp.is_none());
+    }
+
+    /// `syncNodes` (daemon_controller.go:1002-1009): the pod is created
+    /// unbound, pinned by node affinity and left to the default scheduler.
+    #[tokio::test]
+    async fn a_daemon_pod_is_left_to_the_scheduler() {
+        let (_, storage, _, pod_name) = one_pod_fixture("sch").await;
+        let pod: Pod = storage
+            .get(&format!("/registry/pods/default/{pod_name}"))
+            .await
+            .unwrap();
+        let spec = pod.spec.as_ref().unwrap();
+        assert_eq!(spec.node_name, None);
+        assert_eq!(
+            serde_json::to_value(&spec.affinity).unwrap(),
+            serde_json::to_value(node_name_affinity("n1")).unwrap()
+        );
+        // `CreatePodTemplate` (daemonset_util.go:110).
+        let tolerations = spec.tolerations.as_deref().unwrap_or_default();
+        assert!(tolerations.iter().any(|t| {
+            t.key.as_deref() == Some("node.kubernetes.io/unschedulable")
+                && t.effect.as_deref() == Some("NoSchedule")
+        }));
+        // The controller's not-ready toleration has no `tolerationSeconds`,
+        // so DefaultTolerationSeconds admission adds none.
+        assert!(tolerations.iter().all(|t| t.toleration_seconds.is_none()));
+    }
+
+    /// `NewPod` (daemon_controller.go:1330-1339) adds the daemon tolerations
+    /// before the predicates run: a cordoned node still gets its pod.
+    #[tokio::test]
+    async fn a_cordoned_node_gets_a_daemon_pod() {
+        let storage = Arc::new(MemoryStorage::new());
+        let controller = DaemonSetController::new(storage.clone());
+        let mut node = make_test_node("n1");
+        let spec = node.spec.as_mut().unwrap();
+        spec.unschedulable = Some(true);
+        spec.taints = Some(vec![serde_json::from_value(serde_json::json!({
+            "key": "node.kubernetes.io/unschedulable", "effect": "NoSchedule"
+        }))
+        .unwrap()]);
+        storage.create("/registry/nodes/n1", &node).await.unwrap();
+        let mut ds = make_test_daemonset("cordon", "default");
+        storage
+            .create("/registry/daemonsets/default/cordon", &ds)
+            .await
+            .unwrap();
+
+        controller.reconcile(&mut ds).await.unwrap();
+
+        let pods: Vec<Pod> = storage.list("/registry/pods/default/").await.unwrap();
+        assert_eq!(ds_pods(&pods, "cordon").len(), 1);
+    }
+
+    /// `NodeShouldRunDaemonPod` (daemon_controller.go:1296-1299): a template
+    /// that names a node runs there only.
+    #[tokio::test]
+    async fn a_template_node_name_restricts_the_daemonset_to_that_node() {
+        let storage = Arc::new(MemoryStorage::new());
+        let controller = DaemonSetController::new(storage.clone());
+        for name in ["n1", "n2"] {
+            storage
+                .create(&format!("/registry/nodes/{name}"), &make_test_node(name))
+                .await
+                .unwrap();
+        }
+        let mut ds = make_test_daemonset("named", "default");
+        ds.spec.template.spec.node_name = Some("n2".to_string());
+        storage
+            .create("/registry/daemonsets/default/named", &ds)
+            .await
+            .unwrap();
+
+        controller.reconcile(&mut ds).await.unwrap();
+
+        let pods: Vec<Pod> = storage.list("/registry/pods/default/").await.unwrap();
+        let pods = ds_pods(&pods, "named");
+        assert_eq!(pods.len(), 1);
+        assert_eq!(
+            pods[0].spec.as_ref().unwrap().node_name.as_deref(),
+            Some("n2")
+        );
     }
 
     fn node_name_affinity(node: &str) -> kubernetes_rs_common::resources::pod::Affinity {

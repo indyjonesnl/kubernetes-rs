@@ -3,7 +3,10 @@ use crate::controller_ref_manager::{
     ControllerRefManager, PatchControl, StoragePatchControl,
 };
 use crate::daemonset_surge::{excess_surge_pods, surge_count, surge_rolling_update};
-use crate::daemonset_util::get_target_node_name;
+use crate::daemonset_util::{
+    add_or_update_daemon_pod_tolerations, get_target_node_name,
+    replace_daemon_set_pod_node_name_node_affinity,
+};
 use crate::pod_control::{
     FAILED_CREATE_POD_REASON, FAILED_DELETE_POD_REASON, SUCCESSFUL_CREATE_POD_REASON,
     SUCCESSFUL_DELETE_POD_REASON,
@@ -826,21 +829,17 @@ impl<S: Storage + 'static> DaemonSetController<S> {
         // Get all nodes
         let nodes: Vec<Node> = self.storage.list("/registry/nodes/").await?;
 
-        // Get pod tolerations from the DaemonSet's pod template
-        let tolerations = daemonset
-            .spec
-            .template
-            .spec
-            .tolerations
-            .as_deref()
-            .unwrap_or(&[]);
-
         // Build a candidate pod from the DaemonSet template. This mirrors
         // upstream `NewPod(ds, nodeName)` (pkg/controller/daemon/daemon_controller.go),
         // which constructs a pod with the template's PodSpec so the scheduling
         // predicates (nodeAffinity, podAntiAffinity) can be evaluated against
         // each candidate node before placing a DS pod there.
         let candidate_pod = Self::candidate_pod_from_template(daemonset);
+        let tolerations = candidate_pod
+            .spec
+            .as_ref()
+            .and_then(|s| s.tolerations.as_deref())
+            .unwrap_or_default();
 
         // For pod (anti-)affinity we need to know what pods already run in the
         // namespace and on which nodes. `check_pod_anti_affinity` resolves a
@@ -857,6 +856,11 @@ impl<S: Storage + 'static> DaemonSetController<S> {
         let eligible_nodes: Vec<Node> = nodes
             .iter()
             .filter(|node| {
+                // `NodeShouldRunDaemonPod` (daemon_controller.go:1296-1299).
+                let template_node = daemonset.spec.template.spec.node_name.as_deref();
+                if template_node.is_some_and(|n| !n.is_empty() && n != node.metadata.name) {
+                    return false;
+                }
                 if !self.matches_node_selector(node, daemonset) {
                     return false;
                 }
@@ -1579,8 +1583,14 @@ impl<S: Storage + 'static> DaemonSetController<S> {
 
         let mut spec = template.spec.clone();
 
-        // CRITICAL: Assign the pod to the specific node
-        spec.node_name = Some(node_name.to_string());
+        // The default scheduler binds the pod: it is pinned to its node by
+        // affinity, not `nodeName` (daemon_controller.go:1002-1009).
+        spec.affinity = Some(replace_daemon_set_pod_node_name_node_affinity(
+            spec.affinity.take(),
+            node_name,
+        ));
+        // `CreatePodTemplate` (daemon/util/daemonset_util.go:107-110).
+        add_or_update_daemon_pod_tolerations(&mut spec);
 
         // Debug: Check if NODE_NAME env var has valueFrom before and after
         debug!("Before injection - Checking environment variables in pod template:");
@@ -1753,8 +1763,8 @@ impl<S: Storage + 'static> DaemonSetController<S> {
     /// `NewPod(ds, nodeName)` in pkg/controller/daemon/daemon_controller.go,
     /// which copies the template's PodSpec and ObjectMeta into a fresh pod.
     ///
-    /// The `nodeName` is intentionally left unset: predicates evaluate the
-    /// candidate pod against each node in turn, so it must not be pre-bound.
+    /// The `nodeName` is the template's own: predicates evaluate the candidate
+    /// pod against each node in turn, so it is not pre-bound.
     pub fn candidate_pod_from_template(daemonset: &DaemonSet) -> Pod {
         let template = &daemonset.spec.template;
         let metadata = template
@@ -1765,13 +1775,15 @@ impl<S: Storage + 'static> DaemonSetController<S> {
                 m
             })
             .unwrap_or_default();
+        let mut spec = template.spec.clone();
+        add_or_update_daemon_pod_tolerations(&mut spec);
         Pod {
             type_meta: kubernetes_rs_common::types::TypeMeta {
                 kind: "Pod".to_string(),
                 api_version: "v1".to_string(),
             },
             metadata,
-            spec: Some(template.spec.clone()),
+            spec: Some(spec),
             status: None,
         }
     }

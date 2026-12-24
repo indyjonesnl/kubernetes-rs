@@ -11,6 +11,7 @@
 //! Source: kubernetes/test/e2e/apps/daemon_set.go
 //!         kubernetes/pkg/controller/daemon/daemon_controller_test.go
 
+use crate::daemon_node::target_node;
 use kubernetes_rs_common::resources::pod::*;
 use kubernetes_rs_common::resources::workloads::{DaemonSetUpdateStrategy, RollingUpdateDaemonSet};
 use kubernetes_rs_common::resources::*;
@@ -289,10 +290,7 @@ async fn daemonset_should_respect_node_taints_without_tolerations() {
         "DaemonSet should skip tainted nodes without tolerations"
     );
 
-    let pod_nodes: Vec<&str> = pods
-        .iter()
-        .filter_map(|p| p.spec.as_ref().and_then(|s| s.node_name.as_deref()))
-        .collect();
+    let pod_nodes: Vec<&str> = pods.iter().filter_map(target_node).collect();
 
     assert!(pod_nodes.contains(&"node-1"));
     assert!(pod_nodes.contains(&"node-2"));
@@ -354,10 +352,7 @@ async fn daemonset_with_tolerations_should_schedule_on_tainted_nodes() {
         "DaemonSet with tolerations should schedule on all nodes"
     );
 
-    let pod_nodes: Vec<&str> = pods
-        .iter()
-        .filter_map(|p| p.spec.as_ref().and_then(|s| s.node_name.as_deref()))
-        .collect();
+    let pod_nodes: Vec<&str> = pods.iter().filter_map(target_node).collect();
 
     assert!(pod_nodes.contains(&"node-1"));
     assert!(pod_nodes.contains(&"node-2"));
@@ -442,10 +437,7 @@ async fn daemonset_with_node_affinity_should_filter_nodes() {
         1,
         "DaemonSet with node affinity should only match labeled nodes"
     );
-    assert_eq!(
-        pods[0].spec.as_ref().unwrap().node_name,
-        Some("node-1".to_string())
-    );
+    assert_eq!(target_node(&pods[0]), Some("node-1"));
 }
 
 /// DaemonSet RollingUpdate with maxUnavailable should limit disruption
@@ -650,10 +642,7 @@ async fn daemonset_should_add_pod_when_node_joins() {
         "DaemonSet should create pod on new node"
     );
 
-    let pod_nodes: Vec<&str> = final_pods
-        .iter()
-        .filter_map(|p| p.spec.as_ref().and_then(|s| s.node_name.as_deref()))
-        .collect();
+    let pod_nodes: Vec<&str> = final_pods.iter().filter_map(target_node).collect();
 
     assert!(pod_nodes.contains(&"node-3"));
 }
@@ -704,10 +693,7 @@ async fn daemonset_should_remove_pod_when_node_leaves() {
         "DaemonSet should remove pod when node leaves"
     );
 
-    let pod_nodes: Vec<&str> = final_pods
-        .iter()
-        .filter_map(|p| p.spec.as_ref().and_then(|s| s.node_name.as_deref()))
-        .collect();
+    let pod_nodes: Vec<&str> = final_pods.iter().filter_map(target_node).collect();
 
     assert!(pod_nodes.contains(&"node-1"));
     assert!(pod_nodes.contains(&"node-3"));
@@ -1238,7 +1224,7 @@ async fn daemonset_with_pod_anti_affinity_skips_conflicting_node() {
         "podAntiAffinity should keep the DS off the conflicting node"
     );
     assert_eq!(
-        ds_pods[0].spec.as_ref().unwrap().node_name.as_deref(),
+        target_node(ds_pods[0]),
         Some("node-2"),
         "the surviving pod must land on the conflict-free node"
     );

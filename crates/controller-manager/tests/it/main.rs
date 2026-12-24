@@ -28,6 +28,7 @@ mod csi_resizer_modify_test;
 mod csi_resizer_recovery_test;
 mod csi_resizer_test;
 mod csr_controller_test;
+mod daemon_node;
 mod daemonset_controller_revision_test;
 mod daemonset_controller_test;
 mod daemonset_extended_test;

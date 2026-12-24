@@ -6,6 +6,7 @@ pub mod controller_history;
 pub mod controller_ref_manager;
 pub mod daemonset;
 mod daemonset_events;
+mod daemonset_surge;
 pub mod daemonset_util;
 pub mod deployment;
 mod deployment_events;

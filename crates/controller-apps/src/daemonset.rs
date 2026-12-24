@@ -2,6 +2,7 @@ use crate::controller_ref_manager::{
     get_controller_of, recheck_deletion_timestamp, CanAdoptFn, ControllerKind,
     ControllerRefManager, PatchControl, StoragePatchControl,
 };
+use crate::daemonset_surge::{excess_surge_pods, surge_count, surge_rolling_update};
 use crate::daemonset_util::get_target_node_name;
 use crate::pod_control::{
     FAILED_CREATE_POD_REASON, FAILED_DELETE_POD_REASON, SUCCESSFUL_CREATE_POD_REASON,
@@ -115,36 +116,16 @@ fn is_terminal(pod: &Pod) -> bool {
         .is_some_and(|phase| matches!(phase, Phase::Failed | Phase::Succeeded))
 }
 
-/// `util.AllowsSurge` (pkg/controller/daemon/util/daemonset_util.go:126-129):
-/// a rolling update with a non-zero `maxSurge`.
+/// `util.AllowsSurge` (pkg/controller/daemon/util/daemonset_util.go:126-129).
 fn allows_surge(ds: &DaemonSet) -> bool {
-    let Some(strategy) = ds.spec.update_strategy.as_ref() else {
-        return false;
-    };
-    if strategy
-        .strategy_type
-        .as_deref()
-        .is_some_and(|t| t != "RollingUpdate")
-    {
-        return false;
-    }
-    match strategy
-        .rolling_update
-        .as_ref()
-        .and_then(|r| r.max_surge.as_ref())
-    {
-        Some(IntOrString::Int(n)) => *n > 0,
-        Some(IntOrString::String(s)) => s
-            .strip_suffix('%')
-            .and_then(|p| p.parse::<u32>().ok())
-            .is_some_and(|p| p > 0),
-        None => false,
-    }
+    surge_count(ds, 1) > 0
 }
 
 /// The order of `podByCreationTimestampAndPhase` (daemon_controller.go:1347-1361):
 /// bound pods first, then the older one, then by name.
-fn creation_and_phase_key(pod: &Pod) -> (bool, Option<chrono::DateTime<chrono::Utc>>, &str) {
+pub(crate) fn creation_and_phase_key(
+    pod: &Pod,
+) -> (bool, Option<chrono::DateTime<chrono::Utc>>, &str) {
     let unbound = pod
         .spec
         .as_ref()
@@ -1045,20 +1026,26 @@ impl<S: Storage + 'static> DaemonSetController<S> {
             .map(|n| n.metadata.name.as_str())
             .collect();
         for (node_name, pods) in &mut running_by_node {
-            let keep = if !eligible_node_names.contains(node_name.as_str()) {
-                0
+            // `podByCreationTimestampAndPhase` (:1347-1361).
+            pods.sort_by_key(|p| creation_and_phase_key(p));
+            let excess: Vec<String> = if !eligible_node_names.contains(node_name.as_str()) {
+                pods.iter().map(|p| p.metadata.name.clone()).collect()
             } else if allows_surge(daemonset) {
-                pods.len()
+                excess_surge_pods(
+                    pods,
+                    &template_hash,
+                    daemonset.spec.min_ready_seconds.unwrap_or(0),
+                    chrono::Utc::now(),
+                )
             } else {
-                pods.sort_by_key(|p| creation_and_phase_key(p));
-                1
+                pods.iter()
+                    .skip(1)
+                    .map(|p| p.metadata.name.clone())
+                    .collect()
             };
-            for pod in pods.iter().skip(keep) {
-                info!(
-                    "Deleting DaemonSet pod {} from node {}",
-                    pod.metadata.name, node_name
-                );
-                pods_to_delete.push(pod.metadata.name.clone());
+            for pod_name in excess {
+                info!("Deleting DaemonSet pod {pod_name} from node {node_name}");
+                pods_to_delete.push(pod_name);
             }
         }
 
@@ -1117,12 +1104,19 @@ impl<S: Storage + 'static> DaemonSetController<S> {
             // `syncNodes` call (daemon_controller.go:984-1073) so both
             // expectation halves are set together. Runs BEFORE the rolling
             // update phase, matching K8s: manage() then rollingUpdate().
+            // A surging set needs a running pod on the node at all times, so
+            // a terminating or failed one is replaced at once (:844-858).
+            let surging = allows_surge(daemonset);
             let nodes_needing_pods: Vec<String> = eligible_nodes
                 .iter()
                 .map(|n| n.metadata.name.clone())
                 .filter(|n| {
-                    !pods_by_node.contains_key(n)
-                        && !terminal_pods.iter().any(|(_, node)| node == n)
+                    if surging {
+                        !running_by_node.contains_key(n)
+                    } else {
+                        !pods_by_node.contains_key(n)
+                            && !terminal_pods.iter().any(|(_, node)| node == n)
+                    }
                 })
                 .collect();
             if let Err(e) = self
@@ -1192,64 +1186,87 @@ impl<S: Storage + 'static> DaemonSetController<S> {
             let now = chrono::Utc::now();
             let available = |pod: &Pod| is_pod_available(pod, min_ready_seconds, now);
 
-            // Classify pods on each node and count current unavailability
-            let mut num_unavailable: i32 = 0;
-            let mut old_available_pods: Vec<(String, Pod)> = Vec::new(); // (node_name, pod)
-            let mut old_unavailable_pods: Vec<(String, Pod)> = Vec::new();
-
-            for node in eligible_nodes.iter() {
-                let node_name = &node.metadata.name;
-                let node_pods = current_pods_by_node
-                    .get(node_name.as_str())
-                    .cloned()
-                    .unwrap_or_default();
-
-                // `findUpdatedPodsOnNode` and the `maxSurge == 0` switch
-                // (update.go:75-103): no pod, both kinds, or two of one kind
-                // is one unavailable node, left to the manage phase.
-                let (new_pods, old_pods): (Vec<&Pod>, Vec<&Pod>) = node_pods
-                    .iter()
-                    .partition(|pod| is_pod_updated(pod, &template_hash, template_generation));
-                match (new_pods.as_slice(), old_pods.as_slice()) {
-                    ([new], []) => {
-                        if !available(new) {
-                            num_unavailable += 1;
-                        }
-                    }
-                    ([], [old]) => {
-                        if available(old) {
-                            old_available_pods.push((node_name.clone(), (*old).clone()));
-                        } else {
-                            num_unavailable += 1;
-                            old_unavailable_pods.push((node_name.clone(), (*old).clone()));
-                        }
-                    }
-                    _ => num_unavailable += 1,
+            let max_surge = surge_count(daemonset, desired);
+            if max_surge > 0 {
+                let plan = surge_rolling_update(
+                    &current_pods_by_node,
+                    &eligible_node_names,
+                    max_surge,
+                    |pod| is_pod_updated(pod, &template_hash, template_generation),
+                    available,
+                );
+                if let Err(e) = self
+                    .sync_nodes(
+                        daemonset,
+                        &exp_key,
+                        namespace,
+                        &plan.delete_pods,
+                        &plan.create_on_nodes,
+                    )
+                    .await
+                {
+                    deferred_err.get_or_insert(e);
                 }
-            }
+            } else {
+                // Classify pods on each node and count current unavailability
+                let mut num_unavailable: i32 = 0;
+                let mut old_available_pods: Vec<(String, Pod)> = Vec::new(); // (node_name, pod)
+                let mut old_unavailable_pods: Vec<(String, Pod)> = Vec::new();
 
-            // Every unavailable old pod is replaced whatever the budget
-            // (`allowedReplacementPods`), and its node counts against what is
-            // left for the available ones (update.go:95-134). A failed pod held
-            // back by the backoff is replaced here during a rollout.
-            let allowed_deletions = (max_unavailable - num_unavailable).max(0);
-            // One graceful batch through `syncNodes`, expectations set first.
-            let rolling_deletes: Vec<String> = old_unavailable_pods
-                .iter()
-                .chain(old_available_pods.iter().take(allowed_deletions as usize))
-                .map(|(node_name, pod)| {
-                    info!(
+                for node in eligible_nodes.iter() {
+                    let node_name = &node.metadata.name;
+                    let node_pods = current_pods_by_node
+                        .get(node_name.as_str())
+                        .cloned()
+                        .unwrap_or_default();
+
+                    // `findUpdatedPodsOnNode` and the `maxSurge == 0` switch
+                    // (update.go:75-103): no pod, both kinds, or two of one kind
+                    // is one unavailable node, left to the manage phase.
+                    let (new_pods, old_pods): (Vec<&Pod>, Vec<&Pod>) = node_pods
+                        .iter()
+                        .partition(|pod| is_pod_updated(pod, &template_hash, template_generation));
+                    match (new_pods.as_slice(), old_pods.as_slice()) {
+                        ([new], []) => {
+                            if !available(new) {
+                                num_unavailable += 1;
+                            }
+                        }
+                        ([], [old]) => {
+                            if available(old) {
+                                old_available_pods.push((node_name.clone(), (*old).clone()));
+                            } else {
+                                num_unavailable += 1;
+                                old_unavailable_pods.push((node_name.clone(), (*old).clone()));
+                            }
+                        }
+                        _ => num_unavailable += 1,
+                    }
+                }
+
+                // Every unavailable old pod is replaced whatever the budget
+                // (`allowedReplacementPods`), and its node counts against what is
+                // left for the available ones (update.go:95-134). A failed pod held
+                // back by the backoff is replaced here during a rollout.
+                let allowed_deletions = (max_unavailable - num_unavailable).max(0);
+                // One graceful batch through `syncNodes`, expectations set first.
+                let rolling_deletes: Vec<String> = old_unavailable_pods
+                    .iter()
+                    .chain(old_available_pods.iter().take(allowed_deletions as usize))
+                    .map(|(node_name, pod)| {
+                        info!(
                         "Rolling update: deleting old pod {} on node {} (hash != {}, budget {})",
                         pod.metadata.name, node_name, template_hash, allowed_deletions
                     );
-                    pod.metadata.name.clone()
-                })
-                .collect();
-            if let Err(e) = self
-                .sync_nodes(daemonset, &exp_key, namespace, &rolling_deletes, &[])
-                .await
-            {
-                deferred_err.get_or_insert(e);
+                        pod.metadata.name.clone()
+                    })
+                    .collect();
+                if let Err(e) = self
+                    .sync_nodes(daemonset, &exp_key, namespace, &rolling_deletes, &[])
+                    .await
+                {
+                    deferred_err.get_or_insert(e);
+                }
             }
         }
 

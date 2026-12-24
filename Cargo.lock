@@ -3884,6 +3884,7 @@ dependencies = [
  "tokio-rustls",
  "tokio-tungstenite",
  "url",
+ "uuid",
  "walkdir",
 ]
 

@@ -146,6 +146,7 @@ mod tests {
                     on_new_leader: None,
                 },
                 watch_dog: None,
+                coordinated: false,
             };
             Arc::new(LeaderElector::new(cfg).unwrap())
         };

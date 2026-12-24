@@ -11,6 +11,7 @@
 //! reintroduces a separate binary, which is what this layout avoids.
 mod authz_rbac_node;
 mod common_unit;
+mod coordinated_elector;
 mod crd_jsonschemaprops_roundtrip_test;
 mod decode_parity;
 mod defaults_hostpath;

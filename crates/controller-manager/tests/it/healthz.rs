@@ -63,6 +63,7 @@ fn config(identity: &str) -> ElectionConfig {
         name: "test".into(),
         callbacks: test_callbacks(),
         watch_dog: None,
+        coordinated: false,
     }
 }
 

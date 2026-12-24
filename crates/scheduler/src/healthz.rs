@@ -7,9 +7,10 @@
 //! `/readyz`, and the ping handler that serves `/healthz` and `/livez` when no
 //! checks are installed.
 //!
-//! Deviations, each tracked by the PR description:
-//! * No coordinated leader-election informer-sync check
-//!   (`NewInformerSyncHealthz(waitForSync)` behind `CoordinatedLeaderElection`).
+//! The coordinated leader-election informer-sync check is added by
+//! [`crate::cli::coordinated_lease_candidate`].
+//!
+//! Deviation, tracked by the PR description:
 //! * The `sched-handler-sync` check flips off a `handlers_synced` flag set by
 //!   the caller rather than awaiting `sched.WaitForHandlersSync` — the
 //!   scheduling loop has no equivalent sync primitive, so the flag is set

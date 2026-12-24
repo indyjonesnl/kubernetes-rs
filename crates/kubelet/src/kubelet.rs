@@ -4001,7 +4001,7 @@ impl Kubelet {
         info!("Startup cleanup complete");
     }
 
-    async fn cleanup_orphaned_containers(
+    pub async fn cleanup_orphaned_containers(
         &self,
         _current_pods: &[Pod],
         all_existing_pods: &[Pod],
@@ -4125,11 +4125,11 @@ impl Kubelet {
             // K8s ref: pkg/kubelet/kubelet_pods.go:1280
             if let Some(ref pod) = cached_pod {
                 // If we have a cached pod spec, run preStop hooks
-                let grace = pod
-                    .spec
-                    .as_ref()
-                    .and_then(|s| s.termination_grace_period_seconds)
-                    .unwrap_or(1); // K8s uses 1s for orphans
+                // A removed pod the pod worker knows is killed with its own
+                // effective grace period (pod_workers.go:925-931); the 1s
+                // override is only for runtime pods unknown to it
+                // (kubelet_pods.go:1415-1425), the branch below.
+                let grace = crate::lifecycle::calculate_effective_grace_period(pod);
                 if let Err(e) = self.runtime.stop_pod_for(pod, grace).await {
                     warn!("Failed to stop orphaned pod {}: {}", deleted_key, e);
                 }

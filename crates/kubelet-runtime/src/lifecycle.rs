@@ -550,6 +550,18 @@ pub fn set_termination_grace_period(pod: &Pod, probe: Option<&Probe>) -> i64 {
     }
 }
 
+/// `calculateEffectiveGracePeriod` (pod_workers.go:1001-1031) for a pod newly
+/// terminating with no kill override: `deletionGracePeriodSeconds` ("bedrock
+/// truth - the apiserver owns telling us this value"), else the pod's own
+/// `terminationGracePeriodSeconds`, never below 1.
+pub fn calculate_effective_grace_period(pod: &Pod) -> i64 {
+    pod.metadata
+        .deletion_grace_period_seconds
+        .or_else(|| pod.spec.as_ref()?.termination_grace_period_seconds)
+        .unwrap_or(0)
+        .max(1)
+}
+
 /// Map a Docker exit code → [`ContainerState::Terminated`] in the canonical
 /// way the kubelet reports it on `containerStatuses[].state.terminated`.
 ///

@@ -1180,3 +1180,48 @@ fn disk_pressure_gc_removes_the_containers_of_a_terminated_pod() {
         );
     });
 }
+
+/// A pod removed from storage that the kubelet knew is killed with
+/// `calculateEffectiveGracePeriod` (pod_workers.go:1001), so
+/// `deletionGracePeriodSeconds` wins over the spec; cases from
+/// `Test_calculateEffectiveGracePeriod`. The CRI stop never goes below
+/// `minimumGracePeriodInSeconds` (2).
+#[test]
+#[serial_test::serial]
+fn removed_pod_is_killed_with_its_effective_grace_period() {
+    run(|| async {
+        for (spec_grace, deletion_grace, want) in [
+            (Some(30), None, 30),
+            (Some(30), Some(5), 5),
+            (Some(30), Some(0), 2),
+            (None, None, 2),
+        ] {
+            let t = new_test_kubelet().await;
+            let mut p = pod("default", "web-0", "uid-removed");
+            p.spec.as_mut().unwrap().termination_grace_period_seconds = spec_grace;
+            store(&t, &p).await;
+            t.kubelet.sync_pod(&p).await.unwrap();
+            t.storage
+                .delete("/registry/pods/default/web-0")
+                .await
+                .unwrap();
+            p.metadata.deletion_grace_period_seconds = deletion_grace;
+            t.kubelet
+                .recently_deleted
+                .lock()
+                .unwrap()
+                .insert("default/web-0".into(), Some(p));
+
+            t.kubelet
+                .cleanup_orphaned_containers(&[], &[])
+                .await
+                .unwrap();
+
+            assert_eq!(
+                t.fake.stop_timeouts(),
+                [want],
+                "spec {spec_grace:?} deletion {deletion_grace:?}"
+            );
+        }
+    })
+}

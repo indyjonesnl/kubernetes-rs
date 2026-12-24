@@ -175,6 +175,11 @@ pub struct KubeletConfiguration {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub volume_plugin_dir: Option<String>,
 
+    /// `staticPodPath` (v1beta1/types.go): directory or file of static pod
+    /// manifests. Unset or empty disables the source.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub static_pod_path: Option<String>,
+
     /// How frequently to sync pod state. A `metav1.Duration`: a Go duration
     /// string such as `"1m0s"` or `"500ms"`; zero means "unset" (upstream
     /// `SetDefaults_KubeletConfiguration`,
@@ -1168,12 +1173,13 @@ pub fn validate_client_connection(
 }
 
 /// [`KubeletConfiguration::resolve_relative_paths`]'s fields in a raw document.
-const PATH_FIELD_POINTERS: [&str; 5] = [
+const PATH_FIELD_POINTERS: [&str; 6] = [
     "/authentication/x509/clientCAFile",
     "/tlsCertFile",
     "/tlsPrivateKeyFile",
     "/resolvConf",
     "/volumePluginDir",
+    "/staticPodPath",
 ];
 
 /// The directory relative paths are resolved against: that of the absolute,
@@ -1338,6 +1344,7 @@ impl Default for KubeletConfiguration {
             root_dir: None,
             volume_dir: None,
             volume_plugin_dir: None,
+            static_pod_path: None,
             sync_frequency: None,
             file_check_frequency: None,
             static_pod_url: None,
@@ -1835,6 +1842,7 @@ impl KubeletConfiguration {
             self.tls_private_key_file.as_mut(),
             self.resolv_conf.as_mut(),
             self.volume_plugin_dir.as_mut(),
+            self.static_pod_path.as_mut(),
         ]
         .into_iter()
         .flatten()

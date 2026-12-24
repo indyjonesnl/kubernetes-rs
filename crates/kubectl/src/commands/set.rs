@@ -1,4 +1,5 @@
 use crate::discovery::ResourceMapping;
+use crate::record::{Recorder, CHANGE_CAUSE_ANNOTATION};
 use crate::types::SetCommands;
 use anyhow::{Context, Result};
 use kubernetes_rs_client::http::ApiClient;
@@ -9,18 +10,21 @@ pub async fn execute_set(
     client: &ApiClient,
     command: SetCommands,
     default_namespace: &str,
+    recorder: &Recorder,
 ) -> Result<()> {
     match command {
         SetCommands::Image {
             resource,
             container_images,
             namespace,
+            record: _,
         } => {
             execute_image(
                 client,
                 &resource,
                 &container_images,
                 namespace.as_deref().unwrap_or(default_namespace),
+                recorder,
             )
             .await
         }
@@ -47,6 +51,7 @@ pub async fn execute_set(
             container,
             limits,
             requests,
+            record: _,
         } => {
             execute_resources(
                 client,
@@ -55,6 +60,7 @@ pub async fn execute_set(
                 container.as_deref(),
                 limits.as_deref(),
                 requests.as_deref(),
+                recorder,
             )
             .await
         }
@@ -64,12 +70,14 @@ pub async fn execute_set(
             namespace,
             all: _,
             resource_version: _,
+            record: _,
         } => {
             execute_selector(
                 client,
                 &resource,
                 &expressions,
                 namespace.as_deref().unwrap_or(default_namespace),
+                recorder,
             )
             .await
         }
@@ -77,12 +85,14 @@ pub async fn execute_set(
             resource,
             service_account_name,
             namespace,
+            record: _,
         } => {
             execute_serviceaccount(
                 client,
                 &resource,
                 &service_account_name,
                 namespace.as_deref().unwrap_or(default_namespace),
+                recorder,
             )
             .await
         }
@@ -149,6 +159,25 @@ pub fn parse_resource_arg(arg: &str) -> Result<(String, String)> {
     }
 }
 
+/// `ChangeCauseRecorder.Record` as a JSON-patch op against `current`; `None`
+/// when not recording or the annotation already has this value.
+fn record_op(recorder: &Recorder, current: &Value) -> Option<Value> {
+    let patch = recorder.merge_patch(current)?;
+    let cause = patch
+        .pointer("/metadata/annotations")?
+        .get(CHANGE_CAUSE_ANNOTATION)?;
+    let annotations = current.pointer("/metadata/annotations");
+    Some(if annotations.is_some_and(Value::is_object) {
+        let key = CHANGE_CAUSE_ANNOTATION
+            .replace('~', "~0")
+            .replace('/', "~1");
+        json!({"op": "add", "path": format!("/metadata/annotations/{key}"), "value": cause})
+    } else {
+        json!({"op": "add", "path": "/metadata/annotations",
+            "value": {CHANGE_CAUSE_ANNOTATION: cause}})
+    })
+}
+
 /// Update the image of a pod template.
 ///
 /// Usage: `kubectl set image deployment/nginx busybox=busybox nginx=nginx:1.9.1`
@@ -161,6 +190,7 @@ pub async fn execute_image(
     resource: &str,
     container_images: &[String],
     namespace: &str,
+    recorder: &Recorder,
 ) -> Result<()> {
     // getResourcesAndImages(args) (set_image.go:296)
     let mut args = vec![resource.to_string()];
@@ -180,7 +210,10 @@ pub async fn execute_image(
 
     let spec_ptr = pod_spec_pointer(&current);
     let pod_spec = current.pointer(&spec_ptr).cloned().unwrap_or(Value::Null);
-    let (ops, errs) = image_patch_ops(&spec_ptr, &pod_spec, &images);
+    let (mut ops, errs) = image_patch_ops(&spec_ptr, &pod_spec, &images);
+    // set_image.go:258 records inside the patch function, so the annotation
+    // alone is a change.
+    ops.extend(record_op(recorder, &current));
     if !ops.is_empty() {
         // patch the change
         let _result: Value = client
@@ -713,6 +746,7 @@ pub async fn execute_resources(
     container_name: Option<&str>,
     limits: Option<&str>,
     requests: Option<&str>,
+    recorder: &Recorder,
 ) -> Result<()> {
     // Validate (set_resources.go:176)
     let (limits, requests) = (limits.unwrap_or(""), requests.unwrap_or(""));
@@ -736,13 +770,17 @@ pub async fn execute_resources(
     let selector = container_name.unwrap_or("*");
     let spec_ptr = pod_spec_pointer(&current);
     let pod_spec = current.pointer(&spec_ptr).cloned().unwrap_or(Value::Null);
-    let (ops, errs) = resources_patch_ops(
+    let (mut ops, errs) = resources_patch_ops(
         &spec_ptr,
         &pod_spec,
         selector,
         (!limits.is_empty()).then_some(&limits_map),
         (!requests.is_empty()).then_some(&requests_map),
     );
+    // set_resources.go:252: nothing is recorded when no container matched.
+    if errs.is_empty() {
+        ops.extend(record_op(recorder, &current));
+    }
     if !ops.is_empty() {
         let _result: Value = client
             .patch(&path, &Value::Array(ops), "application/json-patch+json")
@@ -824,6 +862,7 @@ pub async fn execute_selector(
     resource: &str,
     expressions: &[String],
     namespace: &str,
+    recorder: &Recorder,
 ) -> Result<()> {
     let (resource_type, name) = parse_resource_arg(resource)?;
 
@@ -848,11 +887,12 @@ pub async fn execute_selector(
     // other selector-bearing kind).
     let (path, mapping) = resolve_resource(client, &resource_type, &name, namespace).await?;
 
-    let patch_body = json!({
+    let mut patch_body = json!({
         "spec": {
             "selector": selector,
         }
     });
+    recorder.record(&mut patch_body);
 
     let _result: Value = client
         .patch(&path, &patch_body, "application/strategic-merge-patch+json")
@@ -875,6 +915,7 @@ pub async fn execute_serviceaccount(
     resource: &str,
     service_account_name: &str,
     namespace: &str,
+    recorder: &Recorder,
 ) -> Result<()> {
     let (resource_type, name) = parse_resource_arg(resource)?;
     let (path, mapping) = resolve_resource(client, &resource_type, &name, namespace).await?;
@@ -886,7 +927,7 @@ pub async fn execute_serviceaccount(
         .map_err(|e| anyhow::anyhow!("{}", e))
         .context("Failed to get resource")?;
 
-    let patch_body = if current
+    let mut patch_body = if current
         .get("spec")
         .and_then(|s| s.get("template"))
         .is_some()
@@ -907,6 +948,8 @@ pub async fn execute_serviceaccount(
             }
         })
     };
+
+    recorder.record(&mut patch_body);
 
     let _result: Value = client
         .patch(&path, &patch_body, "application/strategic-merge-patch+json")

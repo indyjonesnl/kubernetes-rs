@@ -2334,7 +2334,8 @@ async fn main() -> Result<()> {
                 .map_err(remote_command_exit)?;
         }
         Commands::Set { command } => {
-            commands::set::execute_set(&client, command, &default_namespace).await?;
+            let recorder = recorder(command.record());
+            commands::set::execute_set(&client, command, &default_namespace, &recorder).await?;
         }
         Commands::Taint {
             resource_type,

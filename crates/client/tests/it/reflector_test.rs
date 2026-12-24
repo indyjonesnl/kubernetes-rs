@@ -3,6 +3,7 @@ use kubernetes_rs_client::informer_queue::QueueKind;
 use kubernetes_rs_client::reflector::{ListWatch, Processing, Reflector, StoreEvent, WatchItem};
 use kubernetes_rs_client::watch::WatchEvent;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 #[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
 struct Obj {
@@ -1531,4 +1532,241 @@ async fn early_tracked_subscription_stays_unsynced_until_all_initial_adds_proces
         early.rx.try_recv(),
         Ok(StoreEvent::Modified { .. })
     ));
+}
+
+/// `TestListenerResyncPeriods` (shared_informer_test.go): a resync reaches
+/// only the handlers whose period is due.
+#[tokio::test]
+async fn resync_reaches_only_due_handlers() {
+    let a = Obj {
+        name: "a".into(),
+        v: 1,
+    };
+    let lw = Arc::new(MockLw {
+        list_result: (vec![], "1".into()),
+        batches: Mutex::new(vec![vec![(WatchEvent::Added(a), Some("2".to_string()))]]),
+        watch_calls: Mutex::new(Vec::new()),
+    });
+    let r = Reflector::new(lw, key).with_resync_period(Duration::from_secs(2));
+    let mut default = r.subscribe_with_resync(None);
+    let mut slow = r.subscribe_with_resync(Some(Duration::from_secs(10)));
+    let mut never = r.subscribe_with_resync(Some(Duration::ZERO));
+    let mut plain = r.subscribe_buffered();
+    r.sync_once().await.unwrap();
+    for rx in [&mut default, &mut slow, &mut never, &mut plain] {
+        assert!(matches!(rx.try_recv(), Ok(StoreEvent::Added(_))));
+    }
+
+    let start = std::time::Instant::now();
+    assert!(r.resync_if_due(start + Duration::from_secs(3)).unwrap());
+    assert!(matches!(
+        default.try_recv(),
+        Ok(StoreEvent::Modified { .. })
+    ));
+    assert!(slow.try_recv().is_err());
+    assert!(never.try_recv().is_err());
+    assert!(plain.try_recv().is_err());
+
+    assert!(r.resync_if_due(start + Duration::from_secs(11)).unwrap());
+    assert!(matches!(
+        default.try_recv(),
+        Ok(StoreEvent::Modified { .. })
+    ));
+    assert!(matches!(slow.try_recv(), Ok(StoreEvent::Modified { .. })));
+    assert!(never.try_recv().is_err());
+
+    // A late registration is replayed the store (`TestAddingHandlerAfterInitialSync`).
+    let mut late = r.subscribe_with_resync(None);
+    assert!(matches!(late.try_recv(), Ok(StoreEvent::Added(_))));
+}
+
+/// `RemoveEventHandler`: a dropped registration no longer makes resyncs due.
+#[tokio::test]
+async fn dropped_resync_handlers_are_removed() {
+    let lw = Arc::new(MockLw {
+        list_result: (vec![], "1".into()),
+        batches: Mutex::new(vec![]),
+        watch_calls: Mutex::new(Vec::new()),
+    });
+    let r = Reflector::new(lw, key).with_resync_period(Duration::from_secs(2));
+    let rx = r.subscribe_with_resync(None);
+    drop(rx);
+    let later = std::time::Instant::now() + Duration::from_secs(3);
+    assert!(!r.resync_if_due(later).unwrap());
+}
+
+/// `blockDeltas`: a registration made while deltas are processed sees each
+/// object added exactly once.
+#[tokio::test(flavor = "multi_thread")]
+async fn late_registration_gets_no_duplicate_adds() {
+    for _ in 0..100 {
+        let items: Vec<Obj> = (0..200)
+            .map(|i| Obj {
+                name: i.to_string(),
+                v: 1,
+            })
+            .collect();
+        let lw = Arc::new(MockLw {
+            list_result: (items.clone(), "1".into()),
+            batches: Mutex::new(vec![vec![(
+                WatchEvent::Modified(items[0].clone()),
+                Some("2".to_string()),
+            )]]),
+            watch_calls: Mutex::new(Vec::new()),
+        });
+        let r = Arc::new(Reflector::new(lw, key).with_processing(Processing::Manual));
+        r.sync_once().await.unwrap();
+        let consumer = {
+            let r = Arc::clone(&r);
+            std::thread::spawn(move || r.process_pending())
+        };
+        let mut rx = r.subscribe_with_resync(None);
+        consumer.join().unwrap();
+        let mut added = std::collections::HashSet::new();
+        while let Ok(event) = rx.try_recv() {
+            if let StoreEvent::Added(o) = event {
+                assert!(added.insert(o.name), "duplicate add");
+            }
+        }
+        assert_eq!(added.len(), 200);
+    }
+}
+
+/// Lists the object at the next of `versions`; each watch is one bookmark, after
+/// a `Modified` for each of `modified`.
+struct Relisting {
+    versions: Mutex<Vec<&'static str>>,
+    modified: Vec<&'static str>,
+}
+
+fn versioned(rv: &str) -> serde_json::Value {
+    serde_json::json!({"metadata": {"name": "a", "resourceVersion": rv}})
+}
+
+#[async_trait::async_trait]
+impl ListWatch<serde_json::Value> for Relisting {
+    async fn list(&self) -> anyhow::Result<(Vec<serde_json::Value>, String)> {
+        let rv = self.versions.lock().unwrap().remove(0);
+        Ok((vec![versioned(rv)], rv.to_string()))
+    }
+    async fn watch<'a>(
+        &'a self,
+        _rv: Option<String>,
+    ) -> anyhow::Result<BoxStream<'a, WatchItem<serde_json::Value>>> {
+        let bookmark = WatchEvent::BookmarkResourceVersion("9".to_string());
+        let mut events: Vec<WatchItem<serde_json::Value>> = self
+            .modified
+            .iter()
+            .map(|rv| Ok((WatchEvent::Modified(versioned(rv)), Some(rv.to_string()))))
+            .collect();
+        events.push(Ok((bookmark, None)));
+        Ok(Box::pin(futures::stream::iter(events)))
+    }
+}
+
+/// `OnUpdate` compares the resourceVersion of every update, not only of a
+/// re-list's.
+#[tokio::test]
+async fn a_watch_update_with_an_unchanged_resource_version_is_a_sync() {
+    let lw = Arc::new(Relisting {
+        versions: Mutex::new(vec!["1"]),
+        modified: vec!["1", "2"],
+    });
+    let r = Reflector::new(lw, |v: &serde_json::Value| {
+        v["metadata"]["name"].to_string()
+    });
+    let mut buffered = r.subscribe_buffered();
+    r.sync_once().await.unwrap();
+    assert!(matches!(buffered.try_recv(), Ok(StoreEvent::Added(_))));
+    match buffered.try_recv() {
+        Ok(StoreEvent::Modified { new, .. }) => assert_eq!(new, versioned("2")),
+        other => panic!("expected the changed object, got {other:?}"),
+    }
+    assert!(buffered.try_recv().is_err());
+}
+
+/// `sharedIndexInformer.OnUpdate`: a re-list's unchanged object reaches no
+/// handler without a resync period; a changed one does.
+#[tokio::test]
+async fn relist_of_an_unchanged_object_skips_handlers_without_resync() {
+    let lw = Arc::new(Relisting {
+        versions: Mutex::new(vec!["1", "1", "2"]),
+        modified: vec![],
+    });
+    let r = Reflector::new(lw, |v: &serde_json::Value| {
+        v["metadata"]["name"].to_string()
+    });
+    let mut buffered = r.subscribe_buffered();
+    let mut broadcast = r.subscribe();
+    r.sync_once().await.unwrap();
+    assert!(matches!(buffered.try_recv(), Ok(StoreEvent::Added(_))));
+    while broadcast.try_recv().is_ok() {}
+
+    r.reset_for_relist();
+    r.sync_once().await.unwrap();
+    assert!(buffered.try_recv().is_err());
+    assert!(broadcast.try_recv().is_err());
+
+    r.reset_for_relist();
+    r.sync_once().await.unwrap();
+    assert!(matches!(
+        buffered.try_recv(),
+        Ok(StoreEvent::Modified { .. })
+    ));
+    assert!(matches!(
+        broadcast.try_recv(),
+        Ok(StoreEvent::Modified { .. })
+    ));
+}
+
+/// Its first watch fails after 1.5s; later ones stay open and silent.
+struct FailingFirstWatch {
+    watches: std::sync::atomic::AtomicUsize,
+}
+
+#[async_trait::async_trait]
+impl ListWatch<serde_json::Value> for FailingFirstWatch {
+    async fn list(&self) -> anyhow::Result<(Vec<serde_json::Value>, String)> {
+        Ok((vec![versioned("1")], "1".to_string()))
+    }
+    async fn watch<'a>(
+        &'a self,
+        _rv: Option<String>,
+    ) -> anyhow::Result<BoxStream<'a, WatchItem<serde_json::Value>>> {
+        use std::sync::atomic::Ordering;
+        if self.watches.fetch_add(1, Ordering::SeqCst) > 0 {
+            return Ok(Box::pin(futures::stream::pending()));
+        }
+        Ok(Box::pin(futures::stream::once(async {
+            tokio::time::sleep(Duration::from_millis(1500)).await;
+            Err(anyhow::anyhow!("watch failed"))
+        })))
+    }
+}
+
+/// `watchWithResync`: the resync timer ends with its `ListAndWatch`, so after a
+/// failed watch the period counts from the new list.
+#[tokio::test]
+async fn a_failed_watch_restarts_the_resync_timer() {
+    let lw = Arc::new(FailingFirstWatch {
+        watches: Default::default(),
+    });
+    let r = Arc::new(
+        Reflector::new(lw, |v: &serde_json::Value| {
+            v["metadata"]["name"].to_string()
+        })
+        .with_resync_period(Duration::from_secs(2)),
+    );
+    let mut rx = r.subscribe_with_resync(None);
+    let start = std::time::Instant::now();
+    let running = tokio::spawn({
+        let r = Arc::clone(&r);
+        async move { r.run().await }
+    });
+    assert!(matches!(rx.recv().await, Some(StoreEvent::Added(_))));
+    let event = tokio::time::timeout(Duration::from_secs(20), rx.recv()).await;
+    assert!(matches!(event, Ok(Some(StoreEvent::Modified { .. }))));
+    // 1.5s watch, at least 800ms of backoff, then the whole period.
+    assert!(start.elapsed() >= Duration::from_secs(4));
+    running.abort();
 }

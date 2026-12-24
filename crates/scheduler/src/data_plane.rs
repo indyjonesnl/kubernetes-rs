@@ -421,7 +421,13 @@ impl VolumeReflectors {
         use kubernetes_rs_client::reflector::ApiListWatch;
         fn cluster<T>(client: &Arc<ApiClient>, path: &str) -> ClusterReflector<T>
         where
-            T: HasMeta + Clone + Send + Sync + serde::de::DeserializeOwned + 'static,
+            T: HasMeta
+                + Clone
+                + Send
+                + Sync
+                + serde::Serialize
+                + serde::de::DeserializeOwned
+                + 'static,
         {
             let lw = Arc::new(ApiListWatch::new(Arc::clone(client), path));
             Arc::new(Reflector::new(

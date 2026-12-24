@@ -9,7 +9,8 @@
 //! `sharedProcessor.shouldResync` / `resyncCheckPeriodChanged` (:911-940).
 //!
 //! Time is an explicit argument (upstream injects a fake clock), so the
-//! schedule is deterministic to test. The reflector does not use this yet.
+//! schedule is deterministic to test.
+//! [`crate::reflector::Reflector::subscribe_with_resync`] drives it.
 
 use std::time::{Duration, Instant};
 
@@ -140,6 +141,11 @@ impl<ID: PartialEq + Clone> ResyncRegistry<ID> {
             let p = determine_resync_period(l.requested, check);
             l.set_resync_period(p);
         }
+    }
+
+    /// `sharedProcessor.removeListener`: the check period stays.
+    pub fn remove_handler(&mut self, id: &ID) {
+        self.listeners.retain(|(i, _)| i != id);
     }
 
     pub fn listener(&self, id: &ID) -> Option<&ResyncListener> {

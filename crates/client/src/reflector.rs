@@ -14,7 +14,7 @@
 //! scripted mock; the production impl ([`ApiListWatch`]) wraps
 //! [`ApiClient`] + [`watch_stream`].
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock, Weak};
 use std::time::Duration;
@@ -31,6 +31,7 @@ use crate::http::{ApiClient, GetError, KubernetesList};
 use crate::index::{IndexFunc, IndexedStore, Transaction, TransactionStore};
 use crate::informer_queue::{Queue, QueueKind};
 use crate::pager::{ListOptions, ListPage, ListPager};
+use crate::resync::ResyncRegistry;
 use crate::watch::{watch_stream, WatchEvent};
 
 /// One watch event paired with the resourceVersion observed on its object
@@ -236,6 +237,49 @@ impl Drop for ConsumerGuard<'_> {
     }
 }
 
+/// `meta.Accessor(obj).GetResourceVersion()`; none for an object without
+/// metadata.
+fn resource_version_of<T: serde::Serialize>(obj: &T) -> Option<String> {
+    let value = serde_json::to_value(obj).ok()?;
+    let metadata = value.get("metadata")?.as_object()?;
+    let rv = metadata.get("resourceVersion").and_then(|v| v.as_str());
+    Some(rv.unwrap_or_default().to_string())
+}
+
+/// The `sharedProcessor`'s handlers that may resync.
+struct Resyncers<T> {
+    registry: ResyncRegistry<usize>,
+    /// The open registrations by registry id.
+    sinks: Vec<(usize, mpsc::UnboundedSender<StoreEvent<T>>)>,
+    next_id: usize,
+    /// The listeners due at the last `shouldResync` (`isSyncing`).
+    syncing: Vec<usize>,
+}
+
+impl<T> Resyncers<T> {
+    fn new(resync_period: Duration) -> Self {
+        Self {
+            registry: ResyncRegistry::new(resync_period),
+            sinks: Vec::new(),
+            next_id: 0,
+            syncing: Vec::new(),
+        }
+    }
+
+    /// `RemoveEventHandler` (shared_informer.go) for the registrations whose
+    /// receiver is gone.
+    fn remove_closed(&mut self) {
+        let registry = &mut self.registry;
+        self.sinks.retain(|(id, sink)| {
+            let open = !sink.is_closed();
+            if !open {
+                registry.remove_handler(id);
+            }
+            open
+        });
+    }
+}
+
 pub struct Reflector<T, K: Fn(&T) -> String> {
     lw: Arc<dyn ListWatch<T>>,
     key_fn: Arc<K>,
@@ -277,6 +321,14 @@ pub struct Reflector<T, K: Fn(&T) -> String> {
     initial_sinks: Mutex<Vec<InitialListSink<T>>>,
     /// [`Reflector::subscribe_buffered`] registrations.
     buffered_sinks: Mutex<Vec<mpsc::UnboundedSender<StoreEvent<T>>>>,
+    /// [`Reflector::subscribe_with_resync`] registrations.
+    resyncers: Mutex<Resyncers<T>>,
+    /// `blockDeltas` (shared_informer.go): held across a store mutation and
+    /// its distribution, so a late registration replays either before or
+    /// after both.
+    block_deltas: Mutex<()>,
+    /// [`resource_version_of`], bound at construction.
+    resource_version: fn(&T) -> Option<String>,
 }
 
 /// `processDeltasInBatch` (controller.go:615-700): one transaction per delta
@@ -383,7 +435,7 @@ pub fn strip_managed_fields(mut obj: serde_json::Value) -> serde_json::Value {
 
 impl<T, K> Reflector<T, K>
 where
-    T: Clone + Send + Sync + 'static,
+    T: Clone + Send + Sync + serde::Serialize + 'static,
     K: Fn(&T) -> String + Send + Sync + 'static,
 {
     pub fn new(lw: Arc<dyn ListWatch<T>>, key_fn: K) -> Self {
@@ -426,9 +478,18 @@ where
             announce_initial_list: AtomicBool::new(false),
             buffered_sinks: Mutex::new(Vec::new()),
             initial_sinks: Mutex::new(Vec::new()),
+            resyncers: Mutex::new(Resyncers::new(Duration::ZERO)),
+            block_deltas: Mutex::new(()),
+            resource_version: resource_version_of::<T>,
         }
     }
+}
 
+impl<T, K> Reflector<T, K>
+where
+    T: Clone + Send + Sync + 'static,
+    K: Fn(&T) -> String + Send + Sync + 'static,
+{
     /// `SharedInformer.SetTransform` (shared_informer.go:513; applied in
     /// `processDeltas`, controller.go): every object is passed through `f`
     /// before it is stored or emitted. Set it before running the reflector.
@@ -480,6 +541,13 @@ where
     /// before running the reflector.
     pub fn with_processing(mut self, p: Processing) -> Self {
         self.processing = p;
+        self
+    }
+
+    /// The informer's resync period (`NewSharedIndexInformer`); zero, the
+    /// default, never resyncs. Set it before registering handlers.
+    pub fn with_resync_period(self, period: Duration) -> Self {
+        *self.resyncers.lock().unwrap() = Resyncers::new(period);
         self
     }
 
@@ -567,6 +635,71 @@ where
         let (tx, rx) = mpsc::unbounded_channel();
         self.buffered_sinks.lock().unwrap().push(tx);
         rx
+    }
+
+    /// `AddEventHandlerWithOptions` with a `ResyncPeriod` (shared_informer.go):
+    /// a buffered registration that replays the store as `Added` and gets the
+    /// sync notifications only when its own period is due. `None` takes the
+    /// informer's period. The other registrations have no period, so a sync
+    /// notification never reaches them.
+    pub fn subscribe_with_resync(
+        &self,
+        period: Option<Duration>,
+    ) -> mpsc::UnboundedReceiver<StoreEvent<T>> {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let _block = self.block_deltas.lock().unwrap();
+        self.store.items_locked(|items| {
+            let mut resyncers = self.resyncers.lock().unwrap();
+            resyncers.remove_closed();
+            for item in items {
+                let _ = tx.send(StoreEvent::Added(item));
+            }
+            let id = resyncers.next_id;
+            resyncers.next_id += 1;
+            resyncers
+                .registry
+                .add_handler(id, period, std::time::Instant::now());
+            resyncers.sinks.push((id, tx));
+        });
+        rx
+    }
+
+    /// One tick of `Reflector.startResync` (reflector.go): if a handler is due
+    /// (`ShouldResync`), queue a `Sync` for every known object
+    /// (`store.Resync`). Returns whether it did.
+    pub fn resync_if_due(&self, now: std::time::Instant) -> Result<bool> {
+        let needed = {
+            let mut resyncers = self.resyncers.lock().unwrap();
+            resyncers.remove_closed();
+            let due = resyncers.registry.should_resync(now);
+            resyncers.syncing = due;
+            !resyncers.syncing.is_empty()
+        };
+        if needed {
+            self.fifo.resync()?;
+            self.kick();
+        }
+        Ok(needed)
+    }
+
+    /// `Reflector.startResync`: a tick every `resyncCheckPeriod`. Returns only
+    /// with the error of a failed `store.Resync`.
+    async fn resync_loop(&self) -> anyhow::Error {
+        let period = self
+            .resyncers
+            .lock()
+            .unwrap()
+            .registry
+            .resync_check_period();
+        if period.is_zero() {
+            return std::future::pending().await;
+        }
+        loop {
+            tokio::time::sleep(period).await;
+            if let Err(e) = self.resync_if_due(std::time::Instant::now()) {
+                return e.context("reflector resync");
+            }
+        }
     }
 
     /// Late-join subscription: the current store contents plus a receiver for
@@ -661,18 +794,24 @@ where
         Ok((items, list_rv))
     }
 
-    /// One list (only when no resourceVersion is held yet) + one watch
-    /// session, applying every event to the store **as it streams in**. Returns
-    /// when the watch stream ends (server timeout / disconnect); the caller's
-    /// `run` loop reconnects. An error mid-stream (e.g. the api-server's
-    /// `Expired` envelope) propagates so `run` can decide to re-list.
-    pub async fn sync_once(&self) -> Result<()> {
+    /// `syncWith` the list, when no resourceVersion is held yet.
+    async fn list_if_needed(&self) -> Result<()> {
         if self.last_rv.read().unwrap().is_none() {
             let (items, rv) = self.list().await.context("reflector list")?;
             self.replace(items).context("reflector sync list")?;
             self.set_last_sync_resource_version(&rv);
             *self.last_rv.write().unwrap() = Some(rv);
         }
+        Ok(())
+    }
+
+    /// One list (only when no resourceVersion is held yet) + one watch
+    /// session, applying every event to the store **as it streams in**. Returns
+    /// when the watch stream ends (server timeout / disconnect); the caller's
+    /// `run` loop reconnects. An error mid-stream (e.g. the api-server's
+    /// `Expired` envelope) propagates so `run` can decide to re-list.
+    pub async fn sync_once(&self) -> Result<()> {
+        self.list_if_needed().await?;
 
         // reflector.go watch() (:500-590): re-watch from `LastSyncResourceVersion`
         // after a 429 (establish or ERROR event) or a refused connection, with
@@ -769,7 +908,9 @@ where
     /// store (the queue's `KnownObjects`) changes atomically with the pop.
     /// `initial` is `isInInitialList`.
     fn process_deltas(&self, deltas: &[Delta<T>], initial: bool) -> Result<()> {
+        let _block = self.block_deltas.lock().unwrap();
         for d in deltas {
+            let sync = d.delta_type == DeltaType::Sync;
             let event = match (&d.delta_type, &d.object) {
                 (
                     DeltaType::Sync | DeltaType::Replaced | DeltaType::Added | DeltaType::Updated,
@@ -797,13 +938,52 @@ where
                 }
                 _ => continue,
             };
-            self.emit(event, initial);
+            // A sync notification is only for the handlers that are resyncing;
+            // the others already have this object.
+            // `OnAdd` reaches every handler, also from a `Sync` delta.
+            let sync =
+                matches!(event, StoreEvent::Modified { .. }) && (sync || self.is_unchanged(&event));
+            if sync {
+                self.emit_resync(&event, true);
+            } else {
+                self.emit(event, initial);
+            }
         }
         Ok(())
     }
 
+    /// `sharedIndexInformer.OnUpdate`'s `isSync`: an update that leaves the
+    /// resourceVersion as it was.
+    fn is_unchanged(&self, event: &StoreEvent<T>) -> bool {
+        let StoreEvent::Modified {
+            old: Some(old),
+            new,
+        } = event
+        else {
+            return false;
+        };
+        let rv = (self.resource_version)(new);
+        rv.is_some() && rv == (self.resource_version)(old)
+    }
+
+    /// `sharedProcessor.distribute` to the resync registrations: a sync
+    /// notification reaches only the syncing ones.
+    fn emit_resync(&self, event: &StoreEvent<T>, sync: bool) {
+        let mut resyncers = self.resyncers.lock().unwrap();
+        let mut closed = false;
+        for (id, sink) in &resyncers.sinks {
+            if !sync || resyncers.syncing.contains(id) {
+                closed |= sink.send(event.clone()).is_err();
+            }
+        }
+        if closed {
+            resyncers.remove_closed();
+        }
+    }
+
     /// The handler notification of one applied delta.
     fn emit(&self, event: StoreEvent<T>, initial: bool) {
+        self.emit_resync(&event, false);
         self.buffered_sinks
             .lock()
             .unwrap()
@@ -827,8 +1007,24 @@ where
     /// `processDeltasInBatch` (controller.go:615-700) over the store, which is
     /// a `TransactionStore`; see [`process_deltas_in_batch`].
     fn process_batch(&self, deltas: &[Delta<T>], initial: bool) -> Result<()> {
-        process_deltas_in_batch(&*self.store, &*self.key_fn, deltas, |e| {
-            self.emit(e, initial)
+        // A batch holds each key once, so the key tells the callback of a
+        // `Sync` delta.
+        let synced: HashSet<String> = deltas
+            .iter()
+            .filter(|d| d.delta_type == DeltaType::Sync)
+            .filter_map(|d| match &d.object {
+                DeltaObject::Object(o) => Some((self.key_fn)(o)),
+                _ => None,
+            })
+            .collect();
+        let _block = self.block_deltas.lock().unwrap();
+        process_deltas_in_batch(&*self.store, &*self.key_fn, deltas, |e| match &e {
+            StoreEvent::Modified { new, .. }
+                if synced.contains(&(self.key_fn)(new)) || self.is_unchanged(&e) =>
+            {
+                self.emit_resync(&e, true)
+            }
+            _ => self.emit(e, initial),
         })
     }
 
@@ -945,9 +1141,30 @@ where
         }
     }
 
+    /// `ListAndWatch` (reflector.go): list, then `watchWithResync`, watching
+    /// again after every graceful close while one resync timer runs. Returns
+    /// only with the error that ends it, a watch or a resync one; the timer
+    /// ends with it, and the next call starts a new one.
+    async fn list_and_watch(&self) -> Result<()> {
+        self.list_if_needed().await?;
+        let watch = async {
+            loop {
+                if let Err(e) = self.sync_once().await {
+                    break Err(e);
+                }
+            }
+        };
+        tokio::select! {
+            result = watch => result,
+            e = self.resync_loop() => Err(e),
+        }
+    }
+
     async fn run_reflector(&self) {
+        self.resyncers.lock().unwrap().registry.mark_started();
         loop {
-            match self.sync_once().await {
+            let result = self.list_and_watch().await;
+            match result {
                 Ok(()) => {}
                 Err(e) => {
                     let text = format!("{e:#}");

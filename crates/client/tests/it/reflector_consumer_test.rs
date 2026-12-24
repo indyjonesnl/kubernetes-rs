@@ -24,7 +24,7 @@ use tokio::sync::{broadcast, mpsc};
 type ListResult = anyhow::Result<(Vec<Obj>, String)>;
 type TestReflector = Reflector<Obj, fn(&Obj) -> String>;
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
 struct Obj {
     name: String,
     v: u64,

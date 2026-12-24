@@ -149,6 +149,10 @@ mod tests {
         running: Arc<AtomicUsize>,
         peak: Arc<AtomicUsize>,
         order: Arc<std::sync::Mutex<Vec<u32>>>,
+        /// Holds every pull until this many are in flight, so a peak does
+        /// not depend on scheduling (the fake runtime's blocked pulls in
+        /// `TestMaxParallelImagePullsLimit`, `image_manager_test.go:1127`).
+        overlap: Option<Arc<tokio::sync::Barrier>>,
     }
 
     struct Fake {
@@ -164,7 +168,14 @@ mod tests {
             let now = self.probe.running.fetch_add(1, Ordering::SeqCst) + 1;
             self.probe.peak.fetch_max(now, Ordering::SeqCst);
             self.probe.order.lock().unwrap().push(self.id);
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            match &self.probe.overlap {
+                Some(barrier) => {
+                    tokio::time::timeout(Duration::from_secs(30), barrier.wait())
+                        .await
+                        .map_err(|_| anyhow::anyhow!("pulls did not overlap"))?;
+                }
+                None => tokio::time::sleep(Duration::from_millis(20)).await,
+            }
             self.probe.running.fetch_sub(1, Ordering::SeqCst);
             match self.result {
                 Ok(r) => Ok((r.to_string(), Some(self.id))),
@@ -178,7 +189,10 @@ mod tests {
     }
 
     async fn run(puller: ImagePuller, n: u32) -> Probe {
-        let probe = Probe::default();
+        run_with(puller, n, Probe::default()).await
+    }
+
+    async fn run_with(puller: ImagePuller, n: u32, probe: Probe) -> Probe {
         let mut handles = Vec::new();
         for id in 0..n {
             let (p, probe) = (puller.clone(), probe.clone());
@@ -203,7 +217,11 @@ mod tests {
     #[tokio::test]
     async fn parallel_unbounded_when_unset_or_below_one() {
         for max in [None, Some(0), Some(-3)] {
-            let probe = run(ImagePuller::new(false, max), 4).await;
+            let probe = Probe {
+                overlap: Some(Arc::new(tokio::sync::Barrier::new(4))),
+                ..Default::default()
+            };
+            let probe = run_with(ImagePuller::new(false, max), 4, probe).await;
             assert_eq!(probe.peak.load(Ordering::SeqCst), 4, "max={max:?}");
         }
     }

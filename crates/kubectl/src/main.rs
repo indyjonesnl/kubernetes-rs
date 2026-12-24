@@ -192,6 +192,20 @@ enum Commands {
         #[command(flatten)]
         flags: Box<types::CreateFlags>,
 
+        /// Edit the API resource before creating
+        #[arg(long, num_args = 0..=1, require_equals = true, default_value_t = false, default_missing_value = "true", action = clap::ArgAction::Set)]
+        edit: bool,
+
+        /// Only relevant if --edit=true. Defaults to the line ending native to
+        /// your platform.
+        #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
+        windows_line_endings: Option<bool>,
+
+        /// Raw URI to POST to the server.  Uses the transport specified by the
+        /// kubeconfig file.
+        #[arg(long)]
+        raw: Option<String>,
+
         /// Record current kubectl command in the resource annotation
         /// (deprecated).
         #[arg(long, hide = true, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
@@ -1963,6 +1977,9 @@ async fn main() -> Result<()> {
             kustomize,
             selector,
             flags,
+            edit,
+            windows_line_endings,
+            raw,
             record,
             namespace,
             subcommand,
@@ -1979,6 +1996,9 @@ async fn main() -> Result<()> {
                     ("recursive", recursive),
                     ("selector", selector.is_some()),
                     ("record", record.is_some()),
+                    ("edit", edit),
+                    ("windows-line-endings", windows_line_endings.is_some()),
+                    ("raw", raw.is_some()),
                 ];
                 if let Some((name, _)) = unknown.iter().find(|(_, given)| *given) {
                     anyhow::bail!("unknown flag: --{name}");
@@ -1999,7 +2019,23 @@ async fn main() -> Result<()> {
                     flags: *flags,
                     recorder: recorder(record),
                 };
-                commands::create::execute(&client, &a, &mut std::io::stdout()).await?;
+                let out = &mut std::io::stdout();
+                if let Some(uri) = raw.as_deref().filter(|r| !r.is_empty()) {
+                    commands::create_edit::raw(&client, &a, uri, edit, out).await?;
+                } else if edit {
+                    // `editorEnvs`.
+                    let editor = commands::edit::Editor::new_default(&["KUBE_EDITOR", "EDITOR"]);
+                    commands::create_edit::edit_on_create(
+                        &client,
+                        &a,
+                        &editor,
+                        windows_line_endings.unwrap_or(cfg!(windows)),
+                        out,
+                    )
+                    .await?;
+                } else {
+                    commands::create::execute(&client, &a, out).await?;
+                }
             } else {
                 // The inline form takes no flags; refuse rather than drop them.
                 let defaults = types::CreateFlags::default();
@@ -2008,6 +2044,9 @@ async fn main() -> Result<()> {
                     && (recursive
                         || selector.is_some()
                         || record.is_some()
+                        || edit
+                        || windows_line_endings.is_some()
+                        || raw.is_some()
                         || flags.dry_run != defaults.dry_run
                         || flags.output != defaults.output
                         || flags.save_config != defaults.save_config

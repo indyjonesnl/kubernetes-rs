@@ -744,7 +744,7 @@ pub async fn raw(
 /// absolute path or an absolute URI without control characters and with
 /// well-formed percent escapes outside the query. `Request.RequestURI`
 /// (client-go/rest/request.go:394) then keeps only the path and query.
-fn raw_request_path(uri: &str) -> Result<String> {
+pub(crate) fn raw_request_path(uri: &str) -> Result<String> {
     let invalid = |why: String| anyhow::anyhow!("--raw must be a valid URL path: {why}");
     if uri.bytes().any(|b| b.is_ascii_control()) {
         return Err(invalid("invalid control character in URL".into()));

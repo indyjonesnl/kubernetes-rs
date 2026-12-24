@@ -72,6 +72,18 @@ pub static HTTP_INFLIGHT_REQUESTS: LazyLock<GaugeVec> = LazyLock::new(|| {
     .expect("valid http inflight gauge definition")
 });
 
+/// `DevicePluginRegistrationCount` (pkg/kubelet/metrics/metrics.go:493-503).
+pub static DEVICE_PLUGIN_REGISTRATION_COUNT: LazyLock<CounterVec> = LazyLock::new(|| {
+    CounterVec::new(
+        Opts::new(
+            format!("{KUBELET_SUBSYSTEM}_device_plugin_registration_total"),
+            "[ALPHA] Cumulative number of device plugin registrations. Broken down by resource name.",
+        ),
+        &["resource_name"],
+    )
+    .expect("valid device plugin registration counter definition")
+});
+
 /// `GracefulShutdownStartTime` (pkg/kubelet/metrics/metrics.go:790-798).
 pub static GRACEFUL_SHUTDOWN_START_TIME: LazyLock<prometheus::Gauge> = LazyLock::new(|| {
     prometheus::Gauge::with_opts(Opts::new(
@@ -111,6 +123,9 @@ pub fn register() {
             &*VOLUME_STAT_CAL_DURATION,
         )
         .expect("volume stat histogram registered once");
+        // metrics.go:1234: DevicePluginRegistrationCount.
+        kubernetes_rs_common::observability::register_vec(r, &*DEVICE_PLUGIN_REGISTRATION_COUNT)
+            .expect("device plugin registration counter registered once");
         // metrics.go:1281-1285.
         if kubernetes_rs_common::feature_gates::enabled(
             kubernetes_rs_common::feature_gates::Feature::GracefulNodeShutdown,

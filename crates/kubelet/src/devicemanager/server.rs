@@ -4,11 +4,6 @@
 //! the plugin-manager (`cache.PluginHandler`) entry points.
 //!
 //! Deviations from upstream:
-//! - SELinux relabelling of the socket directory is not ported (no go-selinux).
-//! - `metrics.DevicePluginRegistrationCount` is not incremented: the kubelet
-//!   has no such metric yet.
-//! - `GetPluginHandler`'s `DEPRECATION` marker file is not written (that is
-//!   only reachable through the plugin-manager wiring, a later slice).
 //! - tonic stops accepting on shutdown rather than `grpc.Server.Stop` severing
 //!   live connections; the registration RPC is unary so this is equivalent.
 
@@ -108,6 +103,21 @@ impl Server {
         })))
     }
 
+    /// `GetPluginHandler` (`handler.go`): leaves the `DEPRECATION` marker
+    /// in the socket directory, which tells a plugin not to register over
+    /// `kubelet.sock` (`stub.go`), then returns the server as the plugin
+    /// manager's handler.
+    pub fn get_plugin_handler(&self) -> Arc<dyn PluginHandler> {
+        let marker = self.0.socket_dir.join("DEPRECATION");
+        match std::fs::File::create(&marker) {
+            Ok(_) => tracing::debug!(path = %marker.display(), "Created deprecation file"),
+            Err(e) => {
+                tracing::error!(path = %self.0.socket_dir.display(), error = %e, "Failed to create deprecation file at socket dir")
+            }
+        }
+        Arc::new(self.clone())
+    }
+
     /// `SocketPath`.
     pub fn socket_path(&self) -> PathBuf {
         self.0.socket_dir.join(&self.0.socket_name)
@@ -128,6 +138,14 @@ impl Server {
                 .inspect_err(|e| {
                     tracing::error!(directory = %dir.display(), error = %e, "Failed to create the device plugin socket directory");
                 })?;
+        }
+        if crate::go_selinux::get_enabled() {
+            if let Err(e) = crate::go_selinux::set_file_label(
+                &dir.to_string_lossy(),
+                crate::go_selinux::KUBELET_PLUGINS_DIR_SELINUX_LABEL,
+            ) {
+                tracing::error!(path = %dir.display(), error = %e, "Unprivileged containerized plugins might not work. Could not set selinux context on socket dir");
+            }
         }
         // The Handler owns cleanup of the whole directory: it stores its
         // checkpoint file (amongst others) in here.
@@ -212,6 +230,9 @@ impl Server {
     /// lives under the device-plugins directory).
     pub async fn register(&self, r: &RegisterRequest) -> Result<(), String> {
         tracing::info!(resource_name = %r.resource_name, "Got registration request from device plugin with resource");
+        crate::server_metrics::DEVICE_PLUGIN_REGISTRATION_COUNT
+            .with_label_values(&[&r.resource_name])
+            .inc();
         if !Self::is_version_compatible_with_plugin(&[r.version.as_str()]) {
             let err = err_unsupported_version(&r.version);
             tracing::error!(resource_name = %r.resource_name, error = %err, "Bad registration request from device plugin with resource");

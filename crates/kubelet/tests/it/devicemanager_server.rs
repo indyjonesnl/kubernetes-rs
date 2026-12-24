@@ -376,3 +376,26 @@ async fn plugin_manager_register_and_deregister() {
     // Deregistering an unknown plugin is a no-op.
     s.deregister_plugin("other.io/x", &endpoint).await;
 }
+
+#[tokio::test]
+async fn get_plugin_handler_writes_the_deprecation_marker() {
+    let (dir, socket) = tmp_socket_dir();
+    let h = Arc::new(Handler::default());
+    let s = new_server(&socket, &h);
+    assert!(!dir.path().join("DEPRECATION").exists());
+    let _handler = s.get_plugin_handler();
+    assert!(dir.path().join("DEPRECATION").exists());
+}
+
+#[tokio::test]
+async fn register_counts_every_request_per_resource() {
+    let (_dir, socket) = tmp_socket_dir();
+    let h = Arc::new(Handler::default());
+    let s = new_server(&socket, &h);
+    let counter = kubernetes_rs_kubelet::server_metrics::DEVICE_PLUGIN_REGISTRATION_COUNT
+        .with_label_values(&["counted.example/resource"]);
+    // Counted before validation, as in `Server.Register`.
+    let bad = request("v0", "plugin.sock", "counted.example/resource");
+    assert!(s.register(&bad).await.is_err());
+    assert_eq!(counter.get(), 1.0);
+}

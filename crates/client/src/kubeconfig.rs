@@ -502,6 +502,23 @@ impl KubeConfig {
         }
     }
 
+    /// Apply an `--insecure-skip-tls-verify=true` override to the current
+    /// context's cluster: it sets the flag and clears the CA, for every reader
+    /// (the connection and `ConfigToExecCluster` alike), as `getCluster` does
+    /// (clientcmd client_config.go:579-592). Undecodable
+    /// `certificate-authority-data` stays an error: upstream fails on it when
+    /// loading the file, before any override.
+    pub fn override_insecure_skip_tls_verify(&mut self) -> Result<()> {
+        self.get_ca_cert_pem_under_override(true)?;
+        let name = self.get_current_context()?.cluster.clone();
+        if let Some(named) = self.clusters.iter_mut().find(|c| c.name == name) {
+            named.cluster.insecure_skip_tls_verify = Some(true);
+            named.cluster.certificate_authority = None;
+            named.cluster.certificate_authority_data = None;
+        }
+        Ok(())
+    }
+
     /// Get the client certificate as PEM text, if the kubeconfig user provides
     /// one for mTLS auth. Prefers inline `client-certificate-data` (base64 PEM);
     /// otherwise reads the `client-certificate` file path. Returns `None` when

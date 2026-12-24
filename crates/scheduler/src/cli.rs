@@ -1167,19 +1167,16 @@ pub async fn run_api_mode(
     let mut kubeconfig = None;
     let (base_url, ca_pem, kube_insecure, client_cert, client_key) =
         if let Some(path) = args.kubeconfig.as_deref() {
-            let cfg = KubeConfig::load_from_file_resolved(path)?;
+            let mut cfg = KubeConfig::load_from_file_resolved(path)?;
+            if args.insecure_skip_tls_verify {
+                cfg.override_insecure_skip_tls_verify()?;
+            }
             let server = args
                 .api_server_url
                 .clone()
                 .or_else(|| cfg.get_server().ok())
                 .ok_or_else(|| anyhow::anyhow!("kubeconfig has no server URL"))?;
-            // An insecure flag override clears the kubeconfig's CA, so it is
-            // neither read nor in conflict (clientcmd client_config.go:586-590).
-            let ca = if args.insecure_skip_tls_verify {
-                None
-            } else {
-                cfg.get_ca_cert_pem()?
-            };
+            let ca = cfg.get_ca_cert_pem()?;
             let insecure = cfg.should_skip_tls_verify().unwrap_or(false);
             // Client cert/key for mTLS auth (#1578).
             let cert = cfg.get_client_cert_pem()?;

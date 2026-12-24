@@ -988,7 +988,7 @@ pub async fn run_api_mode(
     let mut kubeconfig = None;
     let (ca_pem, kube_insecure, client_cert, client_key) =
         if let Some(path) = args.kubeconfig.as_deref() {
-            let cfg = KubeConfig::load_from_file_resolved(path)?;
+            let mut cfg = KubeConfig::load_from_file_resolved(path)?;
             // The CA is also published to pods, so it is still read under the
             // insecure flag, which drops it from the connection (below).
             let ca = cfg.get_ca_cert_pem_under_override(args.insecure_skip_tls_verify)?;
@@ -997,6 +997,10 @@ pub async fn run_api_mode(
             // api-server authenticates clients by certificate.
             let cert = cfg.get_client_cert_pem()?;
             let key = cfg.get_client_key_pem()?;
+            // For the exec plugin's cluster info (`ConfigToExecCluster`).
+            if args.insecure_skip_tls_verify {
+                cfg.override_insecure_skip_tls_verify()?;
+            }
             kubeconfig = Some(cfg);
             (ca, insecure, cert, key)
         } else {

@@ -13,13 +13,18 @@ use crate::deployment_util::{
     REPLICA_SET_UPDATED_REASON, RESUMED_DEPLOY_REASON, TIMED_OUT_REASON,
 };
 use futures::StreamExt;
-use kubernetes_rs_common::types::label_selector_as_selector;
+use kubernetes_rs_common::types::{label_selector_as_selector, Selector};
 use kubernetes_rs_common::{
-    resources::{Deployment, DeploymentStatus, Pod, PodTemplateSpec, ReplicaSet, ReplicaSetSpec},
+    resources::{
+        Deployment, DeploymentStatus, EventType, Pod, PodTemplateSpec, ReplicaSet, ReplicaSetSpec,
+    },
     types::{ObjectMeta, TypeMeta},
 };
 use kubernetes_rs_controller_core::worker_pool::spawn_workers;
-use kubernetes_rs_storage::{build_key, build_prefix, extract_key, Storage, WorkQueue};
+use kubernetes_rs_controller_support::pod_creation::is_namespace_terminating_rejection;
+use kubernetes_rs_storage::{
+    build_key, build_prefix, extract_key, EventRecorder, Storage, WorkQueue,
+};
 use std::{sync::Arc, time::Duration};
 use tracing::{debug, error, info, warn};
 
@@ -108,11 +113,14 @@ pub struct DeploymentController<S: Storage> {
     /// so the returned object is parked here and taken by
     /// `update_deployment_status`.
     own_writes: std::sync::Mutex<std::collections::HashMap<String, Deployment>>,
+    /// `dc.eventRecorder`.
+    pub(crate) recorder: EventRecorder<S>,
 }
 
 impl<S: Storage + 'static> DeploymentController<S> {
     pub fn new(storage: Arc<S>, interval_secs: u64) -> Self {
         Self {
+            recorder: EventRecorder::new(storage.clone()),
             storage,
             interval: Duration::from_secs(interval_secs),
             own_writes: Default::default(),
@@ -432,6 +440,41 @@ impl<S: Storage + 'static> DeploymentController<S> {
             Some(namespace),
             &deployment.metadata.name,
         ));
+
+        // `syncDeployment` (deployment_controller.go:622-631): an empty, as
+        // opposed to absent, selector would claim every ReplicaSet.
+        if matches!(
+            label_selector_as_selector(deployment.spec.selector.as_ref()),
+            Ok(Selector::Everything)
+        ) {
+            self.record_deployment_event(
+                deployment,
+                EventType::Warning,
+                "SelectingAll",
+                "This deployment is selecting all pods. A non-empty selector is required.",
+            )
+            .await;
+            let observed = deployment
+                .status
+                .as_ref()
+                .and_then(|s| s.observed_generation);
+            if observed.unwrap_or(0) < deployment.metadata.generation.unwrap_or(0) {
+                let mut updated = deployment.clone();
+                updated
+                    .status
+                    .get_or_insert_with(Default::default)
+                    .observed_generation = deployment.metadata.generation;
+                let key = build_key("deployments", Some(namespace), &deployment.metadata.name);
+                // Upstream drops the error of this write.
+                if let Err(e) = self.storage.update_status_cas(&key, &updated).await {
+                    debug!(
+                        "could not observe deployment {}: {e}",
+                        deployment.metadata.name
+                    );
+                }
+            }
+            return Ok(());
+        }
 
         let mut owned_replicasets = self
             .get_replicasets_for_deployment(deployment, namespace)
@@ -1090,6 +1133,17 @@ impl<S: Storage + 'static> DeploymentController<S> {
                     "Created ReplicaSet {}/{} with {} replicas for deployment {}",
                     namespace, rs_name, replicas, deployment.metadata.name
                 );
+                // Before the status write, which may fail (sync.go).
+                if replicas > 0 {
+                    let message = format!("Scaled up replica set {rs_name} from 0 to {replicas}");
+                    self.record_deployment_event(
+                        deployment,
+                        EventType::Normal,
+                        "ScalingReplicaSet",
+                        &message,
+                    )
+                    .await;
+                }
                 let message = format!("Created new replica set {rs_name:?}");
                 self.set_progressing(deployment, "True", NEW_REPLICA_SET_REASON, &message)
                     .await?;
@@ -1098,11 +1152,23 @@ impl<S: Storage + 'static> DeploymentController<S> {
                 // `case errors.IsAlreadyExists(err):` — deployment/sync.go:235.
                 use kubernetes_rs_controller_support::controller_helpers;
                 if !controller_helpers::is_already_exists(&e) {
+                    // Every later create fails too: nothing to report
+                    // (sync.go, `NamespaceTerminatingCause`).
+                    if is_namespace_terminating_rejection(&e) {
+                        return Err(e);
+                    }
                     let message = format!("Failed to create new replica set {rs_name:?}: {e}");
                     // The create error is the one to report.
                     let _ = self
                         .set_progressing(deployment, "False", FAILED_RS_CREATE_REASON, &message)
                         .await;
+                    self.record_deployment_event(
+                        deployment,
+                        EventType::Warning,
+                        FAILED_RS_CREATE_REASON,
+                        &message,
+                    )
+                    .await;
                     return Err(e);
                 }
                 self.resolve_name_collision(deployment, &key, e).await?;

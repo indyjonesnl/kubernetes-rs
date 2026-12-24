@@ -8,6 +8,7 @@ pub mod daemonset;
 mod daemonset_events;
 pub mod daemonset_util;
 pub mod deployment;
+mod deployment_events;
 mod deployment_sync;
 pub mod deployment_util;
 pub mod pod_control;

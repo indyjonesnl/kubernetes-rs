@@ -10,13 +10,13 @@
 //! ServiceCIDR removed it immediately, whatever held IPs from it.
 
 use kubernetes_rs_common::resources::{
-    IPAddress, ParentReference, ServiceCIDR, ServiceCIDRCondition, ServiceCIDRStatus,
+    Event, IPAddress, ParentReference, ServiceCIDR, ServiceCIDRCondition, ServiceCIDRStatus,
 };
 use kubernetes_rs_controller_manager::controllers::servicecidr::{
     ServiceCIDRController, IP_ALLOCATOR_CONTROLLER_NAME, LABEL_IP_ADDRESS_FAMILY, LABEL_MANAGED_BY,
     READY_MESSAGE, SERVICE_CIDR_PROTECTION_FINALIZER, TERMINATING_MESSAGE,
 };
-use kubernetes_rs_storage::{build_key, MemoryStorage, Storage};
+use kubernetes_rs_storage::{build_key, build_prefix, MemoryStorage, Storage};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -321,4 +321,44 @@ async fn reconcile_preserves_spec_when_writing_status() {
     let sc = get_cidr(&storage, "kubernetes").await.unwrap();
     assert_eq!(sc.spec.as_ref().unwrap().cidrs, vec!["10.96.0.0/12"]);
     assert_eq!(ready_condition(&sc).unwrap().status, "True");
+}
+
+/// `sync` (servicecidrs_controller.go:346-351): a `Ready=True` status that
+/// cannot be written is reported on the ServiceCIDR.
+#[tokio::test]
+async fn a_failed_ready_status_write_is_recorded() {
+    let storage = Arc::new(MemoryStorage::new());
+    let mut cidr = service_cidr("kubernetes", &["10.96.0.0/12"]);
+    cidr.metadata.finalizers = Some(vec![SERVICE_CIDR_PROTECTION_FINALIZER.to_string()]);
+    store_cidr(&storage, &cidr).await;
+    storage.inject_conflicts(1000);
+
+    controller(&storage).reconcile_all().await.unwrap();
+
+    let events: Vec<Event> = storage
+        .list(&build_prefix("events", Some("default")))
+        .await
+        .unwrap();
+    let events: Vec<_> = events
+        .iter()
+        .map(|e| {
+            (
+                e.involved_object.kind.as_deref(),
+                e.involved_object.name.as_deref(),
+                e.source.component.as_str(),
+                e.reason.as_str(),
+                e.message.as_str(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        events,
+        [(
+            Some("ServiceCIDR"),
+            Some("kubernetes"),
+            "service-cidr-controller",
+            "KubernetesServiceCIDRError",
+            "The ServiceCIDR Status can not be set to Ready=True"
+        )]
+    );
 }

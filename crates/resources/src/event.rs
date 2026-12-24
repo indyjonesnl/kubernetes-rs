@@ -183,25 +183,47 @@ pub struct EventSource {
     pub host: Option<String>,
 }
 
-/// EventType is the type of an event
+/// EventType is the type of an event. Upstream's field is a bare `string`:
+/// `core/v1` stores any value, and only `events.k8s.io/v1` validation rejects
+/// one that is neither `Normal` nor `Warning` (`ValidateEventCreate`,
+/// `pkg/apis/core/validation/events.go`).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(from = "String", into = "String")]
 pub enum EventType {
     /// Go's `""`: an Event sent without a type. Upstream registers no
     /// defaulter for Events, so it stays unset.
     #[default]
-    #[serde(rename = "")]
     Unset,
     Normal,
     Warning,
+    Other(String),
+}
+
+impl From<String> for EventType {
+    fn from(value: String) -> Self {
+        match value.as_str() {
+            "" => EventType::Unset,
+            "Normal" => EventType::Normal,
+            "Warning" => EventType::Warning,
+            _ => EventType::Other(value),
+        }
+    }
+}
+
+impl From<EventType> for String {
+    fn from(value: EventType) -> Self {
+        value.as_str().to_string()
+    }
 }
 
 impl EventType {
     /// The wire value.
-    pub fn as_str(&self) -> &'static str {
+    pub fn as_str(&self) -> &str {
         match self {
             EventType::Unset => "",
             EventType::Normal => "Normal",
             EventType::Warning => "Warning",
+            EventType::Other(value) => value,
         }
     }
 
@@ -351,9 +373,6 @@ pub struct EventV1 {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub note: String,
 
-    /// Typed like the core field rather than upstream's bare `string`: the
-    /// core endpoint already rejects an unknown value at decode time, and
-    /// coercing one to `Normal` here would silently accept it instead.
     #[serde(rename = "type", default, skip_serializing_if = "EventType::is_unset")]
     pub event_type: EventType,
 

@@ -1541,7 +1541,7 @@ fn validate_load_balancer_status_cases() {
 /// they keep decoding `""` as unset.
 #[test]
 fn pointer_enum_empty_and_unknown_values_are_not_supported() {
-    let families = r#""SingleStack", "PreferDualStack", "RequireDualStack""#;
+    let families = r#""PreferDualStack", "RequireDualStack", "SingleStack""#;
     let traffic = r#""Cluster", "Local""#;
     for (field, value, valid) in [
         ("ipFamilyPolicy", "", families),
@@ -1593,7 +1593,7 @@ fn unknown_enum_values_report_unsupported_value() {
         (
             "spec.ipFamilyPolicy",
             |s| s["spec"]["ipFamilyPolicy"] = json!("garbage"),
-            "spec.ipFamilyPolicy: Unsupported value: \"garbage\": supported values: \"SingleStack\", \"PreferDualStack\", \"RequireDualStack\"",
+            "spec.ipFamilyPolicy: Unsupported value: \"garbage\": supported values: \"PreferDualStack\", \"RequireDualStack\", \"SingleStack\"",
         ),
         (
             "spec.ipFamilies[0]",

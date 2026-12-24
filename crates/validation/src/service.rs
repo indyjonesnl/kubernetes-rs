@@ -43,6 +43,18 @@ const ANNOTATION_TOPOLOGY_MODE: &str = "service.kubernetes.io/topology-mode";
 const ANNOTATION_LOAD_BALANCER_SOURCE_RANGES: &str =
     "service.beta.kubernetes.io/load-balancer-source-ranges";
 
+/// The key `ValidateService` detects duplicate ports by.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "PascalCase")]
+struct ServicePortKey<'a> {
+    name: &'a str,
+    protocol: &'a str,
+    app_protocol: Option<&'a str>,
+    port: u16,
+    target_port: i32,
+    node_port: i32,
+}
+
 /// `supportedPortProtocols` (validation.go:2717-2721).
 const SUPPORTED_PORT_PROTOCOLS: &[&str] = &["SCTP", "TCP", "UDP"];
 /// `supportedSessionAffinityType` (validation.go:6557).
@@ -775,13 +787,16 @@ fn validate_service(svc: &Service, old: Option<&Service>) -> ErrorList {
     for (i, port) in svc.spec.ports.iter().enumerate() {
         if !ports.insert((port.protocol.clone(), port.port)) {
             // `field.Duplicate(portPath, key)` renders the internal
-            // `core.ServicePort` key as JSON, whose fields carry no json tags.
-            // serde_json sorts the keys, where Go keeps field order.
+            // `core.ServicePort` key as JSON: no json tags, struct order.
             errs.push(Error::duplicate(
                 &ports_path.index(i),
-                serde_json::json!({
-                    "Name": "", "Protocol": port.protocol, "AppProtocol": null,
-                    "Port": port.port, "TargetPort": 0, "NodePort": 0,
+                BadValue::marshal(&ServicePortKey {
+                    name: "",
+                    protocol: &port.protocol,
+                    app_protocol: None,
+                    port: port.port,
+                    target_port: 0,
+                    node_port: 0,
                 }),
             ));
         }
@@ -926,7 +941,8 @@ pub fn validate_service_cluster_ips_related_fields(
         errs.push(Error::not_supported(
             &spec_path.child("ipFamilyPolicy"),
             v.clone(),
-            &["SingleStack", "PreferDualStack", "RequireDualStack"],
+            // `supportedIPFamilyPolicy` is printed sorted (`sets.List`).
+            &["PreferDualStack", "RequireDualStack", "SingleStack"],
         ));
     }
 

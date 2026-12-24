@@ -58,6 +58,8 @@ struct FakeState {
     image_status_error: Option<String>,
     /// Upstream `FakeImageService.InjectError` for `PullImage`.
     pull_error: Option<String>,
+    /// Upstream `FakeRuntimeService.InjectError("RunPodSandbox", ..)`.
+    run_pod_sandbox_error: Option<String>,
     /// `ContainerStatus.ExitCode` by container id.
     exit_codes: HashMap<String, i32>,
     /// `ContainerStatus.LogPath` by container id (upstream's embedded
@@ -321,6 +323,11 @@ impl FakeCri {
     /// Make every `PullImage` fail with this status message.
     pub fn fail_pull_image(&self, message: &str) {
         self.state.lock().unwrap().pull_error = Some(message.to_string());
+    }
+
+    /// Make every `RunPodSandbox` fail with this status message.
+    pub fn fail_run_pod_sandbox(&self, message: &str) {
+        self.state.lock().unwrap().run_pod_sandbox_error = Some(message.to_string());
     }
 
     /// Make every `StopContainer` fail with this status message (the container
@@ -605,6 +612,9 @@ fake_runtime_service! {
         self.state.lock().unwrap().record("RunPodSandbox");
         self.pass_gate("RunPodSandbox").await;
         let mut st = self.state.lock().unwrap();
+        if let Some(message) = st.run_pod_sandbox_error.clone() {
+            return Err(Status::internal(message));
+        }
         if st.sandboxes.iter().any(|s| s.metadata.as_ref() == Some(&meta)) {
             return Err(Status::already_exists(format!(
                 "failed to reserve sandbox name \"{}_{}_{}_{}\"",

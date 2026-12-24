@@ -1361,6 +1361,20 @@ impl CriContainerRuntime {
         .await;
     }
 
+    async fn emit_warning(&self, pod: &Pod, reason: &str, message: &str) {
+        let warning = kubernetes_rs_common::resources::EventType::Warning;
+        self.emit_event(pod, None, reason, warning, message).await;
+    }
+
+    /// `FailedKillPod` for a failed kill (kubelet.go:2224-2227).
+    async fn record_kill_failure<T>(&self, pod: &Pod, result: Result<T>) -> Result<T> {
+        if let Err(e) = &result {
+            let message = format!("error killing pod: {e}");
+            self.emit_warning(pod, "FailedKillPod", &message).await;
+        }
+        result
+    }
+
     /// Provision a pod's host-side volumes, returning the volume-name →
     /// host-path map. Empty when no VolumeManager is attached.
     pub async fn create_pod_volumes(
@@ -2904,18 +2918,17 @@ impl CriContainerRuntime {
         Box::pin(self.start_pod_unboxed(pod))
     }
 
-    async fn start_pod_unboxed(&self, pod: &Pod) -> anyhow::Result<()> {
-        let Some(spec) = pod.spec.as_ref() else {
-            return Ok(());
-        };
-
+    /// `createPodSandbox` (kuberuntime_sandbox.go:39-87): the sandbox config,
+    /// the pod log directory, the runtime handler and `RunPodSandbox`. `ready`
+    /// is a sandbox to keep instead of running one; its config is still needed
+    /// to create containers in it.
+    async fn create_pod_sandbox(
+        &self,
+        pod: &Pod,
+        ready: Option<String>,
+    ) -> anyhow::Result<(v1::PodSandboxConfig, String)> {
         let log_dir = self.log_dir_for(pod);
         std::fs::create_dir_all(&log_dir)?;
-
-        // Provision host-side volumes once for the pod (emptyDir/hostPath/
-        // configMap/secret/projected/downwardAPI), yielding the volume-name →
-        // host-path map the container translation mounts.
-        let host_paths = self.create_pod_volumes(pod).await?;
 
         let mut sandbox_cfg = translate::sandbox_config_with_cgroup_parent(
             pod,
@@ -2939,44 +2952,93 @@ impl CriContainerRuntime {
                 sc.supplemental_groups.extend(extra_groups);
             }
         }
+        if let Some(existing) = ready {
+            return Ok((sandbox_cfg, existing));
+        }
         let handler = self.sandbox_runtime_handler(pod).await?;
-
         let mut cri = self.cri.clone();
+        let id = match Box::pin(cri.run_pod_sandbox(sandbox_cfg.clone(), &handler)).await {
+            Ok(id) => id,
+            Err(e) => {
+                // A cancelled prior RunPodSandbox (e.g. a pod-start
+                // timeout mid image-pull, #1050) can leave an orphaned
+                // NOT_READY sandbox that keeps the name reserved, which
+                // the label-filtered stop_and_remove_pod above can miss
+                // (the reservation predates a fully-listable sandbox).
+                // containerd names the holder in the error — remove it
+                // by id and retry once so the pod can't wedge forever
+                // even if a pull outlasts the timeout (#1600).
+                if let Some(orphan) = reserved_sandbox_id(&e) {
+                    warn!(
+                        "RunPodSandbox for {} hit reserved name held by {}; removing orphan and retrying",
+                        pod.metadata.name, orphan
+                    );
+                    let _ = cri.stop_pod_sandbox(&orphan).await;
+                    let _ = cri.remove_pod_sandbox(&orphan).await;
+                    Box::pin(cri.run_pod_sandbox(sandbox_cfg.clone(), &handler)).await?
+                } else {
+                    return Err(e.into());
+                }
+            }
+        };
+        Ok((sandbox_cfg, id))
+    }
+
+    async fn start_pod_unboxed(&self, pod: &Pod) -> anyhow::Result<()> {
+        let Some(spec) = pod.spec.as_ref() else {
+            return Ok(());
+        };
+
+        // Provision host-side volumes once for the pod (emptyDir/hostPath/
+        // configMap/secret/projected/downwardAPI), yielding the volume-name →
+        // host-path map the container translation mounts.
+        let host_paths = match self.create_pod_volumes(pod).await {
+            Ok(host_paths) => host_paths,
+            Err(e) => {
+                // `WaitForAttachAndMount` in `SyncPod` (kubelet.go:2124-2135).
+                let message = format!("Unable to attach or mount volumes: {e}");
+                self.emit_warning(pod, "FailedMount", &message).await;
+                return Err(e.into());
+            }
+        };
+
         // Idempotent: reuse a ready sandbox if one already exists for this pod
         // (start_pod is retried by the reconcile loop, and the runtime reserves
         // the sandbox name, so re-running RunPodSandbox would fail with "name
         // reserved"). A non-ready leftover sandbox is removed and recreated.
-        let sandbox_id = match self.ready_sandbox_for_pod(pod).await {
-            Some(existing) => existing,
-            None => {
-                // Drop any stale (not-ready) sandbox for THIS pod first.
-                let _ = self.stop_and_remove_pod_for(pod).await;
-                match Box::pin(cri.run_pod_sandbox(sandbox_cfg.clone(), &handler)).await {
-                    Ok(id) => id,
-                    Err(e) => {
-                        // A cancelled prior RunPodSandbox (e.g. a pod-start
-                        // timeout mid image-pull, #1050) can leave an orphaned
-                        // NOT_READY sandbox that keeps the name reserved, which
-                        // the label-filtered stop_and_remove_pod above can miss
-                        // (the reservation predates a fully-listable sandbox).
-                        // containerd names the holder in the error — remove it
-                        // by id and retry once so the pod can't wedge forever
-                        // even if a pull outlasts the timeout (#1600).
-                        if let Some(orphan) = reserved_sandbox_id(&e) {
-                            warn!(
-                                "RunPodSandbox for {} hit reserved name held by {}; removing orphan and retrying",
-                                pod.metadata.name, orphan
-                            );
-                            let _ = cri.stop_pod_sandbox(&orphan).await;
-                            let _ = cri.remove_pod_sandbox(&orphan).await;
-                            Box::pin(cri.run_pod_sandbox(sandbox_cfg.clone(), &handler)).await?
-                        } else {
-                            return Err(e.into());
-                        }
-                    }
+        let ready = self.ready_sandbox_for_pod(pod).await;
+        let creating = ready.is_none();
+        if creating {
+            // `podContainerChanges.SandboxID != ""`
+            // (kuberuntime_manager.go:1440-1441).
+            if self.has_sandbox(pod).await {
+                self.emit_event(
+                    pod,
+                    None,
+                    "SandboxChanged",
+                    kubernetes_rs_common::resources::EventType::Normal,
+                    "Pod sandbox changed, it will be killed and re-created.",
+                )
+                .await;
+            }
+            // Drop any stale (not-ready) sandbox for THIS pod first.
+            let _ = self.stop_and_remove_pod_for(pod).await;
+        }
+        let (sandbox_cfg, sandbox_id) = match self.create_pod_sandbox(pod, ready).await {
+            Ok(created) => created,
+            Err(e) => {
+                // Any failure of `createPodSandbox`, from the sandbox config to
+                // the RPC (kuberuntime_manager.go:1578-1600).
+                if creating {
+                    let message = format!("Failed to create pod sandbox: {e}");
+                    self.emit_warning(pod, "FailedCreatePodSandBox", &message)
+                        .await;
                 }
+                return Err(e);
             }
         };
+
+        let mut cri = self.cri.clone();
 
         // `getImageVolumes` (`kuberuntime_manager.go:1622`): once per sync,
         // after the sandbox exists and before any container starts.
@@ -4835,9 +4897,10 @@ impl CriContainerRuntime {
         if sandboxes.is_empty() {
             return Ok(None);
         }
-        let statuses = self
+        let killed = self
             .kill_pod_sandboxes(pod, &sandboxes, grace_period_seconds)
-            .await?;
+            .await;
+        let statuses = self.record_kill_failure(pod, killed).await?;
         for sandbox in &sandboxes {
             cri.remove_pod_sandbox(&sandbox.id).await?;
         }
@@ -4857,8 +4920,10 @@ impl CriContainerRuntime {
             .await?;
         let ready = v1::PodSandboxState::SandboxReady as i32;
         if sandboxes.iter().any(|s| s.state == ready) || self.is_pod_running(pod).await? {
-            self.kill_pod_sandboxes(pod, &sandboxes, grace_period_seconds)
-                .await?;
+            let killed = self
+                .kill_pod_sandboxes(pod, &sandboxes, grace_period_seconds)
+                .await;
+            self.record_kill_failure(pod, killed).await?;
         }
         Ok(())
     }

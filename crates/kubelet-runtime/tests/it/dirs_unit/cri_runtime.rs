@@ -678,6 +678,121 @@ mod fake_cri_tests {
         assert!(fake.sandboxes().is_empty());
     }
 
+    /// Record the runtime's events, and read them back as `(type, reason)`.
+    fn record_events(
+        rt: &mut CriContainerRuntime,
+    ) -> std::sync::Arc<kubernetes_rs_storage::StorageBackend> {
+        let storage = std::sync::Arc::new(kubernetes_rs_storage::StorageBackend::new_memory());
+        rt.event_recorder = Some(kubernetes_rs_storage::EventRecorder::new(storage.clone()));
+        storage
+    }
+
+    async fn events(storage: &kubernetes_rs_storage::StorageBackend) -> Vec<(String, String)> {
+        use kubernetes_rs_storage::Storage;
+        let events: Vec<serde_json::Value> = storage.list("/registry/events/").await.unwrap();
+        events
+            .iter()
+            .map(|e| {
+                (
+                    e["type"].as_str().unwrap().to_string(),
+                    e["reason"].as_str().unwrap().to_string(),
+                )
+            })
+            .collect()
+    }
+
+    fn has(events: &[(String, String)], kind: &str, reason: &str) -> bool {
+        events.iter().any(|(k, r)| k == kind && r == reason)
+    }
+
+    /// The pod-level events of a failed or repeated sandbox start
+    /// (kuberuntime_manager.go:1440-1441, :1594-1600).
+    #[tokio::test]
+    async fn sandbox_start_records_its_events() {
+        let fake = FakeCri::new();
+        let (_cri, mut rt, _tmp) = setup_client(&fake).await;
+        let storage = record_events(&mut rt);
+        let p = pod("ns", "web-0", "uid-1");
+
+        fake.fail_run_pod_sandbox("no network");
+        assert!(rt.start_pod(&p).await.is_err());
+        let seen = events(&storage).await;
+        assert!(has(&seen, "Warning", "FailedCreatePodSandBox"), "{seen:?}");
+        assert!(!has(&seen, "Normal", "SandboxChanged"), "{seen:?}");
+
+        fake.add_pod_sandbox(v1::PodSandbox {
+            id: "dead".into(),
+            state: v1::PodSandboxState::SandboxNotready as i32,
+            labels: [(labels::POD_UID.to_string(), "uid-1".to_string())].into(),
+            ..Default::default()
+        });
+        assert!(rt.start_pod(&p).await.is_err());
+        let seen = events(&storage).await;
+        assert!(has(&seen, "Normal", "SandboxChanged"), "{seen:?}");
+    }
+
+    /// A failure before `RunPodSandbox` is a failed sandbox too.
+    #[tokio::test]
+    async fn an_unknown_runtime_class_records_failed_create_pod_sandbox() {
+        let fake = FakeCri::new();
+        let (_cri, mut rt, tmp) = setup_client(&fake).await;
+        let storage = record_events(&mut rt);
+        rt.volumes = Some(kubernetes_rs_kubelet_runtime::volumes::VolumeManager::new(
+            tmp.path().display().to_string(),
+            Some(storage.clone()),
+            kubernetes_rs_common::auth::TokenManager::new_auto(b"test-secret"),
+        ));
+        let mut p = pod("ns", "web-0", "uid-1");
+        p.spec = serde_json::from_value(serde_json::json!({
+            "runtimeClassName": "absent",
+            "containers": [{"name": "app", "image": "i"}]
+        }))
+        .unwrap();
+
+        assert!(rt.start_pod(&p).await.is_err());
+        assert!(!fake.called().contains(&"RunPodSandbox".to_string()));
+        let seen = events(&storage).await;
+        assert!(has(&seen, "Warning", "FailedCreatePodSandBox"), "{seen:?}");
+    }
+
+    /// kubelet.go:2124-2135.
+    #[tokio::test]
+    async fn a_volume_that_cannot_be_mounted_records_failed_mount() {
+        let fake = FakeCri::new();
+        let (_cri, mut rt, tmp) = setup_client(&fake).await;
+        let storage = record_events(&mut rt);
+        rt.volumes = Some(kubernetes_rs_kubelet_runtime::volumes::VolumeManager::new(
+            tmp.path().display().to_string(),
+            Some(storage.clone()),
+            kubernetes_rs_common::auth::TokenManager::new_auto(b"test-secret"),
+        ));
+        let mut p = pod("ns", "web-0", "uid-1");
+        p.spec = serde_json::from_value(serde_json::json!({
+            "containers": [{"name": "app", "image": "i"}],
+            "volumes": [{"name": "v", "configMap": {"name": "absent"}}]
+        }))
+        .unwrap();
+
+        assert!(rt.start_pod(&p).await.is_err());
+        let seen = events(&storage).await;
+        assert!(has(&seen, "Warning", "FailedMount"), "{seen:?}");
+    }
+
+    /// kubelet.go:2224-2227.
+    #[tokio::test]
+    async fn a_failed_kill_records_failed_kill_pod() {
+        let fake = FakeCri::new();
+        let (mut cri, mut rt, _tmp) = setup_client(&fake).await;
+        let storage = record_events(&mut rt);
+        let p = pod("ns", "web-0", "uid-1");
+        run_pod_with_container(&mut cri, &p).await;
+        fake.fail_stop_container("stuck");
+
+        assert!(rt.terminate_pod_for(&p, 1).await.is_err());
+        let seen = events(&storage).await;
+        assert!(has(&seen, "Warning", "FailedKillPod"), "{seen:?}");
+    }
+
     /// The id of the (single) sandbox the fake holds for a pod UID.
     async fn sandbox_id_for_uid(cri: &mut CriClient, uid: &str) -> String {
         let filter = v1::PodSandboxFilter {

@@ -776,7 +776,6 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
                     .resource
                     .as_ref()
                     .ok_or_else(|| anyhow::anyhow!("Resource metric without resource field"))?;
-                let target = r.target.average_utilization.unwrap_or(80);
                 let info = self
                     .metrics_client
                     .get_resource_metric(&r.name, namespace, &selector)
@@ -784,23 +783,24 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
                 // For cpu, drop not-yet-ready / just-initializing pods so a
                 // cold-start spike doesn't trigger a scale-up (upstream
                 // groupPods CPU branch). When all pods are excluded the metric
-                // set is empty and get_resource_replicas errors → no scale.
+                // set is empty and the replica math errors → no scale.
                 let info = if r.name == "cpu" {
                     self.filter_ready_cpu_pods(namespace, &selector, info).await
                 } else {
                     info
                 };
-                let (replicas, avg) =
-                    calc::get_resource_replicas(&info, current_replicas, target, tolerances)?;
+                let (replicas, current) = resource_metric_replicas(
+                    &r.name,
+                    &r.target,
+                    &info,
+                    current_replicas,
+                    tolerances,
+                )?;
                 let status = MetricStatus {
                     metric_type: "Resource".into(),
                     resource: Some(ResourceMetricStatus {
                         name: r.name.clone(),
-                        current: MetricValueStatus {
-                            value: None,
-                            average_value: None,
-                            average_utilization: Some(avg),
-                        },
+                        current,
                     }),
                     pods: None,
                     object: None,
@@ -813,13 +813,17 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
                 let cr = metric.container_resource.as_ref().ok_or_else(|| {
                     anyhow::anyhow!("ContainerResource metric without containerResource field")
                 })?;
-                let target = cr.target.average_utilization.unwrap_or(80);
                 let info = self
                     .metrics_client
                     .get_container_resource_metric(&cr.name, &cr.container, namespace, &selector)
                     .await?;
-                let (replicas, avg) =
-                    calc::get_resource_replicas(&info, current_replicas, target, tolerances)?;
+                let (replicas, current) = resource_metric_replicas(
+                    &cr.name,
+                    &cr.target,
+                    &info,
+                    current_replicas,
+                    tolerances,
+                )?;
                 let status = MetricStatus {
                     metric_type: "ContainerResource".into(),
                     resource: None,
@@ -830,11 +834,7 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
                         kubernetes_rs_common::resources::ContainerResourceMetricStatus {
                             name: cr.name.clone(),
                             container: cr.container.clone(),
-                            current: MetricValueStatus {
-                                value: None,
-                                average_value: None,
-                                average_utilization: Some(avg),
-                            },
+                            current,
                         },
                     ),
                 };
@@ -1255,6 +1255,55 @@ pub fn go_label_selector_string(
     }
     map.push('}');
     format!("&LabelSelector{{MatchLabels:{map},MatchExpressions:{exprs},}}")
+}
+
+/// `computeStatusForResourceMetricGeneric` (horizontal.go:606-650): the
+/// proposal and `status.current` of a `Resource` or `ContainerResource` metric.
+/// An `averageValue` target compares the raw usage (`GetRawResourceReplicas`),
+/// whatever the pods request.
+fn resource_metric_replicas(
+    resource: &str,
+    target: &kubernetes_rs_common::resources::MetricTarget,
+    info: &PodMetricsInfo,
+    current_replicas: i32,
+    tolerances: calc::Tolerances,
+) -> Result<(i32, MetricValueStatus)> {
+    if target.average_value.is_some() {
+        let target = parse_target_avg(target)?;
+        let (replicas, usage) =
+            calc::get_metric_replicas(info, current_replicas, target, tolerances)?;
+        let current = MetricValueStatus {
+            value: None,
+            average_value: Some(resource_quantity(resource, usage)),
+            average_utilization: None,
+        };
+        return Ok((replicas, current));
+    }
+    let Some(utilization) = target.average_utilization else {
+        anyhow::bail!(
+            "invalid resource metric source: neither an average utilization target nor an average value (usage) target was set"
+        );
+    };
+    let (replicas, percentage) =
+        calc::get_resource_replicas(info, current_replicas, utilization, tolerances)?;
+    let usage = info.values().map(|m| m.value).sum::<i64>() / info.len() as i64;
+    let current = MetricValueStatus {
+        value: None,
+        average_value: Some(resource_quantity(resource, usage)),
+        average_utilization: Some(percentage),
+    };
+    Ok((replicas, current))
+}
+
+/// `buildQuantity` (horizontal.go:653-661).
+fn resource_quantity(resource: &str, milli: i64) -> String {
+    use kubernetes_rs_common::quantity::{Format, Quantity};
+    let format = if resource == "memory" {
+        Format::BinarySI
+    } else {
+        Format::DecimalSI
+    };
+    Quantity::from_milli_value(milli, format).canonical_string()
 }
 
 /// `Target.AverageValue.MilliValue()` (horizontal.go:468,476,727).

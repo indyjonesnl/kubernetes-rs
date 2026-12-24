@@ -5,7 +5,6 @@ mod __parent {
     pub use anyhow::Result;
     pub use async_trait::async_trait;
     pub use chrono::{DateTime, Utc};
-    pub use kubernetes_rs_common::quantity::parse_resource_value;
     pub use kubernetes_rs_common::resources::CrossVersionObjectReference;
     pub use kubernetes_rs_common::types::LabelSelector;
     pub use reqwest::Client;
@@ -49,37 +48,6 @@ mod tests {
         assert_eq!(format_milli_quantity(500), "500m");
         assert_eq!(format_milli_quantity(1_500), "1500m");
         assert_eq!(format_milli_quantity(0), "0");
-    }
-
-    #[test]
-    fn parse_quantity_cpu_and_memory_units() {
-        // CPU -> millicores
-        assert_eq!(parse_quantity_milli("500m", "cpu"), 500);
-        assert_eq!(parse_quantity_milli("2", "cpu"), 2000);
-        // Memory -> bytes, binary + SI suffixes
-        assert_eq!(parse_quantity_milli("128Mi", "memory"), 128 * 1024 * 1024);
-        assert_eq!(parse_quantity_milli("1Gi", "memory"), 1024 * 1024 * 1024);
-        assert_eq!(parse_quantity_milli("1M", "memory"), 1_000_000);
-        assert_eq!(parse_quantity_milli("1048576", "memory"), 1_048_576);
-        // Other metrics -> base unit
-        assert_eq!(parse_quantity_milli("42", "requests-per-second"), 42);
-    }
-
-    /// CPU parsed the pre-`m` digits with `parse::<i64>()`, so a fractional
-    /// millicore reading collapsed to 0 — an HPA target computed from that
-    /// scales on a utilisation of zero. Non-cpu/memory metrics took only the
-    /// leading digit run, so a canonicalised `"1k"` read as 1.
-    #[test]
-    fn parse_quantity_handles_fractional_cpu_and_suffixed_custom_metrics() {
-        assert_eq!(parse_quantity_milli("10.5m", "cpu"), 11);
-        assert_eq!(parse_quantity_milli("0.5m", "cpu"), 1);
-        assert_eq!(parse_quantity_milli("0.7", "cpu"), 700);
-        assert_eq!(parse_quantity_milli("1500u", "cpu"), 2);
-        assert_eq!(parse_quantity_milli("1k", "requests-per-second"), 1_000);
-        assert_eq!(parse_quantity_milli("2M", "requests-per-second"), 2_000_000);
-        // Unparseable stays 0 — the caller has no error channel.
-        assert_eq!(parse_quantity_milli("bogus", "cpu"), 0);
-        assert_eq!(parse_quantity_milli("", "memory"), 0);
     }
 
     #[tokio::test]
@@ -252,6 +220,23 @@ mod tests {
             .is_err());
         let head = seen.await.unwrap();
         assert!(head.contains("authorization: bearer from-file"), "{head}");
+    }
+
+    /// `getPodMetrics` (metrics/client.go:97): `MilliValue()`, so a fraction
+    /// of a byte survives.
+    #[tokio::test]
+    async fn resource_samples_are_read_in_milli_units() {
+        let (url, _) = stub_api_server(vec![(
+            "/apis/metrics.k8s.io/v1beta1/namespaces/default/pods",
+            serde_json::json!({"items": [{"metadata": {"name": "p"},
+                "containers": [{"name": "c", "usage": {"memory": "1500m"}}]}]}),
+        )])
+        .await;
+        let info = client_for(url)
+            .get_resource_metric("memory", "default", &pod_selector("web"))
+            .await
+            .unwrap();
+        assert_eq!(info["p"].value, 1500);
     }
 
     fn pod_selector(app: &str) -> LabelSelector {

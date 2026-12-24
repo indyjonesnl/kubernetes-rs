@@ -89,7 +89,7 @@ async fn events_for(
 
     let mut fake = FakeMetricsClient::new();
     if let Some(cpu) = cpu {
-        let info = FakeMetricsClient::pods_info(&[("web-a", 0, Some(cpu))]);
+        let info = FakeMetricsClient::pods_info(&[("web-a", i64::from(cpu), Some(cpu))]);
         fake.resource.insert("cpu".to_string(), info);
     }
     HorizontalPodAutoscalerController::with_metrics_client(storage.clone(), Arc::new(fake))

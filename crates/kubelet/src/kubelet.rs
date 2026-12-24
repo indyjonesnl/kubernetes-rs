@@ -166,6 +166,15 @@ fn init_container_completed_successfully(
         .unwrap_or(false)
 }
 
+/// Whether a restartable init container with a startup probe can hold back app
+/// container start.
+fn has_startup_gated_sidecar(pod: &Pod) -> bool {
+    pod.spec
+        .iter()
+        .flat_map(|s| s.init_containers.iter().flatten())
+        .any(|c| c.restart_policy.as_deref() == Some("Always") && c.startup_probe.is_some())
+}
+
 /// The `waiting.reason` an app container should report when it has not started
 /// because `start_pod` errored before reaching the app containers.
 ///
@@ -192,13 +201,20 @@ pub fn app_container_waiting_reason(
         _ => return "ContainerCreating",
     };
     // Restartable (sidecar) init containers never terminate; they gate app
-    // start on being *started*, which by the time app containers are attempted
-    // is already true — so they don't hold the reason. Plain init containers
-    // gate until they terminate successfully (exit 0). A still-running or
-    // failed plain init container therefore keeps app containers PodInitializing.
+    // start on being *started*, which without a startup probe is true as soon
+    // as they run. Plain init containers gate until they terminate successfully
+    // (exit 0). A still-running or failed plain init container therefore keeps
+    // app containers PodInitializing.
     let all_init_done = init.iter().all(|c| {
-        c.restart_policy.as_deref() == Some("Always")
-            || init_container_completed_successfully(init_statuses, &c.name)
+        if c.restart_policy.as_deref() == Some("Always") {
+            c.startup_probe.is_none()
+                || init_statuses
+                    .into_iter()
+                    .flatten()
+                    .any(|s| s.name == c.name && s.started == Some(true))
+        } else {
+            init_container_completed_successfully(init_statuses, &c.name)
+        }
     });
     if all_init_done {
         "ContainerCreating"
@@ -5086,10 +5102,15 @@ impl Kubelet {
                 ic.iter()
                     .any(|c| c.restart_policy.as_deref() != Some("Always"))
             });
-        let init_incomplete = has_plain_init
+        // A sidecar with a startup probe holds a Pending pod the same way until
+        // the app containers exist (`computeInitContainerActions`).
+        let sidecar_gate =
+            matches!(current_phase, Phase::Pending) && has_startup_gated_sidecar(pod);
+        let init_incomplete = (has_plain_init || sidecar_gate)
             && !matches!(current_phase, Phase::Succeeded | Phase::Failed)
             && self.runtime.has_sandbox(pod).await
-            && !self.runtime.compute_init_container_actions(pod).await.0;
+            && (!self.runtime.compute_init_container_actions(pod).await.0
+                || (sidecar_gate && !self.runtime.has_app_container(pod).await));
         let current_phase = if init_incomplete {
             &Phase::Pending
         } else {
@@ -5160,8 +5181,10 @@ impl Kubelet {
                         .as_ref()
                         .and_then(|s| s.init_containers.as_ref())
                         .is_some_and(|ic| {
-                            ic.iter()
-                                .any(|c| c.restart_policy.as_deref() != Some("Always"))
+                            ic.iter().any(|c| {
+                                c.restart_policy.as_deref() != Some("Always")
+                                    || c.startup_probe.is_some()
+                            })
                         });
 
                     // For pods with init containers, use the state machine approach.
@@ -5423,6 +5446,8 @@ impl Kubelet {
                                         .await,
                                     );
                                     let _ = self.storage.update_status(&key, &p).await;
+                                } else if has_startup_gated_sidecar(&p) {
+                                    self.sync_starting_sidecar(&key, p).await;
                                 }
                             }
                             return Ok(());
@@ -5495,6 +5520,15 @@ impl Kubelet {
                                     pod_name,
                                     fresh_pod.status.as_ref().and_then(|s| s.phase.as_ref()),
                                 );
+                                return Ok(());
+                            }
+
+                            // `start_pod` stopped at a sidecar's startup probe:
+                            // the pod stays Pending (`getPhase`).
+                            if has_startup_gated_sidecar(&fresh_pod)
+                                && !self.runtime.has_app_container(&fresh_pod).await
+                            {
+                                self.sync_starting_sidecar(&key, fresh_pod).await;
                                 return Ok(());
                             }
 
@@ -7343,6 +7377,38 @@ impl Kubelet {
         };
         new_pod.status = Some(self.generate_api_pod_status(new_pod, input));
         self.apply_host_ips_to_pod(new_pod).await;
+    }
+
+    /// A Pending pod waiting on a sidecar's startup probe: run the probe
+    /// workers, which upstream starts for every admitted pod
+    /// (`probeManager.AddPod`), and publish the result (`UpdatePodStatus`).
+    async fn sync_starting_sidecar(&self, key: &str, mut pod: Pod) {
+        if let Err(e) = self.runtime.check_liveness(&pod).await {
+            warn!("Liveness check of pod {} failed: {}", pod.metadata.name, e);
+        }
+        let mut statuses = self.get_init_container_statuses(&pod).await;
+        if let Some(list) = statuses.as_mut() {
+            self.runtime.apply_readiness(&pod, list).await;
+        }
+        let container_statuses = self.get_container_statuses(&pod).await.ok();
+        self.init_start_pending_status(&mut pod, statuses.clone())
+            .await;
+        if let Some(mut status) = pod.status.take() {
+            status.container_statuses = container_statuses;
+            // `generateAPIPodStatus` regenerates the conditions on every write
+            // (kubelet_pods.go:1992-2000).
+            let conditions = crate::pod_conditions::generate_pod_conditions(
+                &pod,
+                status.conditions.as_deref().unwrap_or_default(),
+                status.container_statuses.as_deref(),
+                statuses.as_deref(),
+                &Phase::Pending,
+                chrono::Utc::now(),
+            );
+            status.conditions = Some(conditions);
+            pod.status = Some(status);
+        }
+        let _ = self.storage.update_status(key, &pod).await;
     }
 
     /// Init-container start-path status write: the `Phase::Pending` +

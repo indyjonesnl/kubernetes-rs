@@ -3165,9 +3165,17 @@ impl CriContainerRuntime {
         // (kuberuntime_manager.go:1505-1508).
         self.prune_init_containers_before_start(pod).await;
         if let Some(init_containers) = spec.init_containers.as_ref() {
+            let initialized = self.app_initialized(pod).await?;
             let steps = self.init_steps(pod, init_containers).await?;
             for (container, step) in init_containers.iter().zip(steps) {
                 let id = match step {
+                    // Nothing after a sidecar starts before its startup probe
+                    // has succeeded; a later sync comes back here.
+                    InitStep::Done
+                        if !initialized && self.sidecar_blocks(pod, container).await? =>
+                    {
+                        return Ok(())
+                    }
                     InitStep::Done => continue,
                     InitStep::Failed(exit_code) => {
                         return Err(CriRuntimeError::InitContainerFailed {
@@ -3194,6 +3202,9 @@ impl CriContainerRuntime {
                     }
                 };
                 if is_restartable_init_container(container) {
+                    if !initialized && !self.sidecar_started(pod, container, &id) {
+                        return Ok(());
+                    }
                     continue;
                 }
                 let exit_code = self.wait_for_exit(&mut cri, &id, &container.name).await?;
@@ -3238,17 +3249,7 @@ impl CriContainerRuntime {
     /// sandbox. One step per init container, in spec order.
     async fn init_steps(&self, pod: &Pod, inits: &[Container]) -> Result<Vec<InitStep>> {
         let uid = self.pod_uid(pod);
-        // A created or running app container means initialization is over.
-        let mut initialized = false;
-        for app in pod.spec.iter().flat_map(|s| &s.containers) {
-            initialized |= self
-                .newest_container(&uid, &app.name)
-                .await?
-                .is_some_and(|c| {
-                    c.state == v1::ContainerState::ContainerCreated as i32
-                        || c.state == v1::ContainerState::ContainerRunning as i32
-                });
-        }
+        let initialized = self.app_initialized(pod).await?;
         let mut newest = Vec::with_capacity(inits.len());
         for init in inits {
             newest.push(self.newest_container(&uid, &init.name).await?);
@@ -3302,6 +3303,62 @@ impl CriContainerRuntime {
             });
         }
         Ok(steps)
+    }
+
+    /// A created or running app container means initialization is over
+    /// (`podHasInitialized`, kuberuntime_container.go).
+    pub async fn app_initialized(&self, pod: &Pod) -> Result<bool> {
+        let uid = self.pod_uid(pod);
+        for app in pod.spec.iter().flat_map(|s| &s.containers) {
+            let running = self
+                .newest_container(&uid, &app.name)
+                .await?
+                .is_some_and(|c| {
+                    c.state == v1::ContainerState::ContainerCreated as i32
+                        || c.state == v1::ContainerState::ContainerRunning as i32
+                });
+            if running {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Whether any app container instance exists, in any state.
+    pub async fn has_app_container(&self, pod: &Pod) -> bool {
+        let uid = self.pod_uid(pod);
+        for app in pod.spec.iter().flat_map(|s| &s.containers) {
+            if self.container_exists(&uid, &app.name).await {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Whether the startup probe has succeeded for this incarnation
+    /// (`m.startupManager.Get(status.ID)`); true without a startup probe.
+    fn sidecar_started(&self, pod: &Pod, container: &Container, id: &str) -> bool {
+        if container.startup_probe.is_none() {
+            return true;
+        }
+        let key = self.probe_key(pod, &container.name, "startup");
+        self.probe_states
+            .lock()
+            .unwrap()
+            .get(&key)
+            .is_some_and(|s| s.started && s.container_id == id)
+    }
+
+    /// A sidecar with a startup probe that has not succeeded for its newest
+    /// instance, running or dead, holds back what follows.
+    async fn sidecar_blocks(&self, pod: &Pod, container: &Container) -> Result<bool> {
+        if !is_restartable_init_container(container) || container.startup_probe.is_none() {
+            return Ok(false);
+        }
+        Ok(self
+            .newest_container(&self.pod_uid(pod), &container.name)
+            .await?
+            .is_some_and(|c| !self.sidecar_started(pod, container, &c.id)))
     }
 
     /// Find the sandbox id for a pod, if one exists. Keyed on the pod UID, so a
@@ -3605,9 +3662,20 @@ impl CriContainerRuntime {
         let running = v1::ContainerState::ContainerRunning as i32;
         let exited = v1::ContainerState::ContainerExited as i32;
 
+        let initialized = self.app_initialized(pod).await.unwrap_or(false);
         let mut observed = Vec::with_capacity(init_containers.len());
         for ic in init_containers {
             let newest = containers.get(&ic.name).and_then(|c| c.first());
+            if !initialized && is_restartable_init_container(ic) && ic.startup_probe.is_some() {
+                use crate::runtime::InitContainerObserved as Observed;
+                observed.push(match newest {
+                    Some(c) if self.sidecar_started(pod, ic, &c.id) => Observed::Running,
+                    Some(c) if c.state == running => Observed::SidecarStarting,
+                    Some(c) if c.state == exited => Observed::SidecarExited,
+                    _ => Observed::SidecarPending,
+                });
+                continue;
+            }
             let obs = match newest {
                 None => crate::runtime::InitContainerObserved::NotStarted,
                 Some(c) if c.state == running => crate::runtime::InitContainerObserved::Running,

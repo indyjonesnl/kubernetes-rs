@@ -5064,6 +5064,74 @@ mod sync_pod_fake_cri_tests {
             .map(|(_, s)| s)
     }
 
+    /// `computeInitContainerActions` (kuberuntime_container.go:1124-1150): a
+    /// sidecar with a startup probe holds the pod Pending, and the app
+    /// container back, until the probe succeeds.
+    #[test]
+    #[serial_test::serial]
+    fn a_sidecar_startup_probe_gates_the_app_container() {
+        on_big_stack(|| async {
+            let t = new_test_kubelet().await;
+            t.fake.add_image("busybox:latest");
+            t.fake.set_exec_exit_code("/tmp/startup", 1);
+            let p = restart_pod(
+                serde_json::json!({
+                    "nodeName": "node-test",
+                    "initContainers": [{
+                        "name": "sidecar", "image": "busybox", "imagePullPolicy": "Never",
+                        "restartPolicy": "Always",
+                        "startupProbe": {
+                            "exec": {"command": ["cat", "/tmp/startup"]},
+                            "periodSeconds": 1, "failureThreshold": 120
+                        }
+                    }],
+                    "containers": [{"name": "app", "image": "busybox", "imagePullPolicy": "Never"}]
+                }),
+                "Pending",
+            );
+            store(&t, &p).await;
+
+            for _ in 0..4 {
+                let current: Pod = t.storage.get(KEY).await.unwrap();
+                Box::pin(t.kubelet.sync_pod(&current)).await.unwrap();
+                tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+            }
+            assert_eq!(t.fake.containers().len(), 1, "{:?}", t.fake.containers());
+            let status = t.storage.get::<Pod>(KEY).await.unwrap().status.unwrap();
+            assert_eq!(
+                status.phase,
+                Some(kubernetes_rs_common::types::Phase::Pending)
+            );
+            let initialized = status
+                .conditions
+                .iter()
+                .flatten()
+                .find(|c| c.condition_type == "Initialized")
+                .unwrap();
+            assert_eq!(initialized.status, "False");
+            let app = &status.container_statuses.as_ref().unwrap()[0];
+            let waiting = app.state.as_ref().and_then(|s| s.waiting.as_ref()).unwrap();
+            assert_eq!(waiting.reason.as_deref(), Some("PodInitializing"));
+            assert_eq!(
+                status.init_container_statuses.as_ref().unwrap()[0].started,
+                Some(false)
+            );
+
+            t.fake.set_exec_exit_code("/tmp/startup", 0);
+            for _ in 0..4 {
+                let current: Pod = t.storage.get(KEY).await.unwrap();
+                Box::pin(t.kubelet.sync_pod(&current)).await.unwrap();
+                tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+            }
+            assert_eq!(t.fake.containers().len(), 2, "{:?}", t.fake.containers());
+            let status = t.storage.get::<Pod>(KEY).await.unwrap().status.unwrap();
+            assert_eq!(
+                status.phase,
+                Some(kubernetes_rs_common::types::Phase::Running)
+            );
+        });
+    }
+
     /// `computePodActions` restarts by creating the next container; the dead
     /// one stays and becomes `lastState`.
     #[test]

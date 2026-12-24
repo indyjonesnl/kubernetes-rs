@@ -269,9 +269,15 @@ enum Commands {
         #[arg(short = 'R', long)]
         recursive: bool,
 
-        /// Name of the manager used to track field ownership (server-side apply)
-        #[arg(long, default_value = "kubectl-client-side-apply")]
-        field_manager: String,
+        /// Name of the manager used to track field ownership [default: kubectl with
+        /// --server-side, else kubectl-client-side-apply]
+        #[arg(long)]
+        field_manager: Option<String>,
+
+        /// If specified, apply will operate on the subresource of the requested
+        /// object. Only allowed when using --server-side
+        #[arg(long)]
+        subresource: Option<String>,
 
         /// Output format: json, yaml, or name
         #[arg(short = 'o', long)]
@@ -1844,6 +1850,7 @@ async fn main() -> Result<()> {
             force_conflicts,
             recursive,
             field_manager,
+            subresource,
             output,
             validate,
             subcommand,
@@ -1883,9 +1890,18 @@ async fn main() -> Result<()> {
                     force,
                     force_conflicts,
                     recursive,
-                    field_manager: field_manager.clone(),
+                    subresource: subresource.clone().unwrap_or_default(),
+                    // `GetApplyFieldManagerFlag` (apply.go).
+                    field_manager: field_manager.unwrap_or_else(|| {
+                        if server_side {
+                            "kubectl".to_string()
+                        } else {
+                            "kubectl-client-side-apply".to_string()
+                        }
+                    }),
                     output: output.clone(),
-                    validate: validate.clone(),
+                    // `cmdutil.GetValidationDirective`: `--validate` defaults to strict.
+                    validate: validate.clone().or_else(|| Some("strict".to_string())),
                 };
                 commands::apply::execute_with_options(&client, &options).await?;
             } else {

@@ -1,8 +1,11 @@
 use crate::discovery::RestMapper;
 use crate::types::ApplyCommands;
 use anyhow::{Context, Result};
+use kubernetes_rs_client::csaupgrade;
 use kubernetes_rs_client::http::ApiClient;
+use kubernetes_rs_common::fieldmanager::fieldset::{field_path, Set};
 use serde_json::{json, Value};
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 use walkdir::WalkDir;
@@ -27,6 +30,8 @@ pub struct ApplyOptions {
     pub recursive: bool,
     /// Field manager name for server-side apply.
     pub field_manager: String,
+    /// The subresource server-side apply operates on; empty is the object.
+    pub subresource: String,
     /// Output format: json, yaml, or name.
     pub output: Option<String>,
     /// Validation directive: true/strict, false/ignore, warn.
@@ -44,6 +49,7 @@ impl Default for ApplyOptions {
             force_conflicts: false,
             recursive: false,
             field_manager: "kubectl-client-side-apply".to_string(),
+            subresource: String::new(),
             output: None,
             validate: None,
         }
@@ -75,6 +81,9 @@ pub fn validate_options(o: &ApplyOptions) -> Result<(), String> {
     }
     if o.dry_run.as_deref() == Some("server") && o.force {
         return Err("--dry-run=server cannot be used with --force".into());
+    }
+    if !o.subresource.is_empty() && !o.server_side {
+        return Err("--subresource can only be specified for --server-side".into());
     }
     Ok(())
 }
@@ -244,6 +253,7 @@ pub struct ApplyResult {
 pub enum ApplyAction {
     Created,
     Configured,
+    ServerSideApplied,
 }
 
 impl ApplyResult {
@@ -278,8 +288,16 @@ pub fn format_output(result: &ApplyResult, options: &ApplyOptions) {
             let action = match result.action {
                 ApplyAction::Created => "created",
                 ApplyAction::Configured => "configured",
+                ApplyAction::ServerSideApplied => "serverside-applied",
             };
-            println!("{} {}", result.resource_label(), action);
+            // `PrintFlags.Complete` (cmd/util, `%s (server dry run)`).
+            let dry_run = match options.dry_run.as_deref() {
+                Some("server") if result.action == ApplyAction::ServerSideApplied => {
+                    " (server dry run)"
+                }
+                _ => "",
+            };
+            println!("{} {action}{dry_run}", result.resource_label());
         }
     }
 }
@@ -662,17 +680,30 @@ async fn apply_resource(
             anyhow::anyhow!("error: the server doesn't have a resource type \"{kind}\"")
         })?;
 
-    // last-applied-configuration annotation (helper already takes &mut Value).
-    set_last_applied_annotation(&mut json);
+    // apply.go:562-567.
+    let generated = json
+        .pointer("/metadata/generateName")
+        .and_then(Value::as_str);
+    if let (None, Some(generated)) = (crate::ops::value_name(&json), generated) {
+        anyhow::bail!("from {generated}: cannot use generate name with apply");
+    }
 
     let ns = options.namespace.clone();
 
-    let (action_str, response) =
-        crate::ops::apply_value(client, mapping, ns.as_deref(), &json, query).await?;
-    let action = if action_str == "created" {
-        ApplyAction::Created
+    let (action, response) = if options.server_side {
+        let response = server_side_apply(client, mapping, &json, query, options).await?;
+        (ApplyAction::ServerSideApplied, response)
     } else {
-        ApplyAction::Configured
+        // last-applied-configuration annotation (client-side apply only).
+        set_last_applied_annotation(&mut json);
+        let (action_str, response) =
+            crate::ops::apply_value(client, mapping, ns.as_deref(), &json, query).await?;
+        let action = if action_str == "created" {
+            ApplyAction::Created
+        } else {
+            ApplyAction::Configured
+        };
+        (action, response)
     };
 
     let name = crate::ops::value_name(&json).unwrap_or_default();
@@ -684,6 +715,198 @@ async fn apply_resource(
         action,
         response,
     })
+}
+
+// ---------------------------------------------------------------------------
+// Server-side apply (apply.go:575-680, 830-975)
+// ---------------------------------------------------------------------------
+
+const APPLY_PATCH: &str = "application/apply-patch+yaml";
+const JSON_PATCH: &str = "application/json-patch+json";
+/// `fieldManagerServerSideApply` (apply.go:1091).
+const SERVER_SIDE_MANAGER: &str = "kubectl";
+/// `fieldManagerLastAppliedAnnotation` (apply.go:1093).
+const LAST_APPLIED_MANAGER: &str = "kubectl-last-applied";
+/// `maxPatchRetry` (patcher.go).
+const MAX_PATCH_RETRY: usize = 5;
+
+/// Sends the object as it was read as an apply patch, then moves what
+/// client-side apply owned over to the server-side manager. A failed migration
+/// only warns: the object was applied, and the next apply tries again.
+async fn server_side_apply(
+    client: &ApiClient,
+    mapping: &crate::discovery::ResourceMapping,
+    object: &Value,
+    query: &str,
+    options: &ApplyOptions,
+) -> Result<Value> {
+    let name = crate::ops::value_name(object).context("resource is missing metadata.name")?;
+    let namespace = mapping.namespaced.then(|| {
+        options
+            .namespace
+            .clone()
+            .or_else(|| crate::ops::value_namespace(object))
+            .unwrap_or_else(|| "default".to_string())
+    });
+    let mut item = crate::ops::build_path(mapping, namespace.as_deref(), Some(&name));
+    let object_path = item.clone();
+    // `helper.WithSubresource`: the migration's patches go there too.
+    if !options.subresource.is_empty() {
+        item = format!("{item}/{}", options.subresource);
+    }
+    let data = serde_json::to_vec(object)?;
+    let apply_path = format!("{item}{query}");
+    let mut response: Value = client
+        .patch_bytes(&apply_path, data.clone(), APPLY_PATCH)
+        .await
+        .map_err(server_side_apply_error)?;
+
+    if let Err(e) = save_last_applied(client, &item, object, &mut response, options).await {
+        eprintln!("Warning: failed to migrate {LAST_APPLIED_ANNOTATION} for Server-Side Apply. This is non-fatal and will be retried next time you apply. Error: {e}");
+        return Ok(response);
+    }
+    match migrate_to_server_side(client, &item, &object_path, &mut response, options).await {
+        Err(e) => eprintln!("Warning: server rejected managed fields migration to Server-Side Apply. This is non-fatal and will be retried next time you apply. Error: {e}"),
+        Ok(false) => {}
+        // Applied again, so that dropped fields are finally removed.
+        Ok(true) => match client.patch_bytes(&apply_path, data, APPLY_PATCH).await {
+            Ok(applied) => response = applied,
+            Err(e) => eprintln!("Warning: failed to re-apply configuration after performing Server-Side Apply migration. This is non-fatal and will be retried next time you apply. Error: {e}"),
+        },
+    }
+    Ok(response)
+}
+
+fn server_side_apply_error(err: anyhow::Error) -> anyhow::Error {
+    use kubernetes_rs_client::api_status::{is_conflict, reason_and_code_for_error};
+    // `isIncompatibleServerError`.
+    if reason_and_code_for_error(&err).1 == 415 {
+        return anyhow::anyhow!("Server-side apply not available on the server: ({err})");
+    }
+    if !is_conflict(&err) {
+        return err;
+    }
+    anyhow::anyhow!(
+        "{err}
+Please review the fields above--they currently have other managers. Here
+are the ways you can resolve this warning:
+* If you intend to manage all of these fields, please re-run the apply
+  command with the `--force-conflicts` flag.
+* If you do not intend to manage all of the fields, please edit your
+  manifest to remove references to the fields that should keep their
+  current managers.
+* You may co-own fields by updating your manifest to match the existing
+  value; in this case, you'll become the manager if the other manager(s)
+  stop managing the field (remove it from their configuration).
+See https://kubernetes.io/docs/reference/using-api/server-side-apply/#conflicts"
+    )
+}
+
+/// The query of a migration request: the apply's, under `field_manager` and
+/// without `force`.
+fn migration_query(options: &ApplyOptions, field_manager: &str) -> String {
+    build_query_string(&ApplyOptions {
+        field_manager: field_manager.to_string(),
+        force_conflicts: false,
+        ..options.clone()
+    })
+}
+
+/// `lastAppliedAnnotationFieldPath`.
+fn last_applied_field() -> Set {
+    let mut fields = Set::new();
+    fields.insert(&field_path(&[
+        "metadata",
+        "annotations",
+        LAST_APPLIED_ANNOTATION,
+    ]));
+    fields
+}
+
+/// `saveLastApplyAnnotationIfNecessary`: gives the annotation an `Apply` owner,
+/// so that the server keeps it up to date.
+async fn save_last_applied(
+    client: &ApiClient,
+    item: &str,
+    object: &Value,
+    live: &mut Value,
+    options: &ApplyOptions,
+) -> Result<()> {
+    // apply.go:816-821: the server keeps the annotation up to date for the
+    // default manager only.
+    if options.field_manager != SERVER_SIDE_MANAGER {
+        return Ok(());
+    }
+    let Some(annotation) = live
+        .pointer("/metadata/annotations")
+        .and_then(|a| a.get(LAST_APPLIED_ANNOTATION))
+        .cloned()
+    else {
+        return Ok(());
+    };
+    let entries = csaupgrade::managed_fields(live)?;
+    if !csaupgrade::find_fields_owners(&entries, "Apply", &last_applied_field()).is_empty() {
+        return Ok(());
+    }
+    let mut metadata = json!({
+        "name": live.pointer("/metadata/name"),
+        "annotations": {LAST_APPLIED_ANNOTATION: annotation},
+    });
+    if let Some(namespace) = live.pointer("/metadata/namespace") {
+        metadata["namespace"] = namespace.clone();
+    }
+    let just_annotation = json!({
+        "apiVersion": object.get("apiVersion"),
+        "kind": object.get("kind"),
+        "metadata": metadata,
+    });
+    let path = format!("{item}{}", migration_query(options, LAST_APPLIED_MANAGER));
+    *live = client
+        .patch_bytes(&path, serde_json::to_vec(&just_annotation)?, APPLY_PATCH)
+        .await?;
+    Ok(())
+}
+
+/// `migrateToSSAIfNecessary`: the client-side managers are the `Update` owners
+/// of the last-applied annotation.
+async fn migrate_to_server_side(
+    client: &ApiClient,
+    item: &str,
+    object_path: &str,
+    live: &mut Value,
+    options: &ApplyOptions,
+) -> Result<bool> {
+    let entries = csaupgrade::managed_fields(live)?;
+    let managers: BTreeSet<String> =
+        csaupgrade::find_fields_owners(&entries, "Update", &last_applied_field())
+            .into_iter()
+            .map(|entry| entry.manager.clone().unwrap_or_default())
+            .collect();
+    let path = format!("{item}{}", migration_query(options, &options.field_manager));
+    let mut conflict = None;
+    for _ in 0..MAX_PATCH_RETRY {
+        let Some(patch) =
+            csaupgrade::upgrade_managed_fields_patch(live, &managers, &options.field_manager, "")?
+        else {
+            return Ok(false);
+        };
+        match client
+            .patch_bytes(&path, serde_json::to_vec(&patch)?, JSON_PATCH)
+            .await
+        {
+            Ok(migrated) => {
+                *live = migrated;
+                return Ok(true);
+            }
+            Err(e) if kubernetes_rs_client::api_status::is_conflict(&e) => conflict = Some(e),
+            Err(e) => return Err(e),
+        }
+        *live = client
+            .get(object_path)
+            .await
+            .map_err(crate::ops::map_get_error)?;
+    }
+    conflict.map_or(Ok(false), Err)
 }
 
 // ---------------------------------------------------------------------------

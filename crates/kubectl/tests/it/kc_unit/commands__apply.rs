@@ -684,6 +684,7 @@ mod tests {
             force_conflicts: false,
             recursive: true,
             field_manager: "custom-manager".to_string(),
+            subresource: String::new(),
             output: Some("json".to_string()),
             validate: Some("strict".to_string()),
         };

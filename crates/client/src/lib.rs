@@ -6,6 +6,7 @@ pub mod backoff;
 pub mod cert_rotation;
 pub mod config;
 pub mod content;
+pub mod csaupgrade;
 pub mod delta_fifo;
 pub mod dynamic;
 mod env_proxy;

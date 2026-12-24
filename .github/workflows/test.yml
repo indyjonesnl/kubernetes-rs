@@ -27,19 +27,17 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: 1
-  # Drop debuginfo entirely in CI. `[profile.dev] debug = "line-tables-only"`
-  # (workspace Cargo.toml) is already a 5-10x cut over full DWARF, but this
-  # workspace links ~500 test binaries (api-server alone has 206 test files,
-  # each a separate binary statically linking the whole graph), so even
-  # line-tables ends up at 69 GiB of target/ — 65.5 GiB of it test binaries.
-  # The old cluster runner node had ~85 GiB allocatable and kubelet held back a
-  # ~14.5 GiB nodefs eviction threshold, leaving a real ceiling near 65 GiB,
-  # so builds were evicted mid-nextest ("low on resource: ephemeral-storage
-  # ... Container runner was using 69066692Ki"), surfacing as an opaque
-  # exit-130 cancel with the runner's logs never uploaded.
+  # Drop debuginfo entirely in CI. Debuginfo is copied into every test binary,
+  # and each one statically links its crate's whole dependency graph. When the
+  # workspace linked ~500 test binaries, even `line-tables-only` (the
+  # `[profile.dev]` default in Cargo.toml) left 69 GiB of target/, 65.5 GiB of
+  # it test binaries; runners were evicted mid-nextest ("low on resource:
+  # ephemeral-storage"), surfacing as an opaque exit-130 cancel. Dropping
+  # debuginfo measured 29 GiB.
   #
-  # Measured on this workspace: 69G -> 29G target/ (test binaries 65.5 ->
-  # 26.9 GiB), which puts a full run at well under half the ceiling.
+  # Integration tests have since been merged into one binary per crate
+  # (`tests/it/main.rs`), so there are far fewer test binaries now. The size
+  # has not been re-measured for that layout (#5654).
   #
   # Set at workflow level, NOT per-step, on purpose: clippy and nextest must
   # agree on the profile. If they disagreed, cargo would rebuild the whole

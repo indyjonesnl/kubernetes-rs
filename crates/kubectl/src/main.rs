@@ -69,7 +69,8 @@ enum Commands {
     /// Get resources
     Get {
         /// Resource type (pod, service, deployment, node, namespace)
-        resource_type: String,
+        #[arg(required_unless_present = "raw")]
+        resource_type: Option<String>,
 
         /// Resource name (optional)
         name: Option<String>,
@@ -144,6 +145,15 @@ enum Commands {
         /// YAML format.
         #[arg(long)]
         show_managed_fields: bool,
+
+        /// Raw URI to request from the server. Uses the transport specified by
+        /// the kubeconfig file.
+        #[arg(long)]
+        raw: Option<String>,
+
+        /// If specified, gets the subresource of the requested object.
+        #[arg(long)]
+        subresource: Option<String>,
     },
 
     /// Create a resource from a file or using subcommands
@@ -1708,6 +1718,32 @@ async fn main() -> Result<()> {
 
     let cli_warnings_as_errors = cli.warnings_as_errors;
     match command {
+        // get.go `Complete` and `Run`: --raw takes no arguments and returns
+        // before the resource builder is involved.
+        Commands::Get {
+            raw: Some(uri),
+            resource_type,
+            watch,
+            watch_only,
+            selector,
+            output,
+            ..
+        } if !uri.is_empty() => {
+            if resource_type.is_some() {
+                anyhow::bail!("arguments may not be passed when --raw is specified");
+            }
+            commands::get::raw(
+                &client,
+                &uri,
+                &commands::get::RawConflicts {
+                    watch: watch || watch_only,
+                    selector: selector.as_deref(),
+                    output: output.as_deref(),
+                },
+                &mut std::io::stdout(),
+            )
+            .await?;
+        }
         Commands::Get {
             resource_type,
             name,
@@ -1727,7 +1763,12 @@ async fn main() -> Result<()> {
             watch_only,
             output_watch_events,
             show_managed_fields,
+            raw: _,
+            subresource,
         } => {
+            // Only an empty --raw gets here without a resource type.
+            let resource_type = resource_type
+                .ok_or_else(|| anyhow::anyhow!("You must specify the type of resource to get."))?;
             let ns = if all_namespaces {
                 None
             } else {
@@ -1754,6 +1795,7 @@ async fn main() -> Result<()> {
                     watch_only,
                     output_watch_events,
                     show_managed_fields,
+                    subresource,
                 },
             )
             .await?;

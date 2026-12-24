@@ -746,6 +746,210 @@ pub struct GetPrintExtras {
     pub output_watch_events: bool,
     /// `--show-managed-fields` (genericclioptions/json_yaml_flags.go:87).
     pub show_managed_fields: bool,
+    /// `--subresource` (get.go:192): get this subresource of the named object.
+    pub subresource: Option<String>,
+}
+
+/// The flags `--raw` cannot be combined with (get.go `Validate`).
+pub struct RawConflicts<'a> {
+    pub watch: bool,
+    pub selector: Option<&'a str>,
+    pub output: Option<&'a str>,
+}
+
+/// `kubectl get --raw URI`: `GetOptions.Validate` (get.go:300-309), then
+/// `rawhttp.RawGet` (cmd/util/rawhttp/raw.go), which requests the URI with the
+/// kubeconfig's transport and copies the response body to `out`.
+pub async fn raw(
+    client: &ApiClient,
+    uri: &str,
+    conflicts: &RawConflicts<'_>,
+    out: &mut (dyn std::io::Write + Send),
+) -> Result<()> {
+    let set = |v: Option<&str>| v.is_some_and(|v| !v.is_empty());
+    if conflicts.watch || set(conflicts.selector) {
+        anyhow::bail!("--raw may not be specified with other flags that filter the server request or alter the output");
+    }
+    if set(conflicts.output) {
+        anyhow::bail!("--raw and --output are mutually exclusive");
+    }
+    let path = raw_request_path(uri)?;
+    let mut response = client
+        .get_stream(&path)
+        .await
+        .map_err(crate::ops::map_get_error)?;
+    while let Some(chunk) = response.chunk().await? {
+        out.write_all(&chunk)?;
+    }
+    out.flush()?;
+    Ok(())
+}
+
+/// `url.ParseRequestURI` (Go net/url `parse` with `viaRequest`) accepts an
+/// absolute path or an absolute URI without control characters and with
+/// well-formed percent escapes outside the query. `Request.RequestURI`
+/// (client-go/rest/request.go:394) then keeps only the path and query.
+fn raw_request_path(uri: &str) -> Result<String> {
+    let invalid = |why: String| anyhow::anyhow!("--raw must be a valid URL path: {why}");
+    if uri.bytes().any(|b| b.is_ascii_control()) {
+        return Err(invalid("invalid control character in URL".into()));
+    }
+    // `unescape`: every `%` of the path (`ParseRequestURI`) and of the
+    // fragment (`url.Parse`, `setFragment`) starts two hex digits.
+    let path = uri.split('?').next().unwrap_or_default();
+    let fragment = uri.split_once('#').map_or("", |(_, fragment)| fragment);
+    for part in [path.as_bytes(), fragment.as_bytes()] {
+        for (i, _) in part.iter().enumerate().filter(|(_, b)| **b == b'%') {
+            let escape = &part[i..part.len().min(i + 3)];
+            if escape.len() < 3 || !escape[1..].iter().all(u8::is_ascii_hexdigit) {
+                return Err(invalid(format!(
+                    "invalid URL escape \"{}\"",
+                    String::from_utf8_lossy(escape)
+                )));
+            }
+        }
+    }
+    // `url.Parse` cuts off the fragment.
+    let uri = uri.split('#').next().unwrap_or_default();
+    let (path, query) = uri.split_once('?').unwrap_or((uri, ""));
+    // `url.Parse` reads a `//` reference, unless it starts `///`, as
+    // authority and path.
+    let network_path = path
+        .strip_prefix("//")
+        .filter(|rest| !rest.starts_with('/'));
+    let path = if let Some(rest) = network_path {
+        let (authority, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+        if !authority.is_empty() {
+            reqwest::Url::parse(&format!("http://{authority}"))
+                .map_err(|e| invalid(e.to_string()))?;
+        }
+        path.to_string()
+    } else if path.starts_with('/') {
+        path.to_string()
+    } else {
+        let url = reqwest::Url::parse(path).map_err(|e| invalid(e.to_string()))?;
+        // An opaque URI (`scheme:rest`) has no `URL.Path`.
+        match url.cannot_be_a_base() {
+            true => String::new(),
+            false => url.path().to_string(),
+        }
+    };
+    let path = request_path(&path);
+    Ok(match encode_query(query) {
+        query if query.is_empty() => path,
+        query => format!("{path}?{query}"),
+    })
+}
+
+/// What `Request.RequestURI` and `Request.URL` make of a path: decode it
+/// (`URL.Path`), clean it as `AbsPath`'s `path.Join` does, keeping a trailing
+/// slash, and escape it again (`URL.EscapedPath`).
+fn request_path(path: &str) -> String {
+    // The escapes were validated by `raw_request_path`.
+    let decoded = unescape(path, false).unwrap_or_default();
+    let mut segments: Vec<&[u8]> = Vec::new();
+    for segment in decoded.split(|b| *b == b'/') {
+        match segment {
+            b"" | b"." => {}
+            b".." => {
+                segments.pop();
+            }
+            segment => segments.push(segment),
+        }
+    }
+    let mut out = String::new();
+    for segment in &segments {
+        out.push('/');
+        out.push_str(&escape_path(segment));
+    }
+    if out.is_empty() || (decoded.len() > 1 && decoded.ends_with(b"/")) {
+        out.push('/');
+    }
+    out
+}
+
+/// The bytes of one segment as `URL.EscapedPath` writes them.
+fn escape_path(segment: &[u8]) -> String {
+    segment
+        .iter()
+        .map(|&b| {
+            if b.is_ascii_alphanumeric() || b"-_.~$&+,:;=@".contains(&b) {
+                char::from(b).to_string()
+            } else {
+                format!("%{b:02X}")
+            }
+        })
+        .collect()
+}
+
+/// `Request.Name` / `Request.SubResource` (client-go/rest/request.go):
+/// `IsValidPathSegmentName`, then the escaping of the request URL.
+fn path_segment(what: &str, value: &str) -> Result<String> {
+    if value.is_empty() {
+        anyhow::bail!("{what} may not be empty");
+    }
+    let problems: Vec<String> = if value == "." || value == ".." {
+        vec![format!("may not be '{value}'")]
+    } else {
+        ['/', '%']
+            .iter()
+            .filter(|c| value.contains(**c))
+            .map(|c| format!("may not contain '{c}'"))
+            .collect()
+    };
+    if !problems.is_empty() {
+        anyhow::bail!("invalid {what} \"{value}\": [{}]", problems.join(" "));
+    }
+    Ok(escape_path(value.as_bytes()))
+}
+
+/// Go `net/url` `unescape`; `+` is a space only in a query.
+fn unescape(s: &str, query: bool) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(s.len());
+    let mut bytes = s.bytes();
+    while let Some(b) = bytes.next() {
+        out.push(match b {
+            b'+' if query => b' ',
+            b'%' => {
+                let hex = |b: Option<u8>| char::from(b?).to_digit(16);
+                (hex(bytes.next())? * 16 + hex(bytes.next())?) as u8
+            }
+            b => b,
+        });
+    }
+    Some(out)
+}
+
+/// `url.ParseQuery` followed by `url.Values.Encode`, as `Request.URL` sends
+/// the parameters: sorted by key, pairs that do not parse dropped.
+fn encode_query(query: &str) -> String {
+    // `url.QueryEscape`.
+    fn escape(s: &[u8]) -> String {
+        s.iter()
+            .map(|&b| match b {
+                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                    char::from(b).to_string()
+                }
+                b' ' => "+".to_string(),
+                b => format!("%{b:02X}"),
+            })
+            .collect()
+    }
+    let mut pairs: Vec<(Vec<u8>, Vec<u8>)> = query
+        .split('&')
+        .filter(|pair| !pair.is_empty() && !pair.contains(';'))
+        .filter_map(|pair| {
+            let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+            Some((unescape(key, true)?, unescape(value, true)?))
+        })
+        .collect();
+    // Stable: the values of one key keep their order.
+    pairs.sort_by(|a, b| a.0.cmp(&b.0));
+    pairs
+        .iter()
+        .map(|(key, value)| format!("{}={}", escape(key), escape(value)))
+        .collect::<Vec<_>>()
+        .join("&")
 }
 
 /// Enhanced execute with all new parameters — now backed by RestMapper.
@@ -924,6 +1128,7 @@ pub async fn execute_enhanced_with(
             output,
             &query_string,
             sort_by,
+            extras.subresource.as_deref().filter(|s| !s.is_empty()),
         )
         .await
         {
@@ -1202,14 +1407,24 @@ async fn fetch_kind(
     output: Option<&str>,
     query: &str,
     sort_by: Option<&str>,
+    subresource: Option<&str>,
 ) -> Result<Fetched> {
     use crate::ops::{get_value, list_value};
     use crate::printers::table::{Table, TABLE_ACCEPT};
 
     let human = is_human_output(output)?;
+    // resource/builder.go `visitorResult`: only named objects have subresources.
+    if name.is_none() && subresource.is_some() {
+        anyhow::bail!("subresource cannot be used when bulk resources are specified");
+    }
     if let Some(n) = name {
         // Single-resource GET. selectors are not forwarded to single-item
         // by-name GETs (they don't apply).
+        // resource/helper.go `Get`: `.../<name>/<subresource>`.
+        let mut target = path_segment("resource name", n)?;
+        if let Some(sub) = subresource {
+            target = format!("{target}/{}", path_segment("subresource", sub)?);
+        }
         let value = if human {
             // transformRequests (get.go:424): ask for a Table.
             let ns = if mapping.namespaced {
@@ -1217,13 +1432,13 @@ async fn fetch_kind(
             } else {
                 None
             };
-            let path = crate::ops::build_path(mapping, ns, Some(n));
+            let path = crate::ops::build_path(mapping, ns, Some(&target));
             client
                 .get_with_accept(&path, TABLE_ACCEPT)
                 .await
                 .map_err(crate::ops::map_get_error)?
         } else {
-            get_value(client, mapping, namespace, n).await?
+            get_value(client, mapping, namespace, &target).await?
         };
         return Ok(Fetched::Single(value));
     }

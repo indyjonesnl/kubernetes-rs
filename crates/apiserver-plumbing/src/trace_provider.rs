@@ -6,8 +6,8 @@
 //!   `ParentBased(NeverSample)` unless `samplingRatePerMillion > 0`, then
 //!   `ParentBased(TraceIDRatioBased(rate / 1e6))`; spans go through a batch
 //!   span processor to the exporter;
-//! * `Propagators` (:133): `TraceContext` (`traceparent` / `tracestate`).
-//!   `Baggage` is not propagated yet: tracked in a follow-up issue.
+//! * `Propagators` (:133): `TraceContext` (`traceparent` / `tracestate`) here,
+//!   `Baggage` in [`crate::baggage`].
 //!
 //! The OpenTelemetry SDK semantics that `NewProvider` relies on are ported by
 //! hand rather than pulling the opentelemetry crates: `TraceIDRatioBased`

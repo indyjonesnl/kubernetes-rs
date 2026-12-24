@@ -1,6 +1,6 @@
 use axum::{
     body::Body,
-    extract::{OriginalUri, Path, State},
+    extract::{OriginalUri, Path, Request, State},
     http::{HeaderMap, Method, StatusCode, Uri},
     response::Response,
     Extension,
@@ -120,7 +120,7 @@ pub async fn proxy_node_root(
     OriginalUri(original_uri): OriginalUri,
     method: Method,
     headers: HeaderMap,
-    body: Body,
+    request: Request,
 ) -> Result<Response> {
     proxy_node(
         State(state),
@@ -129,7 +129,7 @@ pub async fn proxy_node_root(
         OriginalUri(original_uri),
         method,
         headers,
-        body,
+        request,
     )
     .await
 }
@@ -144,7 +144,7 @@ pub async fn proxy_node(
     OriginalUri(original_uri): OriginalUri,
     method: Method,
     headers: HeaderMap,
-    body: Body,
+    request: Request,
 ) -> Result<Response> {
     // Use the original URI to preserve trailing slashes and exact path bytes.
     let suffix = extract_proxy_suffix(original_uri.path(), "nodes");
@@ -218,6 +218,10 @@ pub async fn proxy_node(
         return Ok(redirect);
     }
 
+    if is_upgrade_request(&headers) {
+        return Ok(proxy_upgrade_to(&target_url, request, transport).await);
+    }
+
     // Forward the request to the kubelet, including the original query string.
     let dialer = kubernetes_rs_apiserver_core::egress_selector::egress_selector()
         .and_then(|s| s.lookup(kubernetes_rs_apiserver_core::egress_selector::EgressType::Cluster));
@@ -226,7 +230,7 @@ pub async fn proxy_node(
         &original_uri,
         method,
         headers,
-        body,
+        request.into_body(),
         None,
         dialer,
         transport,
@@ -252,7 +256,7 @@ pub async fn proxy_service_root(
     OriginalUri(original_uri): OriginalUri,
     method: Method,
     headers: HeaderMap,
-    body: Body,
+    request: Request,
 ) -> Result<Response> {
     proxy_service(
         State(state),
@@ -261,7 +265,7 @@ pub async fn proxy_service_root(
         OriginalUri(original_uri),
         method,
         headers,
-        body,
+        request,
     )
     .await
 }
@@ -276,7 +280,7 @@ pub async fn proxy_service(
     OriginalUri(original_uri): OriginalUri,
     method: Method,
     headers: HeaderMap,
-    body: Body,
+    request: Request,
 ) -> Result<Response> {
     // Use the original URI to preserve trailing slashes and exact path bytes.
     let suffix = extract_proxy_suffix(original_uri.path(), "services");
@@ -312,8 +316,19 @@ pub async fn proxy_service(
         return Ok(redirect);
     }
 
+    if is_upgrade_request(&headers) {
+        return Ok(proxy_upgrade_to(&target_url, request, Transport::Proxy).await);
+    }
+
     // Forward the request, preserving the original query string.
-    proxy_request(target_url, &original_uri, method, headers, body).await
+    proxy_request(
+        target_url,
+        &original_uri,
+        method,
+        headers,
+        request.into_body(),
+    )
+    .await
 }
 
 /// The pod/service proxy subresource redirects a bare `.../proxy` (no trailing
@@ -332,16 +347,8 @@ fn proxy_trailing_slash_redirect(
     headers: &HeaderMap,
     uri: &Uri,
 ) -> Option<Response> {
-    // `tryUpgrade` comes first (`httpstream.IsUpgradeRequest`).
-    let upgrade = headers
-        .get_all(axum::http::header::CONNECTION)
-        .iter()
-        .any(|v| {
-            String::from_utf8_lossy(v.as_bytes())
-                .to_lowercase()
-                .contains("upgrade")
-        });
-    if upgrade || !matches!(*method, Method::GET | Method::HEAD) {
+    // `tryUpgrade` comes first.
+    if is_upgrade_request(headers) || !matches!(*method, Method::GET | Method::HEAD) {
         return None;
     }
     let path = uri.path();
@@ -372,7 +379,7 @@ pub async fn proxy_pod_root(
     OriginalUri(original_uri): OriginalUri,
     method: Method,
     headers: HeaderMap,
-    body: Body,
+    request: Request,
 ) -> Result<Response> {
     proxy_pod(
         State(state),
@@ -381,7 +388,7 @@ pub async fn proxy_pod_root(
         OriginalUri(original_uri),
         method,
         headers,
-        body,
+        request,
     )
     .await
 }
@@ -396,7 +403,7 @@ pub async fn proxy_pod(
     OriginalUri(original_uri): OriginalUri,
     method: Method,
     headers: HeaderMap,
-    body: Body,
+    request: Request,
 ) -> Result<Response> {
     // Use the original URI to preserve trailing slashes and exact path bytes.
     let suffix = extract_proxy_suffix(original_uri.path(), "pods");
@@ -435,6 +442,10 @@ pub async fn proxy_pod(
     };
     debug!("Pod proxy resolved: {target_url} (pod {namespace}/{pod_name})");
 
+    if is_upgrade_request(&headers) {
+        return Ok(proxy_upgrade_to(&target_url, request, Transport::Proxy).await);
+    }
+
     // Forward the request with URL rewriting for HTML responses.
     // The proxy base path is what clients see; we use the raw `pod_name`
     // (which may include a port) verbatim so redirected URLs are still
@@ -445,10 +456,60 @@ pub async fn proxy_pod(
         &original_uri,
         method,
         headers,
-        body,
+        request.into_body(),
         Some(proxy_base),
     )
     .await
+}
+
+/// `httpstream.IsUpgradeRequest`: a `Connection` header value containing
+/// `upgrade`.
+fn is_upgrade_request(headers: &HeaderMap) -> bool {
+    headers
+        .get_all(axum::http::header::CONNECTION)
+        .iter()
+        .any(|v| {
+            String::from_utf8_lossy(v.as_bytes())
+                .to_lowercase()
+                .contains("upgrade")
+        })
+}
+
+/// `UpgradeAwareHandler.tryUpgrade` (apimachinery
+/// pkg/util/proxy/upgradeaware.go:310-437) of the node, pod and service proxy
+/// subresources (`upgradeRequired=false`, pkg/registry/core/*/rest): the same
+/// port exec and attach use, over the transport `ResourceLocation` chose.
+/// `location` has no query, as on upstream's upgrade path
+/// (`location := *h.Location`, :316).
+async fn proxy_upgrade_to(location: &str, request: Request, transport: Transport) -> Response {
+    let dialer = kubernetes_rs_apiserver_core::egress_selector::egress_selector()
+        .and_then(|s| s.lookup(kubernetes_rs_apiserver_core::egress_selector::EgressType::Cluster))
+        .unwrap_or(kubernetes_rs_apiserver_core::egress_selector::Dialer::Direct);
+    let target = match location.parse::<Uri>() {
+        Ok(target) => target,
+        Err(e) => return unreachable_backend(&e.to_string()),
+    };
+    match transport_tls_config(transport) {
+        Ok(tls) => {
+            let connector =
+                kubernetes_rs_apiserver_core::egress_http::EgressConnector::new(dialer, tls, None);
+            kubernetes_rs_streamproxy::proxy_upgrade_with(target, request, connector).await
+        }
+        Err(e) => unreachable_backend(&e.to_string()),
+    }
+}
+
+/// The TLS config of `transport`: the `ProxyTransport` does not verify backend
+/// certificates, the kubelet transport uses the kubelet client config.
+fn transport_tls_config(transport: Transport) -> anyhow::Result<rustls::ClientConfig> {
+    Ok(match transport {
+        Transport::Proxy => {
+            kubernetes_rs_apiserver_core::egress_http::tls_client_config(None, true, None)?
+        }
+        Transport::Kubelet => {
+            kubernetes_rs_streamproxy::kubelet_tls_config(false).map_err(|e| anyhow::anyhow!(e))?
+        }
+    })
 }
 
 /// The plain text 502 of a backend that cannot be dialled: proxy errors are
@@ -808,14 +869,7 @@ fn egress_client_for(
     dialer: kubernetes_rs_apiserver_core::egress_selector::Dialer,
     transport: Transport,
 ) -> anyhow::Result<kubernetes_rs_apiserver_core::egress_http::EgressHttpClient> {
-    let tls = match transport {
-        Transport::Proxy => {
-            kubernetes_rs_apiserver_core::egress_http::tls_client_config(None, true, None)?
-        }
-        Transport::Kubelet => {
-            kubernetes_rs_streamproxy::kubelet_tls_config(false).map_err(|e| anyhow::anyhow!(e))?
-        }
-    };
+    let tls = transport_tls_config(transport)?;
     Ok(
         kubernetes_rs_apiserver_core::egress_http::EgressHttpClient::new(
             dialer,

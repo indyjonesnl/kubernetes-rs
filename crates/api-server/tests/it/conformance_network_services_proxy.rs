@@ -472,3 +472,95 @@ async fn proxy_forwards_request_method_for_pod_and_service() {
         }
     }
 }
+
+/// `UpgradeAwareHandler.tryUpgrade` (apimachinery
+/// pkg/util/proxy/upgradeaware.go:310-437) serves an upgrade request on the
+/// pod and service proxy subresources: the backend's 101 reaches the client
+/// and the two streams are joined. The location carries no query on this path
+/// (:316, `location := *h.Location`).
+#[tokio::test]
+async fn proxy_upgrades_the_connection_for_pod_and_service() {
+    let listener = TcpListener::bind("0.0.0.0:0").await.unwrap();
+    let backend_port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                return;
+            };
+            tokio::spawn(async move {
+                let head = read_head(&mut sock).await;
+                let line = head.lines().next().unwrap_or_default().to_string();
+                let reply = format!(
+                    "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\n\
+                     Upgrade: echo\r\nX-Request-Line: {line}\r\n\r\n"
+                );
+                sock.write_all(reply.as_bytes()).await.unwrap();
+                let mut ping = [0u8; 4];
+                sock.read_exact(&mut ping).await.unwrap();
+                sock.write_all(&ping.to_ascii_uppercase()).await.unwrap();
+            });
+        }
+    });
+
+    let api = TestApiServer::new();
+    let pod = pod_listening_on("default", "proxy-pod", backend_port);
+    api.storage
+        .create(&build_key("pods", Some("default"), "proxy-pod"), &pod)
+        .await
+        .unwrap();
+    let svc = service_to_pod_port("default", "proxy-svc", 80, backend_port);
+    api.storage
+        .create(&build_key("services", Some("default"), "proxy-svc"), &svc)
+        .await
+        .unwrap();
+    api.storage
+        .create(
+            &build_key("endpoints", Some("default"), "proxy-svc"),
+            &endpoints_for("default", "proxy-svc", &host_ip(), backend_port),
+        )
+        .await
+        .unwrap();
+
+    let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = server.local_addr().unwrap();
+    let router = api.router.clone();
+    tokio::spawn(async move { axum::serve(server, router).await.unwrap() });
+
+    for path in [
+        "/api/v1/namespaces/default/pods/proxy-pod/proxy/ws",
+        "/api/v1/namespaces/default/services/proxy-svc/proxy/ws",
+        // A bare path is upgraded, not redirected.
+        "/api/v1/namespaces/default/pods/proxy-pod/proxy",
+    ] {
+        let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let request = format!(
+            "GET {path}?q=1 HTTP/1.1\r\nHost: apiserver\r\n\
+             Connection: Upgrade\r\nUpgrade: echo\r\n\r\n"
+        );
+        client.write_all(request.as_bytes()).await.unwrap();
+        let head = read_head(&mut client).await;
+        assert!(head.starts_with("HTTP/1.1 101"), "{path}: {head}");
+        let suffix = if path.ends_with("/ws") { "/ws" } else { "/" };
+        assert!(
+            head.to_ascii_lowercase()
+                .contains(&format!("x-request-line: get {suffix} http/1.1")),
+            "{path}: {head}"
+        );
+        client.write_all(b"ping").await.unwrap();
+        let mut pong = [0u8; 4];
+        client.read_exact(&mut pong).await.unwrap();
+        assert_eq!(&pong, b"PING", "{path}");
+    }
+}
+
+/// Read an HTTP message head, byte by byte so nothing after it is consumed.
+async fn read_head(stream: &mut tokio::net::TcpStream) -> String {
+    let mut head = Vec::new();
+    while !head.ends_with(b"\r\n\r\n") {
+        match stream.read_u8().await {
+            Ok(b) => head.push(b),
+            Err(_) => break,
+        }
+    }
+    String::from_utf8_lossy(&head).to_string()
+}

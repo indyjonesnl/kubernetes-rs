@@ -1024,10 +1024,16 @@ async fn register_node_applies_node_labels_and_taints() {
         value: Some("workloads".into()),
         effect: "NoSchedule".into(),
         time_added: None,
-    }]);
+    }])
+    // `initialNode` (kubelet_node_status.go:364-366).
+    .with_provider_id(Some("homelab://node-labels".into()));
     kubelet.register_node().await.unwrap();
 
     let node: Node = storage.get("/registry/nodes/node-labels").await.unwrap();
+    assert_eq!(
+        node.spec.as_ref().unwrap().provider_id.as_deref(),
+        Some("homelab://node-labels")
+    );
     let labels = node.metadata.labels.unwrap();
     assert_eq!(labels["kubernetes.io/os"], "custom-os"); // overwrote default
     assert_eq!(labels["node.kubernetes.io/pool"], "edge"); // added

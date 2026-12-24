@@ -89,6 +89,12 @@ pub struct Args {
           require_equals = true, action = clap::ArgAction::Set)]
     pub register_node: Option<bool>,
 
+    /// Unique identifier for the node in a machine database, set as
+    /// `spec.providerID` at registration (upstream `--provider-id`). Overrides
+    /// `providerID` in `--config`.
+    #[arg(long)]
+    pub provider_id: Option<String>,
+
     /// Fail to start if swap is enabled (upstream `--fail-swap-on`,
     /// cmd/kubelet/app/options/options.go; default true via
     /// SetDefaults_KubeletConfiguration). An explicit `--fail-swap-on` overrides `failSwapOn` in `--config`.
@@ -977,6 +983,8 @@ pub async fn run_cli() -> Result<()> {
         kubernetes_rs_cri::stream::set_runtime_endpoint(endpoint);
     }
     let register_node = config::resolve_register_node(args.register_node, config_file.as_ref());
+    let provider_id =
+        config::resolve_provider_id(args.provider_id.as_deref(), config_file.as_ref());
 
     // `failSwapOn` (NewContainerManager, container_manager_linux.go:210-224).
     // Default true as upstream (v1beta1/defaults.go SetDefaults_KubeletConfiguration);
@@ -1361,7 +1369,8 @@ pub async fn run_cli() -> Result<()> {
         )
         .with_node_labels(node_labels)
         .with_register_with_taints(register_with_taints)
-        .with_register_node(register_node),
+        .with_register_node(register_node)
+        .with_provider_id(provider_id),
     );
 
     // `kuberuntime_manager.go:309-313`: the providers are registered with the

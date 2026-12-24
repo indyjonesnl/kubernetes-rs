@@ -662,6 +662,26 @@ mod healthz_server_flag_tests {
         assert!(Args::try_parse_from(["kubelet", "--metrics-port=1"]).is_err());
     }
 
+    /// `--provider-id` over `providerID`; empty is unset (options.go:447,
+    /// kubelet_node_status.go:364).
+    #[test]
+    fn the_provider_id_comes_from_the_flag_then_the_file() {
+        let file = config("providerID: file://a\n");
+        for (flags, file, want) in [
+            (&[][..], None, None),
+            (&[], Some(&file), Some("file://a")),
+            (&["--provider-id=flag://b"], Some(&file), Some("flag://b")),
+            (&["--provider-id="], Some(&file), None),
+        ] {
+            let args = parse(flags);
+            assert_eq!(
+                config::resolve_provider_id(args.provider_id.as_deref(), file).as_deref(),
+                want,
+                "{flags:?}"
+            );
+        }
+    }
+
     /// `ValidateKubeletConfiguration` (validation.go:78-80).
     #[test]
     fn an_out_of_range_port_is_invalid() {

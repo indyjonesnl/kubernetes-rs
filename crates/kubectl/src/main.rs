@@ -1897,6 +1897,18 @@ async fn main() -> Result<()> {
             kubernetes_rs_common::compatibility::default_kubernetes_user_agent(),
         );
 
+    // `addCmdHeaderHooks`; `proxy` is incompatible with these headers.
+    let client = match command {
+        Commands::Proxy { .. } => client,
+        _ => {
+            use clap::CommandFactory;
+            let matches = Cli::command().get_matches();
+            client.with_extra_headers(kubernetes_rs_kubectl::command_headers::command_headers(
+                &matches,
+            ))
+        }
+    };
+
     let cli_warnings_as_errors = cli.warnings_as_errors;
     match command {
         // get.go `Complete` and `Run`: --raw takes no arguments and returns

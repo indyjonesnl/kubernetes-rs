@@ -8,6 +8,7 @@ use anyhow::Result;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use kubernetes_rs_client::http::{ApiClient, GetError};
+use kubernetes_rs_common::go_duration::parse_go_duration;
 use kubernetes_rs_common::resources::CrossVersionObjectReference;
 use kubernetes_rs_common::types::LabelSelector;
 use reqwest::Client;
@@ -15,13 +16,10 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 /// Per-pod metric reading. `value` is in milli-units (`Quantity.MilliValue()`,
-/// `metrics/client.go:97`); `utilization` is the percentage of the pod's request
-/// (resource metrics only).
+/// `metrics/client.go:97`).
 #[derive(Debug, Clone)]
 pub struct PodMetric {
     pub value: i64,
-    /// Utilization percent vs request, resource metrics only.
-    pub utilization: Option<i32>,
     pub timestamp: DateTime<Utc>,
     /// Upstream `PodMetric.Window` (metrics/interfaces.go): the sample window.
     /// Custom metrics default to `metricServerDefaultMetricWindow` (1m) when
@@ -38,7 +36,7 @@ pub type PodMetricsInfo = HashMap<String, PodMetric>;
 
 #[async_trait]
 pub trait MetricsClient: Send + Sync {
-    /// Per-pod resource utilization (cpu/memory) for pods matching `selector`.
+    /// Per-pod resource usage (cpu/memory) for pods matching `selector`.
     async fn get_resource_metric(
         &self,
         resource: &str,
@@ -46,9 +44,8 @@ pub trait MetricsClient: Send + Sync {
         selector: &LabelSelector,
     ) -> Result<PodMetricsInfo>;
 
-    /// Per-pod resource utilization for a single named container (cpu/memory),
-    /// for the ContainerResource HPA metric type. Usage and the request
-    /// denominator are both scoped to `container`.
+    /// Per-pod resource usage of a single named container (cpu/memory), for
+    /// the ContainerResource HPA metric type.
     async fn get_container_resource_metric(
         &self,
         resource: &str,
@@ -103,17 +100,15 @@ impl FakeMetricsClient {
         Self::default()
     }
 
-    /// Helper: build a PodMetricsInfo where each named pod reports `value`
-    /// (and optional utilization percent).
-    pub fn pods_info(pods: &[(&str, i64, Option<i32>)]) -> PodMetricsInfo {
+    /// Helper: build a PodMetricsInfo where each named pod reports `value`.
+    pub fn pods_info(pods: &[(&str, i64)]) -> PodMetricsInfo {
         let now = Utc::now();
         pods.iter()
-            .map(|(name, value, util)| {
+            .map(|(name, value)| {
                 (
                     name.to_string(),
                     PodMetric {
                         value: *value,
-                        utilization: *util,
                         timestamp: now,
                         window: METRIC_SERVER_DEFAULT_METRIC_WINDOW,
                     },
@@ -345,132 +340,77 @@ impl HttpMetricsClient {
         })
     }
 
-    /// Shared resource-utilization path for both whole-pod (`container == None`)
-    /// and single-container (`container == Some`) metrics. Reads usage from
-    /// `metrics.k8s.io`, divides by each pod's resource `requests` to produce a
-    /// true utilization percentage.
+    /// `resourceMetricsClient.GetResourceMetric` (metrics/client.go:60-117)
+    /// for both whole pods (`container == None`, `getPodMetrics`) and one
+    /// named container (`getContainerMetrics`). A pod whose sample lacks the
+    /// resource is left out, so the calculator sees it as missing.
     async fn resource_metric_impl(
         &self,
         resource: &str,
         container: Option<&str>,
         namespace: &str,
+        selector: &LabelSelector,
     ) -> Result<PodMetricsInfo> {
         let url = format!(
             "{}/apis/metrics.k8s.io/v1beta1/namespaces/{}/pods",
             self.base, namespace
         );
-        let body = self.get_json(&url, &[]).await?;
-
-        // Per-pod request denominator (sum of the relevant containers' requests).
-        let requests = self
-            .fetch_pod_requests(resource, container, namespace)
-            .await;
+        let selector = selector.as_selector_string().map_err(anyhow::Error::msg)?;
+        let body = self
+            .get_json(&url, &[("labelSelector", &selector)])
+            .await
+            .map_err(|e| {
+                anyhow::anyhow!("unable to fetch metrics from resource metrics API: {e}")
+            })?;
+        let items = items_of(&body);
+        if items.is_empty() {
+            anyhow::bail!("no metrics returned from resource metrics API");
+        }
 
         let mut info = PodMetricsInfo::new();
-        let now = Utc::now();
-        if let Some(items) = body.get("items").and_then(|v| v.as_array()) {
-            for item in items {
-                let name = item
-                    .get("metadata")
-                    .and_then(|m| m.get("name"))
-                    .and_then(|n| n.as_str())
-                    .unwrap_or_default()
-                    .to_string();
-                let mut usage = 0i64;
-                if let Some(containers) = item.get("containers").and_then(|c| c.as_array()) {
-                    for c in containers {
-                        // For ContainerResource, only the named container counts.
-                        if let Some(want) = container {
-                            let cname = c.get("name").and_then(|n| n.as_str()).unwrap_or_default();
-                            if cname != want {
-                                continue;
-                            }
-                        }
-                        if let Some(q) = c
-                            .get("usage")
-                            .and_then(|u| u.get(resource))
-                            .and_then(|v| v.as_str())
-                        {
-                            usage += metric_milli_value(q);
-                        }
-                    }
-                }
-                // True utilization = usage * 100 / request. If the request
-                // denominator is missing/zero we cannot express a percentage,
-                // so leave it None (the replica calculator skips such pods).
-                let utilization = requests
-                    .get(&name)
-                    .filter(|r| **r > 0)
-                    .map(|r| ((usage * 100) / *r) as i32);
-                info.insert(
-                    name,
-                    PodMetric {
-                        value: usage,
-                        utilization,
-                        timestamp: now,
-                        window: METRIC_SERVER_DEFAULT_METRIC_WINDOW,
-                    },
-                );
-            }
-        }
-        if info.is_empty() {
-            anyhow::bail!("no pod metrics for namespace {namespace}");
+        for item in items {
+            let name = item
+                .get("metadata")
+                .and_then(|m| m.get("name"))
+                .and_then(|n| n.as_str())
+                .unwrap_or_default();
+            let containers = item
+                .get("containers")
+                .and_then(|c| c.as_array())
+                .map(Vec::as_slice)
+                .unwrap_or_default();
+            let usage_of = |c: &serde_json::Value| {
+                c.get("usage")
+                    .and_then(|u| u.get(resource))
+                    .and_then(|v| v.as_str())
+                    .map(metric_milli_value)
+            };
+            let usage = match container {
+                Some(want) => containers
+                    .iter()
+                    .find(|c| c.get("name").and_then(|n| n.as_str()) == Some(want))
+                    .and_then(usage_of),
+                None if containers.is_empty() => None,
+                None => containers.iter().map(usage_of).sum::<Option<i64>>(),
+            };
+            let Some(value) = usage else {
+                continue;
+            };
+            info.insert(
+                name.to_string(),
+                PodMetric {
+                    value,
+                    timestamp: item_timestamp(item).unwrap_or_else(|_| Utc::now()),
+                    window: item
+                        .get("window")
+                        .and_then(|w| w.as_str())
+                        .and_then(|w| parse_go_duration(w).ok())
+                        .map(|ns| std::time::Duration::from_nanos(ns.max(0) as u64))
+                        .unwrap_or(METRIC_SERVER_DEFAULT_METRIC_WINDOW),
+                },
+            );
         }
         Ok(info)
-    }
-
-    /// Fetch each pod's resource `requests` denominator for `resource`, summed
-    /// over either all containers (`container == None`) or just the named
-    /// container. Returns a pod-name -> request (milli-units of the resource) map. Best-effort: a failed list yields an empty map (utilization
-    /// then reported as unknown rather than fabricated).
-    async fn fetch_pod_requests(
-        &self,
-        resource: &str,
-        container: Option<&str>,
-        namespace: &str,
-    ) -> HashMap<String, i64> {
-        let mut out = HashMap::new();
-        let url = format!("{}/api/v1/namespaces/{}/pods", self.base, namespace);
-        let Ok(body) = self.get_json(&url, &[]).await else {
-            return out;
-        };
-        if let Some(items) = body.get("items").and_then(|v| v.as_array()) {
-            for item in items {
-                let name = item
-                    .get("metadata")
-                    .and_then(|m| m.get("name"))
-                    .and_then(|n| n.as_str())
-                    .unwrap_or_default()
-                    .to_string();
-                let mut sum = 0i64;
-                if let Some(containers) = item
-                    .get("spec")
-                    .and_then(|s| s.get("containers"))
-                    .and_then(|c| c.as_array())
-                {
-                    for c in containers {
-                        if let Some(want) = container {
-                            let cname = c.get("name").and_then(|n| n.as_str()).unwrap_or_default();
-                            if cname != want {
-                                continue;
-                            }
-                        }
-                        if let Some(q) = c
-                            .get("resources")
-                            .and_then(|r| r.get("requests"))
-                            .and_then(|req| req.get(resource))
-                            .and_then(|v| v.as_str())
-                        {
-                            sum += metric_milli_value(q);
-                        }
-                    }
-                }
-                if sum > 0 {
-                    out.insert(name, sum);
-                }
-            }
-        }
-        out
     }
 }
 
@@ -480,9 +420,10 @@ impl MetricsClient for HttpMetricsClient {
         &self,
         resource: &str,
         namespace: &str,
-        _selector: &LabelSelector,
+        selector: &LabelSelector,
     ) -> Result<PodMetricsInfo> {
-        self.resource_metric_impl(resource, None, namespace).await
+        self.resource_metric_impl(resource, None, namespace, selector)
+            .await
     }
 
     async fn get_container_resource_metric(
@@ -490,9 +431,9 @@ impl MetricsClient for HttpMetricsClient {
         resource: &str,
         container: &str,
         namespace: &str,
-        _selector: &LabelSelector,
+        selector: &LabelSelector,
     ) -> Result<PodMetricsInfo> {
-        self.resource_metric_impl(resource, Some(container), namespace)
+        self.resource_metric_impl(resource, Some(container), namespace, selector)
             .await
     }
 
@@ -534,7 +475,6 @@ impl MetricsClient for HttpMetricsClient {
                 name,
                 PodMetric {
                     value: item_value(m),
-                    utilization: None,
                     timestamp: item_timestamp(m)?,
                     window,
                 },

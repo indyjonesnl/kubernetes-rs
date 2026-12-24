@@ -23,6 +23,7 @@ mod __parent {
 
 mod tests {
     use super::__parent::*;
+    use crate::pods::{readings, seed_pods};
     use kubernetes_rs_common::resources::{
         CrossVersionObjectReference, DeploymentSpec, HorizontalPodAutoscalerSpec, MetricSpec,
         MetricTarget, ResourceMetricSource,
@@ -39,17 +40,15 @@ mod tests {
         utilization: i32,
     ) -> HorizontalPodAutoscalerController<MemoryStorage> {
         let mut fake = FakeMetricsClient::new();
-        fake.resource.insert(
-            "cpu".to_string(),
-            FakeMetricsClient::pods_info(&[("pod-a", 0, Some(utilization))]),
-        );
+        fake.resource
+            .insert("cpu".to_string(), readings(i64::from(utilization)));
         HorizontalPodAutoscalerController::with_metrics_client(storage, std::sync::Arc::new(fake))
     }
 
     /// Storage holding the `Deployment` the tests' `scaleTargetRef` points at.
     /// `calculate_replicas_for_metric` reads the target's selector, and a
     /// target that cannot be read is an error (horizontal.go:807-815), so it must exist.
-    async fn seeded_storage() -> std::sync::Arc<MemoryStorage> {
+    async fn seeded_storage(pods: usize) -> std::sync::Arc<MemoryStorage> {
         let storage = std::sync::Arc::new(MemoryStorage::new());
         let mut deployment = Deployment::new(
             "web-app",
@@ -69,6 +68,7 @@ mod tests {
             )
             .await
             .unwrap();
+        seed_pods(&storage, pods).await;
         storage
     }
 
@@ -165,7 +165,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_calculate_desired_replicas_with_bounds() {
-        let storage = seeded_storage().await;
+        let storage = seeded_storage(1).await;
         let controller = controller_with_cpu_util(storage, 85);
 
         let spec = HorizontalPodAutoscalerSpec {
@@ -248,8 +248,9 @@ mod tests {
         window_s: u64,
     ) -> Result<i32> {
         let window = std::time::Duration::from_secs(window_s);
-        let controller = controller_with_cpu_util(seeded_storage().await, utilization)
-            .with_timing(window, window, window);
+        let controller =
+            controller_with_cpu_util(seeded_storage(current as usize).await, utilization)
+                .with_timing(window, window, window);
         let mut hpa = hpa_with_metric(utilization_metric("cpu", 80));
         hpa.spec.metrics = Some(metrics.iter().map(|m| utilization_metric(m, 80)).collect());
         controller
@@ -290,7 +291,7 @@ mod tests {
     /// slot empty.
     #[tokio::test]
     async fn metric_statuses_keep_their_spec_positions() {
-        let controller = controller_with_cpu_util(seeded_storage().await, 160);
+        let controller = controller_with_cpu_util(seeded_storage(4).await, 160);
         let mut hpa = hpa_with_metric(utilization_metric("memory", 80));
         hpa.spec.metrics = Some(vec![
             utilization_metric("memory", 80),
@@ -326,7 +327,7 @@ mod tests {
     /// A target scaled to zero reports `ScalingDisabled`.
     #[tokio::test]
     async fn target_scaled_to_zero_disables_scaling() {
-        let storage = seeded_storage().await;
+        let storage = seeded_storage(1).await;
         let key = build_key("deployments", Some("default"), "web-app");
         let mut deployment: Deployment = storage.get(&key).await.unwrap();
         deployment.spec.replicas = Some(0);
@@ -395,12 +396,9 @@ mod tests {
         let hpa = hpa_with_metric(metric.clone());
         for (tolerance, want) in [(0.1, 3), (0.5, 2)] {
             let mut fake = FakeMetricsClient::new();
-            fake.resource.insert(
-                "cpu/app".to_string(),
-                FakeMetricsClient::pods_info(&[("pod-a", 0, Some(70))]),
-            );
+            fake.resource.insert("cpu/app".to_string(), readings(70));
             let controller = HorizontalPodAutoscalerController::with_metrics_client(
-                seeded_storage().await,
+                seeded_storage(2).await,
                 Arc::new(fake),
             )
             .with_tolerance(tolerance);
@@ -494,12 +492,10 @@ mod tests {
             let mut hpa = hpa_with_metric(metric.clone());
             hpa.spec.behavior = behavior;
             let mut fake = FakeMetricsClient::new();
-            fake.resource.insert(
-                "cpu/app".to_string(),
-                FakeMetricsClient::pods_info(&[("pod-a", 0, Some(usage))]),
-            );
+            fake.resource
+                .insert("cpu/app".to_string(), readings(i64::from(usage)));
             let controller = HorizontalPodAutoscalerController::with_metrics_client(
-                seeded_storage().await,
+                seeded_storage(current as usize).await,
                 Arc::new(fake),
             )
             .with_tolerance(0.5);
@@ -514,13 +510,10 @@ mod tests {
     #[tokio::test]
     async fn container_resource_metric_scales_on_container_utilization() {
         use kubernetes_rs_common::resources::ContainerResourceMetricSource;
-        let storage = seeded_storage().await;
+        let storage = seeded_storage(2).await;
         let mut fake = FakeMetricsClient::new();
         // Keyed "{resource}/{container}" — 100% util vs 50% target -> ratio 2.
-        fake.resource.insert(
-            "cpu/app".to_string(),
-            FakeMetricsClient::pods_info(&[("pod-a", 0, Some(100))]),
-        );
+        fake.resource.insert("cpu/app".to_string(), readings(100));
         let controller =
             HorizontalPodAutoscalerController::with_metrics_client(storage, Arc::new(fake));
 
@@ -584,7 +577,7 @@ mod tests {
     #[tokio::test]
     async fn external_status_reports_sum_over_replicas() {
         use kubernetes_rs_common::resources::{ExternalMetricSource, MetricIdentifier};
-        let storage = seeded_storage().await;
+        let storage = seeded_storage(1).await;
         let mut fake = FakeMetricsClient::new();
         fake.external.insert("queue".to_string(), vec![90_000]);
         let controller =
@@ -620,7 +613,7 @@ mod tests {
     }
 
     /// Replicas and current value of one `Resource` metric over two replicas
-    /// whose one pod reads `value` (80% of its request).
+    /// whose pods each read `value` against a 100m request.
     async fn resource_metric_of(
         name: &str,
         value: i64,
@@ -628,12 +621,9 @@ mod tests {
         container: Option<&str>,
     ) -> (i32, MetricValueStatus) {
         let mut fake = FakeMetricsClient::new();
-        fake.resource.insert(
-            name.to_string(),
-            FakeMetricsClient::pods_info(&[("pod-a", value, Some(80))]),
-        );
+        fake.resource.insert(name.to_string(), readings(value));
         let controller = HorizontalPodAutoscalerController::with_metrics_client(
-            seeded_storage().await,
+            seeded_storage(2).await,
             Arc::new(fake),
         );
         let mut metric = utilization_metric(name, 80);
@@ -700,15 +690,15 @@ mod tests {
     #[tokio::test]
     async fn utilization_resource_status_reports_the_raw_usage() {
         let target = utilization_metric("cpu", 80).resource.unwrap().target;
-        let (_, current) = resource_metric_of("cpu", 200, target, None).await;
+        let (_, current) = resource_metric_of("cpu", 80, target, None).await;
         assert_eq!(current.average_utilization, Some(80));
-        assert_eq!(current.average_value.as_deref(), Some("200m"));
+        assert_eq!(current.average_value.as_deref(), Some("80m"));
     }
 
     /// horizontal.go:625-628.
     #[tokio::test]
     async fn resource_target_without_a_target_value_is_an_error() {
-        let storage = seeded_storage().await;
+        let storage = seeded_storage(2).await;
         let controller = controller_with_cpu_util(storage, 80);
         let mut metric = utilization_metric("cpu", 80);
         metric.resource.as_mut().unwrap().target.average_utilization = None;
@@ -727,7 +717,7 @@ mod tests {
     #[tokio::test]
     async fn object_average_value_target_reports_average_value() {
         use kubernetes_rs_common::resources::{MetricIdentifier, ObjectMetricSource};
-        let storage = seeded_storage().await;
+        let storage = seeded_storage(1).await;
         let mut fake = FakeMetricsClient::new();
         fake.object.insert("hits".to_string(), 200_000);
         let controller =

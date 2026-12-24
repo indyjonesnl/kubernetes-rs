@@ -3,12 +3,14 @@ use crate::hpa_pod_grouping as grp_defaults;
 use anyhow::Result;
 use chrono::Utc;
 use kubernetes_rs_common::resources::autoscaling::ResourceMetricStatus;
+use kubernetes_rs_common::resources::pod::Pod;
 use kubernetes_rs_common::resources::EventType;
 use kubernetes_rs_common::resources::{
     Deployment, HorizontalPodAutoscaler, HorizontalPodAutoscalerCondition,
     HorizontalPodAutoscalerStatus, MetricSpec, MetricStatus, MetricValueStatus, ReplicaSet,
     StatefulSet,
 };
+use kubernetes_rs_common::types::label_selector_as_selector;
 use kubernetes_rs_controller_core::worker_pool::spawn_workers;
 use kubernetes_rs_storage::{
     build_key, build_prefix, extract_key, EventRecorder, Storage, WatchEvent, WorkQueue,
@@ -460,52 +462,92 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
         Ok(())
     }
 
-    /// Resolve the label selector of the HPA's scale target (for pod metrics).
-    /// List pods in `namespace` whose labels match every entry of the target's
-    /// `matchLabels` (the HPA target's pods).
+    /// `podLister.Pods(namespace).List(selector)`.
     async fn list_pods_for_selector(
         &self,
         namespace: &str,
         selector: &kubernetes_rs_common::types::LabelSelector,
-    ) -> Vec<kubernetes_rs_common::resources::pod::Pod> {
-        let prefix = build_prefix("pods", Some(namespace));
-        let pods: Vec<kubernetes_rs_common::resources::pod::Pod> =
-            self.storage.list(&prefix).await.unwrap_or_default();
-        let want = selector.match_labels.clone().unwrap_or_default();
-        pods.into_iter()
-            .filter(|p| {
-                let labels = p.metadata.labels.as_ref();
-                want.iter()
-                    .all(|(k, v)| labels.and_then(|l| l.get(k)) == Some(v))
-            })
-            .collect()
+    ) -> Result<Vec<Pod>> {
+        let unlistable = |e: &dyn std::fmt::Display| {
+            anyhow::anyhow!("unable to get pods while calculating replica count: {e}")
+        };
+        let selector = label_selector_as_selector(Some(selector)).map_err(|e| unlistable(&e))?;
+        let pods: Vec<Pod> = self
+            .storage
+            .list(&build_prefix("pods", Some(namespace)))
+            .await
+            .map_err(|e| unlistable(&e))?;
+        Ok(pods
+            .into_iter()
+            .filter(|p| selector.matches(p.metadata.labels.as_ref()))
+            .collect())
     }
 
-    /// Restrict a cpu `PodMetricsInfo` to pods that are ready/measurable per the
-    /// initial-readiness / cpu-initialization windows (upstream `groupPods`).
-    /// If no pods can be listed (no pod state available) the metrics are left
-    /// unfiltered, preserving prior behaviour.
-    async fn filter_ready_cpu_pods(
+    fn readiness_windows(&self) -> calc::ReadinessWindows {
+        calc::ReadinessWindows {
+            cpu_initialization_period: self.cpu_initialization_period,
+            delay_of_initial_readiness_status: self.initial_readiness_delay,
+        }
+    }
+
+    /// `computeStatusForResourceMetricGeneric` (horizontal.go:606-650): the
+    /// proposal and `status.current` of a `Resource` or `ContainerResource`
+    /// metric. An `averageValue` target compares the raw usage
+    /// (`GetRawResourceReplicas`), whatever the pods request.
+    #[allow(clippy::too_many_arguments)]
+    async fn resource_metric_replicas(
         &self,
+        resource: &str,
+        container: Option<&str>,
+        target: &kubernetes_rs_common::resources::MetricTarget,
+        info: PodMetricsInfo,
+        current_replicas: i32,
         namespace: &str,
         selector: &kubernetes_rs_common::types::LabelSelector,
-        info: PodMetricsInfo,
-    ) -> PodMetricsInfo {
-        use crate::hpa_pod_grouping as grp;
-        let pods = self.list_pods_for_selector(namespace, selector).await;
-        if pods.is_empty() {
-            return info;
+        tolerances: calc::Tolerances,
+    ) -> Result<(i32, MetricValueStatus)> {
+        let windows = self.readiness_windows();
+        if target.average_value.is_some() {
+            let target = parse_target_avg(target)?;
+            let pods = self.list_pods_for_selector(namespace, selector).await?;
+            let (replicas, usage) = calc::calc_plain_metric_replicas(
+                info,
+                &pods,
+                current_replicas,
+                target,
+                resource,
+                tolerances,
+                windows,
+            )?;
+            let current = MetricValueStatus {
+                value: None,
+                average_value: Some(resource_quantity(resource, usage)),
+                average_utilization: None,
+            };
+            return Ok((replicas, current));
         }
-        let ready = grp::ready_cpu_pods(
+        let Some(utilization) = target.average_utilization else {
+            anyhow::bail!(
+                "invalid resource metric source: neither an average utilization target nor an average value (usage) target was set"
+            );
+        };
+        let pods = self.list_pods_for_selector(namespace, selector).await?;
+        let (replicas, percentage, usage) = calc::get_resource_replicas(
+            info,
             &pods,
-            &info,
-            Utc::now(),
-            self.cpu_initialization_period,
-            self.initial_readiness_delay,
-        );
-        info.into_iter()
-            .filter(|(k, _)| ready.contains(k))
-            .collect()
+            current_replicas,
+            utilization,
+            resource,
+            container,
+            tolerances,
+            windows,
+        )?;
+        let current = MetricValueStatus {
+            value: None,
+            average_value: Some(resource_quantity(resource, usage)),
+            average_utilization: Some(percentage),
+        };
+        Ok((replicas, current))
     }
 
     /// The target's selector, as the HPA reads it from the target's scale
@@ -780,22 +822,18 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
                     .metrics_client
                     .get_resource_metric(&r.name, namespace, &selector)
                     .await?;
-                // For cpu, drop not-yet-ready / just-initializing pods so a
-                // cold-start spike doesn't trigger a scale-up (upstream
-                // groupPods CPU branch). When all pods are excluded the metric
-                // set is empty and the replica math errors → no scale.
-                let info = if r.name == "cpu" {
-                    self.filter_ready_cpu_pods(namespace, &selector, info).await
-                } else {
-                    info
-                };
-                let (replicas, current) = resource_metric_replicas(
-                    &r.name,
-                    &r.target,
-                    &info,
-                    current_replicas,
-                    tolerances,
-                )?;
+                let (replicas, current) = self
+                    .resource_metric_replicas(
+                        &r.name,
+                        None,
+                        &r.target,
+                        info,
+                        current_replicas,
+                        namespace,
+                        &selector,
+                        tolerances,
+                    )
+                    .await?;
                 let status = MetricStatus {
                     metric_type: "Resource".into(),
                     resource: Some(ResourceMetricStatus {
@@ -817,13 +855,18 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
                     .metrics_client
                     .get_container_resource_metric(&cr.name, &cr.container, namespace, &selector)
                     .await?;
-                let (replicas, current) = resource_metric_replicas(
-                    &cr.name,
-                    &cr.target,
-                    &info,
-                    current_replicas,
-                    tolerances,
-                )?;
+                let (replicas, current) = self
+                    .resource_metric_replicas(
+                        &cr.name,
+                        Some(&cr.container),
+                        &cr.target,
+                        info,
+                        current_replicas,
+                        namespace,
+                        &selector,
+                        tolerances,
+                    )
+                    .await?;
                 let status = MetricStatus {
                     metric_type: "ContainerResource".into(),
                     resource: None,
@@ -861,8 +904,16 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
                     .await
                     // replica_calculator.go:185 `GetMetricReplicas`.
                     .map_err(|e| anyhow::anyhow!("unable to get metric {}: {e}", p.metric.name))?;
-                let (replicas, avg) =
-                    calc::get_metric_replicas(&info, current_replicas, target, tolerances)?;
+                let pods = self.list_pods_for_selector(namespace, &selector).await?;
+                let (replicas, avg) = calc::calc_plain_metric_replicas(
+                    info,
+                    &pods,
+                    current_replicas,
+                    target,
+                    "",
+                    tolerances,
+                    self.readiness_windows(),
+                )?;
                 let status = MetricStatus {
                     metric_type: "Pods".into(),
                     resource: None,
@@ -1255,44 +1306,6 @@ pub fn go_label_selector_string(
     }
     map.push('}');
     format!("&LabelSelector{{MatchLabels:{map},MatchExpressions:{exprs},}}")
-}
-
-/// `computeStatusForResourceMetricGeneric` (horizontal.go:606-650): the
-/// proposal and `status.current` of a `Resource` or `ContainerResource` metric.
-/// An `averageValue` target compares the raw usage (`GetRawResourceReplicas`),
-/// whatever the pods request.
-fn resource_metric_replicas(
-    resource: &str,
-    target: &kubernetes_rs_common::resources::MetricTarget,
-    info: &PodMetricsInfo,
-    current_replicas: i32,
-    tolerances: calc::Tolerances,
-) -> Result<(i32, MetricValueStatus)> {
-    if target.average_value.is_some() {
-        let target = parse_target_avg(target)?;
-        let (replicas, usage) =
-            calc::get_metric_replicas(info, current_replicas, target, tolerances)?;
-        let current = MetricValueStatus {
-            value: None,
-            average_value: Some(resource_quantity(resource, usage)),
-            average_utilization: None,
-        };
-        return Ok((replicas, current));
-    }
-    let Some(utilization) = target.average_utilization else {
-        anyhow::bail!(
-            "invalid resource metric source: neither an average utilization target nor an average value (usage) target was set"
-        );
-    };
-    let (replicas, percentage) =
-        calc::get_resource_replicas(info, current_replicas, utilization, tolerances)?;
-    let usage = info.values().map(|m| m.value).sum::<i64>() / info.len() as i64;
-    let current = MetricValueStatus {
-        value: None,
-        average_value: Some(resource_quantity(resource, usage)),
-        average_utilization: Some(percentage),
-    };
-    Ok((replicas, current))
 }
 
 /// `buildQuantity` (horizontal.go:653-661).

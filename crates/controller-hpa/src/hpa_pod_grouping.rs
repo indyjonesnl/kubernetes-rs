@@ -1,17 +1,6 @@
-//! HPA pod grouping for the initial-readiness / CPU-initialization window.
-//!
-//! Port of the CPU branch of upstream
-//! `pkg/controller/podautoscaler/replica_calculator.go::groupPods`: when
-//! computing CPU utilization, pods that are not yet usefully measurable — not
-//! running, missing metrics, or unready/just-started within the
-//! `cpuInitializationPeriod` / `delayOfInitialReadinessStatus` windows — are
-//! excluded so a cold-start CPU spike doesn't trigger a scale-up.
-//!
-//! Scope note: this implements the *classification* (which pods count). The
-//! upstream `calcPlainMetricReplicas` value-rebalancing (assigning assumed
-//! usage to missing/unready pods to bias the ratio) is a separate refinement
-//! and is not done here — we simply average over the ready pods. `now` and the
-//! windows are injected so the logic is unit-testable.
+//! `groupPods` of `pkg/controller/podautoscaler/replica_calculator.go`
+//! (release-1.35, :431-482): which of a target's pods the replica calculator
+//! may take a measurement from.
 
 use std::collections::HashSet;
 
@@ -31,77 +20,79 @@ pub fn initial_readiness_delay() -> Duration {
     Duration::seconds(30)
 }
 
-/// Names of the pods whose CPU metric should count toward utilization, mirroring
-/// upstream `groupPods` (CPU branch): excludes deleting/Failed/Pending pods,
-/// pods missing metrics, and unready/just-initializing pods.
-pub fn ready_cpu_pods(
+/// What `groupPods` returns.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct PodGroups {
+    pub ready_pod_count: usize,
+    pub unready: HashSet<String>,
+    pub missing: HashSet<String>,
+    pub ignored: HashSet<String>,
+}
+
+/// `groupPods` (:431-482): deleting and `Failed` pods are ignored, `Pending`
+/// ones are unready, pods without a sample are missing, and for `cpu` alone a
+/// pod that is still initialising (or has never been ready) is unready.
+/// `resource` is `""` for a custom metric.
+pub fn group_pods(
     pods: &[Pod],
     metrics: &PodMetricsInfo,
+    resource: &str,
     now: DateTime<Utc>,
-    cpu_init: Duration,
-    readiness_delay: Duration,
-) -> HashSet<String> {
-    let mut ready = HashSet::new();
+    cpu_initialization_period: Duration,
+    delay_of_initial_readiness_status: Duration,
+) -> PodGroups {
+    let mut groups = PodGroups::default();
     for pod in pods {
-        let name = &pod.metadata.name;
-        // Deleting or Failed pods are ignored entirely.
-        if pod.metadata.deletion_timestamp.is_some() {
+        let name = pod.metadata.name.clone();
+        let status = pod.status.as_ref();
+        let phase = status.and_then(|s| s.phase.as_ref());
+        if pod.metadata.deletion_timestamp.is_some() || matches!(phase, Some(Phase::Failed)) {
+            groups.ignored.insert(name);
             continue;
         }
-        let Some(status) = pod.status.as_ref() else {
+        if matches!(phase, Some(Phase::Pending)) {
+            groups.unready.insert(name);
             continue;
-        };
-        match status.phase {
-            Some(Phase::Failed) => continue,
-            // Pending pods are unready.
-            Some(Phase::Pending) => continue,
-            _ => {}
         }
-        // Pods without a metric reading are "missing", not ready.
-        let Some(metric) = metrics.get(name) else {
+        let Some(metric) = metrics.get(&name) else {
+            groups.missing.insert(name);
             continue;
         };
-
-        let ready_cond = status
-            .conditions
-            .as_ref()
-            .and_then(|cs| cs.iter().find(|c| c.condition_type == "Ready"));
-
-        let unready = match (ready_cond, status.start_time) {
-            (Some(cond), Some(start)) => {
-                if start + cpu_init > now {
-                    // Still within the CPU initialization period: ignore the
-                    // sample if the pod is unready, or if less than one metric
-                    // window has elapsed since the last readiness transition.
-                    let cond_false = cond.status == "False";
-                    // replica_calculator.go:452 `groupPods`: the per-sample
-                    // `metric.Window`, not a fixed constant.
-                    let window =
-                        Duration::from_std(metric.window).unwrap_or_else(|_| Duration::zero());
-                    let window_not_elapsed = cond
+        if resource == "cpu" {
+            let condition = status
+                .and_then(|s| s.conditions.as_ref())
+                .and_then(|cs| cs.iter().find(|c| c.condition_type == "Ready"));
+            let start = status.and_then(|s| s.start_time);
+            let unready = match (condition, start) {
+                (Some(condition), Some(start)) => {
+                    let is_false = condition.status == "False";
+                    // An unset `lastTransitionTime` is Go's zero time.
+                    let transition = condition
                         .last_transition_time
-                        .map(|lt| metric.timestamp < lt + window)
-                        .unwrap_or(false);
-                    cond_false || window_not_elapsed
-                } else {
-                    // Past the init period: ignore only if the pod is unready
-                    // and has never been ready (still within the readiness delay
-                    // of its start).
-                    let cond_false = cond.status == "False";
-                    cond_false
-                        && cond
-                            .last_transition_time
-                            .map(|lt| start + readiness_delay > lt)
-                            .unwrap_or(false)
+                        .unwrap_or(DateTime::<Utc>::MIN_UTC);
+                    if start + cpu_initialization_period > now {
+                        // Still possibly initialising: ignore the sample of an
+                        // unready pod, or one taken less than a metric window
+                        // after the last readiness transition.
+                        let window =
+                            Duration::from_std(metric.window).unwrap_or_else(|_| Duration::zero());
+                        is_false
+                            || transition
+                                .checked_add_signed(window)
+                                .is_some_and(|end| metric.timestamp < end)
+                    } else {
+                        // Unready and never been ready.
+                        is_false && start + delay_of_initial_readiness_status > transition
+                    }
                 }
+                _ => true,
+            };
+            if unready {
+                groups.unready.insert(name);
+                continue;
             }
-            // No Ready condition or no start time → treat as unready.
-            _ => true,
-        };
-
-        if !unready {
-            ready.insert(name.clone());
         }
+        groups.ready_pod_count += 1;
     }
-    ready
+    groups
 }

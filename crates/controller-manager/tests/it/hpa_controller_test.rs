@@ -14,6 +14,43 @@ use kubernetes_rs_storage::{build_key, MemoryStorage, Storage};
 use std::collections::HashMap;
 use std::sync::Arc;
 
+/// `count` running, ready pods `pod-N` labelled `app=<app>`, requesting 100m
+/// of cpu and memory, so that a reading of `N` milli is `N`% utilization.
+async fn seed_pods(storage: &Arc<MemoryStorage>, ns: &str, app: &str, count: i32) {
+    for i in 0..count {
+        let name = format!("pod-{i}");
+        let pod: Pod = serde_json::from_value(serde_json::json!({
+            "apiVersion": "v1",
+            "kind": "Pod",
+            "metadata": {"name": name, "namespace": ns, "labels": {"app": app}},
+            "spec": {"containers": [{
+                "name": "nginx",
+                "image": "img",
+                "resources": {"requests": {"cpu": "100m", "memory": "100m"}}
+            }]},
+            "status": {
+                "phase": "Running",
+                "startTime": "2020-01-01T00:00:00Z",
+                "conditions": [{
+                    "type": "Ready",
+                    "status": "True",
+                    "lastTransitionTime": "2020-01-01T00:00:10Z"
+                }]
+            }
+        }))
+        .unwrap();
+        let key = build_key("pods", Some(ns), &name);
+        storage.create(&key, &pod).await.unwrap();
+    }
+}
+
+/// The same reading for every pod `seed_pods` can have created.
+fn readings(value: i64) -> PodMetricsInfo {
+    let names: Vec<String> = (0..20).map(|i| format!("pod-{i}")).collect();
+    let samples: Vec<(&str, i64)> = names.iter().map(|n| (n.as_str(), value)).collect();
+    FakeMetricsClient::pods_info(&samples)
+}
+
 /// A `MetricsClient` whose resource (cpu) reading changes per call — pops the
 /// next configured utilization. Used to drive a high→low load sequence across
 /// reconciles (the stabilization test); all other metric types are unused.
@@ -44,7 +81,7 @@ impl MetricsClient for SeqCpuMetrics {
         } else {
             *q.front().unwrap_or(&0)
         };
-        Ok(FakeMetricsClient::pods_info(&[("p", 0, Some(u))]))
+        Ok(readings(i64::from(u)))
     }
     async fn get_container_resource_metric(
         &self,
@@ -262,15 +299,13 @@ async fn test_hpa_scales_deployment_up_when_cpu_high() {
     // cpu @ 90% util vs target 80% ⇒ ratio 1.125 (outside ±10% band) ⇒
     // ceil(2 * 90/80) = 3, genuinely scaling up as the test asserts.
     let mut fake = FakeMetricsClient::new();
-    fake.resource.insert(
-        "cpu".to_string(),
-        FakeMetricsClient::pods_info(&[("p", 0, Some(90))]),
-    );
+    fake.resource.insert("cpu".to_string(), readings(90));
     let controller =
         HorizontalPodAutoscalerController::with_metrics_client(storage.clone(), Arc::new(fake));
 
     // Create deployment with 2 replicas
     let deployment = create_test_deployment("web-app", "default", 2);
+    seed_pods(&storage, "default", "web-app", 2).await;
     let deploy_key = build_key("deployments", Some("default"), "web-app");
     storage.create(&deploy_key, &deployment).await.unwrap();
 
@@ -324,15 +359,13 @@ async fn test_hpa_respects_min_replicas() {
     // cpu @ 5% util vs target 80% ⇒ raw desired ceil(1 * 5/80) = 1, which is
     // below min_replicas (3) ⇒ the min clamp must raise it to 3.
     let mut fake = FakeMetricsClient::new();
-    fake.resource.insert(
-        "cpu".to_string(),
-        FakeMetricsClient::pods_info(&[("p", 0, Some(5))]),
-    );
+    fake.resource.insert("cpu".to_string(), readings(5));
     let controller =
         HorizontalPodAutoscalerController::with_metrics_client(storage.clone(), Arc::new(fake));
 
     // Create deployment with only 1 replica
     let deployment = create_test_deployment("small-app", "default", 1);
+    seed_pods(&storage, "default", "small-app", 1).await;
     let deploy_key = build_key("deployments", Some("default"), "small-app");
     storage.create(&deploy_key, &deployment).await.unwrap();
 
@@ -367,15 +400,13 @@ async fn test_hpa_respects_max_replicas() {
     // cpu @ 90% util vs target 80% ⇒ raw desired ceil(20 * 90/80) = 23, far
     // above max_replicas (5) ⇒ the max clamp must cap it at 5.
     let mut fake = FakeMetricsClient::new();
-    fake.resource.insert(
-        "cpu".to_string(),
-        FakeMetricsClient::pods_info(&[("p", 0, Some(90))]),
-    );
+    fake.resource.insert("cpu".to_string(), readings(90));
     let controller =
         HorizontalPodAutoscalerController::with_metrics_client(storage.clone(), Arc::new(fake));
 
     // Create deployment with many replicas
     let deployment = create_test_deployment("large-app", "default", 20);
+    seed_pods(&storage, "default", "large-app", 20).await;
     let deploy_key = build_key("deployments", Some("default"), "large-app");
     storage.create(&deploy_key, &deployment).await.unwrap();
 
@@ -457,15 +488,13 @@ async fn test_hpa_updates_status_conditions() {
     // A successful cpu metric path so the controller writes the full set of
     // status conditions (AbleToScale / ScalingActive / ScalingLimited).
     let mut fake = FakeMetricsClient::new();
-    fake.resource.insert(
-        "cpu".to_string(),
-        FakeMetricsClient::pods_info(&[("p", 0, Some(85))]),
-    );
+    fake.resource.insert("cpu".to_string(), readings(85));
     let controller =
         HorizontalPodAutoscalerController::with_metrics_client(storage.clone(), Arc::new(fake));
 
     // Create deployment
     let deployment = create_test_deployment("status-app", "default", 3);
+    seed_pods(&storage, "default", "status-app", 3).await;
     let deploy_key = build_key("deployments", Some("default"), "status-app");
     storage.create(&deploy_key, &deployment).await.unwrap();
 
@@ -521,6 +550,7 @@ async fn test_hpa_with_no_metrics_maintains_current() {
 
     // Create deployment with 4 replicas
     let deployment = create_test_deployment("no-metrics-app", "default", 4);
+    seed_pods(&storage, "default", "no-metrics-app", 4).await;
     let deploy_key = build_key("deployments", Some("default"), "no-metrics-app");
     storage.create(&deploy_key, &deployment).await.unwrap();
 
@@ -570,7 +600,9 @@ async fn test_hpa_multiple_hpas_in_different_namespaces() {
 
     // Create deployments in different namespaces
     let deploy1 = create_test_deployment("app", "ns1", 2);
+    seed_pods(&storage, "ns1", "app", 2).await;
     let deploy2 = create_test_deployment("app", "ns2", 3);
+    seed_pods(&storage, "ns2", "app", 3).await;
 
     storage
         .create(&build_key("deployments", Some("ns1"), "app"), &deploy1)
@@ -641,15 +673,13 @@ async fn test_hpa_scaling_limited_condition_at_max() {
     // cpu @ 90% util vs target 80% ⇒ raw desired ceil(10 * 90/80) = 12, above
     // max_replicas (10) ⇒ ScalingLimited=True with reason TooManyReplicas.
     let mut fake = FakeMetricsClient::new();
-    fake.resource.insert(
-        "cpu".to_string(),
-        FakeMetricsClient::pods_info(&[("p", 0, Some(90))]),
-    );
+    fake.resource.insert("cpu".to_string(), readings(90));
     let controller =
         HorizontalPodAutoscalerController::with_metrics_client(storage.clone(), Arc::new(fake));
 
     // Create deployment at max replicas
     let deployment = create_test_deployment("max-app", "default", 10);
+    seed_pods(&storage, "default", "max-app", 10).await;
     let deploy_key = build_key("deployments", Some("default"), "max-app");
     storage.create(&deploy_key, &deployment).await.unwrap();
 
@@ -696,15 +726,13 @@ async fn test_hpa_current_metrics_populated() {
     // Seed a cpu resource reading so status.current_metrics surfaces a
     // Resource/cpu entry with average_utilization populated.
     let mut fake = FakeMetricsClient::new();
-    fake.resource.insert(
-        "cpu".to_string(),
-        FakeMetricsClient::pods_info(&[("p", 0, Some(85))]),
-    );
+    fake.resource.insert("cpu".to_string(), readings(85));
     let controller =
         HorizontalPodAutoscalerController::with_metrics_client(storage.clone(), Arc::new(fake));
 
     // Create deployment
     let deployment = create_test_deployment("metrics-app", "default", 3);
+    seed_pods(&storage, "default", "metrics-app", 3).await;
     storage
         .create(
             &build_key("deployments", Some("default"), "metrics-app"),
@@ -833,6 +861,7 @@ async fn test_hpa_scale_down_stabilization_window() {
     let controller = HorizontalPodAutoscalerController::with_metrics_client(storage.clone(), fake);
 
     let deployment = create_test_deployment("cooldown-app", "default", 4);
+    seed_pods(&storage, "default", "cooldown-app", 4).await;
     let deploy_key = build_key("deployments", Some("default"), "cooldown-app");
     storage.create(&deploy_key, &deployment).await.unwrap();
 
@@ -900,12 +929,13 @@ async fn test_hpa_metrics_server_custom_metrics_integration() {
     let mut fake = FakeMetricsClient::new();
     fake.pods.insert(
         "requests-per-second".to_string(),
-        FakeMetricsClient::pods_info(&[("p1", 200_000, None), ("p2", 200_000, None)]),
+        FakeMetricsClient::pods_info(&[("pod-0", 200_000), ("pod-1", 200_000)]),
     );
     let controller =
         HorizontalPodAutoscalerController::with_metrics_client(storage.clone(), Arc::new(fake));
 
     let deployment = create_test_deployment("custom-metric-app", "default", 2);
+    seed_pods(&storage, "default", "custom-metric-app", 2).await;
     let deploy_key = build_key("deployments", Some("default"), "custom-metric-app");
     storage.create(&deploy_key, &deployment).await.unwrap();
 
@@ -999,6 +1029,7 @@ async fn test_hpa_external_metrics() {
         HorizontalPodAutoscalerController::with_metrics_client(storage.clone(), Arc::new(fake));
 
     let deployment = create_test_deployment("queue-worker", "default", 3);
+    seed_pods(&storage, "default", "queue-worker", 3).await;
     let deploy_key = build_key("deployments", Some("default"), "queue-worker");
     storage.create(&deploy_key, &deployment).await.unwrap();
 
@@ -1085,6 +1116,7 @@ async fn test_hpa_average_utilization_per_pod_calculation() {
     // False condition. The mocked controller will instead happily report
     // the canned 85%, so the assertion below distinguishes them.
     let deployment = create_test_deployment("avg-util-app", "default", 0);
+    seed_pods(&storage, "default", "avg-util-app", 0).await;
     let deploy_key = build_key("deployments", Some("default"), "avg-util-app");
     storage.create(&deploy_key, &deployment).await.unwrap();
 
@@ -1140,19 +1172,16 @@ async fn test_hpa_initial_readiness_delay() {
     // Three Running-but-unready pods that started "now" (inside the cpu-init
     // window), each reporting a hot 95% cpu. matchLabels = {app: startup-app}.
     let mut fake = FakeMetricsClient::new();
-    let mut readings = Vec::new();
+    let mut samples = Vec::new();
     for i in 0..3 {
         let name = format!("startup-app-{i}");
         create_unready_pod(&storage, "default", &name, "startup-app").await;
-        readings.push((name, 0i64, Some(95)));
+        samples.push((name, 95i64));
     }
-    let readings_ref: Vec<(&str, i64, Option<i32>)> = readings
-        .iter()
-        .map(|(n, v, u)| (n.as_str(), *v, *u))
-        .collect();
+    let samples_ref: Vec<(&str, i64)> = samples.iter().map(|(n, v)| (n.as_str(), *v)).collect();
     fake.resource.insert(
         "cpu".to_string(),
-        FakeMetricsClient::pods_info(&readings_ref),
+        FakeMetricsClient::pods_info(&samples_ref),
     );
     let controller =
         HorizontalPodAutoscalerController::with_metrics_client(storage.clone(), Arc::new(fake));
@@ -1198,14 +1227,12 @@ async fn test_hpa_tolerance_threshold() {
     // ±10% band. A real reading is required: with no metric the fetch errors
     // and the test would pass vacuously (no scale on error, not on tolerance).
     let mut fake = FakeMetricsClient::new();
-    fake.resource.insert(
-        "cpu".to_string(),
-        FakeMetricsClient::pods_info(&[("p", 0, Some(85))]),
-    );
+    fake.resource.insert("cpu".to_string(), readings(85));
     let controller =
         HorizontalPodAutoscalerController::with_metrics_client(storage.clone(), Arc::new(fake));
 
     let deployment = create_test_deployment("tolerance-app", "default", 10);
+    seed_pods(&storage, "default", "tolerance-app", 10).await;
     let deploy_key = build_key("deployments", Some("default"), "tolerance-app");
     storage.create(&deploy_key, &deployment).await.unwrap();
 
@@ -1248,16 +1275,14 @@ async fn test_hpa_behavior_scale_up_policy() {
     let storage = Arc::new(MemoryStorage::new());
     // cpu at 85% vs a 10% target → ratio 8.5 → unbounded desire ceil(2*8.5)=17.
     let mut fake = FakeMetricsClient::new();
-    fake.resource.insert(
-        "cpu".to_string(),
-        FakeMetricsClient::pods_info(&[("p", 0, Some(85))]),
-    );
+    fake.resource.insert("cpu".to_string(), readings(85));
     let controller =
         HorizontalPodAutoscalerController::with_metrics_client(storage.clone(), Arc::new(fake));
 
     // Currently 2 replicas; metrics would push to ~17. Policy: max +2 per
     // 60s window. Expected outcome on a single reconcile: 2 → 4.
     let deployment = create_test_deployment("rate-limited-app", "default", 2);
+    seed_pods(&storage, "default", "rate-limited-app", 2).await;
     let deploy_key = build_key("deployments", Some("default"), "rate-limited-app");
     storage.create(&deploy_key, &deployment).await.unwrap();
 
@@ -1320,6 +1345,7 @@ async fn test_hpa_behavior_field_round_trips() {
     let controller = HorizontalPodAutoscalerController::new(storage.clone());
 
     let deployment = create_test_deployment("behavior-rt-app", "default", 3);
+    seed_pods(&storage, "default", "behavior-rt-app", 3).await;
     storage
         .create(
             &build_key("deployments", Some("default"), "behavior-rt-app"),
@@ -1415,18 +1441,13 @@ async fn test_hpa_multiple_metrics_highest_wins() {
     // ceil(4 * 90/80) = 5; memory @ 70% util ⇒ ceil(4 * 70/80) = 4
     // (no growth). Highest wins ⇒ 5.
     let mut fake = FakeMetricsClient::new();
-    fake.resource.insert(
-        "cpu".to_string(),
-        FakeMetricsClient::pods_info(&[("p", 0, Some(90))]),
-    );
-    fake.resource.insert(
-        "memory".to_string(),
-        FakeMetricsClient::pods_info(&[("p", 0, Some(70))]),
-    );
+    fake.resource.insert("cpu".to_string(), readings(90));
+    fake.resource.insert("memory".to_string(), readings(70));
     let controller =
         HorizontalPodAutoscalerController::with_metrics_client(storage.clone(), Arc::new(fake));
 
     let deployment = create_test_deployment("multi-metric-app", "default", 4);
+    seed_pods(&storage, "default", "multi-metric-app", 4).await;
     let deploy_key = build_key("deployments", Some("default"), "multi-metric-app");
     storage.create(&deploy_key, &deployment).await.unwrap();
 
@@ -1512,6 +1533,7 @@ async fn test_hpa_object_metric_routing() {
         HorizontalPodAutoscalerController::with_metrics_client(storage.clone(), Arc::new(fake));
 
     let deployment = create_test_deployment("ingress-app", "default", 2);
+    seed_pods(&storage, "default", "ingress-app", 2).await;
     storage
         .create(
             &build_key("deployments", Some("default"), "ingress-app"),

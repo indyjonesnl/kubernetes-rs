@@ -90,12 +90,9 @@ pub fn service_account_name(controller: &str) -> Option<&'static str> {
         "StorageVersionGC" => "storage-version-garbage-collector",
         "StorageClass" => "storage-class-controller",
         "Events" => "event-ttl-controller",
-        "NetworkPolicy" => "network-policy-controller",
-        "Ingress" => "ingress-controller",
         "PriorityClass" => "priority-class-controller",
         "Service" => "cluster-ip-controller",
         "APIServiceAvailability" => "apiservice-availability-controller",
-        "VerticalPodAutoscaler" => "vertical-pod-autoscaler",
         "CSIAttacher" => "csi-attacher",
         // A controller missing here runs as itself, with no role bound: its
         // writes are refused rather than made with the root identity.

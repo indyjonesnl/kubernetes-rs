@@ -22,10 +22,8 @@ use controllers::{
     garbage_collector::GarbageCollector,
     hpa::HorizontalPodAutoscalerController,
     hpa_metrics_client::HttpMetricsConfig,
-    ingress::IngressController,
     job::JobController,
     namespace::NamespaceController,
-    network_policy::NetworkPolicyController,
     node::NodeController,
     node_ipam::{self, NodeCidrMaskSizes, NodeIpamConfig},
     pod_disruption_budget::{PodDisruptionBudgetController, StalePodDisruptionController},
@@ -47,7 +45,6 @@ use controllers::{
     vac_protection::VacProtectionController,
     volume_data_source_validator::VolumeDataSourceValidator,
     volume_expansion::VolumeExpansionController,
-    vpa::VerticalPodAutoscalerController,
 };
 use kubernetes_rs_middleware::healthz::MutableHealthzHandler;
 use kubernetes_rs_storage::{StorageBackend, StorageConfig};
@@ -2154,15 +2151,6 @@ pub async fn run_cli() -> Result<()> {
         }
     });
 
-    // Start VPA controller
-    let vpa_controller = Arc::new(VerticalPodAutoscalerController::new(Arc::clone(&storage)));
-    spawn_controller!("VPA controller", leader_elector, {
-        let controller = vpa_controller.clone();
-        async move {
-            controller.run().await;
-        }
-    });
-
     // Start TTL controller (newTTLController, cmd/kube-controller-manager/app/core.go:721)
     let node_ttl_controller = Arc::new(TtlController::new(storage.clone()));
     spawn_controller!("TTL controller", leader_elector, {
@@ -2209,28 +2197,6 @@ pub async fn run_cli() -> Result<()> {
         async move {
             if let Err(e) = controller.run().await {
                 error!("StalePodDisruption controller error: {}", e);
-            }
-        }
-    });
-
-    // Start NetworkPolicy controller
-    let network_policy_controller = Arc::new(NetworkPolicyController::new(storage.clone()));
-    spawn_controller!("NetworkPolicy controller", leader_elector, {
-        let controller = network_policy_controller.clone();
-        async move {
-            if let Err(e) = controller.run().await {
-                tracing::error!("NetworkPolicy controller error: {}", e);
-            }
-        }
-    });
-
-    // Start Ingress controller
-    let ingress_controller = Arc::new(IngressController::new(storage.clone()));
-    spawn_controller!("Ingress controller", leader_elector, {
-        let controller = ingress_controller.clone();
-        async move {
-            if let Err(e) = controller.run().await {
-                tracing::error!("Ingress controller error: {}", e);
             }
         }
     });

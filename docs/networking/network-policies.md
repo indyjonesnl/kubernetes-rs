@@ -33,22 +33,11 @@ kubernetes-rs implements Kubernetes NetworkPolicy resources following the standa
 
 ## How It Works
 
-### 1. NetworkPolicy Controller (kubernetes-rs)
+### 1. API server
 
-The NetworkPolicy controller in `crates/controller-manager/src/controllers/network_policy.rs`:
-
-**Responsibilities:**
-- **Validates** NetworkPolicy resources against Kubernetes spec
-- **Tracks** which pods are affected by each policy
-- **Stores** validated policies in etcd for CNI plugins to consume
-- **Provides** status information (planned feature)
-
-**What It Does NOT Do:**
-- Does **NOT** configure iptables directly
-- Does **NOT** implement packet filtering
-- Does **NOT** manage network interfaces
-
-This follows the standard Kubernetes pattern where policy enforcement is delegated to CNI plugins.
+The API server validates and stores NetworkPolicy objects. As in Kubernetes,
+the controller-manager runs no NetworkPolicy controller: enforcement belongs to
+the CNI plugin.
 
 ### 2. CNI Plugin (External Component)
 
@@ -483,23 +472,6 @@ spec:
 ```
 
 ## Integration with kubernetes-rs
-
-### Controller Status
-
-Check NetworkPolicy controller status:
-
-```bash
-# Controller-manager logs
-docker-compose logs controller-manager | grep "NetworkPolicy controller"
-```
-
-Expected output:
-```
-INFO NetworkPolicy controller starting reconciliation
-INFO Found 3 network policies to reconcile
-INFO NetworkPolicy default/allow-app-to-db affects 5 pods
-INFO NetworkPolicy default/allow-app-to-db reconciled (enforcement delegated to CNI plugin)
-```
 
 ### matchExpressions Support
 

@@ -9,6 +9,7 @@ pub mod audit_webhook;
 pub mod authentication_config;
 pub mod authorization_filter;
 pub mod autoregister;
+pub mod baggage;
 pub mod bootstrap_token_authenticator;
 pub mod crd_openapi;
 pub mod crdregistration;

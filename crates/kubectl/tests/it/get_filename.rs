@@ -35,13 +35,20 @@ fn serve() -> (String, Arc<Mutex<Vec<String>>>) {
                     "versions": [{"version": "v1", "freshness": "Current", "resources": [{
                         "resource": "configmaps", "scope": "Namespaced",
                         "responseKind": {"group": "", "version": "v1", "kind": "ConfigMap"},
-                        "singularResource": "configmap", "verbs": ["get", "list"]}]}]}]}),
+                        "singularResource": "configmap", "verbs": ["get", "list"]}, {
+                        "resource": "secrets", "scope": "Namespaced",
+                        "responseKind": {"group": "", "version": "v1", "kind": "Secret"},
+                        "singularResource": "secret", "verbs": ["get", "list"]}]}]}]}),
                 "/apis" => serde_json::json!({"apiVersion": "apidiscovery.k8s.io/v2",
                     "kind": "APIGroupDiscoveryList", "items": []}),
                 _ => {
                     seen2.lock().unwrap().push(path.to_string());
                     let parts: Vec<&str> = path.split('/').collect();
-                    serde_json::json!({"apiVersion": "v1", "kind": "ConfigMap",
+                    let kind = match parts.get(5) {
+                        Some(&"secrets") => "Secret",
+                        _ => "ConfigMap",
+                    };
+                    serde_json::json!({"apiVersion": "v1", "kind": kind,
                         "metadata": {"name": parts.last(), "namespace": parts.get(4),
                             "labels": {"app": parts.last()}}})
                 }
@@ -77,6 +84,15 @@ fn get(args: &[&str]) -> (bool, String, String, Vec<String>) {
     std::fs::write(
         dir.path().join("m/two.yaml"),
         format!("{}---\n{}", configmap("c", ""), configmap("d", "")),
+    )
+    .unwrap();
+    std::fs::create_dir_all(dir.path().join("x")).unwrap();
+    std::fs::write(
+        dir.path().join("x/mixed.yaml"),
+        format!(
+            "{}---\napiVersion: v1\nkind: Secret\nmetadata:\n  name: s\n",
+            configmap("c", "")
+        ),
     )
     .unwrap();
     std::fs::create_dir_all(dir.path().join("x")).unwrap();
@@ -210,4 +226,34 @@ fn watching_fails_on_a_bad_object_next_to_a_good_one() {
     let (ok, _, err, seen) = get(&["-w", "-f", "x/bad.yaml"]);
     assert!(!ok && seen.is_empty(), "{err} {seen:?}");
     assert!(err.contains("no matches for kind \"Widget\""), "{err}");
+}
+
+// builder.go: the selector filters what `-f` read (`FilterByLabelSelector`)
+// before `Result.Watch` counts it.
+#[test]
+fn a_selector_filters_what_is_watched() {
+    // One source left holding one object: it is watched.
+    let (ok, out, err, _) = get(&["-w", "-f", "m/two.yaml", "-l", "app=c", "-o", "name"]);
+    assert!(ok, "{out}{err}");
+    assert_eq!(out, "configmap/c\n");
+
+    // Two sources: only the selected object is printed before the refusal.
+    let files = "m/a.yaml,m/sub/b.yaml";
+    let (ok, out, err, _) = get(&["-w", "-f", files, "-l", "app=a", "-o", "name"]);
+    assert!(!ok, "{out}{err}");
+    assert_eq!(out, "configmap/a\n");
+    assert!(
+        err.contains("you may only watch a single resource"),
+        "{err}"
+    );
+}
+
+// `SingleResourceType` checks resource arguments only: manifests of two kinds
+// are printed and refused by `Result.Watch`.
+#[test]
+fn watching_manifests_of_two_kinds_prints_them_first() {
+    let (ok, out, err, _) = get(&["-w", "-f", "x/mixed.yaml", "-o", "name"]);
+    assert!(!ok, "{out}{err}");
+    assert_eq!(out, "configmap/c\nsecret/s\n");
+    assert!(err.contains("2 resources were found"), "{err}");
 }

@@ -3469,6 +3469,7 @@ dependencies = [
  "kubernetes-rs-controller-core",
  "kubernetes-rs-controller-support",
  "kubernetes-rs-storage",
+ "prometheus",
  "serde",
  "serde_json",
  "tokio",

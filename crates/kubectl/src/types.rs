@@ -584,10 +584,10 @@ pub enum RolloutCommands {
     },
     /// View rollout history
     History {
-        /// Resource type
+        /// TYPE, or TYPE/NAME
         resource_type: String,
-        /// Resource name
-        name: String,
+        /// Resource name, when not given as TYPE/NAME
+        name: Option<String>,
         /// Namespace
         #[arg(short = 'n', long)]
         namespace: Option<String>,
@@ -597,10 +597,10 @@ pub enum RolloutCommands {
     },
     /// Rollback to a previous revision
     Undo {
-        /// Resource type
+        /// TYPE, or TYPE/NAME
         resource_type: String,
-        /// Resource name
-        name: String,
+        /// Resource name, when not given as TYPE/NAME
+        name: Option<String>,
         /// Namespace
         #[arg(short = 'n', long)]
         namespace: Option<String>,

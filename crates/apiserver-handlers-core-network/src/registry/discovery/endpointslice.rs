@@ -36,16 +36,7 @@ const CONTROLLER_NAMES: [&str; 2] = [
 /// `corev1.LabelHostname`.
 const LABEL_HOSTNAME: &str = "kubernetes.io/hostname";
 
-/// The v1 defaulting a decoded EndpointSlice goes through:
-/// `SetDefaults_EndpointPort` (pkg/apis/discovery/v1/defaults.go) — a port
-/// without a protocol is TCP.
-pub fn convert_to_internal(slice: &mut EndpointSlice) {
-    for port in &mut slice.ports {
-        if port.protocol.is_empty() {
-            port.protocol = "TCP".to_string();
-        }
-    }
-}
+pub use kubernetes_rs_apiserver_defaults::group_defaults::apply_endpoint_slice_defaults as convert_to_internal;
 
 /// `ValidateEndpointSlice`'s ObjectMeta part: namespaced, `NameIsDNSSubdomain`.
 fn validate_meta(slice: &EndpointSlice) -> ErrorList {

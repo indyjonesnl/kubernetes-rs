@@ -561,6 +561,7 @@ impl kubernetes_rs_admission_webhook::post_patch_defaulting::PostPatchDefaulter
 impl ObjectDefaulter for SchemeObjectDefaulter {
     async fn default_object(&self, _resource: &GroupVersionResource, object: &mut Value) {
         use kubernetes_rs_apiserver_defaults::defaults as d;
+        use kubernetes_rs_apiserver_defaults::group_defaults as g;
         use kubernetes_rs_apiserver_registry::{flowcontrol, namespace, networking, rbac};
         use kubernetes_rs_apiserver_registry_apiextensions::customresourcedefinition;
         use kubernetes_rs_apiserver_registry_core as core;
@@ -569,10 +570,32 @@ impl ObjectDefaulter for SchemeObjectDefaulter {
         let group = api_version.split_once('/').map_or("", |(g, _)| g);
         let kind = object["kind"].as_str().unwrap_or_default().to_string();
         // The arms below `batch` use the registry's decode-time defaulting.
-        // HorizontalPodAutoscaler, EndpointSlice, PriorityClass, StorageClass,
-        // CSIDriver, DeviceTaintRule and APIService keep theirs in handler
-        // crates, which depend on this one.
         match (group, kind.as_str()) {
+            // Each version registers its own func; the v2 one is of the v2
+            // shape.
+            ("autoscaling", "HorizontalPodAutoscaler") => match api_version {
+                "autoscaling/v1" => g::apply_horizontal_pod_autoscaler_v1_defaults(object),
+                "autoscaling/v2" => {
+                    default_typed(object, g::apply_horizontal_pod_autoscaler_defaults)
+                }
+                _ => {}
+            },
+            ("discovery.k8s.io", "EndpointSlice") => {
+                default_typed(object, g::apply_endpoint_slice_defaults)
+            }
+            ("scheduling.k8s.io", "PriorityClass") => {
+                default_typed(object, g::apply_priority_class_defaults)
+            }
+            ("storage.k8s.io", "StorageClass") => {
+                default_typed(object, g::apply_storage_class_defaults)
+            }
+            ("storage.k8s.io", "CSIDriver") => default_typed(object, g::apply_csi_driver_defaults),
+            ("resource.k8s.io", "DeviceTaintRule") => {
+                default_typed(object, g::apply_device_taint_rule_defaults)
+            }
+            ("apiregistration.k8s.io", "APIService") => {
+                default_typed(object, r::apiregistration::set_defaults_api_service)
+            }
             ("", "Pod") => default_typed::<r::Pod>(object, |p| {
                 if let Some(spec) = p.spec.as_mut() {
                     d::apply_pod_spec_defaults(spec);

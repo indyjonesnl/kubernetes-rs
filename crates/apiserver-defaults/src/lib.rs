@@ -9,4 +9,5 @@
 pub mod cel_validation;
 pub mod defaults;
 pub mod filtering;
+pub mod group_defaults;
 pub mod validation;

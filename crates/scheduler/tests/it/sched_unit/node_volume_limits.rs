@@ -433,7 +433,7 @@ mod tests {
         let ebs_two = || pvc_pod(&["csi-ebs.csi.aws.com-1", "csi-ebs.csi.aws.com-2"]);
         let missing = || {
             FilterStatus::UnschedulableAndUnresolvable(
-                "looking up PVC test/abc-xyz: persistentvolumeclaims \"abc-xyz\" not found".into(),
+                "looking up PVC test/abc-xyz: persistentvolumeclaim \"abc-xyz\" not found".into(),
             )
         };
 

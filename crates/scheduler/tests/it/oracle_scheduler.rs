@@ -2,7 +2,8 @@
 //! (`conformance/oracle/scheduler/oracle.go`): per node the Filter status,
 //! PreFilter result, PreScore status, raw Score and NormalizeScore output of
 //! NodeUnschedulable, NodeName, TaintToleration, NodeAffinity, NodePorts,
-//! NodeResourcesFit and NodeResourcesBalancedAllocation, driven as
+//! NodeResourcesFit, NodeResourcesBalancedAllocation and the volume plugins
+//! (VolumeRestrictions, VolumeZone, NodeVolumeLimits, VolumeBinding), driven as
 //! `RunFilterPlugins` / `RunScorePlugins` do (a Skip skips the coupled
 //! Filter / Score). Upstream feature gates are the release-1.35 defaults.
 //!
@@ -39,6 +40,12 @@ struct CaseListers {
     /// The PV and StorageClass listers (VolumeZone).
     pvs: Vec<kubernetes_rs_common::resources::PersistentVolume>,
     classes: Vec<kubernetes_rs_common::resources::StorageClass>,
+    /// The CSINode, CSIDriver, CSIStorageCapacity and VolumeAttachment
+    /// listers (NodeVolumeLimits, VolumeBinding).
+    csi_nodes: Vec<kubernetes_rs_common::resources::CSINode>,
+    csi_drivers: Vec<kubernetes_rs_common::resources::CSIDriver>,
+    csi_capacities: Vec<kubernetes_rs_common::resources::CSIStorageCapacity>,
+    volume_attachments: Vec<kubernetes_rs_common::resources::VolumeAttachment>,
 }
 
 fn ns_of(pod: &Pod) -> &str {
@@ -67,8 +74,25 @@ impl Handle for CaseListers {
                 .collect(),
             pvs: self.pvs.clone(),
             classes: self.classes.clone(),
-            ..Default::default()
+            csi_drivers: self.csi_drivers.clone(),
+            csi_capacities: self.csi_capacities.clone(),
+            csi_nodes: self.csi_nodes.clone(),
         })
+    }
+
+    async fn node_volume_limits_snapshot(
+        &self,
+    ) -> Result<kubernetes_rs_scheduler::node_volume_limits::NodeVolumeLimitsSnapshot, String> {
+        Ok(
+            kubernetes_rs_scheduler::node_volume_limits::NodeVolumeLimitsSnapshot {
+                pvcs: self.pvcs.clone(),
+                pvs: self.pvs.clone(),
+                classes: self.classes.clone(),
+                csi_drivers: self.csi_drivers.clone(),
+                csi_nodes: self.csi_nodes.clone(),
+                volume_attachments: self.volume_attachments.clone(),
+            },
+        )
     }
 
     /// The listers' answers to `helper.DefaultSelector`, by namespace and name
@@ -220,6 +244,10 @@ async fn rust_async(c: &Value) -> Value {
         pvcs: serde_json::from_value(objs("pvcs")).unwrap(),
         pvs: serde_json::from_value(objs("pvs")).unwrap(),
         classes: serde_json::from_value(objs("storageClasses")).unwrap(),
+        csi_nodes: serde_json::from_value(objs("csiNodes")).unwrap(),
+        csi_drivers: serde_json::from_value(objs("csiDrivers")).unwrap(),
+        csi_capacities: serde_json::from_value(objs("csiStorageCapacities")).unwrap(),
+        volume_attachments: serde_json::from_value(objs("volumeAttachments")).unwrap(),
     };
     let mut state = CycleState::new();
     let mut out = Map::new();

@@ -74,7 +74,12 @@ impl<'a> CsiLimits<'a> {
     pub fn new(snap: &'a NodeVolumeLimitsSnapshot) -> Self {
         Self {
             snap,
-            enable_csi_migration_portworx: false,
+            // `fts.EnableCSIMigrationPortworx`: GA and locked on since 1.33
+            // (pkg/features/kube_features.go, `CSIMigrationPortworx`).
+            enable_csi_migration_portworx: kubernetes_rs_common::feature_gates::gate_enabled(
+                "CSIMigrationPortworx",
+            )
+            .unwrap_or(true),
             // `fts.EnableVolumeLimitScaling` (plugins/feature/feature.go).
             enable_volume_limit_scaling: kubernetes_rs_common::feature_gates::gate_enabled(
                 "VolumeLimitScaling",
@@ -238,7 +243,7 @@ impl<'a> CsiLimits<'a> {
                     // The PVC is required to proceed with scheduling of a new
                     // pod because it cannot run without it.
                     return Err(LimitsError::NotFound(format!(
-                        "looking up PVC {ns}/{pvc_name}: persistentvolumeclaims \"{pvc_name}\" not found"
+                        "looking up PVC {ns}/{pvc_name}: persistentvolumeclaim \"{pvc_name}\" not found"
                     )));
                 }
                 // If the PVC is invalid, we don't count the volume because

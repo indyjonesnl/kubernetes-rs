@@ -711,6 +711,343 @@ vz("node-beta-region-pv-ga-region", vpod([pvcv("c")]), [bpvc("c", "pv")], [pv("p
 vz("node-ga-pv-beta-region", vpod([pvcv("c")]), [bpvc("c", "pv")], [pv("pv", {BR: "r1"})], None, [node("n", {GR: "r1"}), node("m", {GR: "r2"})])
 vz("pvc-and-gce", vpod([pvcv("c"), gce("d1")]), [bpvc("c", "pv")], [pv("pv", {GZ: "a"})])
 
+# ---- NodeVolumeLimits (CSILimits, nodevolumelimits/csi.go): attached CSI
+# volumes against the CSINode driver limits.
+EBS_CSI, PD_CSI, AZ_CSI, CINDER_CSI = "ebs.csi.aws.com", "pd.csi.storage.gke.io", "disk.csi.azure.com", "cinder.csi.openstack.org"
+MIG = "storage.alpha.kubernetes.io/migrated-plugins"
+NVL_NODES = [node("n1"), node("n2"), node("n3"), node("n4")]
+def drv(name, count=None):
+    d = {"name": name, "nodeID": "id"}
+    if count is not None: d["allocatable"] = {"count": count}
+    return d
+def csinode(name, drivers, migrated=None):
+    m = {"name": name}
+    if migrated: m["annotations"] = {MIG: migrated}
+    return {"metadata": m, "spec": {"drivers": drivers}}
+def csidriver(name, capacity=None):
+    s = {} if capacity is None else {"storageCapacity": capacity}
+    return {"metadata": {"name": name}, "spec": s}
+# n1 allows one volume, n2 two, n3 has no limit, n4 has no CSINode.
+def limits(driver="d.csi"):
+    return [csinode("n1", [drv(driver, 1)]), csinode("n2", [drv(driver, 2)]), csinode("n3", [drv(driver)])]
+def cpv(name, driver="d.csi", handle=None, **spec):
+    h = name + "-h" if handle is None else handle
+    s = {"csi": {"driver": driver, "volumeHandle": h}}
+    s.update(spec)
+    return {"metadata": {"name": name}, "spec": s}
+def ipv(name, source):
+    return {"metadata": {"name": name}, "spec": dict(source)}
+def va(name, node_name, pv_name, attacher="d.csi"):
+    source = {} if pv_name is None else {"persistentVolumeName": pv_name}
+    return {"metadata": {"name": name}, "spec": {"attacher": attacher, "nodeName": node_name, "source": source}}
+def klass(name, provisioner, mode="WaitForFirstConsumer", topologies=None):
+    o = {"metadata": {"name": name}, "provisioner": provisioner}
+    if mode: o["volumeBindingMode"] = mode
+    if topologies is not None: o["allowedTopologies"] = topologies
+    return o
+def ephv(name): return {"name": name, "ephemeral": {"volumeClaimTemplate": {"spec": {
+    "accessModes": ["ReadWriteOnce"], "resources": {"requests": {"storage": "1Gi"}}}}}}
+def owned(claim, pod_name="p", uid=None, controller=True, ns="default", **kw):
+    c = bpvc(claim, ns=ns, **kw)
+    c["metadata"]["ownerReferences"] = [{"apiVersion": "v1", "kind": "Pod", "name": pod_name,
+        "uid": uid or pod_name + "-uid", "controller": controller}]
+    return c
+def nvl(id, p, existing=(), pvcs=None, pvs=None, classes=None, nodes=None, csinodes=None, drivers=None, vas=None):
+    cases.append({"id": f"NodeVolumeLimits/{id}", "plugin": "NodeVolumeLimits", "pod": p, "args": {},
+                  "nodes": nodes or NVL_NODES, "pods": list(existing), "namespaces": [], "pvcs": pvcs or [],
+                  "pvs": pvs or [], "storageClasses": classes or [],
+                  "csiNodes": limits() if csinodes is None else csinodes,
+                  "csiDrivers": drivers or [], "volumeAttachments": vas or []})
+def used(node_name, claims, name=None, ns="default"):
+    return vex(name or "e-" + node_name, node_name, [pvcv(c) for c in claims], ns=ns)
+def claims(*names): return [bpvc(c, c + "-pv") for c in names]
+def cpvs(*names): return [cpv(c + "-pv") for c in names]
+ALL = claims("a", "b", "c", "d")
+ALLPV = cpvs("a", "b", "c", "d")
+nvl("no-volumes", lpod("p"))
+nvl("emptydir-only", vpod([{"name": "x", "emptyDir": {}}]))
+nvl("one-new", vpod([pvcv("a")]), pvcs=ALL, pvs=ALLPV)
+nvl("two-new", vpod([pvcv("a"), pvcv("b")]), pvcs=ALL, pvs=ALLPV)
+nvl("three-new", vpod([pvcv("a"), pvcv("b"), pvcv("c")]), pvcs=ALL, pvs=ALLPV)
+nvl("one-new-one-used", vpod([pvcv("a")]), [used("n1", ["b"]), used("n2", ["c"])], pvcs=ALL, pvs=ALLPV)
+nvl("one-new-two-used", vpod([pvcv("a")]), [used("n1", ["b", "c"]), used("n2", ["b", "c"])], pvcs=ALL, pvs=ALLPV)
+nvl("shared-volume-counted-once", vpod([pvcv("a")]), [used("n1", ["a"]), used("n2", ["b"]), used("n2", ["b"], "e2")], pvcs=ALL, pvs=ALLPV)
+nvl("over-limit-but-nothing-new", vpod([pvcv("a")]), [used("n1", ["a", "b"]), used("n2", ["a", "b", "c"])], pvcs=ALL, pvs=ALLPV)
+nvl("same-claim-twice", vpod([pvcv("a"), {"name": "again", "persistentVolumeClaim": {"claimName": "a"}}]), pvcs=ALL, pvs=ALLPV)
+nvl("same-handle-two-pvs", vpod([pvcv("a"), pvcv("b")]), pvcs=ALL, pvs=[cpv("a-pv", handle="h"), cpv("b-pv", handle="h")])
+nvl("empty-handle", vpod([pvcv("a"), pvcv("b")]), pvcs=ALL, pvs=[cpv("a-pv", handle=""), cpv("b-pv", handle="")])
+nvl("other-driver-unlimited", vpod([pvcv("a"), pvcv("b")]), pvcs=ALL, pvs=[cpv("a-pv", "other.csi"), cpv("b-pv", "other.csi")])
+nvl("two-drivers", vpod([pvcv("a"), pvcv("b")]), pvcs=ALL, pvs=[cpv("a-pv"), cpv("b-pv", "other.csi")])
+nvl("zero-limit", vpod([pvcv("a")]), pvcs=ALL, pvs=ALLPV, csinodes=[csinode("n1", [drv("d.csi", 0)])])
+nvl("pvc-missing", vpod([pvcv("zz")]))
+nvl("pvc-missing-no-csinode", vpod([pvcv("zz")]), csinodes=[])
+nvl("pvc-empty-name", vpod([pvcv("")]))
+nvl("pvc-other-ns", vpod([pvcv("a")]), pvcs=[bpvc("a", "a-pv", ns="ns-a")], pvs=ALLPV)
+nvl("pod-in-ns-a", vpod([pvcv("a")], ns="ns-a"), [used("n1", ["b"], ns="ns-a"), used("n2", ["b"])],
+    pvcs=[bpvc("a", "a-pv", ns="ns-a"), bpvc("b", "b-pv", ns="ns-a"), bpvc("b", "c-pv")], pvs=ALLPV)
+nvl("existing-pvc-missing", vpod([pvcv("a")]), [used("n1", ["gone"]), used("n2", ["gone", "b"])], pvcs=ALL, pvs=ALLPV)
+nvl("existing-empty-claim-name", vpod([pvcv("a")]), [used("n1", [""])], pvcs=ALL, pvs=ALLPV)
+nvl("ephemeral-owned", vpod([ephv("data")]), pvcs=[owned("p-data", volume="a-pv")], pvs=ALLPV)
+nvl("ephemeral-over", vpod([ephv("data")]), [used("n1", ["b"])], pvcs=[owned("p-data", volume="a-pv")] + ALL, pvs=ALLPV)
+nvl("ephemeral-missing", vpod([ephv("data")]))
+nvl("ephemeral-not-owner", vpod([ephv("data")]), pvcs=[bpvc("p-data", "a-pv")], pvs=ALLPV)
+nvl("ephemeral-not-controller", vpod([ephv("data")]), pvcs=[owned("p-data", volume="a-pv", controller=False)], pvs=ALLPV)
+nvl("ephemeral-wrong-uid", vpod([ephv("data")]), pvcs=[owned("p-data", uid="x", volume="a-pv")], pvs=ALLPV)
+nvl("existing-ephemeral-not-owner", vpod([pvcv("a")]), [vex("e1", "n1", [ephv("data")])], pvcs=ALL + [bpvc("e1-data", "b-pv")], pvs=ALLPV)
+# unbound claims and missing PVs count through the StorageClass.
+SC = [klass("fast", "d.csi"), klass("other", "other.csi"), klass("static", "kubernetes.io/no-provisioner")]
+nvl("unbound-wffc", vpod([pvcv("a"), pvcv("b")]), pvcs=[bpvc("a", cls="fast"), bpvc("b", cls="fast")], classes=SC)
+nvl("unbound-no-class", vpod([pvcv("a"), pvcv("b")]), pvcs=[bpvc("a"), bpvc("b", cls="")], classes=SC)
+nvl("unbound-class-missing", vpod([pvcv("a"), pvcv("b")]), pvcs=[bpvc("a", cls="nope"), bpvc("b", cls="nope")], classes=SC)
+nvl("unbound-beta-class", vpod([pvcv("a"), pvcv("b")]), pvcs=[bpvc("a", beta="fast"), bpvc("b", cls="other", beta="fast")], classes=SC)
+nvl("pv-missing-falls-back-to-class", vpod([pvcv("a"), pvcv("b")]), pvcs=[bpvc("a", "gone", cls="fast"), bpvc("b", "gone2", cls="fast")], classes=SC)
+nvl("unbound-existing", vpod([pvcv("a")]), [used("n1", ["u"]), used("n2", ["u"]), used("n2", ["u"], "e2")],
+    pvcs=ALL + [bpvc("u", cls="fast")], pvs=ALLPV, classes=SC)
+nvl("non-csi-pv", vpod([pvcv("a"), pvcv("b")]), pvcs=ALL, pvs=[ipv("a-pv", {"hostPath": {"path": "/a"}}), ipv("b-pv", {"nfs": {"server": "s", "path": "/b"}})])
+# VolumeAttachments.
+nvl("va-counts", vpod([pvcv("a")]), pvcs=ALL, pvs=ALLPV, vas=[va("v1", "n1", "b-pv"), va("v2", "n2", "b-pv")])
+nvl("va-same-as-used", vpod([pvcv("a")]), [used("n2", ["b"])], pvcs=ALL, pvs=ALLPV, vas=[va("v2", "n2", "b-pv")])
+nvl("va-same-as-new", vpod([pvcv("a")]), pvcs=ALL, pvs=ALLPV, vas=[va("v1", "n1", "a-pv")])
+nvl("va-ignored", vpod([pvcv("a")]), pvcs=ALL, pvs=ALLPV + [ipv("hp", {"hostPath": {"path": "/a"}})],
+    vas=[va("v1", "n1", "b-pv", attacher=""), va("v2", "n1", None), va("v3", "n1", "gone"), va("v4", "n1", "hp"), va("v5", "n9", "b-pv")])
+nvl("va-twice-same-volume", vpod([pvcv("a")]), pvcs=ALL, pvs=ALLPV, vas=[va("v1", "n2", "b-pv"), va("v2", "n2", "b-pv")])
+# CSIDriver / VolumeLimitScaling (alpha, off): a missing driver is not checked.
+nvl("driver-not-installed", vpod([pvcv("a")]), pvcs=ALL, pvs=ALLPV, csinodes=[csinode("n1", [drv("x.csi", 1)])], drivers=[csidriver("d.csi")])
+# In-tree PVs and inline volumes translated by CSI migration.
+ebsd = {"awsElasticBlockStore": {"volumeID": "vol-1"}}
+INTREE = [
+    ("ebs", EBS_CSI, "kubernetes.io/aws-ebs", [{"awsElasticBlockStore": {"volumeID": "vol-%d" % i}} for i in (1, 2)]),
+    ("ebs-url", EBS_CSI, "kubernetes.io/aws-ebs", [{"awsElasticBlockStore": {"volumeID": "aws://us-east-1a/vol-%d" % i}} for i in (1, 2)]),
+    ("ebs-partition", EBS_CSI, "kubernetes.io/aws-ebs", [{"awsElasticBlockStore": {"volumeID": "vol-1", "partition": i}} for i in (1, 2)]),
+    ("gce", PD_CSI, "kubernetes.io/gce-pd", [{"gcePersistentDisk": {"pdName": "d%d" % i}} for i in (1, 2)]),
+    ("azure-disk", AZ_CSI, "kubernetes.io/azure-disk", [{"azureDisk": {"diskName": "d%d" % i,
+        "diskURI": "/subscriptions/s/resourceGroups/g/providers/Microsoft.Compute/disks/d%d" % i}} for i in (1, 2)]),
+    ("cinder", CINDER_CSI, "kubernetes.io/cinder", [{"cinder": {"volumeID": "c%d" % i}} for i in (1, 2)]),
+    ("azure-file", "file.csi.azure.com", "kubernetes.io/azure-file", [{"azureFile": {"secretName": "s", "shareName": "f%d" % i}} for i in (1, 2)]),
+    ("vsphere", "csi.vsphere.vmware.com", "kubernetes.io/vsphere-volume", [{"vsphereVolume": {"volumePath": "[ds] v%d.vmdk" % i}} for i in (1, 2)]),
+    ("portworx", "pxd.portworx.com", "kubernetes.io/portworx-volume", [{"portworxVolume": {"volumeID": "px%d" % i}} for i in (1, 2)]),
+]
+for kind, driver, plugin, sources in INTREE:
+    inline = [dict({"name": "v%d" % i}, **s) for i, s in enumerate(sources)]
+    cn = limits(driver)
+    cnm = [dict(n, metadata={"name": n["metadata"]["name"], "annotations": {MIG: plugin}}) for n in cn]
+    for suffix, nodes_ in (("", cn), ("-annotated", cnm)):
+        nvl(f"inline-{kind}{suffix}", vpod(inline), csinodes=nodes_)
+        nvl(f"inline-{kind}-used{suffix}", vpod(inline[:1]), [vex("e1", "n1", inline[1:]), vex("e2", "n2", inline)], csinodes=nodes_)
+        nvl(f"intree-pv-{kind}{suffix}", vpod([pvcv("a"), pvcv("b")]), pvcs=ALL,
+            pvs=[ipv("a-pv", sources[0]), ipv("b-pv", sources[1])], csinodes=nodes_)
+        nvl(f"sc-intree-{kind}{suffix}", vpod([pvcv("a"), pvcv("b")]), pvcs=[bpvc("a", cls="t"), bpvc("b", cls="t")],
+            classes=[klass("t", plugin)], csinodes=nodes_)
+    nvl(f"inline-{kind}-no-csinode", vpod(inline), csinodes=[])
+nvl("inline-and-pv-same-disk", vpod([dict({"name": "v"}, **ebsd)]), [used("n1", ["a"])],
+    pvcs=ALL, pvs=[ipv("a-pv", ebsd)], csinodes=limits(EBS_CSI))
+
+# ---- VolumeBinding PreFilter / Filter / PreScore (volume_binding.go,
+# binder.go FindPodVolumes).
+BOUND = "pv.kubernetes.io/bind-completed"
+SEL = "volume.kubernetes.io/selected-node"
+VB_NODES = [node("a1", {GZ: "a"}), node("b1", {GZ: "b"}), node("c1", {GZ: "c", "rank": "7"}), node("none")]
+def affinity(*values, key=GZ, op="In"):
+    e = {"key": key, "operator": op}
+    if values: e["values"] = list(values)
+    return {"required": {"nodeSelectorTerms": [{"matchExpressions": [e]}]}}
+def vbc(name, volume=None, cls=None, bound=False, size="1Gi", modes=("ReadWriteOnce",), ns="default",
+        phase=None, ann=None, selector=None, volume_mode=None, vac=None, deleting=False):
+    c = bpvc(name, volume, cls, ns=ns)
+    a = dict(ann or {})
+    if bound: a[BOUND] = "yes"
+    if a: c["metadata"]["annotations"] = a
+    c["metadata"]["uid"] = name + "-uid"
+    if deleting: c["metadata"]["deletionTimestamp"] = "2026-01-01T00:00:00Z"
+    c["spec"]["accessModes"] = list(modes)
+    if size: c["spec"]["resources"] = {"requests": {"storage": size}}
+    if selector is not None: c["spec"]["selector"] = selector
+    if volume_mode: c["spec"]["volumeMode"] = volume_mode
+    if vac: c["spec"]["volumeAttributesClassName"] = vac
+    if phase: c["status"] = {"phase": phase}
+    return c
+def vbv(name, cls="wffc", size="10Gi", aff=None, modes=("ReadWriteOnce",), phase="Available", claim=None,
+        labels=None, source=None, **spec):
+    s = dict(source or {"hostPath": {"path": "/" + name}})
+    s.update({"accessModes": list(modes), "storageClassName": cls})
+    if size: s["capacity"] = {"storage": size}
+    if aff: s["nodeAffinity"] = aff
+    if claim: s["claimRef"] = claim
+    s.update(spec)
+    o = {"metadata": {"name": name}, "spec": s}
+    if labels: o["metadata"]["labels"] = labels
+    if phase: o["status"] = {"phase": phase}
+    return o
+def cref(name, ns="default", uid=None):
+    r = {"kind": "PersistentVolumeClaim", "namespace": ns, "name": name}
+    if uid: r["uid"] = uid
+    return r
+def capacity(name, cls, size=None, maximum=None, topology="all"):
+    o = {"metadata": {"name": name, "namespace": "default"}, "storageClassName": cls}
+    if size: o["capacity"] = size
+    if maximum: o["maximumVolumeSize"] = maximum
+    if topology == "all": o["nodeTopology"] = {}
+    elif topology is not None: o["nodeTopology"] = topology
+    return o
+VB_SC = [klass("wffc", "d.csi"), klass("now", "d.csi", "Immediate"), klass("static", "kubernetes.io/no-provisioner"),
+         klass("zoned", "d.csi", topologies=[{"matchLabelExpressions": [{"key": GZ, "values": ["a", "c"]}]}])]
+def vb(id, p, pvcs=None, pvs=None, classes=None, nodes=None, csinodes=None, drivers=None, capacities=None):
+    cases.append({"id": f"VolumeBinding/{id}", "plugin": "VolumeBinding", "pod": p, "args": {},
+                  "nodes": nodes or VB_NODES, "pods": [], "namespaces": [], "pvcs": pvcs or [], "pvs": pvs or [],
+                  "storageClasses": VB_SC if classes is None else classes, "csiNodes": csinodes or [],
+                  "csiDrivers": drivers or [], "csiStorageCapacities": capacities or []})
+one = vpod([pvcv("a")])
+two = vpod([pvcv("a"), pvcv("b")])
+vb("no-volumes", lpod("p"))
+vb("emptydir-only", vpod([{"name": "x", "emptyDir": {}}]))
+vb("pvc-missing", one)
+vb("pvc-other-ns", one, [vbc("a", "v", bound=True, ns="ns-a")], [vbv("v")])
+vb("pvc-second-missing", two, [vbc("a", "v", bound=True)], [vbv("v")])
+vb("pvc-lost", one, [vbc("a", "v", bound=True, phase="Lost")])
+vb("pvc-deleting", one, [vbc("a", "v", bound=True, deleting=True)], [vbv("v")])
+vb("ephemeral-missing", vpod([ephv("data")]))
+vb("ephemeral-not-owner", vpod([ephv("data")]), [vbc("p-data", cls="wffc")])
+vb("ephemeral-owned", vpod([ephv("data")]), [owned("p-data", cls="wffc")])
+# bound claims.
+vb("bound-no-affinity", one, [vbc("a", "v", bound=True)], [vbv("v")])
+vb("bound-affinity", one, [vbc("a", "v", bound=True)], [vbv("v", aff=affinity("a", "b"))])
+vb("bound-affinity-not-in", one, [vbc("a", "v", bound=True)], [vbv("v", aff=affinity("a", op="NotIn"))])
+vb("bound-affinity-exists", one, [vbc("a", "v", bound=True)], [vbv("v", aff=affinity(key="rank", op="Exists"))])
+vb("bound-affinity-gt", one, [vbc("a", "v", bound=True)], [vbv("v", aff=affinity("5", key="rank", op="Gt"))])
+vb("bound-affinity-empty-terms", one, [vbc("a", "v", bound=True)], [vbv("v", aff={"required": {"nodeSelectorTerms": []}})])
+vb("bound-affinity-empty-term", one, [vbc("a", "v", bound=True)], [vbv("v", aff={"required": {"nodeSelectorTerms": [{}]}})])
+vb("bound-affinity-match-fields", one, [vbc("a", "v", bound=True)],
+   [vbv("v", aff={"required": {"nodeSelectorTerms": [{"matchFields": [{"key": "metadata.name", "operator": "In", "values": ["a1"]}]}]}})])
+vb("bound-pv-missing", one, [vbc("a", "v", bound=True)])
+vb("bound-two-conflicting", two, [vbc("a", "v", bound=True), vbc("b", "w", bound=True)],
+   [vbv("v", aff=affinity("a")), vbv("w", aff=affinity("b"))])
+vb("bound-conflict-and-missing", two, [vbc("a", "v", bound=True), vbc("b", "w", bound=True)], [vbv("v", aff=affinity("a"))])
+vb("volume-name-not-bind-completed", one, [vbc("a", "v", cls="wffc")], [vbv("v")])
+# immediate claims.
+vb("unbound-no-class", one, [vbc("a")])
+vb("unbound-immediate", one, [vbc("a", cls="now")])
+vb("unbound-class-missing", one, [vbc("a", cls="nope")])
+vb("unbound-mode-unset", one, [vbc("a", cls="x")], classes=[klass("x", "d.csi", None)])
+vb("unbound-mode-unset-no-provisioner", two, [vbc("a", cls="wffc"), vbc("b", cls="x")], classes=VB_SC + [klass("x", "d.csi", None)])
+# static binding of WaitForFirstConsumer claims.
+sc_ = vbc("a", cls="static")
+def static(id, claim=None, pvs=()):
+    vb("static-" + id, one, [claim or sc_], list(pvs))
+static("none")
+static("match", pvs=[vbv("v", "static")])
+static("affinity", pvs=[vbv("v", "static", aff=affinity("b"))])
+static("too-small", pvs=[vbv("v", "static", size="500Mi")])
+static("exact-size-units", vbc("a", cls="static", size="1024Mi"), [vbv("v", "static", size="1Gi")])
+static("no-capacity", pvs=[vbv("v", "static", size=None)])
+static("no-request", vbc("a", cls="static", size=None), [vbv("v", "static")])
+static("no-request-no-capacity", vbc("a", cls="static", size=None), [vbv("v", "static", size=None)])
+static("zero-request-no-capacity", vbc("a", cls="static", size="0"), [vbv("v", "static", size=None)])
+static("other-class", pvs=[vbv("v", "wffc")])
+static("access-modes", vbc("a", cls="static", modes=("ReadWriteMany",)), [vbv("v", "static")])
+static("access-modes-superset", pvs=[vbv("v", "static", modes=("ReadWriteOnce", "ReadOnlyMany"))])
+static("block-claim", vbc("a", cls="static", volume_mode="Block"), [vbv("v", "static")])
+static("block-both", vbc("a", cls="static", volume_mode="Block"), [vbv("v", "static", volumeMode="Block")])
+static("filesystem-explicit", pvs=[vbv("v", "static", volumeMode="Filesystem")])
+static("vac-claim-only", vbc("a", cls="static", vac="gold"), [vbv("v", "static")])
+static("vac-match", vbc("a", cls="static", vac="gold"), [vbv("v", "static", volumeAttributesClassName="gold")])
+static("vac-pv-only", pvs=[vbv("v", "static", volumeAttributesClassName="gold")])
+for phase in ("Pending", "Bound", "Released", "Failed", None):
+    static(f"phase-{phase}", pvs=[vbv("v", "static", phase=phase)])
+deleted = vbv("v", "static")
+deleted["metadata"]["deletionTimestamp"] = "2026-01-01T00:00:00Z"
+static("pv-deleting", pvs=[deleted])
+static("selector-match", vbc("a", cls="static", selector={"matchLabels": {"t": "x"}}), [vbv("v", "static", labels={"t": "x"})])
+static("selector-mismatch", vbc("a", cls="static", selector={"matchLabels": {"t": "x"}}), [vbv("v", "static", labels={"t": "y"})])
+static("selector-expression", vbc("a", cls="static", selector={"matchExpressions": [{"key": "t", "operator": "DoesNotExist"}]}), [vbv("v", "static")])
+static("selector-empty", vbc("a", cls="static", selector={}), [vbv("v", "static")])
+static("selector-invalid", vbc("a", cls="static", selector={"matchExpressions": [{"key": "t", "operator": "Near"}]}), [vbv("v", "static")])
+static("prebound", pvs=[vbv("v", "static", claim=cref("a"))])
+static("prebound-uid", pvs=[vbv("v", "static", claim=cref("a", uid="a-uid"), phase="Bound")])
+static("prebound-wrong-uid", pvs=[vbv("v", "static", claim=cref("a", uid="zz"))])
+static("prebound-other-claim", pvs=[vbv("v", "static", claim=cref("b"))])
+static("prebound-other-ns", pvs=[vbv("v", "static", claim=cref("a", ns="ns-a"))])
+static("prebound-affinity-rejects", pvs=[vbv("v", "static", claim=cref("a"), aff=affinity("b")), vbv("w", "static")])
+static("prebound-other-class", pvs=[vbv("v", "wffc", claim=cref("a"))])
+static("prebound-too-small", pvs=[vbv("v", "static", claim=cref("a"), size="1Mi")])
+vb("static-two-claims-one-pv", two, [vbc("a", cls="static"), vbc("b", cls="static")], [vbv("v", "static")])
+vb("static-two-claims-two-pvs", two, [vbc("a", cls="static"), vbc("b", cls="static")], [vbv("v", "static"), vbv("w", "static")])
+vb("static-smallest-first", two, [vbc("a", cls="static", size="5Gi"), vbc("b", cls="static", size="1Gi")],
+   [vbv("v", "static", size="2Gi"), vbv("w", "static", size="8Gi")])
+vb("static-and-bound-conflict", two, [vbc("a", "v", bound=True), vbc("b", cls="static")], [vbv("v", aff=affinity("a"))])
+vb("claim-prebound-to-volume", one, [vbc("a", "v", cls="wffc")], [vbv("v")])
+# dynamic provisioning.
+dyn = vbc("a", cls="wffc")
+vb("provision", one, [dyn])
+vb("provision-no-provisioner", one, [vbc("a", cls="x")], classes=[klass("x", "")])
+vb("provision-allowed-topologies", one, [vbc("a", cls="zoned")])
+vb("provision-empty-topology-term", one, [vbc("a", cls="x")], classes=[klass("x", "d.csi", topologies=[{}])])
+vb("provision-topology-terms-or", one, [vbc("a", cls="x")], classes=[klass("x", "d.csi", topologies=[
+    {"matchLabelExpressions": [{"key": GZ, "values": ["a"]}]}, {"matchLabelExpressions": [{"key": GZ, "values": ["b"]}]}])])
+vb("selected-node", one, [vbc("a", cls="wffc", ann={SEL: "b1"})])
+vb("selected-node-unknown", one, [vbc("a", cls="wffc", ann={SEL: "zz"})])
+vb("selected-node-then-bound-conflict", two, [vbc("a", "v", bound=True), vbc("b", cls="wffc", ann={SEL: "b1"})], [vbv("v", aff=affinity("a"))])
+vb("selected-node-no-provisioner", one, [vbc("a", cls="static", ann={SEL: "a1"})])
+# storage capacity.
+CSI_ON = [csidriver("d.csi", True)]
+big = vbc("a", cls="wffc", size="5Gi")
+def cap(id, caps, drivers=CSI_ON, claim=big):
+    vb("capacity-" + id, one, [claim], drivers=drivers, capacities=caps)
+cap("none", [])
+cap("no-driver", [], drivers=[])
+cap("driver-unset", [], drivers=[csidriver("d.csi")])
+cap("driver-off", [], drivers=[csidriver("d.csi", False)])
+cap("no-request", [], claim=vbc("a", cls="wffc", size=None))
+cap("enough", [capacity("c", "wffc", "10Gi")])
+cap("exact", [capacity("c", "wffc", "5Gi")])
+cap("small", [capacity("c", "wffc", "4Gi")])
+cap("maximum-wins-small", [capacity("c", "wffc", "10Gi", "1Gi")])
+cap("maximum-wins-big", [capacity("c", "wffc", "1Gi", "10Gi")])
+cap("no-values", [capacity("c", "wffc")])
+cap("other-class", [capacity("c", "now", "10Gi")])
+cap("no-topology", [capacity("c", "wffc", "10Gi", topology=None)])
+cap("topology", [capacity("c", "wffc", "10Gi", topology={"matchLabels": {GZ: "b"}})])
+cap("two-segments", [capacity("c", "wffc", "1Gi"), capacity("d", "wffc", "9Gi", topology={"matchLabels": {GZ: "c"}})])
+vb("capacity-and-bound-conflict", two, [vbc("a", "v", bound=True), vbc("b", cls="wffc")], [vbv("v", aff=affinity("a"))], drivers=CSI_ON)
+# CSI migration of bound in-tree PVs (tryTranslatePVToCSI).
+ebs_aff = affinity("a", key="failure-domain.beta.kubernetes.io/zone")
+for migrated in (True, False):
+    ns_ = [csinode(n["metadata"]["name"], [drv(EBS_CSI)], "kubernetes.io/aws-ebs" if migrated else None) for n in VB_NODES]
+    vb(f"migration-bound-{migrated}", one, [vbc("a", "v", bound=True)], [vbv("v", source=ebsd, aff=ebs_aff)], csinodes=ns_)
+
+# Seeded random: claims, volumes and nodes mixed for both plugins.
+rv = random.Random(20261224)
+for i in range(150):
+    names = ["a", "b", "c"][:rv.randint(1, 3)]
+    pvcs_, pvs_ = [], []
+    for j, c in enumerate(names):
+        kind = rv.choice(["bound", "bound", "static", "static", "wffc", "wffc", "now"])
+        size = "%dGi" % (j * 2 + 1)
+        if kind == "bound":
+            pvcs_.append(vbc(c, c + "-pv", bound=True, size=size))
+            if rv.random() < 0.9:
+                pvs_.append(vbv(c + "-pv", aff=affinity(*rv.sample("abc", rv.randint(1, 3))) if rv.random() < 0.7 else None))
+        else:
+            pvcs_.append(vbc(c, cls={"static": "static", "wffc": rv.choice(["wffc", "zoned"]), "now": "now"}[kind], size=size))
+    # Distinct PV sizes keep the pick independent of the PV lister's order.
+    for j in range(rv.randint(0, 4)):
+        pvs_.append(vbv("s%d" % j, "static", size="%dGi" % (j + 1),
+                        aff=affinity(*rv.sample("abc", rv.randint(1, 2))) if rv.random() < 0.6 else None))
+    caps_ = [capacity("c%d" % j, rv.choice(["wffc", "zoned"]), "%dGi" % rv.randint(1, 8),
+                      topology={"matchLabels": {GZ: rv.choice("abc")}}) for j in range(rv.randint(0, 3))]
+    vb(f"rand-{i}", vpod([pvcv(c) for c in names]), pvcs_, pvs_,
+       drivers=CSI_ON if rv.random() < 0.5 else [], capacities=caps_)
+for i in range(120):
+    universe = ["a", "b", "c", "d", "e"]
+    pvcs_ = [bpvc(c, c + "-pv") if rv.random() < 0.7 else bpvc(c, cls=rv.choice(["fast", "other"])) for c in universe]
+    pvs_ = [cpv(c + "-pv", rv.choice(["d.csi", "d.csi", "other.csi"])) for c in universe]
+    existing = [used(rv.choice(["n1", "n2", "n3"]), rv.sample(universe, rv.randint(1, 2)), "e%d" % j) for j in range(rv.randint(0, 3))]
+    cn = [csinode(n, [drv("d.csi", rv.randint(0, 4)), drv("other.csi", rv.randint(0, 3) if rv.random() < 0.7 else None)])
+          for n in ("n1", "n2", "n3")]
+    vas = [va("v%d" % j, rv.choice(["n1", "n2", "n3"]), rv.choice(universe) + "-pv", rv.choice(["d.csi", "other.csi"]))
+           for j in range(rv.randint(0, 2))]
+    nvl(f"rand-{i}", vpod([pvcv(c) for c in rv.sample(universe, rv.randint(1, 3))]), existing,
+        pvcs=pvcs_, pvs=pvs_, classes=SC, csinodes=cn, vas=vas)
+
 # ---- AddPod / RemovePod (PreFilterExtensions): replay each hand-written
 # case of the plugins that keep PreFilter state with a pod removed from its
 # node, removed and added back, and a clone added to another node.

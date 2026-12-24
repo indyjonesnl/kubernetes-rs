@@ -2,15 +2,15 @@
 
 | | |
 |---|---|
-| Upstream | `pkg/scheduler/framework/plugins/{nodeaffinity,nodeports,noderesources,tainttoleration,nodeunschedulable,nodename,interpodaffinity,podtopologyspread,imagelocality,volumerestrictions,volumezone}`, `component-helpers/scheduling/corev1/nodeaffinity`, `pkg/scheduler/util.GetHostPorts`, `core/v1.Toleration.ToleratesTaint` |
+| Upstream | `pkg/scheduler/framework/plugins/{nodeaffinity,nodeports,noderesources,tainttoleration,nodeunschedulable,nodename,interpodaffinity,podtopologyspread,imagelocality,volumerestrictions,volumezone,nodevolumelimits,volumebinding}`, `component-helpers/scheduling/corev1/nodeaffinity`, `pkg/scheduler/util.GetHostPorts`, `core/v1.Toleration.ToleratesTaint` |
 | Upstream tests | each plugin's `*_test.go` |
 | Pin | `UPSTREAM` (release-1.35 + exact commit) |
 | Regenerate | `bash conformance/oracle/regen.sh scheduler` |
-| Rust under test | `crates/scheduler/src/in_tree.rs`, `score.rs`, `advanced.rs`, `crates/common/src/affinity.rs` |
+| Rust under test | `crates/scheduler/src/in_tree.rs`, `node_volume_limits.rs`, `volume_binding.rs`, `score.rs`, `advanced.rs`, `crates/common/src/affinity.rs` |
 | Rust test | `crates/scheduler/tests/it/oracle_scheduler.rs` |
 
 ## Inputs
-2226 cases (822 + 1404 AddPod/RemovePod replays). 321 over 8 nodes (zones, taints, unschedulable, a tiny node, extended
+2716 cases (1312 + 1404 AddPod/RemovePod replays). 321 over 8 nodes (zones, taints, unschedulable, a tiny node, extended
 resources) and 5 running pods: hand-written cases per plugin plus seeded random
 pods (seed 20260702). Plugins are built with the default 1.35 feature gates and
 a nil `Handle`, and driven like `RunPreFilterPlugins` / `RunFilterPlugins` /
@@ -74,6 +74,19 @@ land on a node with the same GCE PD / EBS volume and a ReadWriteOncePod PVC was
 not exclusive; 301 mismatches before, 0 after
 (`in_tree::VolumeRestrictions`, ported from `volume_restrictions.go`).
 
+NodeVolumeLimits (seed 20261224, hand-written plus 120 random): new and
+attached CSI volumes against CSINode limits, VolumeAttachments, unbound claims
+counted through their StorageClass, ephemeral ownership, missing PVCs, in-tree
+PVs / inline volumes / provisioners under CSI migration. VolumeBinding (hand
+written plus 150 random): PreFilter errors and Skip, bound PV node affinity,
+static matching (size, class, modes, selector, prebound PVs), provisioning
+(selected node, allowed topologies, CSIStorageCapacity), PreScore with the
+`StorageCapacityScoring` gate off. The plugins are built with a fake clientset
+and the framework's CSIManager. **Found:** the missing-PVC message named the
+plural resource; Portworx CSI migration (GA, locked on) was off in both plugins,
+so Portworx volumes were not counted; a PV without a storage capacity never
+matched a claim requesting none or zero.
+
 ## Covered findings
 - VolumeZone had no PreFilter or Filter (it was a signer only): a pod could
   land in a zone its bound PV is not in. Ported `volume_zone.go` (PV zone/region
@@ -91,7 +104,8 @@ not exclusive; 301 mismatches before, 0 after
   (180 mismatches red, 0 green).
 
 ## Not covered (issues filed)
-VolumeBinding, NodeVolumeLimits, DynamicResources, extenders, async
+DynamicResources, VolumeBinding's Reserve / PreBind / Score (the
+`StorageCapacityScoring` gate is off by default), extenders, async
 preemption, nominated-node two-pass filtering, queue backoff / unschedulable
 queues and queueing hints. VolumeZone's Filter fallback when PreFilter wrote no
 state (`getPVbyPod`, volume_zone.go Filter) is not ported: #5322.

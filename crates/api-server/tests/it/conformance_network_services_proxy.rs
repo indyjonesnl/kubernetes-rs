@@ -46,7 +46,7 @@
 //!
 //! Strategy: spawn a tokio TcpListener that returns a known response per
 //! request path (200 OK, 404, 503, 301-with-Location). Register a Pod
-//! whose `status.podIP` points at `127.0.0.1`, a Service with one port,
+//! whose `status.podIP` is an address of this host, a Service with one port,
 //! and Endpoints tying the Service to the same address. Build the
 //! api-server router via `build_router`, send the request through
 //! `tower::ServiceExt::oneshot`, and assert the proxy forwards the
@@ -69,7 +69,15 @@ use tokio::net::TcpListener;
 // Test fixtures
 // --------------------------------------------------------------------------
 
-/// Build a Pod listening on `127.0.0.1:<port>`. The api-server proxy
+/// A non-loopback address of this host: the pod proxy dials only global
+/// unicast addresses. Connecting a UDP socket sends nothing.
+fn host_ip() -> String {
+    let socket = std::net::UdpSocket::bind("0.0.0.0:0").unwrap();
+    socket.connect("192.0.2.1:9").unwrap();
+    socket.local_addr().unwrap().ip().to_string()
+}
+
+/// Build a Pod listening on `<host address>:<port>`. The api-server proxy
 /// handler reads `status.podIPs` first, then falls back to `status.podIP`,
 /// then resolves the destination port from the URL or the first
 /// `containerPort` if absent. We populate all three so the upstream
@@ -102,10 +110,8 @@ fn pod_listening_on(namespace: &str, name: &str, port: u16) -> Pod {
             reason: None,
             host_ip: None,
             host_i_ps: None,
-            pod_ip: Some("127.0.0.1".to_string()),
-            pod_i_ps: Some(vec![PodIP {
-                ip: "127.0.0.1".to_string(),
-            }]),
+            pod_ip: Some(host_ip()),
+            pod_i_ps: Some(vec![PodIP { ip: host_ip() }]),
             nominated_node_name: None,
             qos_class: None,
             start_time: None,
@@ -121,7 +127,7 @@ fn pod_listening_on(namespace: &str, name: &str, port: u16) -> Pod {
     }
 }
 
-/// Build a minimal ClusterIP Service with one TCP port → 127.0.0.1:port.
+/// Build a minimal ClusterIP Service with one TCP port → the pod port.
 fn service_to_pod_port(namespace: &str, name: &str, svc_port: u16, target_port: u16) -> Service {
     Service {
         type_meta: TypeMeta {
@@ -161,7 +167,7 @@ fn endpoints_for(namespace: &str, service: &str, addr: &str, port: u16) -> serde
     })
 }
 
-/// Spawn an HTTP-1.1 backend on `127.0.0.1` that returns a deterministic
+/// Spawn an HTTP-1.1 backend that returns a deterministic
 /// response per request-path. Returns the bound port + a join handle. The
 /// backend accepts up to `max_requests` connections then exits.
 ///
@@ -171,7 +177,7 @@ fn endpoints_for(namespace: &str, service: &str, addr: &str, port: u16) -> serde
 ///   GET /unavailable   → 503 Service Unavailable with body "down"
 ///   GET /redirect      → 301 Moved Permanently with Location header
 async fn spawn_response_matrix_backend(max_requests: usize) -> (u16, tokio::task::JoinHandle<()>) {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = TcpListener::bind("0.0.0.0:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let handle = tokio::spawn(async move {
         for _ in 0..max_requests {
@@ -274,7 +280,7 @@ async fn proxy_valid_responses_for_pod_and_service() {
         .await
         .expect("create service");
 
-    let endpoints = endpoints_for("default", "proxy-svc", "127.0.0.1", backend_port);
+    let endpoints = endpoints_for("default", "proxy-svc", &host_ip(), backend_port);
     api.storage
         .create(
             &build_key("endpoints", Some("default"), "proxy-svc"),
@@ -323,7 +329,7 @@ async fn proxy_valid_responses_for_pod_and_service() {
     //
     //    The handler resolves the backend IP via the Endpoints we
     //    seeded above (`ResourceLocation`) and the port from the
-    //    subset's `ports[0]` — both pointing at 127.0.0.1:backend_port.
+    //    subset's `ports[0]` — both pointing at backend_port.
     let svc_base = "/api/v1/namespaces/default/services/proxy-svc/proxy";
 
     let (status, body, _) = proxy_get(&api, &format!("{}/", svc_base)).await;
@@ -356,7 +362,7 @@ async fn proxy_valid_responses_for_pod_and_service() {
 /// Mirrors upstream's agnhost `?method=` endpoint, whose response body
 /// carries the received method (`validateProxyVerbRequest`, proxy.go:534).
 async fn spawn_method_echo_backend(max_requests: usize) -> (u16, tokio::task::JoinHandle<()>) {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = TcpListener::bind("0.0.0.0:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let handle = tokio::spawn(async move {
         for _ in 0..max_requests {
@@ -432,7 +438,7 @@ async fn proxy_forwards_request_method_for_pod_and_service() {
         .create(&build_key("services", Some("default"), "proxy-svc"), &svc)
         .await
         .expect("create service");
-    let endpoints = endpoints_for("default", "proxy-svc", "127.0.0.1", backend_port);
+    let endpoints = endpoints_for("default", "proxy-svc", &host_ip(), backend_port);
     api.storage
         .create(
             &build_key("endpoints", Some("default"), "proxy-svc"),

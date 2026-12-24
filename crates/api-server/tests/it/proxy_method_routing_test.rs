@@ -25,7 +25,7 @@ async fn status_for(method: &str) -> StatusCode {
                 "metadata": {"name": "agnhost", "namespace": "default"},
                 "spec": {"containers": [{"name": "c", "image": "agnhost",
                     "ports": [{"containerPort": 1}]}]},
-                "status": {"phase": "Running", "podIP": "127.0.0.1"}
+                "status": {"phase": "Running", "podIP": "192.0.2.1"}
             }),
         )
         .await
@@ -139,7 +139,7 @@ async fn upgrade_request_on_a_bare_proxy_path_is_not_redirected() {
                 "metadata": {"name": "agnhost", "namespace": "default"},
                 "spec": {"containers": [{"name": "c", "image": "agnhost",
                     "ports": [{"containerPort": 1}]}]},
-                "status": {"phase": "Running", "podIP": "127.0.0.1"}
+                "status": {"phase": "Running", "podIP": "192.0.2.1"}
             }),
         )
         .await
@@ -153,4 +153,33 @@ async fn upgrade_request_on_a_bare_proxy_path_is_not_redirected() {
         )
         .await;
     assert_ne!(status, StatusCode::MOVED_PERMANENTLY);
+}
+
+/// Pods' `ResourceLocation` (pkg/registry/core/pod/strategy.go:583-586): an
+/// address that is not global unicast, here the api-server's own loopback, is
+/// never dialled.
+#[tokio::test]
+async fn a_pod_at_a_loopback_address_is_not_dialled() {
+    let api = TestApiServer::new();
+    api.storage
+        .create(
+            &kubernetes_rs_storage::build_key("pods", Some("default"), "local"),
+            &json!({
+                "apiVersion": "v1", "kind": "Pod",
+                "metadata": {"name": "local", "namespace": "default"},
+                "spec": {"containers": [{"name": "c", "image": "agnhost"}]},
+                "status": {"phase": "Running", "podIP": "127.0.0.1"}
+            }),
+        )
+        .await
+        .unwrap();
+    let (status, _, body) = api
+        .send_raw(
+            "GET",
+            "/api/v1/namespaces/default/pods/local:1/proxy/",
+            None,
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body:?}");
 }

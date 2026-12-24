@@ -8,6 +8,7 @@ use crate::pod_control::{
 };
 use anyhow::Result;
 use futures::StreamExt;
+use kubernetes_rs_client::urlbackoff::Backoff;
 use kubernetes_rs_common::resources::node::Taint;
 use kubernetes_rs_common::resources::pod::Toleration;
 use kubernetes_rs_common::resources::policy::IntOrString;
@@ -19,6 +20,7 @@ use kubernetes_rs_common::types::{
     label_selector_as_selector, ObjectMeta, OwnerReference, Phase, Selector,
 };
 use kubernetes_rs_controller_core::worker_pool::spawn_workers;
+use kubernetes_rs_controller_support::controller_utils::is_pod_available;
 use kubernetes_rs_controller_support::expectations::ControllerExpectations;
 use kubernetes_rs_controller_support::pod_creation::{
     is_namespace_terminating_rejection, slow_start_batches_capped,
@@ -104,9 +106,56 @@ pub fn pod_tolerates_node_taints(tolerations: &[Toleration], taints: &[Taint]) -
     true
 }
 
+/// A pod in phase `Failed` or `Succeeded`.
+fn is_terminal(pod: &Pod) -> bool {
+    pod.status
+        .as_ref()
+        .and_then(|s| s.phase.as_ref())
+        .is_some_and(|phase| matches!(phase, Phase::Failed | Phase::Succeeded))
+}
+
+/// `util.AllowsSurge` (pkg/controller/daemon/util/daemonset_util.go:126-129):
+/// a rolling update with a non-zero `maxSurge`.
+fn allows_surge(ds: &DaemonSet) -> bool {
+    let Some(strategy) = ds.spec.update_strategy.as_ref() else {
+        return false;
+    };
+    if strategy
+        .strategy_type
+        .as_deref()
+        .is_some_and(|t| t != "RollingUpdate")
+    {
+        return false;
+    }
+    match strategy
+        .rolling_update
+        .as_ref()
+        .and_then(|r| r.max_surge.as_ref())
+    {
+        Some(IntOrString::Int(n)) => *n > 0,
+        Some(IntOrString::String(s)) => s
+            .strip_suffix('%')
+            .and_then(|p| p.parse::<u32>().ok())
+            .is_some_and(|p| p > 0),
+        None => false,
+    }
+}
+
+/// `failedPodsBackoffKey` (pkg/controller/daemon/daemon_controller.go:1363-1365).
+fn failed_pods_backoff_key(ds: &DaemonSet, node_name: &str) -> String {
+    let generation = ds.status.as_ref().and_then(|s| s.observed_generation);
+    format!(
+        "{}/{}/{node_name}",
+        ds.metadata.uid,
+        generation.unwrap_or(0)
+    )
+}
+
 /// Workers draining this controller's queue: upstream `ConcurrentDaemonSetSyncs` default,
 /// pkg/controller/daemon/config/v1alpha1/defaults.go:33-34, launched at cmd/kube-controller-manager/app/apps.go:63.
 const CONCURRENT_DAEMONSET_SYNCS: usize = 2;
+/// `BackoffGCInterval` (pkg/controller/daemon/daemon_controller.go:66-67).
+const BACKOFF_GC_INTERVAL: Duration = Duration::from_secs(60);
 
 pub struct DaemonSetController<S: Storage> {
     pub storage: Arc<S>,
@@ -122,6 +171,11 @@ pub struct DaemonSetController<S: Storage> {
     pub pod_informer: Arc<SharedPodInformer<S>>,
     /// `dsc.eventRecorder`.
     pub(crate) recorder: EventRecorder<S>,
+    /// `dsc.failedPodsBackoff`: delays the deletion of `Failed` daemon pods,
+    /// per DaemonSet generation and node.
+    pub failed_pods_backoff: Backoff,
+    /// `dsc.queue`: DaemonSet keys to sync.
+    queue: WorkQueue,
 }
 
 /// `BurstReplicas` (pkg/controller/daemon/daemon_controller.go:61): caps the
@@ -162,6 +216,10 @@ impl<S: Storage + 'static> DaemonSetController<S> {
             storage,
             expectations: Arc::new(ControllerExpectations::new()),
             pod_informer,
+            // `flowcontrol.NewBackOff(1*time.Second, 15*time.Minute)`
+            // (cmd/kube-controller-manager/app/apps.go:56).
+            failed_pods_backoff: Backoff::new(Duration::from_secs(1), Duration::from_secs(15 * 60)),
+            queue: WorkQueue::named("daemonset"),
         }
     }
 
@@ -313,7 +371,17 @@ impl<S: Storage + 'static> DaemonSetController<S> {
         info!("Starting DaemonSetController (watch-based)");
         let retry_interval = Duration::from_secs(5);
 
-        let queue = WorkQueue::named("daemonset");
+        let queue = self.queue.clone();
+
+        // `wait.Until(dsc.failedPodsBackoff.GC, BackoffGCInterval, ctx.Done())`
+        // (daemon_controller.go:332).
+        let gc_self = Arc::clone(&self);
+        tokio::spawn(async move {
+            loop {
+                gc_self.failed_pods_backoff.gc();
+                time::sleep(BACKOFF_GC_INTERVAL).await;
+            }
+        });
 
         // Upstream launches `ConcurrentDaemonSetSyncs` workers over one shared queue
         // (`for i := 0; i < workers; i++ { go wait.UntilWithContext(ctx, worker, time.Second) }`);
@@ -919,42 +987,28 @@ impl<S: Storage + 'static> DaemonSetController<S> {
         let daemonset_pods = self.claim_pods(daemonset, &selector, all_pods).await?;
 
         let mut pods_by_node = std::collections::HashMap::new();
+        // `daemonPodsRunning`: neither terminal nor terminating.
+        let mut running_by_node: std::collections::BTreeMap<&String, Vec<&Pod>> =
+            Default::default();
         // Pods this sync removes: failed/succeeded pods and pods on nodes that
         // no longer qualify (upstream `podsToDelete` from `podsShouldBeOnNode`).
         let mut pods_to_delete: Vec<String> = Vec::new();
-        // The terminal ones among them, with their node, for their events.
+        // The terminal ones, with their node, for `podsShouldBeOnNode` below.
         let mut terminal_pods: Vec<(&Pod, &String)> = Vec::new();
         for pod in daemonset_pods.iter() {
             if let Some(node_name) = pod.spec.as_ref().and_then(|s| s.node_name.as_ref()) {
-                // Check if pod is in a terminal phase (Failed or Succeeded)
-                let is_terminal = pod
-                    .status
-                    .as_ref()
-                    .and_then(|s| s.phase.as_ref())
-                    .map(|phase| matches!(phase, Phase::Failed | Phase::Succeeded))
-                    .unwrap_or(false);
-
-                if is_terminal {
-                    // Delete failed/succeeded pods so they can be recreated.
-                    // K8s DS controller deletes failed pods and creates replacements
-                    // in the same sync cycle (the node won't be in pods_by_node,
-                    // so it will be treated as needing a new pod).
-                    // K8s ref: pkg/controller/daemon/daemon_controller.go — podsShouldBeOnNode
-                    //
+                if !is_terminal(pod) {
+                    pods_by_node.insert(node_name.clone(), pod.clone());
+                    if pod.metadata.deletion_timestamp.is_none() {
+                        running_by_node.entry(node_name).or_default().push(pod);
+                    }
+                } else if pod.metadata.deletion_timestamp.is_none() {
                     // A terminal pod that is already terminating is skipped:
                     // getNodesToDaemonPods(includeDeletedTerminal=false)
-                    // (daemon_controller.go:747) and podsShouldBeOnNode
-                    // (:811) leave it to the kubelet / PodGC.
-                    // The delete itself is issued gracefully, in one batch
-                    // with the other pods this sync removes (`syncNodes`).
-                    if pod.metadata.deletion_timestamp.is_none() {
-                        pods_to_delete.push(pod.metadata.name.clone());
-                        terminal_pods.push((pod, node_name));
-                    }
-                    // Don't add to pods_by_node — the node needs a new pod.
-                    // The replacement will be created in the same reconcile cycle below.
-                } else {
-                    pods_by_node.insert(node_name.clone(), pod.clone());
+                    // (daemon_controller.go:747) leaves it to the kubelet /
+                    // PodGC. Any other one still occupies its node, so the
+                    // replacement is created by the sync after its deletion.
+                    terminal_pods.push((pod, node_name));
                 }
             }
         }
@@ -967,19 +1021,27 @@ impl<S: Storage + 'static> DaemonSetController<S> {
             .and_then(|s| s.strategy_type.as_deref())
             .unwrap_or("RollingUpdate");
 
-        // Pods on nodes that are no longer eligible are removed
-        // (`!shouldContinueRunning && exists`, daemon_controller.go:900-908),
-        // skipping pods that are already terminating.
+        // Running pods on nodes that are no longer eligible are removed
+        // (`!shouldContinueRunning && exists`, daemon_controller.go:900-908).
+        // An eligible node keeps only its oldest one unless the set surges
+        // (:844-860).
         let eligible_node_names: std::collections::HashSet<_> = eligible_nodes
             .iter()
             .map(|n| n.metadata.name.as_str())
             .collect();
-        for (node_name, pod) in pods_by_node.iter() {
-            if !eligible_node_names.contains(node_name.as_str())
-                && pod.metadata.deletion_timestamp.is_none()
-            {
+        for (node_name, pods) in &mut running_by_node {
+            let keep = if !eligible_node_names.contains(node_name.as_str()) {
+                0
+            } else if allows_surge(daemonset) {
+                pods.len()
+            } else {
+                // `podByCreationTimestampAndPhase` (:1347-1361).
+                pods.sort_by_key(|p| (p.metadata.creation_timestamp, p.metadata.name.clone()));
+                1
+            };
+            for pod in pods.iter().skip(keep) {
                 info!(
-                    "Deleting DaemonSet pod {} from ineligible node {}",
+                    "Deleting DaemonSet pod {} from node {}",
                     pod.metadata.name, node_name
                 );
                 pods_to_delete.push(pod.metadata.name.clone());
@@ -989,10 +1051,10 @@ impl<S: Storage + 'static> DaemonSetController<S> {
         // `syncDaemonSet` (daemon_controller.go:1263-1266): while earlier
         // creations/deletions are unobserved, do nothing but update status.
         if exp_satisfied {
-            // `podsShouldBeOnNode` (daemon_controller.go:815-842) reports the
-            // failed and succeeded pods of the nodes that keep running one.
-            for (pod, node_name) in terminal_pods {
+            // `podsShouldBeOnNode` (daemon_controller.go:805-842, :900-908).
+            for (pod, node_name) in &terminal_pods {
                 if !eligible_node_names.contains(node_name.as_str()) {
+                    pods_to_delete.push(pod.metadata.name.clone());
                     continue;
                 }
                 let failed = pod
@@ -1000,6 +1062,24 @@ impl<S: Storage + 'static> DaemonSetController<S> {
                     .as_ref()
                     .is_some_and(|s| matches!(s.phase, Some(Phase::Failed)));
                 let (event_type, reason, state, action) = if failed {
+                    // The kubelet may keep rejecting the pod: back off
+                    // instead of hot looping (:813-830).
+                    let backoff_key = failed_pods_backoff_key(daemonset, node_name);
+                    let now = self.failed_pods_backoff.clock().now();
+                    if self
+                        .failed_pods_backoff
+                        .is_in_back_off_since_update(&backoff_key, now)
+                    {
+                        let delay = self.failed_pods_backoff.get(&backoff_key);
+                        debug!(
+                            "Deleting failed pod {} on node {} has been limited by backoff ({:?})",
+                            pod.metadata.name, node_name, delay
+                        );
+                        let key = format!("daemonsets/{namespace}/{name}");
+                        self.queue.add_after(key, delay).await;
+                        continue;
+                    }
+                    self.failed_pods_backoff.next(&backoff_key, now);
                     (EventType::Warning, "FailedDaemonPod", "failed", "kill")
                 } else {
                     (
@@ -1015,6 +1095,7 @@ impl<S: Storage + 'static> DaemonSetController<S> {
                 );
                 self.record_daemonset_event(daemonset, event_type, reason, &message)
                     .await;
+                pods_to_delete.push(pod.metadata.name.clone());
             }
 
             // Manage phase: one pod per eligible node (only nodes with NO
@@ -1025,7 +1106,10 @@ impl<S: Storage + 'static> DaemonSetController<S> {
             let nodes_needing_pods: Vec<String> = eligible_nodes
                 .iter()
                 .map(|n| n.metadata.name.clone())
-                .filter(|n| !pods_by_node.contains_key(n))
+                .filter(|n| {
+                    !pods_by_node.contains_key(n)
+                        && !terminal_pods.iter().any(|(_, node)| *node == n)
+                })
                 .collect();
             if let Err(e) = self
                 .sync_nodes(
@@ -1075,17 +1159,11 @@ impl<S: Storage + 'static> DaemonSetController<S> {
                 std::collections::HashMap::new();
             for pod in daemonset_pods_now.iter() {
                 if let Some(node_name) = pod.spec.as_ref().and_then(|s| s.node_name.as_ref()) {
-                    let is_terminal = pod
-                        .status
-                        .as_ref()
-                        .and_then(|s| s.phase.as_ref())
-                        .map(|phase| matches!(phase, Phase::Failed | Phase::Succeeded))
-                        .unwrap_or(false);
                     // `findUpdatedPodsOnNode` skips pods with a
                     // deletionTimestamp (update.go:267-269): a node whose only
                     // pod is terminating has "no pod" and counts as
                     // unavailable (update.go `oldPod == nil && newPod == nil`).
-                    if !is_terminal && pod.metadata.deletion_timestamp.is_none() {
+                    if pod.metadata.deletion_timestamp.is_none() {
                         current_pods_by_node
                             .entry(node_name.clone())
                             .or_default()
@@ -1094,18 +1172,11 @@ impl<S: Storage + 'static> DaemonSetController<S> {
                 }
             }
 
-            // Helper: check if a pod is "available" (has Ready condition True)
-            let is_pod_available = |pod: &Pod| -> bool {
-                pod.status
-                    .as_ref()
-                    .and_then(|s| s.conditions.as_ref())
-                    .map(|conditions| {
-                        conditions
-                            .iter()
-                            .any(|c| c.condition_type == "Ready" && c.status == "True")
-                    })
-                    .unwrap_or(false)
-            };
+            // `podutil.IsPodAvailable` with the set's `minReadySeconds`
+            // (update.go:88, :95).
+            let min_ready_seconds = daemonset.spec.min_ready_seconds.unwrap_or(0);
+            let now = chrono::Utc::now();
+            let available = |pod: &Pod| is_pod_available(pod, min_ready_seconds, now);
 
             // Classify pods on each node and count current unavailability
             let mut num_unavailable: i32 = 0;
@@ -1119,63 +1190,39 @@ impl<S: Storage + 'static> DaemonSetController<S> {
                     .cloned()
                     .unwrap_or_default();
 
-                if node_pods.is_empty() {
-                    // No pod on this node — counts as unavailable
-                    num_unavailable += 1;
-                    continue;
-                }
-
-                // Find old and new pods on this node
-                let mut has_new_available = false;
-                let mut has_new_unavailable = false;
-                let mut old_pod: Option<Pod> = None;
-
-                for pod in &node_pods {
-                    if is_pod_updated(pod, &template_hash, template_generation) {
-                        // New pod
-                        if is_pod_available(pod) {
-                            has_new_available = true;
-                        } else {
-                            has_new_unavailable = true;
+                // `findUpdatedPodsOnNode` and the `maxSurge == 0` switch
+                // (update.go:75-103): no pod, both kinds, or two of one kind
+                // is one unavailable node, left to the manage phase.
+                let (new_pods, old_pods): (Vec<&Pod>, Vec<&Pod>) = node_pods
+                    .iter()
+                    .partition(|pod| is_pod_updated(pod, &template_hash, template_generation));
+                match (new_pods.as_slice(), old_pods.as_slice()) {
+                    ([new], []) => {
+                        if !available(new) {
+                            num_unavailable += 1;
                         }
-                    } else {
-                        // Old pod
-                        old_pod = Some(pod.clone());
                     }
-                }
-
-                if has_new_unavailable {
-                    // New pod exists but isn't available yet — counts against budget
-                    num_unavailable += 1;
-                }
-
-                if let Some(old) = old_pod {
-                    if has_new_available {
-                        // New pod is ready; old pod can be cleaned up (doesn't count as unavailable)
-                        // This shouldn't happen in maxSurge=0 mode, but handle it gracefully
-                        old_unavailable_pods.push((node_name.clone(), old));
-                    } else if !is_pod_available(&old) {
-                        // Old pod is unavailable — delete it immediately (free slot)
-                        old_unavailable_pods.push((node_name.clone(), old));
-                    } else {
-                        // Old pod is available — candidate for deletion within budget
-                        old_available_pods.push((node_name.clone(), old));
+                    ([], [old]) => {
+                        if available(old) {
+                            old_available_pods.push((node_name.clone(), (*old).clone()));
+                        } else {
+                            num_unavailable += 1;
+                            old_unavailable_pods.push((node_name.clone(), (*old).clone()));
+                        }
                     }
+                    _ => num_unavailable += 1,
                 }
             }
 
-            // Delete old pods within the maxUnavailable budget.
-            // Unavailable old pods are preferred (they're already not serving) but ALL
-            // deletions count against the budget. K8s maxSurge=0 means we can never have
-            // more than maxUnavailable pods missing at any time.
+            // Every unavailable old pod is replaced whatever the budget
+            // (`allowedReplacementPods`), and its node counts against what is
+            // left for the available ones (update.go:95-134). A failed pod held
+            // back by the backoff is replaced here during a rollout.
             let allowed_deletions = (max_unavailable - num_unavailable).max(0);
-            // Unavailable old pods first (already not serving), then
-            // available ones with the remaining budget; one graceful batch
-            // through `syncNodes` (update.go:253), expectations set first.
+            // One graceful batch through `syncNodes`, expectations set first.
             let rolling_deletes: Vec<String> = old_unavailable_pods
                 .iter()
-                .chain(old_available_pods.iter())
-                .take(allowed_deletions as usize)
+                .chain(old_available_pods.iter().take(allowed_deletions as usize))
                 .map(|(node_name, pod)| {
                     info!(
                         "Rolling update: deleting old pod {} on node {} (hash != {}, budget {})",

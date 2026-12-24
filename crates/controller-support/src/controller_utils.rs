@@ -97,6 +97,9 @@ pub fn is_pod_terminating(pod: &Pod) -> bool {
         && pod.metadata.deletion_timestamp.is_some()
 }
 
+/// Go's zero `time.Time` as a Unix timestamp.
+const GO_ZERO_TIME_UNIX: i64 = -62_135_596_800;
+
 /// `podutil.IsPodAvailable` (`pkg/api/v1/pod/util.go:283-294`): Ready, and
 /// Ready for at least `min_ready_seconds` since the Ready condition's
 /// lastTransitionTime (a zero transition time is never available once
@@ -106,9 +109,11 @@ pub fn is_pod_available(pod: &Pod, min_ready_seconds: i32, now: DateTime<Utc>) -
         return false;
     };
     min_ready_seconds == 0
-        || cond
-            .last_transition_time
-            .is_some_and(|t| t + chrono::Duration::seconds(min_ready_seconds as i64) <= now)
+        || cond.last_transition_time.is_some_and(|t| {
+            // `metav1.Time.IsZero`: 0001-01-01T00:00:00Z.
+            (t.timestamp(), t.timestamp_subsec_nanos()) != (GO_ZERO_TIME_UNIX, 0)
+                && t + chrono::Duration::seconds(min_ready_seconds as i64) <= now
+        })
 }
 
 /// `nextPodAvailabilityCheck` (`controller_utils.go:1028-1042`).

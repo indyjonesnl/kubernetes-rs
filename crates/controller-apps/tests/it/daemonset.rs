@@ -664,9 +664,9 @@ mod tests {
             .await
             .unwrap();
 
-        // Reconcile again — should delete the failed pod AND recreate in the same cycle.
-        // K8s DS controller deletes failed pods and creates replacements immediately.
-        // K8s ref: pkg/controller/daemon/daemon_controller.go — podsShouldBeOnNode
+        // Reconcile again — deletes the failed pod. The node still counts it
+        // (`shouldContinueRunning && exists`), so the replacement is left to
+        // the next sync (daemon_controller.go `podsShouldBeOnNode`).
         controller.reconcile(&mut ds).await.unwrap();
 
         // The failed pod is being deleted gracefully (#2465: DeletePod stamps
@@ -677,7 +677,12 @@ mod tests {
             "Failed pod should have been deleted"
         );
 
-        // A replacement pod should already exist (created in the same cycle)
+        // The sync after it creates the replacement.
+        let mut ds: DaemonSet = storage
+            .get("/registry/daemonsets/default/fail-ds")
+            .await
+            .unwrap();
+        controller.reconcile(&mut ds).await.unwrap();
         let pods_after: Vec<Pod> = storage.list("/registry/pods/default/").await.unwrap();
         let ds_pods_after: Vec<&Pod> = pods_after
             .iter()

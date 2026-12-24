@@ -3430,6 +3430,7 @@ dependencies = [
  "chrono",
  "fnv",
  "futures",
+ "kubernetes-rs-client",
  "kubernetes-rs-common",
  "kubernetes-rs-controller-core",
  "kubernetes-rs-controller-support",

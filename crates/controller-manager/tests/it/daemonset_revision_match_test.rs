@@ -431,6 +431,8 @@ async fn test_failed_pod_is_deleted_and_replacement_has_different_name() {
         "Original failed pod '{}' should be deleted from storage (NotFound)",
         original_pod_name
     );
+    // The next sync creates the replacement.
+    controller.reconcile_all().await.unwrap();
 
     // A replacement pod should exist
     let pods_after: Vec<Pod> = storage.list("/registry/pods/default/").await.unwrap();

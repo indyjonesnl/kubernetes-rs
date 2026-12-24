@@ -123,6 +123,14 @@ pub fn routes() -> Router<Arc<ApiServerState>> {
                 .patch(crate::node::patch_status),
         )
         .route(
+            "/api/v1/nodes/:name/proxy",
+            any(crate::proxy::proxy_node_root),
+        )
+        .route(
+            "/api/v1/nodes/:name/proxy/",
+            any(crate::proxy::proxy_node_root),
+        )
+        .route(
             "/api/v1/nodes/:name/proxy/*path",
             any(crate::proxy::proxy_node),
         )

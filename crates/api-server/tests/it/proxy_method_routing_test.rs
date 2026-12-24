@@ -72,3 +72,37 @@ async fn proxy_routes_all_methods_not_405() {
         );
     }
 }
+
+/// `nodes/{name}/proxy` is a Connecter like pods and services
+/// (pkg/registry/core/node/rest/proxy.go), so the bare and trailing-slash
+/// forms are served too (apiserver endpoints/installer.go).
+#[tokio::test]
+async fn node_proxy_serves_the_bare_and_trailing_slash_paths() {
+    let api = TestApiServer::new();
+    // The handler looks the node up first: a Status naming it, not the
+    // router's empty 404, and no redirect for a node that does not exist.
+    for (method, path) in [
+        ("GET", "/api/v1/nodes/n1/proxy"),
+        ("GET", "/api/v1/nodes/n1/proxy/"),
+        ("POST", "/api/v1/nodes/n1/proxy"),
+    ] {
+        let (status, _, body) = api.send_raw(method, path, None, None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{method} {path}");
+        assert!(body.to_string().contains("n1"), "{method} {path}: {body}");
+    }
+    api.storage
+        .create(
+            "/registry/nodes/n1",
+            &json!({
+                "apiVersion": "v1", "kind": "Node",
+                "metadata": {"name": "n1"},
+                "status": {"addresses": [{"type": "InternalIP", "address": "10.0.0.1"}]}
+            }),
+        )
+        .await
+        .unwrap();
+    let (status, _, _) = api
+        .send_raw("GET", "/api/v1/nodes/n1/proxy", None, None)
+        .await;
+    assert_eq!(status, StatusCode::MOVED_PERMANENTLY);
+}

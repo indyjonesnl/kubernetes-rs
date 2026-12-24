@@ -112,6 +112,28 @@ pub fn split_scheme_name_port(id: &str) -> Option<(&str, &str, &str)> {
     }
 }
 
+/// `nodes/{name}/proxy` and `.../proxy/`: the node's root.
+pub async fn proxy_node_root(
+    State(state): State<Arc<ApiServerState>>,
+    Extension(auth_ctx): Extension<AuthContext>,
+    Path(node_name): Path<String>,
+    OriginalUri(original_uri): OriginalUri,
+    method: Method,
+    headers: HeaderMap,
+    body: Body,
+) -> Result<Response> {
+    proxy_node(
+        State(state),
+        Extension(auth_ctx),
+        Path((node_name, String::new())),
+        OriginalUri(original_uri),
+        method,
+        headers,
+        body,
+    )
+    .await
+}
+
 /// Proxy HTTP requests to a node
 ///
 /// Proxies requests to the kubelet API on the specified node for debugging and metrics.
@@ -188,6 +210,13 @@ pub async fn proxy_node(
     } else {
         Transport::Proxy
     };
+
+    // `UpgradeAwareHandler.ServeHTTP` redirects the bare path only once
+    // `Connect` has authorized and located the node
+    // (`proxyRedirectsforRootPath`, util/proxy/upgradeaware.go:192-231).
+    if let Some(redirect) = proxy_trailing_slash_redirect(&method, &original_uri) {
+        return Ok(redirect);
+    }
 
     // Forward the request to the kubelet, including the original query string.
     let dialer = kubernetes_rs_apiserver_core::egress_selector::egress_selector()

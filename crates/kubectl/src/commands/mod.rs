@@ -36,6 +36,7 @@ pub mod kustomize;
 pub mod label;
 pub mod logs;
 pub mod options;
+pub mod pair_command;
 pub mod patch;
 pub mod plugin;
 pub mod port_forward;

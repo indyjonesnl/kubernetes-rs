@@ -168,6 +168,25 @@ async fn other_issuer_is_not_ours_and_bad_audience_or_expiry_errors() {
     assert!(a.authenticate_token("not-a-jwt").await.unwrap().is_none());
 }
 
+/// GHSA-h395-gr6q-cpjc: a time claim of the wrong JSON type must not be skipped.
+#[tokio::test]
+async fn malformed_time_claims_are_rejected() {
+    let (a, key, kid) = authn(opts(|_| {}));
+    for (claim, value) in [
+        ("exp", json!("never")),
+        ("exp", json!(true)),
+        ("nbf", json!("tomorrow")),
+        // go-oidc's `jsonTime` reads a quoted number as a number.
+        ("nbf", json!((now() + 3600).to_string())),
+    ] {
+        let mut c = base();
+        c[claim] = value.clone();
+        let t = token(&key, &kid, Algorithm::RS256, c);
+        let e = a.authenticate_token(&t).await.unwrap_err();
+        assert!(e.starts_with("oidc: verify token:"), "{claim}={value}: {e}");
+    }
+}
+
 #[tokio::test]
 async fn multiple_audiences_match_any() {
     let (a, key, kid) = authn(opts(|_| {}));

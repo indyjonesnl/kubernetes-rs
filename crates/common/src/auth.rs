@@ -968,11 +968,12 @@ impl TokenManager {
 
         let issuers = self.accepted_issuers();
         let mut errors: Vec<String> = Vec::new();
-        let mut decoded: Option<ServiceAccountClaims> = None;
+        let mut decoded: Option<(ServiceAccountClaims, i64)> = None;
         for (key, algs, es512) in candidates {
             if let Some(vk) = es512 {
                 // ES512 (P-521): verified here, `jsonwebtoken` cannot.
-                match self.verify_es512_token(token, vk, &header_alg_str) {
+                let claims = self.verify_es512_token(token, vk, &header_alg_str);
+                match claims.and_then(|c| Ok((c, not_before(token)?))) {
                     Ok(c) => {
                         decoded = Some(c);
                         break;
@@ -1003,10 +1004,14 @@ impl TokenManager {
             validation.leeway = 60;
             validation.set_issuer(&issuers);
             match decode::<ServiceAccountClaims>(token, key, &validation) {
-                Ok(data) => {
-                    decoded = Some(data.claims);
-                    break;
-                }
+                // `tok.Claims` decodes the time claims along with the rest.
+                Ok(data) => match not_before(token) {
+                    Ok(nbf) => {
+                        decoded = Some((data.claims, nbf));
+                        break;
+                    }
+                    Err(e) => errors.push(e),
+                },
                 Err(e) if matches!(e.kind(), jsonwebtoken::errors::ErrorKind::InvalidSignature) => {
                     errors.push(JOSE_CRYPTO_ERROR.to_string())
                 }
@@ -1027,7 +1032,7 @@ impl TokenManager {
                 many => format!("[{}]", many.join(", ")),
             }
         };
-        let mut claims = decoded.ok_or_else(|| invalid(aggregate()))?;
+        let (mut claims, nbf) = decoded.ok_or_else(|| invalid(aggregate()))?;
 
         // jwt.go:383-387: a token without an audience is a legacy token; it is
         // observed here, before the audience intersection can reject it.
@@ -1111,7 +1116,6 @@ impl TokenManager {
         // default 1 minute leeway, checked in go-jose's order (validation.go:97-111):
         // not-before, expiry, issued-at (claims.go:152-171).
         let now = Utc::now().timestamp();
-        let nbf = unverified_nbf(token);
         if nbf != 0 && now + 60 < nbf {
             return Err(invalid(
                 "service account token is not valid yet".to_string(),
@@ -1178,19 +1182,27 @@ fn parse_signed_header_alg(token: &str) -> Option<(Option<Algorithm>, String, St
     Some((alg, kid, alg_str))
 }
 
-/// The `nbf` claim of a token whose signature has already been verified
-/// (0 when absent): `ServiceAccountClaims` does not carry it.
-fn unverified_nbf(token: &str) -> i64 {
-    let Some(payload) = token.split('.').nth(1) else {
-        return 0;
-    };
-    let Ok(bytes) = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(payload) else {
-        return 0;
-    };
-    serde_json::from_slice::<serde_json::Value>(&bytes)
-        .ok()
-        .and_then(|v| v["nbf"].as_i64())
-        .unwrap_or(0)
+/// The `nbf` claim of a token whose signature has already been verified (0 when
+/// absent or null): `ServiceAccountClaims` does not carry it. Port of go-jose's
+/// `NumericDate.UnmarshalJSON` (jwt/claims.go:64): a value that is not a number
+/// is an error, not an absent claim, and a fraction is truncated.
+fn not_before(token: &str) -> std::result::Result<i64, String> {
+    token
+        .split('.')
+        .nth(1)
+        .and_then(|p| {
+            base64::engine::general_purpose::URL_SAFE_NO_PAD
+                .decode(p)
+                .ok()
+        })
+        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+        .and_then(|v| match &v["nbf"] {
+            serde_json::Value::Null => Some(0),
+            n => n.as_i64().or_else(|| n.as_f64().map(|f| f as i64)),
+        })
+        .ok_or_else(|| {
+            "go-jose/go-jose/jwt: expected number value to unmarshal NumericDate".to_string()
+        })
 }
 
 /// Bootstrap Token for node join and authentication

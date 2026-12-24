@@ -168,6 +168,51 @@ fn expired_token_is_rejected() {
     assert!(tm.authenticate_token(&token, None).is_err());
 }
 
+/// go-jose `NumericDate.UnmarshalJSON` (jwt/claims.go): anything but a number is
+/// a decoding error, never an absent claim (GHSA-h395-gr6q-cpjc is the same
+/// confusion in jsonwebtoken), and a fraction is truncated.
+#[test]
+fn malformed_not_before_is_not_treated_as_absent() {
+    let tm = manager(&opts(&["rsa.pub"]));
+    let check = |nbf: Value| {
+        let mut c = upstream_claims(ISSUER, json!(ISSUER));
+        c["nbf"] = nbf;
+        tm.authenticate_token(&sign(Algorithm::RS256, rsa_key(), None, &c), None)
+            .map_err(|e| e.to_string())
+    };
+    let future = now() + 3600;
+    for bad in [json!(future.to_string()), json!(true)] {
+        let err = check(bad.clone()).expect_err(&bad.to_string());
+        assert!(
+            err.contains("expected number value to unmarshal NumericDate"),
+            "{bad}: {err}"
+        );
+    }
+    // jsonwebtoken itself refuses an array, with its own message.
+    assert!(check(json!([future])).is_err());
+    let err = check(json!(future as f64 + 0.5)).unwrap_err();
+    assert!(err.contains("not valid yet"), "{err}");
+    // A `*NumericDate` stays nil for null.
+    assert!(check(Value::Null).is_ok());
+    assert!(check(json!(now() as f64 - 0.5)).is_ok());
+}
+
+/// A malformed `exp` must not make a token valid forever.
+#[test]
+fn malformed_expiry_is_rejected() {
+    let tm = manager(&opts(&["rsa.pub"]));
+    for bad in [
+        json!("never"),
+        json!((now() - 3600).to_string()),
+        json!(true),
+    ] {
+        let mut c = upstream_claims(ISSUER, json!(ISSUER));
+        c["exp"] = bad.clone();
+        let token = sign(Algorithm::RS256, rsa_key(), None, &c);
+        assert!(tm.authenticate_token(&token, None).is_err(), "{bad}");
+    }
+}
+
 #[test]
 fn not_yet_valid_token_is_rejected() {
     let tm = manager(&opts(&["rsa.pub"]));

@@ -266,6 +266,18 @@ mod tests {
         );
     }
 
+    /// The output type is inferred (compile.go:166-203) (#3277).
+    #[test]
+    fn create_rejects_a_dyn_match_condition() {
+        let mut p = valid();
+        p.spec.as_mut().unwrap().match_conditions = Some(
+            serde_json::from_value(json!([{"name": "c", "expression": "object.spec.replicas"}]))
+                .unwrap(),
+        );
+        let errs = create_errors(&p);
+        assert!(errs.contains("must evaluate to bool but got dyn"), "{errs}");
+    }
+
     /// `validateMatchCondition` (validation.go:984-997) under the mutating
     /// policy's `spec.matchConditions`.
     #[test]

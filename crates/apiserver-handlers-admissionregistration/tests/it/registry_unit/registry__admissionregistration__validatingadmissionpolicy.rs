@@ -245,6 +245,19 @@ mod match_condition_compile_tests {
         );
     }
 
+    /// The output type is inferred (compile.go:166-203) (#3277).
+    #[test]
+    fn create_rejects_a_dyn_match_condition() {
+        let p = policy(json!([{"name": "c", "expression": "object.spec.replicas"}]));
+        let errs =
+            RestCreateStrategy::validate(&Strategy::default(), &RequestContext::new(None), &p);
+        assert!(
+            messages(&errs).contains("must evaluate to bool but got dyn"),
+            "{}",
+            messages(&errs)
+        );
+    }
+
     /// `validateMatchCondition` (validation.go:984-997).
     #[test]
     fn create_rejects_a_match_condition_that_does_not_compile() {

@@ -9,7 +9,9 @@ use kubernetes_rs_cel::cel_regex::{compile_field_error, program_failure};
 use kubernetes_rs_cel::cel_versions::{self, EnvSet, EnvType};
 use kubernetes_rs_common::authz::Authorizer;
 
-use kubernetes_rs_cel::cel_mutation_types::{observe_expression, PolicyExpression};
+use kubernetes_rs_cel::cel_mutation_types::{
+    match_condition_type_failure, observe_expression, PolicyExpression,
+};
 use kubernetes_rs_common::resources::validating_admission_policy::{
     ValidatingAdmissionPolicySpec, ValidatingAdmissionPolicyStatus,
 };
@@ -301,7 +303,7 @@ pub fn validate_in(
 /// :619-628). The stateless compiler has `params` only with a `paramKind`
 /// (`allowParamsInMatchConditions`, :788) and no `variables`; the output must
 /// be `bool` (`MatchCondition.ReturnTypes`, matcher.go:49-51;
-/// compile.go:189-203). Inference-dependent output types are #3277.
+/// compile.go:166-203), inferred by the type checker.
 fn compile_errors(
     obj: &ValidatingAdmissionPolicy,
     ignore_match_conditions: bool,
@@ -343,29 +345,14 @@ pub fn compile_errors_in(
         // `validateMatchConditionsExpression` (:1100-1104), keyed by the trimmed
         // expression `validateMatchCondition` passes (:988-991).
         let env_type = env_type_of(&preexisting.match_condition_expressions, expression);
-        let probe = mutation_env_failure(expression, &env, ExpectedOutput::Bool)
-            .or_else(|| cel_versions::compile_failure(expression, env_set, env_type))
-            .or_else(|| program_failure(expression));
         let path = Path::new("spec")
             .child("matchConditions")
             .index(i)
             .child("expression");
-        observe_expression(
-            &obj.metadata.name,
-            &path.to_string(),
-            env_set,
-            env_type,
-            &PolicyExpression {
-                expression,
-                has_params: env.has_params,
-                has_authorizer: true,
-                has_patch_types: false,
-                expected: ExpectedOutput::Bool,
-                variables: &[],
-                no_variables: true,
-            },
-            &probe,
-        );
+        let probe = match_condition_type_failure(env_set, env_type, expression, env.has_params)
+            .or_else(|| mutation_env_failure(expression, &env, ExpectedOutput::Bool))
+            .or_else(|| cel_versions::compile_failure(expression, env_set, env_type))
+            .or_else(|| program_failure(expression));
         if let Some(detail) = probe {
             errs.push(compile_field_error(&path, expression, detail));
         }

@@ -84,6 +84,32 @@ mod preexisting_expression_tests {
         assert!(errors(&other, Some(&c)).contains("undeclared reference to 'semver'"));
     }
 
+    /// `CompileCELExpression` type-checks and requires the exact output type
+    /// `bool` (compile.go:166-203; `dyn` does not match) (#3277).
+    #[test]
+    fn match_condition_output_type_is_inferred() {
+        for (expression, detail) in [
+            ("object.spec.replicas", "must evaluate to bool but got dyn"),
+            ("1 + 1", "must evaluate to bool but got int"),
+            ("request.name", "must evaluate to bool but got string"),
+            ("request.nope == 'a'", "undefined field 'nope'"),
+            ("params.x == 1", "undeclared reference to 'params'"),
+        ] {
+            let got = errors(&config(expression), None);
+            assert!(got.contains(detail), "{expression}: {got}");
+        }
+        for expression in [
+            "request.dryRun",
+            "request.userInfo.username == 'a' || 'g' in request.userInfo.groups",
+            "namespaceObject.metadata.name == 'a'",
+            "authorizer.group('').resource('pods').check('create').allowed()",
+            "object.metadata.labels.all(k, k.startsWith('a'))",
+            "has(object.spec) && oldObject == null",
+        ] {
+            assert_eq!(errors(&config(expression), None), "", "{expression}");
+        }
+    }
+
     /// The mutating finder collects the same set (:288-295).
     #[test]
     fn mutating_finder_collects_every_webhooks_expressions() {

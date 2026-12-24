@@ -10,7 +10,9 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use kubernetes_rs_cel::cel_env::{mutation_env_failure, ExpectedOutput, MutationEnv};
-use kubernetes_rs_cel::cel_mutation_types::{observe_expression, PolicyExpression};
+use kubernetes_rs_cel::cel_mutation_types::{
+    match_condition_type_failure, observe_expression, PolicyExpression,
+};
 use kubernetes_rs_cel::cel_regex::{compile_field_error, program_failure};
 use kubernetes_rs_cel::cel_versions::{self, EnvSet, EnvType};
 use kubernetes_rs_common::authz::Authorizer;
@@ -183,15 +185,18 @@ pub fn compile_errors_in(
                 } else {
                     EnvType::NewExpressions
                 };
-                errs.extend(compile_error(
-                    &policy,
-                    expression,
-                    &env,
-                    ExpectedOutput::Bool,
-                    env_set,
-                    env_type,
-                    &path,
-                ));
+                match match_condition_type_failure(env_set, env_type, expression, has_params) {
+                    Some(detail) => errs.push(compile_field_error(&path, expression, detail)),
+                    None => errs.extend(compile_error(
+                        &policy,
+                        expression,
+                        &env,
+                        ExpectedOutput::Bool,
+                        env_set,
+                        env_type,
+                        &path,
+                    )),
+                }
             }
         }
     }

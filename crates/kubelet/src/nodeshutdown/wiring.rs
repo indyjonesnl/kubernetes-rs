@@ -13,6 +13,7 @@
 //!   (`pkg/kubelet/volumemanager/volume_manager.go:513-527`)
 
 use crate::cri_runtime::runtime::TerminatedPodStatuses;
+use crate::lifecycle::PodGracePeriods;
 use std::collections::HashMap;
 use std::future::Future;
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -244,7 +245,7 @@ const STATUS_UPDATE_ATTEMPTS: usize = 5;
 /// 2. wait for the pod's in-flight `sync_pod` (the shared `SyncLocks` key), so
 ///    the kill is serialized after it, as a `SyncPodKill` queued on the pod's
 ///    one worker is, then stop it through `stop_pod`, UID-scoped, with
-///    `gracePeriodOverride` else `terminationGracePeriodSeconds` else 0, within
+///    the effective grace period ([`PodGracePeriods`]), within
 ///    `kill_pod_timeout` (exceeding it records `ExceededGracePeriod`);
 /// 3. reconcile the container statuses from the runtime read after the stop
 ///    (`SyncTerminatingPod`: `GetPodStatus` then `generateAPIPodStatus`,
@@ -262,6 +263,7 @@ pub fn kill_pod_now(
     handle: Handle,
     storage: Arc<impl Storage + 'static>,
     pod_states: PodStates,
+    grace_periods: Arc<PodGracePeriods>,
     sync_locks: Arc<SyncLocks>,
     stop_pod: StopPodFn,
     recorder: Arc<dyn EventRecorder>,
@@ -272,7 +274,8 @@ pub fn kill_pod_now(
               grace_period_override: Option<i64>,
               status_mut: PodStatusFn<'_>|
               -> Result<(), String> {
-            let grace_period = grace_period_override
+            // `killPodNow`'s own wait budget (pod_workers.go:1685-1702).
+            let requested_grace_period = grace_period_override
                 .or_else(|| {
                     pod.spec
                         .as_ref()
@@ -300,13 +303,19 @@ pub fn kill_pod_now(
                 pod.metadata.namespace.as_deref().unwrap_or("default"),
                 pod.metadata.name
             );
-            let stop_inner = stop_pod(pod.clone(), grace_period);
+            // `UpdatePod` records the request on arrival (pod_workers.go:925),
+            // and the worker reads the latest period when it gets to the kill:
+            // another kill may shorten it while this one waits its turn.
+            grace_periods.effective(pod, grace_period_override);
+            let (stop_pod, periods, pod_to_stop) =
+                (stop_pod.clone(), grace_periods.clone(), pod.clone());
             let locks = sync_locks.clone();
             let stop = async move {
                 let _serialized = locks.acquire(lock_key).await;
-                stop_inner.await
+                let grace_period = periods.effective(&pod_to_stop, grace_period_override);
+                stop_pod(pod_to_stop, grace_period).await
             };
-            let timeout = kill_pod_timeout(grace_period);
+            let timeout = kill_pod_timeout(requested_grace_period);
             let stopped =
                 match block_on(
                     &handle,
@@ -580,10 +589,51 @@ mod tests {
             rt.handle().clone(),
             storage,
             st,
+            Arc::new(PodGracePeriods::default()),
             Arc::new(SyncLocks::new()),
             stop,
             events,
         )
+    }
+
+    #[test]
+    fn a_queued_kill_uses_the_period_shortened_while_it_waited() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let used = Arc::new(Mutex::new(Vec::new()));
+        let record = used.clone();
+        let stop: StopPodFn = Arc::new(move |_, grace| {
+            record.lock().unwrap().push(grace);
+            Box::pin(async { Ok(None) })
+        });
+        let periods = Arc::new(PodGracePeriods::default());
+        let locks = Arc::new(SyncLocks::new());
+        let st = states();
+        let kill = kill_pod_now(
+            rt.handle().clone(),
+            Arc::new(StorageBackend::new_memory()),
+            st.clone(),
+            periods.clone(),
+            locks.clone(),
+            stop,
+            Arc::new(Events(Mutex::new(vec![]))),
+        );
+        let p = pod("queued", "u-q");
+        // The pod's in-flight sync.
+        let in_flight = locks.try_acquire("default/queued").unwrap();
+        let target = p.clone();
+        let first = std::thread::spawn(move || {
+            let mut mutate = |_: &mut PodStatus| {};
+            kill(&target, false, Some(20), &mut mutate)
+        });
+        while !is_pod_termination_requested(&st, "u-q") {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        std::thread::sleep(Duration::from_millis(200));
+        // A second kill arrives behind it with a shorter period.
+        assert_eq!(periods.effective(&p, Some(7)), 7);
+        drop(in_flight);
+        first.join().unwrap().unwrap();
+        assert_eq!(*used.lock().unwrap(), vec![7]);
     }
 
     #[test]

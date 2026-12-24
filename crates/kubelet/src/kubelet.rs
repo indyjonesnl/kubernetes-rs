@@ -694,6 +694,8 @@ pub struct Kubelet {
     /// Last `PodSandboxChanged` per pod UID, for
     /// `PodReadyToStartContainers`.
     sandbox_changed: Mutex<HashMap<String, bool>>,
+    /// `podSyncStatus.gracePeriod` of the pods in `pod_states`.
+    grace_periods: Arc<crate::lifecycle::PodGracePeriods>,
     /// `KubeletConfiguration.nodeStatusUpdateFrequency`: how often the
     /// heartbeat loop computes and posts NodeStatus. Upstream
     /// `Kubelet.nodeStatusUpdateFrequency` (pkg/kubelet/kubelet.go:624),
@@ -1514,6 +1516,7 @@ impl Kubelet {
             metrics_port,
             pod_manifest_path: None,
             sandbox_changed: Default::default(),
+            grace_periods: Default::default(),
             node_status_update_frequency: Duration::from_secs(10),
             kernel_memcg_notification: false,
             threshold_notifiers: Default::default(),
@@ -2276,6 +2279,7 @@ impl Kubelet {
             handle.clone(),
             self.storage.clone(),
             self.pod_states.clone(),
+            self.grace_periods.clone(),
             self.pod_sync_locks.clone(),
             stop_pod,
             recorder,
@@ -4129,9 +4133,10 @@ impl Kubelet {
                 // effective grace period (pod_workers.go:925-931); the 1s
                 // override is only for runtime pods unknown to it
                 // (kubelet_pods.go:1415-1425), the branch below.
-                let grace = crate::lifecycle::calculate_effective_grace_period(pod);
-                if let Err(e) = self.runtime.stop_pod_for(pod, grace).await {
-                    warn!("Failed to stop orphaned pod {}: {}", deleted_key, e);
+                let grace = self.grace_periods.effective(pod, None);
+                match self.runtime.stop_pod_for(pod, grace).await {
+                    Ok(()) => self.grace_periods.forget(&pod.metadata.uid),
+                    Err(e) => warn!("Failed to stop orphaned pod {}: {}", deleted_key, e),
                 }
             } else {
                 // No cached spec — stop with 1s grace, no preStop hooks
@@ -4765,6 +4770,7 @@ impl Kubelet {
             // Volumes are cleaned by stop_pod_for during TerminatingPod.
             // Remove pod worker state — K8s HandlePodCleanups removes finished workers
             self.pod_states.lock().unwrap().remove(pod_uid);
+            self.grace_periods.forget(pod_uid);
             self.sandbox_changed.lock().unwrap().remove(pod_uid);
             return Ok(());
         }
@@ -4814,7 +4820,7 @@ impl Kubelet {
                 }
             }
 
-            let grace_period = crate::lifecycle::set_termination_grace_period(pod, None);
+            let grace_period = self.grace_periods.effective(pod, None);
 
             // Stop the pod containers, executing preStop lifecycle hooks.
             // K8s ref: pkg/kubelet/kuberuntime/kuberuntime_container.go:849
@@ -4902,7 +4908,7 @@ impl Kubelet {
                         let _ = self.storage.update_status(&key, &failed_pod).await;
                         // The same kill as for any pod that finished on its
                         // own: the dead containers stay for their logs.
-                        let grace = crate::lifecycle::set_termination_grace_period(pod, None);
+                        let grace = self.grace_periods.effective(pod, None);
                         if let Err(e) = self.runtime.kill_finished_pod(pod, grace).await {
                             warn!("Error stopping pod {}/{}: {}", namespace, pod_name, e);
                         }

@@ -534,6 +534,42 @@ fn kill_pod_func_fails_and_stays_terminating_when_a_container_will_not_stop() {
 
 #[test]
 #[serial_test::serial]
+fn a_retried_kill_never_lengthens_the_grace_period() {
+    // `calculateEffectiveGracePeriod` (pod_workers.go:1001-1031): the period a
+    // termination started with is kept and can only decrease.
+    run(|| async {
+        let t = new_test_kubelet().await;
+        let p = pod("default", "short", "uid-short");
+        store(&t, &p).await;
+        t.kubelet.sync_pod(&p).await.unwrap();
+        let before: Pod = t.storage.get("/registry/pods/default/short").await.unwrap();
+
+        // The kills fail before any `StopContainer`, so the containers are
+        // still running for the retry.
+        t.fake.fail_list_containers("runtime cannot list");
+        let cb = t
+            .kubelet
+            .shutdown_callbacks(tokio::runtime::Handle::current(), Arc::new(NoEvents));
+        for grace in [7, 20] {
+            let kill = cb.kill_pod_func.clone();
+            let target = before.clone();
+            on_thread(move || {
+                let mut mutate = mark_shutdown;
+                kill(&target, false, Some(grace), &mut mutate)
+            })
+            .await
+            .expect_err("ListContainers fails");
+        }
+        assert!(t.fake.stop_timeouts().is_empty());
+
+        t.fake.clear_list_containers_failure();
+        t.kubelet.sync_pod(&before).await.unwrap();
+        assert_eq!(t.fake.stop_timeouts(), vec![7]);
+    });
+}
+
+#[test]
+#[serial_test::serial]
 fn kill_pod_func_stops_every_sandbox_of_the_pod_uid() {
     // `killPodWithSyncResult` stops all `runningPod.Sandboxes`; a stale
     // sandbox next to the live one must not be left behind.

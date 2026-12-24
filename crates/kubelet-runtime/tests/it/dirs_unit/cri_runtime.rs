@@ -1302,6 +1302,90 @@ mod fake_cri_tests {
         assert_eq!(ids.len(), 2, "{ids:?}");
     }
 
+    fn sidecar_pod() -> kubernetes_rs_common::resources::Pod {
+        serde_json::from_value(serde_json::json!({
+            "apiVersion": "v1",
+            "kind": "Pod",
+            "metadata": {"name": "p", "namespace": "default", "uid": "uid-r"},
+            "spec": {
+                "initContainers": [{
+                    "name": "sidecar",
+                    "image": "busybox",
+                    "restartPolicy": "Always",
+                    "startupProbe": {"exec": {"command": ["cat", "/tmp/startup"]}}
+                }],
+                "containers": [{"name": "app", "image": "busybox"}]
+            }
+        }))
+        .unwrap()
+    }
+
+    fn container_names(fake: &FakeCri) -> Vec<String> {
+        fake.containers().into_iter().map(|(id, _)| id).collect()
+    }
+
+    /// `computeInitContainerActions` (kuberuntime_container.go:1124-1150): a
+    /// restartable init container with a startup probe holds back everything
+    /// after it until `startupManager` reports success.
+    #[tokio::test]
+    async fn an_unstarted_sidecar_holds_back_the_app_containers() {
+        let fake = FakeCri::new();
+        fake.add_image("busybox");
+        fake.add_image("busybox:latest");
+        let (mut cri, rt, _tmp) = setup_client(&fake).await;
+        let mut pod = sidecar_pod();
+        run_sandbox_only(&mut cri, &pod).await;
+
+        rt.start_pod(&pod).await.unwrap();
+        assert_eq!(container_names(&fake).len(), 1, "{:?}", fake.containers());
+        rt.start_pod(&pod).await.unwrap();
+        assert_eq!(container_names(&fake).len(), 1, "{:?}", fake.containers());
+        assert_eq!(
+            rt.compute_init_container_actions(&pod).await,
+            (false, None, false)
+        );
+
+        // The probe workers read the published status.
+        pod.status = Some(kubernetes_rs_common::resources::PodStatus {
+            init_container_statuses: rt.get_init_container_statuses(&pod).await,
+            ..Default::default()
+        });
+        rt.check_liveness(&pod).await.unwrap();
+
+        assert_eq!(
+            rt.compute_init_container_actions(&pod).await,
+            (true, None, false)
+        );
+        rt.start_pod(&pod).await.unwrap();
+        assert_eq!(container_names(&fake).len(), 2, "{:?}", fake.containers());
+    }
+
+    /// An exited sidecar that never started is restarted before anything after
+    /// it runs (`computeInitContainerActions`, the `ContainerStateExited` arm).
+    #[tokio::test]
+    async fn an_exited_sidecar_that_never_started_is_retried() {
+        let fake = FakeCri::new();
+        let (rt, _tmp) = runtime_on(&fake).await;
+        instance(&fake, "s0", "sidecar", ContainerState::ContainerExited, 1);
+        assert_eq!(
+            rt.compute_init_container_actions(&sidecar_pod()).await,
+            (false, Some(0), true)
+        );
+    }
+
+    /// Once an app container runs, initialization is over (`podHasInitialized`).
+    #[tokio::test]
+    async fn a_running_app_container_ends_the_sidecar_gate() {
+        let fake = FakeCri::new();
+        let (rt, _tmp) = runtime_on(&fake).await;
+        instance(&fake, "s0", "sidecar", ContainerState::ContainerRunning, 1);
+        instance(&fake, "a0", "app", ContainerState::ContainerRunning, 1);
+        assert_eq!(
+            rt.compute_init_container_actions(&sidecar_pod()).await,
+            (true, None, false)
+        );
+    }
+
     /// Run `start_pod` on a sandbox that already holds `seeded` instances.
     async fn start_pod_over(
         pod: &kubernetes_rs_common::resources::Pod,

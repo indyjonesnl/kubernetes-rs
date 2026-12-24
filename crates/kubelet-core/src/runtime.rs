@@ -515,6 +515,13 @@ pub enum InitContainerObserved {
     Running,
     /// Container has exited with the given exit code.
     Exited(i32),
+    /// A restartable init container with a startup probe, not yet created,
+    /// while initialization is still going on.
+    SidecarPending,
+    /// The same, running, with no startup success yet.
+    SidecarStarting,
+    /// The same, exited before its startup probe succeeded.
+    SidecarExited,
 }
 
 /// Decision the kubelet's reconcile loop should take for a pod's init
@@ -581,19 +588,34 @@ pub fn decide_next_init_action(pod: &Pod, observed: &[InitContainerObserved]) ->
         != "Never";
 
     for (i, ic) in init_containers.iter().enumerate() {
-        // Sidecar init containers (KEP-753) run alongside app containers
-        // and do NOT gate app-container startup, so skip them here.
-        let is_sidecar = ic.restart_policy.as_deref() == Some("Always");
-        if is_sidecar {
-            continue;
-        }
-
         let obs = observed
             .get(i)
             .copied()
             .unwrap_or(InitContainerObserved::NotStarted);
 
+        // A sidecar (KEP-753) is not waited to completion, but one with a
+        // startup probe holds back what follows until the probe succeeds
+        // (`computeInitContainerActions`, kuberuntime_container.go:1124-1150).
+        // The runtime reports that with the `Sidecar*` observations.
+        if ic.restart_policy.as_deref() == Some("Always") {
+            let (next_index, should_retry) = match obs {
+                InitContainerObserved::SidecarPending => (Some(i), false),
+                InitContainerObserved::SidecarStarting => (None, false),
+                InitContainerObserved::SidecarExited => (Some(i), true),
+                _ => continue,
+            };
+            return InitAction {
+                all_init_done: false,
+                next_index,
+                should_retry,
+            };
+        }
+
         match obs {
+            // Only reported for sidecars, handled above.
+            InitContainerObserved::SidecarPending
+            | InitContainerObserved::SidecarStarting
+            | InitContainerObserved::SidecarExited => continue,
             InitContainerObserved::Running => {
                 // Current init container is still running — wait for it.
                 return InitAction {

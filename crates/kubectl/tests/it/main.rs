@@ -48,6 +48,7 @@ mod get_label_columns;
 mod get_managed_fields;
 mod get_multiple_names;
 mod get_raw_subresource;
+mod get_watch_events;
 mod get_watch_name;
 mod get_watch_printers;
 mod go_filepath;

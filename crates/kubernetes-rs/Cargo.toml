@@ -52,7 +52,8 @@ kubernetes-rs-client = { path = "../client" }
 kubernetes-rs-streamproxy = { path = "../streamproxy" }
 base64 = { workspace = true }
 rcgen = { workspace = true }
-rsa = { version = "0.9", features = ["sha2", "pem"] }
+getrandom = { version = "0.4", features = ["sys_rng"] }
+rsa = "0.10"
 time = "0.3"
 x509-parser = { version = "0.16", features = ["verify"] }
 kubernetes-rs-storage = { path = "../storage" }

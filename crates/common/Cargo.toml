@@ -60,7 +60,8 @@ prost.workspace = true
 p256 = "0.13"
 p384 = "0.13"
 p521 = "0.13"
-rsa = { version = "0.9", features = ["sha2"] }
+getrandom = { version = "0.4", features = ["sys_rng"] }
+rsa = "0.10"
 # Validity window of generated self-signed serving certs (rcgen takes `time` types).
 time = "0.3"
 cbc = { version = "0.1", features = ["alloc"] }

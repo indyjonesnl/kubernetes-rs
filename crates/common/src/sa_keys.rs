@@ -198,14 +198,21 @@ struct ParsedPrivate {
 }
 
 fn parse_private_block(der: &[u8]) -> Option<ParsedPrivate> {
-    use rsa::pkcs1::{DecodeRsaPrivateKey, EncodeRsaPrivateKey};
-    use rsa::pkcs8::{DecodePrivateKey, EncodePublicKey};
+    // `rsa` is on a newer `pkcs8` than the p256/p384/p521 crates, so its key
+    // codec traits are different traits: keep them scoped to the RSA block.
+    use p256::pkcs8::{DecodePrivateKey, EncodePublicKey};
 
     // parseRSAPrivateKey: PKCS#1 then PKCS#8.
-    let rsa_key = rsa::RsaPrivateKey::from_pkcs1_der(der)
-        .or_else(|_| rsa::RsaPrivateKey::from_pkcs8_der(der))
-        .ok();
+    let rsa_key = {
+        use rsa::pkcs1::DecodeRsaPrivateKey;
+        use rsa::pkcs8::DecodePrivateKey;
+        rsa::PrivateKey::from_pkcs1_der(der)
+            .or_else(|_| rsa::PrivateKey::from_pkcs8_der(der))
+            .ok()
+    };
     if let Some(key) = rsa_key {
+        use rsa::pkcs1::EncodeRsaPrivateKey;
+        use rsa::pkcs8::EncodePublicKey;
         let spki = key.to_public_key().to_public_key_der().ok()?;
         let pkcs1 = key.to_pkcs1_der().ok()?;
         let pem = pem_encode("RSA PRIVATE KEY", pkcs1.as_bytes());

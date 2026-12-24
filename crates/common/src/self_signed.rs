@@ -93,9 +93,8 @@ pub fn generate_self_signed_cert_key_with_options(
     }
     let valid_to = valid_from + time::Duration::seconds(max_age.as_secs() as i64);
 
-    let new_rsa = || -> Result<(rsa::RsaPrivateKey, KeyPair), String> {
-        let key =
-            rsa::RsaPrivateKey::new(&mut rsa::rand_core::OsRng, 2048).map_err(|e| e.to_string())?;
+    let new_rsa = || -> Result<(rsa::PrivateKey, KeyPair), String> {
+        let key = rsa::PrivateKey::new(&mut getrandom::SysRng, 2048).map_err(|e| e.to_string())?;
         let der = key.to_pkcs8_der().map_err(|e| e.to_string())?;
         let pair = KeyPair::try_from(der.as_bytes()).map_err(|e| e.to_string())?;
         Ok((key, pair))
@@ -191,10 +190,7 @@ pub fn generate_self_signed_cert_key_with_options(
 }
 
 fn getrandom_fill(buf: &mut [u8]) -> Result<(), String> {
-    use rsa::rand_core::RngCore;
-    rsa::rand_core::OsRng
-        .try_fill_bytes(buf)
-        .map_err(|e| e.to_string())
+    getrandom::fill(buf).map_err(|e| e.to_string())
 }
 
 /// `os.WriteFile(path, data, 0600)`.

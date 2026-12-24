@@ -1060,21 +1060,27 @@ pub fn generate_key_and_proof(
     let digest = Sha256::digest(to_be_signed);
     let (priv_der, pub_der, sig): (Vec<u8>, Vec<u8>, Vec<u8>) = match key_type {
         "RSA3072" | "RSA4096" => {
+            // `rsa` is on newer `pkcs8`/`digest`/`rand_core` releases than the
+            // curve crates below; these shadow the outer traits for this arm.
+            use rsa::pkcs8::{EncodePrivateKey, EncodePublicKey};
             let bits = if key_type == "RSA3072" { 3072 } else { 4096 };
-            let key = rsa::RsaPrivateKey::new(&mut OsRng, bits)
+            let key = rsa::PrivateKey::new(&mut getrandom::SysRng, bits)
                 .map_err(|e| anyhow!("while generating RSA {bits} key: {e}"))?;
             // `rsa.SignPSS(rand.Reader, key, SHA256, digest, nil)`: nil opts =
             // PSSSaltLengthAuto = the maximum salt, `emLen - hLen - 2`.
-            let em_len = (rsa::traits::PublicKeyParts::n(&key).bits() - 1).div_ceil(8);
+            let em_len = (bits - 1).div_ceil(8);
             let salt_len = em_len.saturating_sub(digest.len() + 2);
-            let signer = rsa::pss::SigningKey::<Sha256>::new_with_salt_len(key.clone(), salt_len);
+            let signer =
+                rsa::pss::SigningKey::<rsa::sha2::Sha256>::new_with_salt_len(key.clone(), salt_len);
             let sig = rsa::signature::hazmat::RandomizedPrehashSigner::sign_prehash_with_rng(
-                &signer, &mut OsRng, &digest,
+                &signer,
+                &mut getrandom::SysRng,
+                &digest,
             )
             .map_err(|e| anyhow!("while signing proof: {e}"))?;
             (
                 key.to_pkcs8_der()?.as_bytes().to_vec(),
-                rsa::RsaPublicKey::from(&key)
+                rsa::PublicKey::from(&key)
                     .to_public_key_der()?
                     .as_bytes()
                     .to_vec(),

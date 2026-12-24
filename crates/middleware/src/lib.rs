@@ -732,6 +732,23 @@ fn forbidden(message: &str) -> Response {
         .into_response()
 }
 
+/// "clear all the impersonation headers from the request"
+/// (filters/impersonation/impersonation.go:172-180).
+fn clear_impersonation_headers(headers: &mut axum::http::HeaderMap) {
+    let prefix = IMPERSONATE_EXTRA_PREFIX.to_ascii_lowercase();
+    let extra: Vec<_> = headers
+        .keys()
+        .filter(|n| n.as_str().starts_with(&prefix))
+        .cloned()
+        .collect();
+    for name in extra {
+        headers.remove(name);
+    }
+    headers.remove(IMPERSONATE_USER_HEADER);
+    headers.remove(IMPERSONATE_GROUP_HEADER);
+    headers.remove(IMPERSONATE_UID_HEADER);
+}
+
 /// Apply inbound impersonation to `requestor` if the request carries the
 /// `Impersonate-*` headers. The original caller must hold the `impersonate`
 /// verb on every requested subject (authorized via `authorizer`) before the
@@ -1431,6 +1448,13 @@ pub async fn auth_middleware(
     );
     drop(authentication_latency);
 
+    // "authorization header is not required anymore in case of a successful
+    // authentication" (filters/authentication.go:88-89): nothing downstream,
+    // the proxy subresources among them, may see the caller's credential.
+    request
+        .headers_mut()
+        .remove(axum::http::header::AUTHORIZATION);
+
     // `WithAuthentication` deletes the standard front-proxy headers, and any
     // custom ones, from every request that got past authentication so nothing
     // downstream can mistake them for a verified identity
@@ -1446,6 +1470,10 @@ pub async fn auth_middleware(
     let impersonation_started = std::time::Instant::now();
     let (user, impersonator) = apply_impersonation(request.headers(), user, &authorizer).await?;
     filter_latency::track_impersonation_completed(&request, impersonation_started);
+
+    if impersonator.is_some() {
+        clear_impersonation_headers(request.headers_mut());
+    }
 
     // Insert UserInfo into request extensions
     request.extensions_mut().insert(AuthContext { user });

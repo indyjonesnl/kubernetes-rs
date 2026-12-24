@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use axum::{
     body::{to_bytes, Body},
-    http::{header, Request, StatusCode},
+    http::{header, HeaderMap, Request, StatusCode},
     middleware::from_fn,
     routing::get,
     Extension, Json, Router,
@@ -52,9 +52,16 @@ fn app(tokens: Arc<TokenManager>, storage: Arc<StorageBackend>) -> Router {
     Router::new()
         .route(
             "/api/v1/pods",
-            get(|Extension(ctx): Extension<AuthContext>| async move {
-                Json(json!({"user": ctx.user.username, "groups": ctx.user.groups}))
-            }),
+            get(
+                |Extension(ctx): Extension<AuthContext>, headers: HeaderMap| async move {
+                    let names: Vec<&str> = headers.keys().map(|k| k.as_str()).collect();
+                    Json(json!({
+                        "user": ctx.user.username,
+                        "groups": ctx.user.groups,
+                        "headers": names,
+                    }))
+                },
+            ),
         )
         .layer(from_fn(auth_middleware))
         .layer(Extension(tokens))
@@ -186,4 +193,30 @@ async fn static_token_is_accepted_with_custom_api_audiences() {
     let (s, v) = get_as(app(tm, st), "static-tok").await;
     assert_eq!(s, StatusCode::OK);
     assert_eq!(v["user"], "static-user");
+}
+
+/// `WithAuthentication` deletes `Authorization` once the request is
+/// authenticated (filters/authentication.go:88-89), and the impersonation
+/// filter deletes the impersonation headers it acted on
+/// (filters/impersonation/impersonation.go:172-180), so no handler (the node,
+/// pod and service proxies among them) can pass them on.
+#[tokio::test]
+async fn credential_headers_do_not_reach_the_handler() {
+    let (tm, st) = fresh();
+    let req = Request::builder()
+        .uri("/api/v1/pods")
+        .header(header::AUTHORIZATION, "Bearer static-tok")
+        .header("Impersonate-User", "someone")
+        .header("Impersonate-Group", "g")
+        .header("Impersonate-Uid", "u")
+        .header("Impersonate-Extra-Scopes", "s")
+        .header("X-Other", "kept")
+        .body(Body::empty())
+        .unwrap();
+    let resp = app(tm, st).oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+    let v: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(v["user"], "someone");
+    assert_eq!(v["headers"], json!(["x-other"]));
 }

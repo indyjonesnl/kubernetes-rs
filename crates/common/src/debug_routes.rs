@@ -2,13 +2,14 @@
 //!
 //! Port of `routes.Profiling` and `routes.DebugFlags`
 //! (`staging/src/k8s.io/apiserver/pkg/server/routes/profiling.go:25-37` and
-//! `flags.go:43-98`), installed by `serveMetrics` when `enableProfiling` is
-//! set (`cmd/kube-proxy/app/server.go:475-479`). All routes are
-//! `UnlistedHandle`/`UnlistedHandlePrefix`, so they never appear in the
-//! statusz `Paths` line.
+//! `flags.go:43-98`), installed by a component when profiling is enabled:
+//! `serveMetrics` (`cmd/kube-proxy/app/server.go:475-479`) and
+//! `NewBaseHandler` (`staging/src/k8s.io/controller-manager/app/serve.go`).
+//! All routes are `UnlistedHandle`/`UnlistedHandlePrefix`, so they never appear
+//! in the statusz `Paths` line.
 //!
 //! Deviations (no Go runtime), mirroring the kubelet port
-//! (`kubernetes-rs/src/kubelet/server_debug.rs`):
+//! (`kubelet/src/server_debug.rs`):
 //! * `pprof.Index` only lists the profiles this build serves (`cmdline`,
 //!   `symbol`).
 //! * `profile`/`trace`/`heap`/`goroutine`/... are Go-runtime profiles with no
@@ -24,7 +25,7 @@ use std::sync::Arc;
 
 /// `/debug/pprof/` subtree base (profiling.go:30-38).
 pub const PPROF_BASE_PATH: &str = "/debug/pprof/";
-/// The one debug flag kube-proxy serves (`routes.DebugFlags{}.Install(proxyMux, "v", ...)`).
+/// The one debug flag served (`routes.DebugFlags{}.Install(mux, "v", ...)`).
 pub const DEBUG_FLAG_PATH: &str = "/debug/flags/v";
 
 /// `StringFlagSetterFunc` (flags.go:109-135): setter for a string flag.
@@ -57,7 +58,7 @@ pub fn parse_uint32<V: AsRef<[u8]> + ?Sized>(val: &V) -> Result<u32, String> {
 /// apply it to the tracing filter, and report the change.
 pub fn glog_setter<V: AsRef<[u8]> + ?Sized>(val: &V) -> Result<String, String> {
     let v = parse_uint32(val)?;
-    kubernetes_rs_common::tracing::set_verbosity(v).map_err(|e| e.to_string())?;
+    crate::tracing::set_verbosity(v).map_err(|e| e.to_string())?;
     Ok(format!(
         "successfully set klog.logging.verbosity to {}",
         String::from_utf8_lossy(val.as_ref())
@@ -100,7 +101,7 @@ fn nosniff(mut resp: Response) -> Response {
 }
 
 /// `DebugFlags.Index` (flags.go:65-76): the registered-flags listing.
-/// Kube-proxy's single flag is "v" (flags.go:54), always registered by
+/// The single flag is "v" (flags.go:54), always registered by
 /// `Install`, so the listing is a single `<tr>v<br>` row. The HTML shell is
 /// byte-identical to flags.go:77-94; the row is `HTMLEscapeString` of the flag
 /// name, which for "v" is unchanged.
@@ -162,8 +163,8 @@ async fn handle_pprof_endpoint(uri: Uri) -> Response {
     }
 }
 
-/// `routes.Profiling{}.Install` + `routes.DebugFlags{}.Install(proxyMux, "v", ...)`
-/// (server.go:476-479). Installed only when `enableProfiling` is true; when
+/// `routes.Profiling{}.Install` + `routes.DebugFlags{}.Install(mux, "v", ...)`.
+/// Callers install them only when `enableProfiling` is true; when
 /// false, all `/debug/*` paths answer 404 like upstream.
 pub fn install_debug_handlers(router: Router, setter: StringFlagSetter) -> Router {
     let sub_tree = format!("{PPROF_BASE_PATH}*subpath");

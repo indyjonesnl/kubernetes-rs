@@ -20,6 +20,8 @@ pub mod crd_openapi;
 pub mod crd_openapi_spec;
 pub mod csi_migration;
 pub mod csi_translation;
+#[cfg(feature = "axum-support")]
+pub mod debug_routes;
 pub mod defaults;
 pub mod diff;
 pub mod diff_schema;

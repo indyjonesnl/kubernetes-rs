@@ -21,6 +21,7 @@ mod config_set_credentials;
 mod config_set_properties;
 mod config_view;
 mod cp_file_spec;
+mod create_filename;
 mod create_generator_flags;
 mod create_service_clusterip;
 mod create_subcommand_flags;

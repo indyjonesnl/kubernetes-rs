@@ -158,9 +158,30 @@ enum Commands {
 
     /// Create a resource from a file or using subcommands
     Create {
-        /// Path to YAML file
-        #[arg(short = 'f', long)]
-        file: Option<String>,
+        /// Filename, directory, or URL to files to use to create the resource
+        #[arg(short = 'f', long = "filename", alias = "file", value_delimiter = ',')]
+        file: Vec<String>,
+
+        /// Process the directory used in -f, --filename recursively
+        #[arg(short = 'R', long)]
+        recursive: bool,
+
+        /// Process the kustomization directory
+        #[arg(short = 'k', long)]
+        kustomize: Option<String>,
+
+        /// Selector (label query) to filter on
+        #[arg(short = 'l', long)]
+        selector: Option<String>,
+
+        /// --dry-run, -o, --save-config, --validate and --field-manager
+        #[command(flatten)]
+        flags: Box<types::CreateFlags>,
+
+        /// Record current kubectl command in the resource annotation
+        /// (deprecated).
+        #[arg(long, hide = true, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
+        record: Option<bool>,
 
         /// Namespace for the resource
         #[arg(skip)]
@@ -1625,12 +1646,16 @@ fn parse_cli_or_plugin() -> Cli {
     match Cli::try_parse() {
         Ok(cli) => {
             if let Commands::Create {
-                file: None,
+                file,
+                kustomize: None,
                 subcommand: None,
                 args,
                 ..
             } = &cli.command
             {
+                if !file.is_empty() {
+                    return cli;
+                }
                 let subcommands = Cli::command()
                     .find_subcommand("create")
                     .map(|c| {
@@ -1882,29 +1907,58 @@ async fn main() -> Result<()> {
         }
         Commands::Create {
             file,
+            recursive,
+            kustomize,
+            selector,
+            flags,
+            record,
             namespace,
             subcommand,
             args,
         } => {
-            if let Some(file_path) = file {
-                commands::create::execute(&client, &file_path, namespace.as_deref()).await?;
-            } else if let Some(ref sub) = subcommand {
-                commands::create::execute_subcommand(
-                    &client,
-                    sub,
-                    namespace.as_deref().unwrap_or(&default_namespace),
-                )
-                .await?;
-            } else if !args.is_empty() {
-                commands::create::execute_inline(
-                    &client,
-                    &args,
-                    namespace.as_deref().unwrap_or(&default_namespace),
-                )
-                .await?;
+            let namespace = namespace.unwrap_or_else(|| default_namespace.clone());
+            if !file.is_empty() || kustomize.is_some() {
+                // create.go Complete.
+                if !args.is_empty() {
+                    anyhow::bail!("Unexpected args: [{}]", args.join(" "));
+                }
+                let a = commands::create::CreateFileArgs {
+                    files: file,
+                    recursive,
+                    kustomize,
+                    selector,
+                    namespace,
+                    enforce_namespace,
+                    flags: *flags,
+                    recorder: recorder(record),
+                };
+                commands::create::execute(&client, &a, &mut std::io::stdout()).await?;
             } else {
-                // create.go Validate -> RequireFilenameOrKustomize
-                anyhow::bail!("must specify one of -f and -k");
+                // cobra parses these with the subcommand's own flags wherever
+                // they are; here the parent took them, so refuse rather than
+                // drop them.
+                let defaults = types::CreateFlags::default();
+                if recursive
+                    || selector.is_some()
+                    || record.is_some()
+                    || flags.dry_run != defaults.dry_run
+                    || flags.output != defaults.output
+                    || flags.save_config != defaults.save_config
+                    || flags.validate != defaults.validate
+                    || flags.field_manager != defaults.field_manager
+                {
+                    anyhow::bail!(
+                        "flags of `kubectl create SUBCOMMAND` must follow the subcommand"
+                    );
+                }
+                if let Some(ref sub) = subcommand {
+                    commands::create::execute_subcommand(&client, sub, &namespace).await?;
+                } else if !args.is_empty() {
+                    commands::create::execute_inline(&client, &args, &namespace).await?;
+                } else {
+                    // create.go Validate -> RequireFilenameOrKustomize
+                    anyhow::bail!("must specify one of -f and -k");
+                }
             }
         }
         Commands::Delete {

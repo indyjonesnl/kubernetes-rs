@@ -13,7 +13,10 @@
 //! `CreateCommands` variant) is a separate task.
 
 use crate::commands::apply::{set_last_applied_annotation, LAST_APPLIED_ANNOTATION};
+use crate::commands::get::OutputFormat;
+use crate::commands::patch::{print_object, printer};
 use crate::discovery::RestMapper;
+use crate::printers::jsonpath::JsonPath;
 use anyhow::{Context, Result};
 use kubernetes_rs_client::http::ApiClient;
 use serde_json::Value;
@@ -28,6 +31,17 @@ pub enum DryRunStrategy {
 
 /// The `--dry-run` flag's `NoOptDefVal` (`AddDryRunFlag`): a bare `--dry-run`.
 pub const DRY_RUN_NO_OPT_DEF_VAL: &str = "unchanged";
+
+impl DryRunStrategy {
+    /// The `--dry-run` value of the strategy.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Client => "client",
+            Self::Server => "server",
+            Self::None => "none",
+        }
+    }
+}
 
 /// `GetDryRunStrategy` (helpers.go:712). Deprecation warnings go to stderr
 /// like klog.
@@ -156,6 +170,34 @@ pub fn print_obj(obj: &Value, output: &str, dry_run: DryRunStrategy) -> Result<S
     print_obj_with_operation(obj, output, &operation_text(dry_run))
 }
 
+/// `PrintFlags.ToPrinter` for `create`'s `-o`, which `Complete` calls before
+/// anything is sent: an unknown format must not create an object first. Go
+/// templates are not ported (#5332).
+pub fn create_printer(output: &str) -> Result<Option<OutputFormat>> {
+    let lower = output.to_lowercase();
+    if matches!(lower.as_str(), "" | "json" | "yaml" | "name") {
+        return printer(Some(&lower));
+    }
+    let jsonpath = ["jsonpath=", "jsonpath-as-json=", "jsonpath-file="];
+    if jsonpath.iter().any(|p| output.starts_with(p)) {
+        let format = printer(Some(output))?;
+        // `JSONPathPrintFlags.ToPrinter`: a template is required, and
+        // `NewJSONPathPrinter` parses it.
+        if let Some(OutputFormat::JsonPath(e) | OutputFormat::JsonPathAsJson(e)) = &format {
+            if e.is_empty() {
+                anyhow::bail!("template format specified but no template given");
+            }
+            JsonPath::new("out")
+                .parse(e)
+                .map_err(|err| anyhow::anyhow!("error parsing jsonpath {e}, {err}"))?;
+        }
+        return Ok(format);
+    }
+    anyhow::bail!(
+        "unable to match a printer suitable for the output format \"{output}\", allowed formats are: json,jsonpath,jsonpath-as-json,jsonpath-file,name,yaml"
+    )
+}
+
 /// `print_obj` with an explicit default-printer operation text
 /// (`NewPrintFlags("condition met")` in `kubectl wait`).
 pub fn print_obj_with_operation(obj: &Value, output: &str, operation: &str) -> Result<String> {
@@ -269,6 +311,16 @@ impl CreateSubcommandOptions {
                 m.insert("namespace".into(), Value::String(self.namespace.clone()));
             }
         }
-        print_obj(&obj, &self.output, self.dry_run)
+        let format = create_printer(&self.output)?;
+        let mut out = Vec::new();
+        print_object(
+            &mut out,
+            format.as_ref(),
+            obj,
+            "created",
+            self.dry_run.name(),
+            false,
+        )?;
+        Ok(String::from_utf8(out)?)
     }
 }

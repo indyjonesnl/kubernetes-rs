@@ -1,17 +1,24 @@
+use crate::commands::apply::collect_files;
 use crate::commands::create_common::{
-    get_dry_run_strategy, get_validation_directive, CreateSubcommandOptions, DryRunStrategy,
+    create_or_update_annotation, create_printer, create_query, get_dry_run_strategy,
+    get_validation_directive, CreateSubcommandOptions, DryRunStrategy,
 };
 pub use crate::commands::create_sources::parse_file_source;
 use crate::commands::create_sources::{self, go_marshal, DataSources};
+use crate::commands::patch::print_object;
 use crate::discovery::RestMapper;
+use crate::record::Recorder;
+use crate::resource_builder::{aggregate, file_target, read_objects, Selection};
 use crate::types::{CreateCommands, CreateFlags, SecretCommands, ServiceCommands};
-use anyhow::{Context, Result};
+use anyhow::{anyhow, Context, Result};
 use base64::Engine;
 use kubernetes_rs_client::http::ApiClient;
+use kubernetes_rs_common::label_selector::LabelSelector;
 use kubernetes_rs_validation_base::metav1::{is_dns1123_subdomain, is_valid_port_name};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::Write;
 
 // ── Subcommand dispatch ─────────────────────────────────────────────────────
 
@@ -37,6 +44,7 @@ async fn finish(
 
 /// `CreateSubcommandOptions.Complete` (create.go:372).
 pub fn complete_options(flags: &CreateFlags, namespace: &str) -> Result<CreateSubcommandOptions> {
+    create_printer(flags.output.as_deref().unwrap_or(""))?;
     Ok(CreateSubcommandOptions {
         dry_run: get_dry_run_strategy(&flags.dry_run)?,
         create_annotation: flags.save_config,
@@ -1490,66 +1498,144 @@ pub async fn execute_inline(client: &ApiClient, args: &[String], namespace: &str
     execute_subcommand(client, &cmd, namespace).await
 }
 
-pub async fn execute(client: &ApiClient, file: &str, namespace: Option<&str>) -> Result<()> {
-    // Read + split the source into its YAML documents. Empty documents (e.g. a
-    // trailing `---`) are skipped by the shared helper.
-    let mut documents = Vec::new();
-    for source in crate::commands::apply::collect_files(&[file.to_string()], false)? {
-        documents.extend(crate::manifest::read_documents(&source)?);
-    }
-
-    // Discovery is a pair of HTTP round-trips; build the mapper once up front
-    // so multi-document manifests do not re-fetch it per document.
-    let mut mapper = RestMapper::from_server(client).await?;
-
-    for value in &documents {
-        // Normalize to serde_json::Value so we can drive the request generically.
-        let json: Value = serde_json::to_value(value)?;
-        create_resource(client, &mut mapper, &json, namespace).await?;
-    }
-
-    Ok(())
+/// `CreateOptions` (create.go) for `kubectl create -f/-k`.
+#[derive(Debug, Default)]
+pub struct CreateFileArgs {
+    pub files: Vec<String>,
+    pub recursive: bool,
+    pub kustomize: Option<String>,
+    pub selector: Option<String>,
+    pub namespace: String,
+    /// `--namespace` was given: manifests must not name another one.
+    pub enforce_namespace: bool,
+    pub flags: CreateFlags,
+    /// `--record`.
+    pub recorder: Recorder,
 }
 
-async fn create_resource(
-    client: &ApiClient,
-    mapper: &mut RestMapper,
-    json: &Value,
-    namespace: Option<&str>,
-) -> Result<()> {
-    let kind = json
-        .get("kind")
-        .and_then(|k| k.as_str())
-        .context("Missing 'kind' field")?
-        .to_string();
-
-    let mapping = mapper
-        .resolve_or_refresh(client, &kind)
-        .await
-        .ok_or_else(|| {
-            anyhow::anyhow!("error: the server doesn't have a resource type \"{kind}\"")
-        })?;
-
-    let ns = if mapping.namespaced {
-        Some(
-            namespace
-                .map(|s| s.to_string())
-                .or_else(|| crate::ops::value_namespace(json))
-                .unwrap_or_else(|| "default".to_string()),
-        )
-    } else {
-        None
+/// `CreateOptions.RunCreate` (create.go:238-302).
+pub async fn execute(client: &ApiClient, a: &CreateFileArgs, out: &mut dyn Write) -> Result<()> {
+    let dry_run = get_dry_run_strategy(&a.flags.dry_run)?;
+    let validation = get_validation_directive(&a.flags.validate)?;
+    // `Complete`: the printer is built before anything is created.
+    let format = create_printer(a.flags.output.as_deref().unwrap_or(""))?;
+    let selection = Selection {
+        namespace: &a.namespace,
+        enforce_namespace: a.enforce_namespace,
+        filenames: &a.files,
+        recursive: a.recursive,
+        kustomize: a.kustomize.as_deref(),
+        ..Selection::default()
     };
+    // `LabelSelectorParam`.
+    let selector = match a.selector.as_deref().map(str::trim) {
+        Some(sel) if !sel.is_empty() => Some(
+            LabelSelector::parse(sel)
+                .map_err(|e| anyhow!("the provided selector \"{sel}\" is not valid: {e}"))?,
+        ),
+        _ => None,
+    };
+    // One source at a time, so that a failure can name it
+    // (`cmdutil.AddSourceToErr`). `-k` is a single source.
+    let sources = match &a.kustomize {
+        Some(dir) => vec![dir.clone()],
+        None => collect_files(&a.files, a.recursive)?,
+    };
+    let mut errs = Vec::new();
+    let mut objects = Vec::new();
+    for source in sources {
+        let one = [source.clone()];
+        let selection = Selection {
+            filenames: if a.kustomize.is_some() {
+                &a.files
+            } else {
+                &one
+            },
+            ..selection
+        };
+        let read = read_objects(&selection, &mut errs)?;
+        objects.extend(read.into_iter().map(|o| (source.clone(), o)));
+    }
 
-    // create == POST only. If the object already exists the server returns
-    // 409 Conflict, which propagates as an error (unlike apply's upsert).
-    let collection = crate::ops::build_path(mapping, ns.as_deref(), None);
-    let resp: Value = client.post(&collection, json).await?;
+    // `--dry-run=client` also maps each object, as the builder does.
+    let mut mapper = RestMapper::from_server(client).await?;
+    let mut count = 0;
+    for (source, object) in objects {
+        if selector
+            .as_ref()
+            .is_some_and(|s| !s.matches_resource(&object))
+        {
+            continue;
+        }
+        let request = CreateRequest {
+            dry_run,
+            validation,
+            args: a,
+        };
+        match create_one(client, &request, &selection, &mut mapper, object).await {
+            Ok(created) => {
+                count += 1;
+                print_object(
+                    out,
+                    format.as_ref(),
+                    created,
+                    "created",
+                    dry_run.name(),
+                    false,
+                )?;
+            }
+            Err(e) => errs.push(anyhow!("error when creating \"{source}\": {e}")),
+        }
+    }
+    if count == 0 && errs.is_empty() {
+        anyhow::bail!("no objects passed to create");
+    }
+    aggregate(errs).map_or(Ok(()), Err)
+}
 
-    let name = crate::ops::value_name(&resp)
-        .or_else(|| crate::ops::value_name(json))
-        .unwrap_or_default();
-    println!("{} created", crate::ops::resource_label(mapping, &name));
+/// The completed options one object is created with.
+struct CreateRequest<'a> {
+    dry_run: DryRunStrategy,
+    validation: &'a str,
+    args: &'a CreateFileArgs,
+}
 
-    Ok(())
+/// The visit function of `RunCreate`.
+async fn create_one(
+    client: &ApiClient,
+    request: &CreateRequest<'_>,
+    selection: &Selection<'_>,
+    mapper: &mut RestMapper,
+    object: Value,
+) -> Result<Value> {
+    let a = request.args;
+    let target = file_target(client, selection, mapper, object).await?;
+    let mut object = target.object.context("missing object")?;
+    // `SetNamespace` (visitor.go).
+    let namespace = target
+        .mapping
+        .namespaced
+        .then_some(target.namespace.as_str());
+    if let Some(m) = object.get_mut("metadata").and_then(Value::as_object_mut) {
+        match namespace {
+            Some(ns) => {
+                m.insert("namespace".into(), ns.into());
+            }
+            // `FilterNamespace`: cluster-scoped objects carry none.
+            None => {
+                m.remove("namespace");
+            }
+        }
+    }
+    create_or_update_annotation(a.flags.save_config, &mut object);
+    a.recorder.record(&mut object);
+    if request.dry_run == DryRunStrategy::Client {
+        return Ok(object);
+    }
+    let path = format!(
+        "{}{}",
+        crate::ops::build_path(&target.mapping, namespace, None),
+        create_query(&a.flags.field_manager, request.validation, request.dry_run)
+    );
+    client.post(&path, &object).await
 }

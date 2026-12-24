@@ -10,7 +10,7 @@ use kubernetes_rs_client::http::ApiClient;
 use serde_json::Value;
 
 /// What the command line selects.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone, Copy)]
 pub struct Selection<'a> {
     /// `TYPE NAME...` or `TYPE/NAME...`.
     pub args: &'a [String],
@@ -147,6 +147,7 @@ pub async fn build_targets(
                 }
             }
             match file_target(client, s, mapper, doc).await {
+                Ok(t) if t.name.is_empty() => errs.push(anyhow!("resource name may not be empty")),
                 Ok(t) => targets.push(t),
                 Err(e) => errs.push(e),
             }
@@ -240,8 +241,8 @@ pub async fn build_targets(
     Ok((targets, errs))
 }
 
-/// The `Info` of one manifest object.
-async fn file_target(
+/// The `Info` of one manifest object. Its name may be empty (`generateName`).
+pub(crate) async fn file_target(
     client: &ApiClient,
     s: &Selection<'_>,
     mapper: &mut RestMapper,
@@ -251,14 +252,20 @@ async fn file_target(
     let api_version = doc.get("apiVersion").and_then(Value::as_str).unwrap_or("");
     let (group, version) = api_version.rsplit_once('/').unwrap_or(("", api_version));
     let no_match = || anyhow!("no matches for kind \"{kind}\" in version \"{api_version}\"");
-    let found = mapper
-        .all()
-        .iter()
-        .find(|m| m.kind == kind && m.group == group)
+    // `DeferredDiscoveryRESTMapper`: a miss on a cached discovery is retried
+    // against the server.
+    let mut mapping = mapper
+        .retry_on_miss(client, |mapper| {
+            mapper
+                .all()
+                .iter()
+                .find(|m| m.kind == kind && m.group == group)
+                .cloned()
+        })
+        .await
         .ok_or_else(no_match)?;
     // `RESTMapping(gk, version)`: the manifest's version must be served, and is
     // the version the request uses.
-    let mut mapping = found.clone();
     if mapping.version != version {
         if !version_serves_kind(client, group, version, kind).await {
             return Err(no_match());
@@ -266,9 +273,6 @@ async fn file_target(
         mapping.version = version.to_string();
     }
     let name = value_name(&doc).unwrap_or_default();
-    if name.is_empty() {
-        bail!("resource name may not be empty");
-    }
     let own = value_namespace(&doc).filter(|n| !n.is_empty());
     // `RequireNamespace` (visitor.go:666).
     if let Some(ns) = own.as_deref() {

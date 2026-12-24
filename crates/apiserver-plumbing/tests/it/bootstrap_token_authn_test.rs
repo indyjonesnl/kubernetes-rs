@@ -30,7 +30,7 @@ fn secret(extra: &[(&str, &str)]) -> Secret {
     }
     Secret::new(format!("bootstrap-token-{ID}"), "kube-system")
         .with_type(SECRET_TYPE_BOOTSTRAP_TOKEN)
-        .with_data(data)
+        .with_data(data.into_iter().map(|(k, v)| (k, v.into())).collect())
 }
 
 async fn authn(s: Option<Secret>, token: &str) -> Option<UserInfo> {

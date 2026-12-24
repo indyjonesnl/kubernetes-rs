@@ -48,18 +48,21 @@ mod tests {
         s.metadata.uid = format!("uid{id}");
         s.secret_type = Some(SECRET_TYPE_BOOTSTRAP_TOKEN.into());
         let mut d = HashMap::new();
-        d.insert("token-id".to_string(), id.as_bytes().to_vec());
-        d.insert("token-secret".to_string(), secret.as_bytes().to_vec());
+        d.insert("token-id".to_string(), id.as_bytes().to_vec().into());
+        d.insert(
+            "token-secret".to_string(),
+            secret.as_bytes().to_vec().into(),
+        );
         s.data = Some(d);
         s
     }
 
     /// `addSecretSigningUsage`.
     fn add_signing_usage(s: &mut Secret, v: &str) {
-        s.data
-            .as_mut()
-            .unwrap()
-            .insert("usage-bootstrap-signing".into(), v.as_bytes().to_vec());
+        s.data.as_mut().unwrap().insert(
+            "usage-bootstrap-signing".into(),
+            v.as_bytes().to_vec().into(),
+        );
     }
 
     async fn setup(
@@ -144,7 +147,8 @@ mod tests {
             "expiration".into(),
             (now - D::hours(1))
                 .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
-                .into_bytes(),
+                .into_bytes()
+                .into(),
         );
         let mut name_mismatch = new_token_secret("cccccc", "x");
         add_signing_usage(&mut name_mismatch, "true");
@@ -152,7 +156,7 @@ mod tests {
             .data
             .as_mut()
             .unwrap()
-            .insert("token-id".into(), b"dddddd".to_vec());
+            .insert("token-id".into(), b"dddddd".to_vec().into());
         let mut wrong_type = new_token_secret("eeeeee", "x");
         add_signing_usage(&mut wrong_type, "true");
         wrong_type.secret_type = Some("Opaque".into());

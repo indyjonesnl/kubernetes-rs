@@ -85,7 +85,7 @@ pub use certificates::{
 };
 pub use clustertrustbundle::{ClusterTrustBundle, ClusterTrustBundleSpec};
 pub use componentstatus::{ComponentCondition, ComponentStatus};
-pub use config_and_secret::{ConfigMap, Secret};
+pub use config_and_secret::{ByteSlice, ConfigMap, Secret};
 pub use controllerrevision::ControllerRevision;
 pub use coordination::{Lease, LeaseCandidate, LeaseCandidateSpec, LeaseSpec};
 pub use crd::{

@@ -1060,8 +1060,8 @@ fn env_vars(
                         // and back, so the CRI value and the `$(VAR)` expansion
                         // map both keep the exact bytes.
                         let key = format!("{prefix}{k}");
-                        seen.insert(key.clone(), v.clone());
-                        upsert_env(&mut out, key, v.clone());
+                        seen.insert(key.clone(), v.to_vec());
+                        upsert_env(&mut out, key, v.to_vec());
                     }
                 }
             }
@@ -1096,7 +1096,7 @@ fn env_vars(
                         .get(&skr.name)
                         .and_then(|s| s.data.as_ref())
                         .and_then(|d| d.get(&skr.key))
-                        .cloned()
+                        .map(|v| v.to_vec())
                 } else {
                     None
                 }

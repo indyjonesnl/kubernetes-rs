@@ -148,8 +148,10 @@ mod tests {
     }
 
     async fn put_secret(storage: &Arc<StorageBackend>, ns: &str, name: &str, k: &str, v: &str) {
-        let s = Secret::new(name, ns)
-            .with_data(HashMap::from([(k.to_string(), v.as_bytes().to_vec())]));
+        let s = Secret::new(name, ns).with_data(HashMap::from([(
+            k.to_string(),
+            v.as_bytes().to_vec().into(),
+        )]));
         storage
             .create(&build_key("secrets", Some(ns), name), &s)
             .await

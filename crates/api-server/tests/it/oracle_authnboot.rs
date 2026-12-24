@@ -42,7 +42,7 @@ async fn bootstrap_token_authn_matches_upstream() {
                 Some(s["type"].as_str().unwrap().to_string()).filter(|t| !t.is_empty());
             sec.data = s["data"].as_object().map(|d| {
                 d.iter()
-                    .map(|(k, v)| (k.clone(), v.as_str().unwrap().as_bytes().to_vec()))
+                    .map(|(k, v)| (k.clone(), v.as_str().unwrap().as_bytes().to_vec().into()))
                     .collect::<HashMap<_, _>>()
             });
             if s["deleted"].as_bool().unwrap() {

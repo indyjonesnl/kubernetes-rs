@@ -44,7 +44,7 @@ async fn app() -> Router {
         );
         Secret::new(format!("bootstrap-token-{id}"), "kube-system")
             .with_type(SECRET_TYPE_BOOTSTRAP_TOKEN)
-            .with_data(d)
+            .with_data(d.into_iter().map(|(k, v)| (k, v.into())).collect())
     };
     for s in [
         mk("abc123", "0123456789abcdef", live),

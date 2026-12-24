@@ -43,8 +43,8 @@ mod tests {
     fn convert_to_internal_defaults_type_and_folds_string_data() {
         let mut s = secret(Some(""));
         s.data = Some(HashMap::from([
-            ("a".to_string(), b"old".to_vec()),
-            ("b".to_string(), b"kept".to_vec()),
+            ("a".to_string(), b"old".to_vec().into()),
+            ("b".to_string(), b"kept".to_vec().into()),
         ]));
         s.string_data = Some(HashMap::from([("a".to_string(), "new".to_string())]));
         convert_to_internal(&mut s);
@@ -83,8 +83,8 @@ mod tests {
         let ctx = RequestContext::new(Some("default"));
         let mut tls = secret(Some(SECRET_TYPE_TLS));
         tls.data = Some(HashMap::from([
-            (TLS_CERT_KEY.to_string(), b"not pem".to_vec()),
-            (TLS_PRIVATE_KEY_KEY.to_string(), b"not pem".to_vec()),
+            (TLS_CERT_KEY.to_string(), b"not pem".to_vec().into()),
+            (TLS_PRIVATE_KEY_KEY.to_string(), b"not pem".to_vec().into()),
         ]));
         assert_eq!(
             Strategy.warnings_on_create(&ctx, &tls),
@@ -106,10 +106,10 @@ mod tests {
             .unwrap();
         let mut tls = secret(Some(SECRET_TYPE_TLS));
         tls.data = Some(HashMap::from([
-            (TLS_CERT_KEY.to_string(), cert.pem().into_bytes()),
+            (TLS_CERT_KEY.to_string(), cert.pem().into_bytes().into()),
             (
                 TLS_PRIVATE_KEY_KEY.to_string(),
-                key.serialize_pem().into_bytes(),
+                key.serialize_pem().into_bytes().into(),
             ),
         ]));
         let ctx = RequestContext::new(Some("default"));

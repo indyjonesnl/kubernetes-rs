@@ -325,7 +325,7 @@ pub fn build_configmap_payload(
                     item.path.clone(),
                     FileProjection {
                         fs_user: None,
-                        data: v.clone(),
+                        data: v.to_vec(),
                         mode,
                     },
                 );
@@ -354,7 +354,7 @@ pub fn build_configmap_payload(
                     k.clone(),
                     FileProjection {
                         fs_user: None,
-                        data: v.clone(),
+                        data: v.to_vec(),
                         mode: default_mode,
                     },
                 );

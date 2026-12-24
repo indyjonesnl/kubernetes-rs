@@ -610,7 +610,7 @@ mod api_mode_service_account_key_tests {
                 .await
                 .unwrap();
             if let Some(t) = s.data.as_ref().and_then(|d| d.get("token")) {
-                token = Some(String::from_utf8(t.clone()).unwrap());
+                token = Some(String::from_utf8(t.to_vec()).unwrap());
                 break;
             }
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;

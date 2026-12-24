@@ -31,8 +31,8 @@ use std::collections::HashMap;
 async fn secret_round_trips_under_registry_secrets_namespace_name_key() {
     let storage = MemoryStorage::new();
     let mut data = HashMap::new();
-    data.insert("username".to_string(), b"admin".to_vec());
-    data.insert("password".to_string(), b"hunter2".to_vec());
+    data.insert("username".to_string(), b"admin".to_vec().into());
+    data.insert("password".to_string(), b"hunter2".to_vec().into());
     let secret = Secret::new("db-creds", "default").with_data(data);
 
     let key = build_key("secrets", Some("default"), "db-creds");
@@ -44,11 +44,11 @@ async fn secret_round_trips_under_registry_secrets_namespace_name_key() {
     assert_eq!(fetched.metadata.namespace.as_deref(), Some("default"));
     let data = fetched.data.unwrap();
     assert_eq!(
-        data.get("username").map(|v| v.as_slice()),
+        data.get("username").map(|v| &v[..]),
         Some(b"admin".as_slice())
     );
     assert_eq!(
-        data.get("password").map(|v| v.as_slice()),
+        data.get("password").map(|v| &v[..]),
         Some(b"hunter2".as_slice())
     );
 }

@@ -953,7 +953,7 @@ async fn validate_legacy_service_account_token(
         .data
         .as_ref()
         .and_then(|d| d.get("token"))
-        .map(Vec::as_slice)
+        .map(|v| &v[..])
         .unwrap_or_default();
     if !constant_time_eq(stored, token.as_bytes()) {
         return Err("Token does not match server's copy".to_string());

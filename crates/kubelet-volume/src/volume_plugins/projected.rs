@@ -197,7 +197,7 @@ fn config_map_payload(
                     k.clone(),
                     FileProjection {
                         fs_user: None,
-                        data: v.clone(),
+                        data: v.to_vec(),
                         mode: default_mode,
                     },
                 );
@@ -208,7 +208,7 @@ fn config_map_payload(
                 let data = if let Some(v) = cm.data.as_ref().and_then(|d| d.get(&ktp.key)) {
                     v.clone().into_bytes()
                 } else if let Some(v) = cm.binary_data.as_ref().and_then(|d| d.get(&ktp.key)) {
-                    v.clone()
+                    v.to_vec()
                 } else if optional {
                     continue;
                 } else {
@@ -246,7 +246,7 @@ pub fn secret_payload(
                     k.clone(),
                     FileProjection {
                         fs_user: None,
-                        data: v.clone(),
+                        data: v.to_vec(),
                         mode: default_mode,
                     },
                 );
@@ -264,7 +264,7 @@ pub fn secret_payload(
                     ktp.path.clone(),
                     FileProjection {
                         fs_user: None,
-                        data: content.clone(),
+                        data: content.to_vec(),
                         mode: mode_of(ktp.mode, default_mode),
                     },
                 );

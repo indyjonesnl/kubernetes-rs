@@ -238,7 +238,7 @@ fn test_secret_data_proto_decode_round_trips_through_typed_decoder() {
 
     let data = secret.data.as_ref().expect("data must be set after decode");
     assert_eq!(
-        data.get("api-key").map(Vec::as_slice),
+        data.get("api-key").map(|v| &v[..]),
         Some(payload.as_slice()),
         "binary bytes must survive proto -> JSON -> typed decode",
     );

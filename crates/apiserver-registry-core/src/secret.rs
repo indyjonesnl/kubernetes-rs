@@ -54,7 +54,7 @@ fn warnings_for_secret(secret: &Secret) -> Vec<String> {
             .data
             .as_ref()
             .and_then(|d| d.get(key))
-            .map(Vec::as_slice)
+            .map(|v| &v[..])
             .unwrap_or_default()
     };
     match kubernetes_rs_common::tls::x509_key_pair(value(TLS_CERT_KEY), value(TLS_PRIVATE_KEY_KEY))

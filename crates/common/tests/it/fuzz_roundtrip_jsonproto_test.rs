@@ -448,7 +448,7 @@ fn configmap_strategy() -> impl Strategy<Value = ConfigMap> {
             },
             metadata,
             data,
-            binary_data,
+            binary_data: binary_data.map(|m| m.into_iter().map(|(k, v)| (k, v.into())).collect()),
             immutable,
         })
 }
@@ -482,7 +482,7 @@ fn secret_strategy() -> impl Strategy<Value = Secret> {
             // Skip stringData fuzzing — it's a write-only field server-side and
             // would normalise into `data` on persist, so a structural round-trip
             // wouldn't be representative of real client/server traffic.
-            data,
+            data: data.map(|m| m.into_iter().map(|(k, v)| (k, v.into())).collect()),
             string_data: None,
             immutable,
         })

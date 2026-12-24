@@ -26,7 +26,7 @@ mod tests {
     #[test]
     fn test_secret_creation() {
         let mut data = HashMap::new();
-        data.insert("password".to_string(), b"secret123".to_vec());
+        data.insert("password".to_string(), b"secret123".to_vec().into());
 
         let secret = Secret::new("test-secret", "default").with_data(data);
 

@@ -133,7 +133,7 @@ pub(crate) fn make_payload(
                     name.clone(),
                     FileProjection {
                         fs_user: None,
-                        data: bytes.clone(),
+                        data: bytes.to_vec(),
                         mode: default_mode,
                     },
                 );
@@ -151,7 +151,7 @@ pub(crate) fn make_payload(
                     ktp.path.clone(),
                     FileProjection {
                         fs_user: None,
-                        data: content.clone(),
+                        data: content.to_vec(),
                         mode: ktp.mode.map(|m| m as u32).unwrap_or(default_mode),
                     },
                 );

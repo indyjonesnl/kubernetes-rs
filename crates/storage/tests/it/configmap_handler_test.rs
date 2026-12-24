@@ -179,7 +179,7 @@ async fn test_configmap_with_binary_data() {
     let storage = Arc::new(MemoryStorage::new());
 
     let mut binary_data = HashMap::new();
-    binary_data.insert("logo.png".to_string(), vec![0x89, 0x50, 0x4E, 0x47]);
+    binary_data.insert("logo.png".to_string(), vec![0x89, 0x50, 0x4E, 0x47].into());
 
     let mut configmap = create_test_configmap("test-binary", "default");
     configmap.binary_data = Some(binary_data);
@@ -192,7 +192,7 @@ async fn test_configmap_with_binary_data() {
     let binary_data = created.binary_data.unwrap();
     assert_eq!(
         binary_data.get("logo.png"),
-        Some(&vec![0x89, 0x50, 0x4E, 0x47])
+        Some(&vec![0x89, 0x50, 0x4E, 0x47].into())
     );
 
     // Clean up

@@ -227,12 +227,13 @@ pub struct Args {
     #[arg(long)]
     pub leader_elect_resource_lock: Option<String>,
 
-    /// Upstream `--profiling` (DebuggingOptions). Accepted for argv
-    /// compatibility; the scheduler exposes no pprof handlers, so it is ignored.
+    /// Upstream `--profiling` (deprecated.go:44): serve `/debug/pprof/` and
+    /// `/debug/flags/v` on the secure port. Ignored with `--config`.
     #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
     pub profiling: Option<bool>,
 
-    /// Upstream `--contention-profiling`. Accepted and ignored, as above.
+    /// Upstream `--contention-profiling` (deprecated.go:45). Recorded in the
+    /// config; there is no Go block profile to enable. Ignored with `--config`.
     #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
     pub contention_profiling: Option<bool>,
 }
@@ -486,6 +487,12 @@ pub fn effective_component_config(
         if let Some(content_type) = &args.kube_api_content_type {
             cc.content_type = content_type.clone();
         }
+        if let Some(profiling) = args.profiling {
+            cfg.enable_profiling = Some(profiling);
+        }
+        if let Some(contention) = args.contention_profiling {
+            cfg.enable_contention_profiling = Some(contention);
+        }
     }
     Ok(cfg)
 }
@@ -556,25 +563,15 @@ fn metrics_handler(metrics: Arc<MetricsRegistry>) -> axum::routing::MethodRouter
     )
 }
 
-/// Serve `/metrics`, `/metrics/resources`, `/healthz`, `/livez`, `/readyz`, `/statusz` and `/flagz`
-/// over the secure port behind the authentication and authorization filters, as
-/// `cmd/kube-scheduler/app/server.go:250-254` + `:340-352` (`buildHandlerChain`)
-/// do. Health handlers are installed before statusz so `/statusz` lists them.
-/// There is no insecure port upstream, and a failure to set up secure
-/// serving is fatal.
-pub async fn serve_secure(
-    args: &Args,
+/// The secure port's mux: `newEndpointsHandler`
+/// (cmd/kube-scheduler/app/server.go:365-397), before the handler chain.
+pub fn secure_app(
     component_config: &crate::component_config::KubeSchedulerConfiguration,
     metrics: Arc<MetricsRegistry>,
     flags: kubernetes_rs_common::flagz::NamedFlagSetsReader,
     healthz: crate::healthz::HealthzMaterial,
     resource_metrics: Router,
-) -> Result<()> {
-    let component = component_secure_serving(args);
-    let errs = component.validate();
-    if !errs.is_empty() {
-        anyhow::bail!("{}", aggregate_errors(&errs));
-    }
+) -> Result<Router> {
     // Configz registration (cmd/kube-scheduler/app/server.go:179-185).
     let configz = Arc::new(crate::configz::ConfigRegistry::default());
     configz
@@ -596,8 +593,39 @@ pub async fn serve_secure(
     let app = install_livez_handler(app, vec![]);
     let app = install_readyz_handler(app, healthz.readyz_checks);
     // `slis.SLIMetricsWithReset{}.Install` (server.go:378).
-    let app = kubernetes_rs_middleware::slis::install(app);
+    let mut app = kubernetes_rs_middleware::slis::install(app);
+    // server.go:380-385: unlisted routes, so not part of `listed_paths`.
+    // `enableContentionProfiling` is not read: upstream's
+    // `SetBlockProfileRate(1)` feeds the Go runtime's `/debug/pprof/block`,
+    // which a Rust binary does not have and this build does not serve.
+    if component_config.enable_profiling == Some(true) {
+        use kubernetes_rs_common::debug_routes::{glog_setter, install_debug_handlers};
+        app = install_debug_handlers(app, Arc::new(glog_setter));
+    }
     let app = install_statusz(app, flags, listed_paths);
+    Ok(app)
+}
+
+/// Serve `/metrics`, `/metrics/resources`, `/healthz`, `/livez`, `/readyz`, `/statusz` and `/flagz`
+/// over the secure port behind the authentication and authorization filters, as
+/// `cmd/kube-scheduler/app/server.go:250-254` + `:340-352` (`buildHandlerChain`)
+/// do. Health handlers are installed before statusz so `/statusz` lists them.
+/// There is no insecure port upstream, and a failure to set up secure
+/// serving is fatal.
+pub async fn serve_secure(
+    args: &Args,
+    component_config: &crate::component_config::KubeSchedulerConfiguration,
+    metrics: Arc<MetricsRegistry>,
+    flags: kubernetes_rs_common::flagz::NamedFlagSetsReader,
+    healthz: crate::healthz::HealthzMaterial,
+    resource_metrics: Router,
+) -> Result<()> {
+    let component = component_secure_serving(args);
+    let errs = component.validate();
+    if !errs.is_empty() {
+        anyhow::bail!("{}", aggregate_errors(&errs));
+    }
+    let app = secure_app(component_config, metrics, flags, healthz, resource_metrics)?;
     component
         .serve(app)
         .await
@@ -667,9 +695,6 @@ pub async fn run_cli() -> Result<()> {
     kubernetes_rs_common::component_metrics::register();
     kubernetes_rs_common::component_metrics::add_feature_metrics();
 
-    if args.profiling == Some(true) || args.contention_profiling == Some(true) {
-        warn!("--profiling/--contention-profiling are accepted and ignored: no pprof handlers are served");
-    }
     let flag_le = args
         .leader_election_settings()
         .map_err(|e| anyhow::anyhow!(e))?;

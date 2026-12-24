@@ -4,7 +4,8 @@
 //! (`staging/src/k8s.io/apiserver/pkg/server/routes/profiling.go:25-37` and
 //! `flags.go:43-98`), installed by a component when profiling is enabled:
 //! `serveMetrics` (`cmd/kube-proxy/app/server.go:475-479`) and
-//! `NewBaseHandler` (`staging/src/k8s.io/controller-manager/app/serve.go`).
+//! `NewBaseHandler` (`staging/src/k8s.io/controller-manager/app/serve.go`),
+//! `newEndpointsHandler` (`cmd/kube-scheduler/app/server.go:380-385`).
 //! All routes are `UnlistedHandle`/`UnlistedHandlePrefix`, so they never appear
 //! in the statusz `Paths` line.
 //!

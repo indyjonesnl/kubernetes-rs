@@ -423,3 +423,70 @@ async fn pod_max_in_unschedulable_pods_duration_reaches_the_queue() {
         std::time::Duration::from_secs(90)
     );
 }
+
+mod debug_routes_tests {
+    use super::*;
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode};
+    use tower::ServiceExt;
+
+    async fn statuses(argv: &[&str]) -> [StatusCode; 2] {
+        let argv: Vec<&str> = std::iter::once("kube-scheduler")
+            .chain(argv.iter().copied())
+            .collect();
+        let cmd = <Args as clap::CommandFactory>::command();
+        let matches = cmd.clone().get_matches_from(argv);
+        let args = <Args as clap::FromArgMatches>::from_arg_matches(&matches).unwrap();
+        let le = args.leader_election_settings().unwrap();
+        let config = effective_component_config(&args, &matches, &le).unwrap();
+        let app = secure_app(
+            &config,
+            Arc::new(MetricsRegistry::new()),
+            kubernetes_rs_common::flagz::flags_from_clap(&cmd, &matches),
+            build_healthz(
+                None,
+                LifecycleSignal::new("ShutdownInitiated"),
+                Arc::new(AtomicBool::new(false)),
+            ),
+            Router::new(),
+        )
+        .unwrap();
+        let mut out = [StatusCode::OK; 2];
+        for (status, path) in out.iter_mut().zip(["/debug/flags", "/debug/pprof/"]) {
+            let request = Request::get(path).body(Body::empty()).unwrap();
+            *status = app.clone().oneshot(request).await.unwrap().status();
+        }
+        out
+    }
+
+    const SERVED: [StatusCode; 2] = [StatusCode::OK; 2];
+    const ABSENT: [StatusCode; 2] = [StatusCode::NOT_FOUND; 2];
+
+    /// `newEndpointsHandler` (cmd/kube-scheduler/app/server.go:380-385):
+    /// `enableProfiling`, true by default, installs the debug routes.
+    #[tokio::test]
+    async fn debug_routes_are_served_unless_profiling_is_off() {
+        assert_eq!(statuses(&[]).await, SERVED);
+        assert_eq!(statuses(&["--profiling=false"]).await, ABSENT);
+    }
+
+    /// The deprecated flag is ignored with `--config`
+    /// (app/options/options.go:142-147, deprecated.go:44-45).
+    #[tokio::test]
+    async fn the_config_file_decides_profiling_when_one_is_given() {
+        let dir = std::env::temp_dir().join(format!("sched-prof-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("cfg.yaml");
+        std::fs::write(
+            &file,
+            "apiVersion: kubescheduler.config.k8s.io/v1\nkind: KubeSchedulerConfiguration\nenableProfiling: false\n",
+        )
+        .unwrap();
+        let path = file.to_str().unwrap();
+        assert_eq!(
+            statuses(&["--config", path, "--profiling=true"]).await,
+            ABSENT
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}

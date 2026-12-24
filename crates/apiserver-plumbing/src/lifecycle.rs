@@ -28,6 +28,7 @@ use crate::flow_control_filter::is_long_running;
 use axum::extract::Request;
 use axum::middleware::Next;
 use axum::response::Response;
+use kubernetes_rs_apiserver_core::pre_shutdown_hooks::PreShutdownHooks;
 use kubernetes_rs_common::types::{Status, StatusDetails};
 pub use kubernetes_rs_middleware::lifecycle::LifecycleSignal;
 use kubernetes_rs_middleware::lifecycle::{
@@ -63,6 +64,9 @@ pub struct ApiServerLifecycle {
     mux_and_discovery_tracked: AtomicBool,
     /// `muxAndDiscoveryCompleteSignals` (genericapiserver.go:360-373).
     pub mux_signals: MuxAndDiscoveryCompleteSignals,
+    /// `GenericAPIServer.preShutdownHooks`, run by
+    /// [`ApiServerLifecycle::graceful_termination`].
+    pub pre_shutdown_hooks: Arc<PreShutdownHooks>,
 }
 
 /// `apirequest.ServerShutdownSignal` over `lifecycleSignals.ShuttingDown()`.
@@ -123,6 +127,7 @@ impl ApiServerLifecycle {
             watch_termination_grace_period_ns: AtomicU64::new(0),
             mux_and_discovery_tracked: AtomicBool::new(false),
             mux_signals: MuxAndDiscoveryCompleteSignals::new(),
+            pre_shutdown_hooks: Default::default(),
         }
     }
 
@@ -380,10 +385,9 @@ impl ApiServerLifecycle {
         let requests = self.non_long_running_requests.clone();
         let watches = self.watch_requests.clone();
         let grace = cfg.watch_termination_grace_period;
+        let pre_shutdown_hooks = self.pre_shutdown_hooks.clone();
         let hooks = ShutdownHooks::<String> {
-            run_pre_shutdown_hooks: Box::pin(
-                kubernetes_rs_apiserver_core::pre_shutdown_hooks::global().run(),
-            ),
+            run_pre_shutdown_hooks: Box::pin(async move { pre_shutdown_hooks.run().await }),
             non_long_running_requests_drained: Box::pin(async move { requests.wait().await }),
             active_watches_drained: Box::pin(async move {
                 if grace.is_zero() {
@@ -737,7 +741,7 @@ mod tests {
         let ran = LifecycleSignal::new("hook");
         let in_hook = ran.clone();
         let not_accepting = l.signals.not_accepting_new_request.clone();
-        kubernetes_rs_apiserver_core::pre_shutdown_hooks::global()
+        l.pre_shutdown_hooks
             .add("test-hook", move || async move {
                 assert!(!not_accepting.is_signaled());
                 in_hook.signal();
@@ -755,12 +759,30 @@ mod tests {
         assert!(ran.is_signaled());
     }
 
+    /// Each server runs its own hooks (`GenericAPIServer.preShutdownHooks`,
+    /// genericapiserver.go:212-214).
+    #[tokio::test]
+    async fn graceful_termination_runs_only_its_own_servers_hooks() {
+        let l: &'static ApiServerLifecycle = Box::leak(Box::new(ApiServerLifecycle::new()));
+        let other = ApiServerLifecycle::new();
+        other.pre_shutdown_hooks.add_or_die("hook", || async {
+            panic!("the hook of another server ran")
+        });
+        let cfg = ShutdownConfig::from_flags(0, false, 0, Duration::from_secs(60));
+        let stop = LifecycleSignal::new("stop");
+        let listener = LifecycleSignal::new("listener");
+        let (_stop_http, run) = l.graceful_termination(&cfg, stop.clone(), listener.clone());
+        stop.signal();
+        listener.signal();
+        run.await.unwrap();
+    }
+
     /// A failed hook is the sequence's error, at once: a request still in
     /// flight does not hold it back (genericapiserver.go:715-719).
     #[tokio::test]
     async fn graceful_termination_returns_the_pre_shutdown_hook_error() {
         let l: &'static ApiServerLifecycle = Box::leak(Box::new(ApiServerLifecycle::new()));
-        kubernetes_rs_apiserver_core::pre_shutdown_hooks::global()
+        l.pre_shutdown_hooks
             .add("failing-hook", || async { Err("boom".to_string()) })
             .unwrap();
         let cfg = ShutdownConfig::from_flags(0, false, 0, Duration::from_secs(60));

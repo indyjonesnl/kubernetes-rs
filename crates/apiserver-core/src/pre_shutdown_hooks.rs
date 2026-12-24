@@ -15,7 +15,7 @@ struct Hooks {
     called: bool,
 }
 
-/// The hooks of one server.
+/// `GenericAPIServer.preShutdownHooks`: the hooks of one server.
 #[derive(Default)]
 pub struct PreShutdownHooks(Mutex<Hooks>);
 
@@ -47,6 +47,17 @@ impl PreShutdownHooks {
         Ok(())
     }
 
+    /// `AddPreShutdownHookOrDie` (hooks.go:148-153).
+    pub fn add_or_die<F, Fut>(&self, name: &str, hook: F)
+    where
+        F: FnOnce() -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = Result<(), String>> + Send + 'static,
+    {
+        if let Err(e) = self.add(name, hook) {
+            panic!("Error registering PreShutdownHook {name:?}: {e}");
+        }
+    }
+
     /// `RunPreShutdownHooks`: every hook runs; the failures are aggregated.
     pub async fn run(&self) -> Result<(), String> {
         let hooks = {
@@ -66,11 +77,4 @@ impl PreShutdownHooks {
             Err(errors.join(", "))
         }
     }
-}
-
-/// The hooks of this process's server.
-pub fn global() -> &'static PreShutdownHooks {
-    static GLOBAL: std::sync::LazyLock<PreShutdownHooks> =
-        std::sync::LazyLock::new(PreShutdownHooks::default);
-    &GLOBAL
 }

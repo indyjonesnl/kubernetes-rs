@@ -41,6 +41,7 @@ pub fn kubernetes_rs_policy_items() -> Result<Vec<serde_json::Value>> {
     load_policy_items(KUBERNETES_RS_POLICY)
 }
 
+use kubernetes_rs_apiserver_core::pre_shutdown_hooks::PreShutdownHooks;
 use kubernetes_rs_apiserver_registry::rbac::reconciliation::{
     compute_reconciled_role, compute_reconciled_role_binding, ReconcileOperation,
 };
@@ -1125,29 +1126,23 @@ pub async fn bootstrap_kubernetes_service(
 /// controller/kubernetesservice/controller.go:113-143) stops the loop and
 /// removes this apiserver's endpoint.
 pub fn spawn_endpoint_reconciler(
+    pre_shutdown_hooks: &PreShutdownHooks,
     storage: Arc<StorageBackend>,
     api_server_port: u16,
     service_ip: std::net::IpAddr,
     advertise: AdvertiseAddress,
 ) -> tokio::task::JoinHandle<()> {
+    let stop = Arc::new(ReconcilerStop::default());
+    let (stopping, stopping_storage) = (stop.clone(), storage.clone());
+    // Registered while the server is built, before it can stop
+    // (instance.go:364-367).
+    pre_shutdown_hooks.add_or_die(STOP_KUBERNETES_SERVICE_CONTROLLER_HOOK, move || {
+        stop_endpoint_reconciler(stopping_storage, advertise, stopping)
+    });
     kubernetes_rs_apiserver_core::post_start_hooks::spawn_starting_hook(
         BOOTSTRAP_CONTROLLER_HOOK,
         move || {
-            let stop = Arc::new(ReconcilerStop::default());
-            spawn_endpoint_reconciler_loop(
-                storage.clone(),
-                api_server_port,
-                service_ip,
-                advertise,
-                stop.clone(),
-            );
-            if let Err(e) = kubernetes_rs_apiserver_core::pre_shutdown_hooks::global()
-                .add(STOP_KUBERNETES_SERVICE_CONTROLLER_HOOK, move || {
-                    stop_endpoint_reconciler(storage, advertise, stop)
-                })
-            {
-                warn!("{e}");
-            }
+            spawn_endpoint_reconciler_loop(storage, api_server_port, service_ip, advertise, stop);
         },
     )
 }

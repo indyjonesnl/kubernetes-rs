@@ -3,6 +3,7 @@
 
 mod __parent {
     pub use chrono::{DateTime, Utc};
+    pub use kubernetes_rs_apiserver_core::pre_shutdown_hooks::PreShutdownHooks;
     pub use kubernetes_rs_common::resources::{Lease, LeaseSpec};
     pub use kubernetes_rs_common::Error;
     pub use kubernetes_rs_storage::{build_key, Storage, StorageBackend};
@@ -18,6 +19,15 @@ mod tests {
     use super::__parent::*;
     use chrono::TimeZone;
     use kubernetes_rs_apiserver_core::apiserver_identity::*;
+
+    /// `AddPreShutdownHookOrDie` (server/hooks.go:148-153).
+    #[test]
+    #[should_panic(expected = "Error registering PreShutdownHook \"hook\"")]
+    fn add_or_die_panics_on_a_duplicate() {
+        let hooks = PreShutdownHooks::default();
+        hooks.add_or_die("hook", || async { Ok(()) });
+        hooks.add_or_die("hook", || async { Ok(()) });
+    }
 
     fn t0() -> DateTime<Utc> {
         Utc.with_ymd_and_hms(2026, 10, 7, 12, 0, 0).unwrap()
@@ -124,7 +134,8 @@ mod tests {
     async fn the_pre_shutdown_hook_deletes_the_lease_for_good() {
         let s = Arc::new(StorageBackend::new_memory());
         let prefix = build_key("leases", Some(LEASE_NAMESPACE), "");
-        spawn_identity_lease_controller(s.clone(), "h".into());
+        let hooks = PreShutdownHooks::default();
+        spawn_identity_lease_controller(&hooks, s.clone(), "h".into());
         for _ in 0..100 {
             if !s.list::<Lease>(&prefix).await.unwrap().is_empty() {
                 break;
@@ -132,10 +143,7 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         assert_eq!(s.list::<Lease>(&prefix).await.unwrap().len(), 1);
-        kubernetes_rs_apiserver_core::pre_shutdown_hooks::global()
-            .run()
-            .await
-            .unwrap();
+        hooks.run().await.unwrap();
         assert!(s.list::<Lease>(&prefix).await.unwrap().is_empty());
 
         let c = LeaseController::new(s.clone(), "apiserver-x".into(), "h_u".into(), "h".into());
@@ -177,7 +185,12 @@ mod tests {
     #[tokio::test]
     async fn spawning_registers_both_hooks_and_they_finish() {
         let s = Arc::new(StorageBackend::new_memory());
-        spawn_identity_hooks(s);
+        let hooks = PreShutdownHooks::default();
+        spawn_identity_hooks(&hooks, s);
+        // Registered at once, not when the post-start hook runs.
+        assert!(hooks
+            .add(STOP_IDENTITY_LEASE_CONTROLLER_HOOK, || async { Ok(()) })
+            .is_err());
         for _ in 0..50 {
             let g = kubernetes_rs_apiserver_core::post_start_hooks::global();
             if g.check(IDENTITY_LEASE_CONTROLLER_HOOK) == Some(Ok(()))

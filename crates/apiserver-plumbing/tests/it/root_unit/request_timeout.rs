@@ -102,6 +102,11 @@ mod tests {
         )
         .await;
         assert_eq!(resp.status(), 504);
+        // timeout.go:143-145: no stacktrace is logged for the timeout 504.
+        assert!(resp
+            .extensions()
+            .get::<kubernetes_rs_middleware::secure_serving::http_logging::NoStacktrace>()
+            .is_some());
         let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
             .await
             .unwrap();

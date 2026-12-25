@@ -966,9 +966,140 @@ mod debug_routes_tests {
                 .unwrap(),
             flags,
             kubernetes_rs_middleware::healthz::MutableHealthzHandler::new(Vec::new()),
+            serde_json::Value::Null,
         );
         let request = Request::get("/debug/flags").body(Body::empty()).unwrap();
         app.oneshot(request).await.unwrap().status()
+    }
+
+    /// `/configz` serves the effective configuration under `ConfigzName`,
+    /// with the Go field names and the upstream defaults.
+    #[tokio::test]
+    async fn configz_serves_the_effective_configuration() {
+        let args = Args::try_parse_from([
+            "controller-manager",
+            "--concurrent-deployment-syncs=7",
+            "--controllers=*,-bootstrapsigner",
+        ])
+        .unwrap();
+        let app = secure_app(
+            None,
+            controllers::metrics_handler(),
+            kubernetes_rs_common::compatibility::EffectiveVersion::from_string("1.35", "", "")
+                .unwrap(),
+            Default::default(),
+            kubernetes_rs_middleware::healthz::MutableHealthzHandler::new(Vec::new()),
+            kubernetes_rs_controller_manager::component_config::component_config(&args),
+        );
+        let request = Request::get("/configz").body(Body::empty()).unwrap();
+        let response = app.oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let config = &body["kubecontrollermanager.config.k8s.io"];
+        assert_eq!(config["Generic"]["MinResyncPeriod"], "12h0m0s");
+        assert_eq!(
+            config["DeploymentController"]["ConcurrentDeploymentSyncs"],
+            7
+        );
+        assert_eq!(
+            config["NodeLifecycleController"]["NodeEvictionRate"],
+            serde_json::json!(0.1)
+        );
+        assert_eq!(config["LegacySATokenCleaner"]["CleanUpPeriod"], "8760h0m0s");
+        assert_eq!(
+            config["Generic"]["Controllers"],
+            serde_json::json!(["*", "-bootstrap-signer-controller"])
+        );
+    }
+
+    /// A signal ends the work wherever it is, also in the middle of startup.
+    #[tokio::test]
+    async fn shutdown_ends_work_that_does_not_return() {
+        let shutdown = kubernetes_rs_common::signal::ShutdownContext::new();
+        shutdown.cancel();
+        until_shutdown(&shutdown, std::future::pending())
+            .await
+            .unwrap();
+    }
+
+    /// Work that waits for the signal itself still runs its cleanup.
+    #[tokio::test]
+    async fn work_waiting_for_shutdown_finishes_its_cleanup() {
+        let shutdown = kubernetes_rs_common::signal::ShutdownContext::new();
+        shutdown.cancel();
+        let mut cleaned = false;
+        until_shutdown(&shutdown, async {
+            shutdown.cancelled().await;
+            cleaned = true;
+            Ok(())
+        })
+        .await
+        .unwrap();
+        assert!(cleaned);
+    }
+
+    /// Without flags `/configz` reports the upstream defaults
+    /// (`NewKubeControllerManagerOptions` and the `config/v1alpha1/defaults.go`
+    /// files).
+    #[test]
+    fn default_component_config_is_upstreams() {
+        let args = Args::try_parse_from(["kube-controller-manager"]).unwrap();
+        let config = kubernetes_rs_controller_manager::component_config::component_config(&args);
+        let generic = &config["Generic"];
+        assert_eq!(
+            generic["LeaderElection"],
+            serde_json::json!({
+                "LeaderElect": true,
+                "LeaseDuration": "15s",
+                "RenewDeadline": "10s",
+                "RetryPeriod": "2s",
+                "ResourceLock": "leases",
+                "ResourceName": "kube-controller-manager",
+                "ResourceNamespace": "kube-system",
+            })
+        );
+        assert_eq!(generic["ClientConnection"]["QPS"], serde_json::json!(20.0));
+        assert_eq!(generic["ClientConnection"]["Burst"], 30);
+        assert_eq!(generic["Controllers"], serde_json::json!(["*"]));
+        assert_eq!(config["KubeCloudShared"]["ClusterName"], "kubernetes");
+        assert_eq!(config["KubeCloudShared"]["NodeMonitorPeriod"], "5s");
+        assert_eq!(config["KubeCloudShared"]["ConfigureCloudRoutes"], true);
+        for (controller, field, expected) in [
+            ("CronJobController", "ConcurrentCronJobSyncs", 5),
+            ("DaemonSetController", "ConcurrentDaemonSetSyncs", 2),
+            ("DeploymentController", "ConcurrentDeploymentSyncs", 5),
+            ("DeviceTaintEvictionController", "ConcurrentSyncs", 8),
+            ("GarbageCollectorController", "ConcurrentGCSyncs", 20),
+            ("NamespaceController", "ConcurrentNamespaceSyncs", 10),
+            ("NodeLifecycleController", "LargeClusterSizeThreshold", 50),
+            ("PodGCController", "TerminatedPodGCThreshold", 12500),
+            ("ServiceController", "ConcurrentServiceSyncs", 1),
+        ] {
+            assert_eq!(config[controller][field], expected, "{controller}.{field}");
+        }
+        for (controller, field, expected) in [
+            ("AttachDetachController", "ReconcilerSyncLoopPeriod", "1m0s"),
+            (
+                "CSRSigningController",
+                "ClusterSigningDuration",
+                "8760h0m0s",
+            ),
+            ("HPAController", "HorizontalPodAutoscalerSyncPeriod", "15s"),
+            ("NamespaceController", "NamespaceSyncPeriod", "5m0s"),
+            ("NodeLifecycleController", "NodeMonitorGracePeriod", "50s"),
+            ("NodeLifecycleController", "NodeStartupGracePeriod", "1m0s"),
+            (
+                "PersistentVolumeBinderController",
+                "PVClaimBinderSyncPeriod",
+                "15s",
+            ),
+            ("ResourceQuotaController", "ResourceQuotaSyncPeriod", "5m0s"),
+        ] {
+            assert_eq!(config[controller][field], expected, "{controller}.{field}");
+        }
     }
 
     /// `NewBaseHandler` (controller-manager/app/serve.go): `--profiling`,

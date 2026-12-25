@@ -3,6 +3,7 @@
 pub mod cli;
 pub mod clients;
 pub mod cloud_provider;
+pub mod component_config;
 pub mod controller_selector;
 pub mod controllers;
 pub mod flags_attach_detach;

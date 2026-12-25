@@ -49,6 +49,7 @@ kubernetes-rs-controller-manager = { path = "../controller-manager" }
 kubernetes-rs-kubelet = { path = "../kubelet" }
 kubernetes-rs-kube-proxy = { path = "../kube-proxy" }
 kubernetes-rs-client = { path = "../client" }
+kubernetes-rs-middleware = { path = "../middleware" }
 kubernetes-rs-streamproxy = { path = "../streamproxy" }
 base64 = { workspace = true }
 rcgen = { workspace = true }
@@ -57,7 +58,7 @@ rsa = "0.10"
 time = "0.3"
 x509-parser = { version = "0.16", features = ["verify"] }
 kubernetes-rs-storage = { path = "../storage" }
-kubernetes-rs-common = { path = "../common" }
+kubernetes-rs-common = { path = "../common", features = ["clap-support"] }
 kubernetes-rs-logging = { path = "../logging" }
 tokio.workspace = true
 axum.workspace = true

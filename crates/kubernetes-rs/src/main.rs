@@ -10,9 +10,11 @@
 
 use anyhow::Result;
 use clap::Parser;
+use kubernetes_rs_middleware::healthz::MutableHealthzHandler;
+use kubernetes_rs_middleware::secure_serving::ComponentSecureServing;
 use kubernetes_rs_storage::{StorageBackend, StorageConfig};
 use std::sync::Arc;
-use tracing::{error, info, warn};
+use tracing::{error, info};
 
 mod admin_rbac;
 mod pki;
@@ -120,8 +122,8 @@ struct Args {
     #[arg(long = "csi-attacher", value_name = "DRIVER=SOCKET")]
     csi_attachers: Vec<String>,
 
-    /// Port serving the embedded controller-manager's Prometheus `/metrics`
-    /// (plain HTTP). 0 disables it. Default is upstream
+    /// Secure port of the embedded controller-manager (HTTPS, authenticated
+    /// and authorized: `/healthz`, `/metrics`). 0 disables it. Default is upstream
     /// kube-controller-manager's port (`ports.KubeControllerManagerPort`,
     /// pkg/cluster/ports/ports.go), matching the standalone controller-manager.
     #[arg(long, default_value_t = 10257)]
@@ -668,7 +670,9 @@ fn default_worker_threads(env_override: Option<std::ffi::OsString>, cpus: usize)
 /// Apply `--emulated-version`, `--min-compatibility-version` and
 /// `--feature-gates` process-wide: `ComponentGlobalsRegistry.Set()` then
 /// `Validate()` (staging/src/k8s.io/component-base/compatibility/registry.go:344-451).
-fn apply_feature_gates(args: &Args) -> Result<()> {
+fn apply_feature_gates(
+    args: &Args,
+) -> Result<kubernetes_rs_common::compatibility::EffectiveVersion> {
     let effective_version = kubernetes_rs_common::compatibility::apply_flags(
         &args.emulated_version,
         &args.min_compatibility_version,
@@ -686,38 +690,50 @@ fn apply_feature_gates(args: &Args) -> Result<()> {
     // `featureGate.AddMetrics`.
     kubernetes_rs_common::component_metrics::register();
     kubernetes_rs_common::component_metrics::add_feature_metrics();
-    Ok(())
+    Ok(effective_version)
 }
 
-/// `/metrics` served by `metrics` — the controller-manager `legacyregistry`
-/// endpoint. Mirrors the standalone binary's `spawn_metrics_server`
-/// (crates/controller-manager/src/cli.rs); upstream mounts it on the secure
-/// port mux (cmd/kube-controller-manager/app/controllermanager.go).
-fn controller_manager_metrics_router(metrics: axum::routing::MethodRouter) -> axum::Router {
-    axum::Router::new().route("/metrics", metrics)
-}
-
-/// Serve the embedded controller-manager's metrics. A bind failure is logged,
-/// not fatal: metrics must not take the cluster down.
-fn spawn_controller_manager_metrics(port: u16) {
-    if port == 0 {
-        return;
+/// kube-controller-manager's secure serving options
+/// (cmd/kube-controller-manager/app/options/options.go:224-238), delegating
+/// with `kubeconfig` and verifying client certificates against `client_ca`.
+fn controller_manager_secure_serving(
+    port: u16,
+    client_ca: Option<&str>,
+    kubeconfig: Option<&str>,
+) -> ComponentSecureServing {
+    let mut c = ComponentSecureServing::for_controller_manager();
+    c.secure_serving.bind_port = i32::from(port);
+    if let Some(path) = kubeconfig {
+        c.authentication.remote_kubeconfig_file = path.to_string();
+        c.authorization.remote_kubeconfig_file = path.to_string();
     }
+    if let Some(ca) = client_ca {
+        c.authentication.client_ca = ca.to_string();
+    }
+    c
+}
+
+/// Serve `app` on the controller-manager's secure port. A certificate, listener
+/// or configuration error is fatal, as `Run`'s is
+/// (`cmd/kube-controller-manager/app/controllermanager.go:236-241`). Delegated
+/// authentication reads its configuration from the api-server, which is still
+/// starting in this process: only that lookup is retried.
+fn spawn_controller_manager_secure_serving(
+    mut serving: ComponentSecureServing,
+    app: axum::Router,
+) -> Result<()> {
+    serving.authentication.in_cluster_lookup_retry = Some(std::time::Duration::from_secs(5));
+    let fail = |e: String| anyhow::anyhow!("failed to start secure serving: {e}");
+    let Some(info) = serving.bind().map_err(fail)? else {
+        return Ok(());
+    };
     tokio::spawn(async move {
-        let app = controller_manager_metrics_router(
-            kubernetes_rs_controller_manager::controllers::metrics_handler(),
-        );
-        let addr = format!("0.0.0.0:{port}");
-        match tokio::net::TcpListener::bind(&addr).await {
-            Ok(listener) => {
-                info!("Serving controller-manager /metrics on {addr}");
-                if let Err(e) = axum::serve(listener, app).await {
-                    error!("controller-manager metrics server error: {e}");
-                }
-            }
-            Err(e) => warn!("controller-manager metrics: cannot bind {addr}: {e}"),
+        if let Err(e) = serving.serve_bound(info, app).await {
+            error!("controller-manager: {}", fail(e));
+            std::process::exit(1);
         }
     });
+    Ok(())
 }
 
 /// Build the embedded scheduler config, loading `--scheduler-config` when set.
@@ -783,7 +799,9 @@ async fn async_main() -> Result<()> {
     args.admission
         .validate_and_install()
         .map_err(|e| anyhow::anyhow!("invalid admission flags: {e}"))?;
-    apply_feature_gates(&args)?;
+    let effective_version = apply_feature_gates(&args)?;
+    // `flagz.NamedFlagSetsReader`, for the controller-manager's mux.
+    let flags = kubernetes_rs_common::flagz::flags_from_clap(&command(), &matches);
     apply_allow_privileged(&args);
     apply_min_request_timeout(&args)?;
     validate_controllers(&args)?;
@@ -1098,10 +1116,76 @@ async fn async_main() -> Result<()> {
         // so the signal ends its process and with it its connections.
         .with_context(shutdown_ctx.clone()),
     );
+    // The embedded controller-manager's flags, as `/configz` reports them.
+    let mut cm_args = <kubernetes_rs_controller_manager::cli::Args as clap::Parser>::parse_from([
+        "kube-controller-manager",
+    ]);
+    cm_args.controllers = args.controllers.clone();
+    cm_args.cloud_provider = Some(args.cloud_provider.clone());
+    // The embedded controller-manager does not campaign for a Lease.
+    cm_args.leader_elect = Some(false);
+    cm_args.endpoint_flags = args.endpoint_flags.clone();
+    cm_args.kube_api_qps = args.kube_api_qps;
+    cm_args.kube_api_burst = args.kube_api_burst;
+    cm_args.use_service_account_credentials = Some(
+        args.service_account
+            .service_account_signing_key_file
+            .is_some(),
+    );
+    cm_args.service_account_private_key_file = args
+        .service_account
+        .service_account_signing_key_file
+        .clone();
+    cm_args.allocate_node_cidrs = args.allocate_node_cidrs;
+    cm_args.cluster_cidr = args.cluster_cidr.clone();
+    cm_args.node_cidr_mask_size = args.node_cidr_mask_size;
+    cm_args.node_cidr_mask_size_ipv4 = args.node_cidr_mask_size_ipv4;
+    cm_args.node_cidr_mask_size_ipv6 = args.node_cidr_mask_size_ipv6;
+    cm_args.service_cluster_ip_range = Some(args.service_cluster_ip_range.clone());
+    cm_args.sync_period_volume_flags.enable_hostpath_provisioner = args.enable_hostpath_provisioner;
+    cm_args.sync_period_volume_flags.enable_dynamic_provisioning = args.enable_dynamic_provisioning;
+    cm_args.pv_recycler_minimum_timeout_nfs = args.pv_recycler_minimum_timeout_nfs;
+    cm_args.pv_recycler_pod_template_filepath_nfs =
+        args.pv_recycler_pod_template_filepath_nfs.clone();
+    cm_args.pv_recycler_increment_timeout_nfs = args.pv_recycler_increment_timeout_nfs;
+    cm_args.pv_recycler_pod_template_filepath_hostpath =
+        args.pv_recycler_pod_template_filepath_hostpath.clone();
+    cm_args.pv_recycler_minimum_timeout_hostpath = args.pv_recycler_minimum_timeout_hostpath;
+    cm_args.pv_recycler_timeout_increment_hostpath = args.pv_recycler_timeout_increment_hostpath;
     info!("Controller manager reading cluster state from embedded api-server at {loopback_url}");
-    spawn_controller_manager_metrics(args.controller_manager_metrics_port);
+    // API mode has no leader election: /healthz serves the ping fallback until
+    // the controllers are built.
+    let cm_healthz = MutableHealthzHandler::new(Vec::new());
+    spawn_controller_manager_secure_serving(
+        controller_manager_secure_serving(
+            args.controller_manager_metrics_port,
+            args.client_ca_file.as_deref(),
+            generated_pki
+                .as_ref()
+                .map(|pki| pki.path("admin.conf"))
+                .as_deref(),
+        ),
+        // The standalone controller-manager's mux (`NewBaseHandler`,
+        // staging/src/k8s.io/controller-manager/app/serve.go, and
+        // cmd/kube-controller-manager/app/controllermanager.go:214-234);
+        // `--profiling` keeps its default, on.
+        kubernetes_rs_controller_manager::cli::secure_app(
+            None,
+            kubernetes_rs_controller_manager::controllers::metrics_handler(),
+            effective_version,
+            flags,
+            cm_healthz.clone(),
+            kubernetes_rs_controller_manager::component_config::component_config(&cm_args),
+        ),
+    )?;
     tokio::spawn(async move {
-        if let Err(e) = kubernetes_rs_controller_manager::run_with_api(cm_client, cm_config).await {
+        if let Err(e) = kubernetes_rs_controller_manager::run_with_api_and_healthz(
+            cm_client,
+            cm_config,
+            Some(cm_healthz),
+        )
+        .await
+        {
             error!("Controller manager error: {}", e);
         }
     });
@@ -1535,7 +1619,8 @@ mod min_request_timeout_tests {
 #[cfg(test)]
 mod controller_manager_metrics_tests {
     use super::*;
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
 
     /// #2481 item 2: the embedded controller-manager serves `GET /metrics` on
     /// `--controller-manager-metrics-port` (upstream kube-controller-manager
@@ -1549,33 +1634,136 @@ mod controller_manager_metrics_tests {
         assert_eq!(a.controller_manager_metrics_port, 0);
     }
 
-    #[tokio::test]
-    async fn serves_controller_manager_registry_on_metrics() {
+    /// An api-server that is not ready for the first configmap lookup, has no
+    /// RBAC binding for the second and denies every SubjectAccessReview.
+    async fn fake_apiserver() -> (std::net::SocketAddr, Arc<AtomicUsize>) {
+        let lookups = Arc::new(AtomicUsize::new(0));
+        let seen = lookups.clone();
+        let app = axum::Router::new().fallback(
+            move |method: axum::http::Method, body: axum::body::Bytes| {
+                let seen = seen.clone();
+                async move {
+                    use axum::response::IntoResponse;
+                    if method == axum::http::Method::GET {
+                        let status = match seen.fetch_add(1, Ordering::SeqCst) {
+                            0 => axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                            1 => axum::http::StatusCode::FORBIDDEN,
+                            _ => axum::http::StatusCode::NOT_FOUND,
+                        };
+                        return status.into_response();
+                    }
+                    let mut review: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                    review["status"] = serde_json::json!({"allowed": false});
+                    axum::Json(review).into_response()
+                }
+            },
+        );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        tokio::spawn(async move {
-            axum::serve(
-                listener,
-                controller_manager_metrics_router(axum::routing::get(|| async { "cm_marker 1\n" })),
-            )
-            .await
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        (addr, lookups)
+    }
+
+    fn kubeconfig(dir: &std::path::Path, server: std::net::SocketAddr) -> String {
+        let path = dir.join("kubeconfig");
+        std::fs::write(
+            &path,
+            format!(
+                "apiVersion: v1\nkind: Config\ncurrent-context: c\n\
+                 clusters:\n- name: c\n  cluster:\n    server: http://{server}\n\
+                 users:\n- name: u\n  user: {{}}\n\
+                 contexts:\n- name: c\n  context:\n    cluster: c\n    user: u\n"
+            ),
+        )
+        .unwrap();
+        path.to_str().unwrap().to_string()
+    }
+
+    /// #2481: the secure port is TLS; `/healthz` is always allowed and
+    /// `/metrics` is not for an anonymous caller. The delegation lookup that
+    /// fails while the api-server starts is retried.
+    #[tokio::test]
+    async fn secure_port_guards_metrics() {
+        let (apiserver, lookups) = fake_apiserver().await;
+        let dir = tempfile::tempdir().unwrap();
+        let kubeconfig = kubeconfig(dir.path(), apiserver);
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let mut serving =
+            controller_manager_secure_serving(addr.port(), None, Some(kubeconfig.as_str()));
+        serving.secure_serving.listener = Some(listener);
+        serving.authentication.in_cluster_lookup_retry = Some(std::time::Duration::from_millis(10));
+        let mux = kubernetes_rs_controller_manager::cli::secure_app(
+            None,
+            axum::routing::get(|| async { "cm_marker 1\n" }),
+            kubernetes_rs_common::compatibility::EffectiveVersion::from_string("1.35", "", "")
+                .unwrap(),
+            Default::default(),
+            MutableHealthzHandler::new(Vec::new()),
+            serde_json::Value::Null,
+        );
+        let _handle = serving.serve(mux).await.unwrap();
+        assert!(lookups.load(Ordering::SeqCst) >= 3);
+        let client = reqwest::Client::builder()
+            .danger_accept_invalid_certs(true)
+            .build()
             .unwrap();
-        });
-        let get = |path: &'static str| async move {
-            let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
-            s.write_all(
-                format!("GET {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n").as_bytes(),
-            )
-            .await
-            .unwrap();
-            let mut out = String::new();
-            s.read_to_string(&mut out).await.unwrap();
-            out
+        let status = |path: &'static str| {
+            let request = client.get(format!("https://{addr}{path}"));
+            async move { request.send().await.unwrap().status().as_u16() }
         };
-        let ok = get("/metrics").await;
-        assert!(ok.starts_with("HTTP/1.1 200"), "{ok}");
-        assert!(ok.contains("cm_marker 1"), "{ok}");
-        assert!(get("/nope").await.starts_with("HTTP/1.1 404"));
+        assert_eq!(status("/healthz").await, 200);
+        assert_eq!(status("/metrics").await, 403);
+    }
+
+    /// A lookup that a later attempt cannot fix fails instead of being retried.
+    #[tokio::test]
+    async fn permanent_lookup_error_is_not_retried() {
+        let err = lookup_failure(axum::http::StatusCode::BAD_REQUEST).await;
+        assert!(err.contains("request-header-client-ca-file"), "{err}");
+    }
+
+    /// A 403 that outlasts the RBAC bootstrap fails too.
+    #[tokio::test]
+    async fn forbidden_lookup_is_retried_for_a_bounded_time() {
+        let err = lookup_failure(axum::http::StatusCode::FORBIDDEN).await;
+        assert!(err.contains("request-header-client-ca-file"), "{err}");
+    }
+
+    /// The error of serving against an api-server that always answers `status`.
+    async fn lookup_failure(status: axum::http::StatusCode) -> String {
+        let app = axum::Router::new().fallback(move || async move { status });
+        let apiserver = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let server = apiserver.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(apiserver, app).await.unwrap() });
+        let dir = tempfile::tempdir().unwrap();
+        let kubeconfig = kubeconfig(dir.path(), server);
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let mut serving = controller_manager_secure_serving(port, None, Some(kubeconfig.as_str()));
+        serving.secure_serving.listener = Some(listener);
+        serving.authentication.in_cluster_lookup_retry = Some(std::time::Duration::from_millis(10));
+        serving.authentication.in_cluster_lookup_forbidden_timeout =
+            std::time::Duration::from_millis(50);
+        let served = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            serving.serve(axum::Router::new()),
+        )
+        .await
+        .expect("the lookup is retried without end");
+        served.err().expect("serving fails")
+    }
+
+    /// A port that cannot be listened on stops the process from starting.
+    #[tokio::test]
+    async fn listener_error_is_fatal() {
+        let taken = std::net::TcpListener::bind("0.0.0.0:0").unwrap();
+        let port = taken.local_addr().unwrap().port();
+        let serving = controller_manager_secure_serving(port, None, None);
+        let err = spawn_controller_manager_secure_serving(serving, axum::Router::new())
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("failed to create listener"), "{err}");
     }
 }
 

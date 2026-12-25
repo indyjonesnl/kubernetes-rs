@@ -2603,6 +2603,7 @@ dependencies = [
  "kubernetes-rs-kube-proxy",
  "kubernetes-rs-kubelet",
  "kubernetes-rs-logging",
+ "kubernetes-rs-middleware",
  "kubernetes-rs-scheduler",
  "kubernetes-rs-storage",
  "kubernetes-rs-streamproxy",

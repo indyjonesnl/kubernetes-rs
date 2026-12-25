@@ -349,11 +349,13 @@ pub struct Args {
     #[command(flatten)]
     pub cloud_shared_flags: crate::flags_cloud_shared::CloudSharedFlags,
 
-    /// Cluster name (`--cluster-name`).
+    /// Cluster name (`--cluster-name`, default `kubernetes`:
+    /// cloud-provider/config/v1alpha1/defaults.go).
     #[arg(long, default_value = "kubernetes")]
     pub cluster_name: String,
 
-    /// Enable leader election (for HA)
+    /// Accepted for compatibility: leader election is on unless
+    /// `--leader-elect=false`.
     #[arg(long)]
     pub enable_leader_election: bool,
 
@@ -568,17 +570,17 @@ pub struct Args {
     pub endpoint_flags: crate::flags_endpoint::EndpointFlags,
 
     /// Upstream `--leader-elect` (`leaderelectionconfig.go:26-30`), a pflag
-    /// bool: bare or `=true` enables; overrides `--enable-leader-election`.
+    /// bool defaulting to true.
     #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
     pub leader_elect: Option<bool>,
 
     /// `--concurrent-*-syncs` (`options/*controller.go`).
     #[command(flatten)]
-    concurrent_syncs_flags: crate::flags_concurrent_syncs::ConcurrentSyncsFlags,
+    pub(crate) concurrent_syncs_flags: crate::flags_concurrent_syncs::ConcurrentSyncsFlags,
 
     /// Node-lifecycle grace-period flags (`options/nodelifecyclecontroller.go`).
     #[command(flatten)]
-    node_lifecycle_flags: crate::flags_node_lifecycle::NodeLifecycleFlags,
+    pub(crate) node_lifecycle_flags: crate::flags_node_lifecycle::NodeLifecycleFlags,
 
     /// Upstream `--leader-elect-lease-duration` (Go duration, e.g. `15s`).
     #[arg(long)]
@@ -718,7 +720,9 @@ impl Args {
             }
         }
         Ok(LeaderElectionSettings {
-            enabled: self.leader_elect.unwrap_or(self.enable_leader_election),
+            // `LeaderElect` is true unless turned off (component-base
+            // config/v1alpha1/defaults.go:51-53).
+            enabled: self.leader_elect.unwrap_or(true),
             lease_duration: dur(
                 "leader-elect-lease-duration",
                 &self.leader_elect_lease_duration,
@@ -891,6 +895,7 @@ pub fn secure_app(
     effective_version: kubernetes_rs_common::compatibility::EffectiveVersion,
     flags: kubernetes_rs_common::flagz::NamedFlagSetsReader,
     healthz: Arc<MutableHealthzHandler>,
+    component_config: serde_json::Value,
 ) -> axum::Router {
     let app = axum::Router::new().route("/metrics", metrics);
     // `healthz.InstallHandler` (controllermanager.go:217): `/healthz` on the
@@ -908,6 +913,26 @@ pub fn secure_app(
     } else {
         app
     };
+    // `configz.InstallHandler` (serve.go) with the configuration `Run`
+    // registers (controllermanager.go:198); every method reaches it.
+    let configz = serde_json::json!({ (crate::component_config::CONFIGZ_NAME): component_config })
+        .to_string();
+    let app = app.route(
+        "/configz",
+        axum::routing::any(move || {
+            let body = configz.clone();
+            async move {
+                use axum::http::header;
+                (
+                    [
+                        (header::CONTENT_TYPE, "application/json"),
+                        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+                    ],
+                    body,
+                )
+            }
+        }),
+    );
     // `slis.SLIMetricsWithReset{}.Install(unsecuredMux)` (controllermanager.go:218).
     let app = kubernetes_rs_middleware::slis::install(app);
     // `flagz.Install` behind the `ComponentFlagz` gate
@@ -920,11 +945,12 @@ pub fn secure_app(
     // `statusz.Install` behind the `ComponentStatusz` gate
     // (cmd/kube-controller-manager/app/controllermanager.go:225-234), with
     // `ComponentGlobalsRegistry.EffectiveVersionFor(DefaultKubeComponent)`
-    // and the listed paths of the mux (here `/healthz`, `/metrics`, `/metrics/slis` and, with `ComponentFlagz`, `/flagz`).
+    // and the listed paths of the mux (here `/configz`, `/healthz`, `/metrics`, `/metrics/slis` and, with `ComponentFlagz`, `/flagz`).
     //
     // `unsecuredMux.ListedPaths()` includes `/flagz` exactly when
     // `flagz.Install` ran above, i.e. when `ComponentFlagz` is enabled.
     let mut listed_paths = vec![
+        "/configz".to_string(),
         "/healthz".to_string(),
         "/metrics".to_string(),
         kubernetes_rs_middleware::slis::SLIS_PATH.to_string(),
@@ -963,12 +989,120 @@ pub async fn serve_secure(
     if !errs.is_empty() {
         anyhow::bail!("{}", aggregate_errors(&errs));
     }
-    let app = secure_app(args.profiling, metrics, effective_version, flags, healthz);
+    let app = secure_app(
+        args.profiling,
+        metrics,
+        effective_version,
+        flags,
+        healthz,
+        crate::component_config::component_config(args),
+    );
     component
         .serve(app)
         .await
         .map_err(|e| anyhow::anyhow!("failed to start secure serving: {e}"))?;
     Ok(())
+}
+
+/// `makeLeaderElectionConfig` and `leaderElectAndRun`
+/// (cmd/kube-controller-manager/app/controllermanager.go): campaign in the
+/// background for the controller-manager's Lease in `storage`.
+fn start_leader_election(
+    args: &Args,
+    le: &LeaderElectionSettings,
+    storage: Arc<StorageBackend>,
+    watch_dog: Option<Arc<kubernetes_rs_common::leaderelection::HealthzAdaptor>>,
+    effective_version: &kubernetes_rs_common::compatibility::EffectiveVersion,
+    healthz: &MutableHealthzHandler,
+) -> Result<Arc<kubernetes_rs_common::leaderelection::LeaderElector>> {
+    let identity = match args.leader_election_identity.clone() {
+        Some(identity) => identity,
+        None => kubernetes_rs_common::leaderelection::default_identity()?,
+    };
+    if args.leader_election_lock_key.is_some() {
+        warn!("--leader-election-lock-key is ignored: the lock is a coordination.k8s.io Lease");
+    }
+
+    info!(
+        identity = %identity,
+        "Leader election enabled - starting in follower mode"
+    );
+
+    // controllermanager.go:323-348, before the main lock is started.
+    let coordinated = kubernetes_rs_common::feature_gates::enabled(
+        kubernetes_rs_common::feature_gates::Feature::CoordinatedLeaderElection,
+    );
+    if coordinated {
+        let (spec, synced) =
+            crate::healthz::coordinated_lease_candidate(effective_version, healthz);
+        let candidate = kubernetes_rs_storage::lease_candidate::LeaseCandidateController::new(
+            storage.clone(),
+            "kube-system",
+            identity.clone(),
+            spec,
+        )
+        .with_synced_flag(synced);
+        // `go leaseCandidate.Run(ctx)` (cmd/kube-controller-manager/app/
+        // controllermanager.go:348), where `ctx` is `context.Background()`
+        // (:136): as the elector below, it is never cancelled and ends
+        // with the process.
+        tokio::spawn(async move {
+            candidate
+                .run(kubernetes_rs_common::signal::ShutdownContext::new())
+                .await
+        });
+    }
+
+    // OnStoppedLeading (cmd/kube-controller-manager/app/controllermanager.go:367-369):
+    // "leaderelection lost", then `klog.FlushAndExit(.., 1)`, so every
+    // controller stops with the process; the restart policy brings it
+    // back as a fresh follower. Upstream runs with context.Background()
+    // and without ReleaseOnCancel (see the note at the end of
+    // `run_controller_manager`).
+    let elector = Arc::new(kubernetes_rs_common::leaderelection::LeaderElector::new(
+        kubernetes_rs_common::leaderelection::ElectionConfig {
+            lock: Arc::new(
+                kubernetes_rs_storage::lease_lock::LeaseLock::new(
+                    storage.clone(),
+                    args.leader_election_resource_namespace.clone(),
+                    args.leader_election_resource_name.clone(),
+                    identity,
+                )
+                // LockConfig.EventRecorder (options.go makeLeaderElectionConfig).
+                .with_event_recorder(
+                    kubernetes_rs_storage::EventRecorder::new(storage),
+                    "kube-controller-manager",
+                ),
+            ),
+            lease_duration: le.lease_duration,
+            renew_deadline: le.renew_deadline,
+            retry_period: le.retry_period,
+            release_on_cancel: false,
+            name: args.leader_election_resource_name.clone(),
+            callbacks: kubernetes_rs_common::leaderelection::LeaderCallbacks {
+                on_started_leading: Arc::new(|_| {}),
+                on_stopped_leading: Arc::new(|| {
+                    tracing::error!("leaderelection lost");
+                    kubernetes_rs_logging::flush_and_exit(
+                        kubernetes_rs_logging::EXIT_FLUSH_TIMEOUT,
+                        1,
+                    );
+                }),
+                on_new_leader: None,
+            },
+            watch_dog,
+            coordinated,
+        },
+    )?);
+
+    // Start leader election in background (`go leaderElectAndRun`).
+    let elector_clone = elector.clone();
+    tokio::spawn(async move {
+        elector_clone
+            .run_or_die(kubernetes_rs_common::signal::ShutdownContext::new())
+            .await
+    });
+    Ok(elector)
 }
 
 /// Run the controller-manager as an api-server client (in-cluster static pod).
@@ -988,13 +1122,26 @@ pub async fn run_api_mode(
 
     // API mode runs the lib's controllers, so serve the lib's registry (the
     // bin compiles its own copy of `controllers`, with a separate registry).
-    // API mode has no leader election: /healthz serves the ping fallback until
-    // the controllers are built.
-    let healthz = MutableHealthzHandler::new(Vec::new());
+    let le = args
+        .leader_election_settings()
+        .map_err(|e| anyhow::anyhow!(e))?;
+    // `/healthz` checks: the leader-election watchdog
+    // (controllermanager.go:204-213); the controller checks follow once built.
+    let healthz_watchdog = le.enabled.then(|| {
+        Arc::new(kubernetes_rs_common::leaderelection::HealthzAdaptor::new(
+            crate::healthz::HEALTHZ_WATCHDOG_TIMEOUT,
+        ))
+    });
+    let healthz = MutableHealthzHandler::new(
+        healthz_watchdog
+            .iter()
+            .map(|w| w.clone() as Arc<dyn kubernetes_rs_middleware::healthz::HealthChecker>)
+            .collect(),
+    );
     serve_secure(
         &args,
         crate::controllers::metrics_handler(),
-        effective_version,
+        effective_version.clone(),
         flags,
         healthz.clone(),
     )
@@ -1067,6 +1214,25 @@ pub async fn run_api_mode(
                     .with_added_user_agent("horizontal-pod-autoscaler"),
             ),
         ));
+    }
+    // `leaderElectAndRun`: `OnStartedLeading` runs the controllers. The lock
+    // has its own client and limiter (`makeLeaderElectionConfig`,
+    // options.go: `rest.AddUserAgent(kubeconfig, "leader-election")`).
+    if le.enabled {
+        let lock_client = client
+            .with_independent_rate_limit(args.kube_api_qps, args.kube_api_burst)
+            .with_added_user_agent("leader-election");
+        let elector = start_leader_election(
+            &args,
+            &le,
+            Arc::new(StorageBackend::new_api(Arc::new(lock_client))),
+            healthz_watchdog,
+            &effective_version,
+            &healthz,
+        )?;
+        while !elector.is_leader() {
+            tokio::time::sleep(tokio::time::Duration::from_secs(2)).await;
+        }
     }
     crate::run_with_api_and_healthz(client, config, Some(healthz)).await
 }
@@ -1248,8 +1414,37 @@ pub fn check_storage_version_migrator_requirements(
     Ok(())
 }
 
+/// `work` until it returns or `shutdown` is cancelled. `work` is polled
+/// first, so one that waits for `shutdown` itself still finishes its cleanup.
+pub async fn until_shutdown(
+    shutdown: &kubernetes_rs_common::signal::ShutdownContext,
+    work: impl std::future::Future<Output = Result<()>>,
+) -> Result<()> {
+    tokio::select! {
+        biased;
+        result = work => result,
+        _ = shutdown.cancelled() => Ok(()),
+    }
+}
+
 /// The controller-manager command line, run to completion (see [`main_blocking`]).
 pub async fn run_cli() -> Result<()> {
+    // Upstream runs with `context.Background()`
+    // (cmd/kube-controller-manager/app/controllermanager.go:136), so SIGTERM and
+    // SIGINT end the process at any point. As PID 1 in a container a process
+    // without a handler ignores them, so one is registered before anything
+    // else: startup, a follower's wait and the running controllers all end.
+    let shutdown = kubernetes_rs_common::signal::setup_signal_context();
+    until_shutdown(
+        &shutdown,
+        Box::pin(run_controller_manager(shutdown.clone())),
+    )
+    .await
+}
+
+async fn run_controller_manager(
+    shutdown: kubernetes_rs_common::signal::ShutdownContext,
+) -> Result<()> {
     // `options.Flags` / `ParsedFlags` -> `flagz.NamedFlagSetsReader`
     // (cmd/kube-controller-manager/app/options/options.go:535-539).
     let cmd = <Args as clap::CommandFactory>::command();
@@ -1350,7 +1545,7 @@ pub async fn run_cli() -> Result<()> {
             kubernetes_rs_common::build_info::version_line()
         );
         if migration.is_some() && le.enabled {
-            warn!("leader migration is not applied: API mode has no leader election");
+            warn!("leader migration is not applied in API mode (#6486)");
         }
         return run_api_mode(args, effective_version, flags).await;
     }
@@ -1414,94 +1609,14 @@ pub async fn run_cli() -> Result<()> {
 
     // Initialize leader election if enabled
     let leader_elector = if le.enabled {
-        let identity = match args.leader_election_identity.clone() {
-            Some(identity) => identity,
-            None => kubernetes_rs_common::leaderelection::default_identity()?,
-        };
-        if args.leader_election_lock_key.is_some() {
-            warn!("--leader-election-lock-key is ignored: the lock is a coordination.k8s.io Lease");
-        }
-
-        info!(
-            identity = %identity,
-            "Leader election enabled - starting in follower mode"
-        );
-
-        // controllermanager.go:323-348, before the main lock is started.
-        let coordinated = kubernetes_rs_common::feature_gates::enabled(
-            kubernetes_rs_common::feature_gates::Feature::CoordinatedLeaderElection,
-        );
-        if coordinated {
-            let (spec, synced) =
-                crate::healthz::coordinated_lease_candidate(&effective_version, &healthz);
-            let candidate = kubernetes_rs_storage::lease_candidate::LeaseCandidateController::new(
-                storage.clone(),
-                "kube-system",
-                identity.clone(),
-                spec,
-            )
-            .with_synced_flag(synced);
-            // `go leaseCandidate.Run(ctx)` (cmd/kube-controller-manager/app/
-            // controllermanager.go:348), where `ctx` is `context.Background()`
-            // (:136): as the elector below, it is never cancelled and ends
-            // with the process.
-            tokio::spawn(async move {
-                candidate
-                    .run(kubernetes_rs_common::signal::ShutdownContext::new())
-                    .await
-            });
-        }
-
-        // OnStoppedLeading (cmd/kube-controller-manager/app/controllermanager.go:367-369):
-        // "leaderelection lost", then `klog.FlushAndExit(.., 1)`, so every
-        // controller stops with the process; the restart policy brings it
-        // back as a fresh follower. Upstream runs with context.Background()
-        // and without ReleaseOnCancel (see the shutdown note below).
-        let elector = Arc::new(kubernetes_rs_common::leaderelection::LeaderElector::new(
-            kubernetes_rs_common::leaderelection::ElectionConfig {
-                lock: Arc::new(
-                    kubernetes_rs_storage::lease_lock::LeaseLock::new(
-                        storage.clone(),
-                        args.leader_election_resource_namespace.clone(),
-                        args.leader_election_resource_name.clone(),
-                        identity.clone(),
-                    )
-                    // LockConfig.EventRecorder (options.go makeLeaderElectionConfig).
-                    .with_event_recorder(
-                        kubernetes_rs_storage::EventRecorder::new(storage.clone()),
-                        "kube-controller-manager",
-                    ),
-                ),
-                lease_duration: le.lease_duration,
-                renew_deadline: le.renew_deadline,
-                retry_period: le.retry_period,
-                release_on_cancel: false,
-                name: args.leader_election_resource_name.clone(),
-                callbacks: kubernetes_rs_common::leaderelection::LeaderCallbacks {
-                    on_started_leading: Arc::new(|_| {}),
-                    on_stopped_leading: Arc::new(|| {
-                        tracing::error!("leaderelection lost");
-                        kubernetes_rs_logging::flush_and_exit(
-                            kubernetes_rs_logging::EXIT_FLUSH_TIMEOUT,
-                            1,
-                        );
-                    }),
-                    on_new_leader: None,
-                },
-                watch_dog: healthz_watchdog.clone(),
-                coordinated,
-            },
-        )?);
-
-        // Start leader election in background (`go leaderElectAndRun`).
-        let elector_clone = elector.clone();
-        tokio::spawn(async move {
-            elector_clone
-                .run_or_die(kubernetes_rs_common::signal::ShutdownContext::new())
-                .await
-        });
-
-        Some(elector)
+        Some(start_leader_election(
+            &args,
+            &le,
+            storage.clone(),
+            healthz_watchdog.clone(),
+            &effective_version,
+            &healthz,
+        )?)
     } else {
         warn!("Leader election disabled - running in single-instance mode");
         None
@@ -2763,16 +2878,11 @@ pub async fn run_cli() -> Result<()> {
 
     info!("All controllers started successfully");
 
-    // Keep the main thread alive until SIGTERM/SIGINT. As PID 1 in a container
-    // a process with no SIGTERM handler ignores the signal, so register one.
-    // Upstream kube-controller-manager runs with `context.Background()`
-    // (cmd/kube-controller-manager/app/controllermanager.go:136) and does NOT set
-    // ReleaseOnCancel on its election (only kube-scheduler does, options.go:375);
-    // a SIGTERM terminates the process and the lease expires, so the elector is
-    // deliberately not released here.
-    kubernetes_rs_common::signal::setup_signal_context()
-        .cancelled()
-        .await;
+    // Keep the main thread alive until SIGTERM/SIGINT (see `run_cli`).
+    // Upstream does NOT set ReleaseOnCancel on its election (only
+    // kube-scheduler does, options.go:375): the lease expires, so the elector
+    // is deliberately not released here.
+    shutdown.cancelled().await;
     info!("Shutting down controller manager");
     // Cancel the context Run(ctx) hands to each provisioner (controller.go:1749).
     for p in &csi_provisioner_handles {

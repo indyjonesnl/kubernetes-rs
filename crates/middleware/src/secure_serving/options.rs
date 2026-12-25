@@ -27,6 +27,7 @@ use super::serve::{tls_cipher_suites, tls_version, SecureServingInfo, ServingCer
 use super::sni::{parse_named_cert_key, NamedCertKey};
 use super::webhook::{ApiClientReviewClient, Backoff, ReviewClient, ReviewError};
 use async_trait::async_trait;
+use kubernetes_rs_client::http::GetError;
 use kubernetes_rs_common::authz::{Authorizer, PrivilegedGroupAuthorizer, UnionAuthorizer};
 use std::net::IpAddr;
 use std::sync::{Arc, RwLock};
@@ -34,6 +35,11 @@ use std::time::Duration;
 
 /// `FileRefreshDuration` (dynamic_cafile_content.go): how often a CA file is re-read.
 pub const FILE_REFRESH_DURATION: Duration = Duration::from_secs(60);
+
+/// kubeadm's `ControlPlaneComponentHealthCheckTimeout`
+/// (cmd/kubeadm/app/constants/constants.go:239): how long a starting control
+/// plane component has to become healthy.
+pub const CONTROL_PLANE_HEALTH_CHECK_TIMEOUT: Duration = Duration::from_secs(4 * 60);
 
 /// How often the in-cluster configmap is re-read (upstream watches it).
 pub const CONFIGMAP_REFRESH_DURATION: Duration = Duration::from_secs(10);
@@ -674,6 +680,14 @@ pub struct DelegatingAuthenticationOptions {
     /// Set by `NewDelegatingAuthenticationOptions`; `ApplyTo` does not read it
     /// (it hardcodes `Enabled: true`, authentication.go:337).
     pub anonymous: Option<AnonymousAuthConfig>,
+    /// No upstream option: retry at this interval, instead of failing, an
+    /// in-cluster lookup that the api-server cannot answer yet. For a
+    /// component embedded in the process whose api-server is still starting,
+    /// where upstream's static pod restarts.
+    pub in_cluster_lookup_retry: Option<Duration>,
+    /// No upstream option: how long after the first 403 the retried lookup
+    /// gives up.
+    pub in_cluster_lookup_forbidden_timeout: Duration,
 }
 
 /// `server.AuthenticationInfo`.
@@ -707,6 +721,8 @@ impl DelegatingAuthenticationOptions {
             remote_kubeconfig_file_optional: false,
             skip_in_cluster_lookup: false,
             tolerate_in_cluster_lookup_failure: false,
+            in_cluster_lookup_retry: None,
+            in_cluster_lookup_forbidden_timeout: CONTROL_PLANE_HEALTH_CHECK_TIMEOUT,
         }
     }
 
@@ -722,6 +738,32 @@ impl DelegatingAuthenticationOptions {
             }
         }
         all
+    }
+
+    async fn lookup_request_header_config(
+        &self,
+        client: &Arc<kubernetes_rs_client::http::ApiClient>,
+    ) -> Result<RequestHeaderConfig, String> {
+        let mut first_forbidden = None;
+        loop {
+            let result = create_request_header_config(client.clone()).await;
+            match (result, self.in_cluster_lookup_retry) {
+                (Err(e), Some(interval)) if e.transient => {
+                    // A binding still missing after the timeout is not coming.
+                    if e.forbidden
+                        && first_forbidden
+                            .get_or_insert_with(tokio::time::Instant::now)
+                            .elapsed()
+                            >= self.in_cluster_lookup_forbidden_timeout
+                    {
+                        return Err(e.to_string());
+                    }
+                    tracing::warn!("delegated authentication is not ready, retrying: {e}");
+                    tokio::time::sleep(interval).await;
+                }
+                (result, _) => return result.map_err(|e| e.to_string()),
+            }
+        }
     }
 
     /// `ApplyTo` (authentication.go:330-425). `serving` receives the client CAs
@@ -799,7 +841,7 @@ impl DelegatingAuthenticationOptions {
                     AUTHENTICATION_CONFIGMAP_NAME,
                     AUTHENTICATION_CONFIGMAP_NAMESPACE
                 ),
-                Some(c) => match create_request_header_config(c.clone()).await {
+                Some(c) => match self.lookup_request_header_config(c).await {
                     Ok(rh) => request_header_config = Some(rh),
                     Err(e) => {
                         if self.tolerate_in_cluster_lookup_failure {
@@ -868,14 +910,44 @@ fn request_header_settings_from_configmap(
 
 async fn get_authentication_configmap(
     client: &kubernetes_rs_client::http::ApiClient,
-) -> Result<Option<serde_json::Value>, String> {
+) -> Result<Option<serde_json::Value>, GetError> {
     let path = format!(
         "/api/v1/namespaces/{AUTHENTICATION_CONFIGMAP_NAMESPACE}/configmaps/{AUTHENTICATION_CONFIGMAP_NAME}"
     );
     match client.get::<serde_json::Value>(&path).await {
         Ok(v) => Ok(Some(v)),
-        Err(kubernetes_rs_client::http::GetError::NotFound(_)) => Ok(None),
-        Err(e) => Err(e.to_string()),
+        Err(GetError::NotFound(_)) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// A failed in-cluster lookup of the request-header configuration.
+struct LookupError {
+    message: String,
+    /// The api-server could not answer yet, so a later lookup may succeed.
+    transient: bool,
+    /// HTTP 403: transient only while the RBAC binding is being created.
+    forbidden: bool,
+}
+
+impl std::fmt::Display for LookupError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+/// Whether the api-server may answer this request later: it is unreachable,
+/// overloaded or failing, or the caller's RBAC binding is not there yet (403:
+/// `admin.conf`'s `kubeadm:cluster-admins` binding is created while the
+/// embedded api-server starts).
+fn is_transient(error: &GetError) -> bool {
+    let GetError::Other(e) = error else {
+        return false;
+    };
+    match kubernetes_rs_client::api_status::reason_and_code_for_error(e).1 {
+        // No status: the request never got a response.
+        0 => e.to_string().starts_with("Failed to send GET request"),
+        code => code == 403 || code == 429 || code >= 500,
     }
 }
 
@@ -942,18 +1014,28 @@ fn spawn_configmap_refresh(
 /// controller's `RunOnce` ignores NotFound and fails on anything else.
 async fn create_request_header_config(
     client: Arc<kubernetes_rs_client::http::ApiClient>,
-) -> Result<RequestHeaderConfig, String> {
+) -> Result<RequestHeaderConfig, LookupError> {
     let ca = CaContent::new("client-ca");
     let settings = Arc::new(RwLock::new(RequestHeaderSettings::default()));
-    let cm = get_authentication_configmap(&client).await.inspect_err(|e| {
+    let cm = get_authentication_configmap(&client).await.map_err(|e| {
         tracing::warn!(
             "Unable to get configmap/{AUTHENTICATION_CONFIGMAP_NAME} in {AUTHENTICATION_CONFIGMAP_NAMESPACE}: {e}"
-        )
+        );
+        LookupError {
+            transient: is_transient(&e),
+            forbidden: matches!(&e, GetError::Other(e) if kubernetes_rs_client::api_status::is_forbidden(e)),
+            message: e.to_string(),
+        }
     })?;
     // ConfigMapCAController.RunOnce: `_ = c.loadCABundle()`
     let _ = load_ca_bundle(&ca, cm.as_ref(), "requestheader-client-ca-file");
     if let Some(cm) = &cm {
-        let new = request_header_settings_from_configmap(cm, &RequestHeaderSettings::default())?;
+        let new = request_header_settings_from_configmap(cm, &RequestHeaderSettings::default())
+            .map_err(|message| LookupError {
+                message,
+                transient: false,
+                forbidden: false,
+            })?;
         *settings.write().unwrap() = new;
     }
     spawn_configmap_refresh(

@@ -847,8 +847,10 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
                 let claim_cache = crate::queue::dra_hints::ResourceClaimCache::new(Arc::clone(
                     &self.claim_tracker,
                 ));
-                let queueing_hint_map =
-                    hints::build_queueing_hint_map_per_profile(self.profiles.profiles(), &claim_cache);
+                let queueing_hint_map = hints::build_queueing_hint_map_per_profile(
+                    self.profiles.profiles(),
+                    &claim_cache,
+                );
                 // `unionedGVKs` (scheduler.go:635-647) decides which resource
                 // handlers `addAllEventHandlers` installs below.
                 let gvk_map = crate::resource_events::unioned_gvks(&queueing_hint_map);
@@ -856,22 +858,23 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
                 // (scheduler.go:407); every profile agrees on it (validated in
                 // `Map::new_map`).
                 let mut queue_options = PriorityQueueOptions {
-                        queueing_hint_map,
-                        // `WithPreEnqueuePluginMap` (scheduler.go:388-414): gated pods
-                        // stay out of activeQ.
-                        pre_enqueue_plugin_map:
-                            crate::queue::scheduling_gates::build_pre_enqueue_plugin_map_with_preemption(
-                                self.profiles.profiles(),
-                                Some(&self.preemption),
-                            ),
-                        // `--pod-max-in-unschedulable-pods-duration` (default 5m):
-                        // pods rejected by the volume plugins
-                        // are requeued by the PV/PVC/StorageClass/CSI* events fed by
-                        // `add_resource_event_handlers`, not by a short flush.
-                        pod_max_in_unschedulable_pods_duration: self
-                            .pod_max_in_unschedulable_pods_duration,
-                        ..Default::default()
-                    };
+                    queueing_hint_map,
+                    // `WithPreEnqueuePluginMap` (scheduler.go:388-414): gated pods
+                    // stay out of activeQ.
+                    pre_enqueue_plugin_map:
+                        crate::queue::scheduling_gates::build_pre_enqueue_plugin_map_with_state(
+                            self.profiles.profiles(),
+                            Some(&self.preemption),
+                            Some(&claim_cache),
+                        ),
+                    // `--pod-max-in-unschedulable-pods-duration` (default 5m):
+                    // pods rejected by the volume plugins
+                    // are requeued by the PV/PVC/StorageClass/CSI* events fed by
+                    // `add_resource_event_handlers`, not by a short flush.
+                    pod_max_in_unschedulable_pods_duration: self
+                        .pod_max_in_unschedulable_pods_duration,
+                    ..Default::default()
+                };
                 // `WithPodInitialBackoffDuration` / `WithPodMaxBackoffDuration`
                 // (scheduler.go:410-411) from the configuration.
                 if let Some((initial, max)) = self.profiles.backoff_durations() {

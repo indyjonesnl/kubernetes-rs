@@ -3,6 +3,7 @@
 //! Ported from upstream (release-1.35)
 //! `pkg/scheduler/framework/plugins/dynamicresources/dynamicresources.go`:
 //! `EventsToRegister` (`:211-244`, wired in `hints.rs`),
+//! `PreEnqueue` (`:246-259`),
 //! `isSchedulableAfterClaimChange` (`:261-323`),
 //! `isSchedulableAfterPodChange` (`:325-348`) and
 //! `foreachPodResourceClaim` (`:366-400`), with
@@ -18,7 +19,10 @@
 //! upstream either.
 
 use super::events::*;
+use super::scheduling_queue::PreEnqueuePlugin;
 use crate::dra_allocated::ClaimTracker;
+use crate::framework_runtime::names;
+use crate::fwk::{Code, Status};
 use kubernetes_rs_common::resources::{Pod, ResourceClaim};
 use std::sync::Arc;
 use tracing::debug;
@@ -88,6 +92,25 @@ fn foreach_pod_resource_claim(
         cb(&claim);
     }
     Ok(())
+}
+
+/// `DynamicResources.PreEnqueue` (`dynamicresources.go:246-259`): gates a pod
+/// until every ResourceClaim it references exists. "When this fails, one of
+/// the registered events can trigger another attempt."
+pub struct DynamicResourcesPreEnqueue(pub ResourceClaimCache);
+
+impl PreEnqueuePlugin for DynamicResourcesPreEnqueue {
+    fn name(&self) -> &str {
+        names::DYNAMIC_RESOURCES
+    }
+
+    fn pre_enqueue(&self, pod: &Pod) -> Status {
+        match foreach_pod_resource_claim(&self.0, pod, |_| {}) {
+            Ok(()) => Status::success(),
+            // `statusUnschedulable` (:1383-1391).
+            Err(reason) => Status::new(Code::UnschedulableAndUnresolvable, vec![reason]),
+        }
+    }
 }
 
 /// `isSchedulableAfterClaimChange` (`dynamicresources.go:261-323`).

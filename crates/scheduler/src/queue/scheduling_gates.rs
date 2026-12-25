@@ -11,6 +11,7 @@ use crate::async_preemption::{AsyncPreemption, DefaultPreemptionPreEnqueue};
 use crate::framework_runtime::{names, ExtensionPoint};
 use crate::fwk::{Code, Status};
 use crate::profile::Profile;
+use crate::queue::dra_hints::{DynamicResourcesPreEnqueue, ResourceClaimCache};
 use kubernetes_rs_common::resources::Pod;
 use std::sync::Arc;
 
@@ -59,6 +60,17 @@ pub fn build_pre_enqueue_plugin_map_with_preemption<'a>(
     profiles: impl IntoIterator<Item = &'a Profile>,
     preemption: Option<&Arc<AsyncPreemption>>,
 ) -> PreEnqueuePluginMap {
+    build_pre_enqueue_plugin_map_with_state(profiles, preemption, None)
+}
+
+/// [`build_pre_enqueue_plugin_map_with_preemption`] that also instantiates
+/// DynamicResources' PreEnqueue over the ResourceClaim lister. Without
+/// `claims` that plugin is skipped.
+pub fn build_pre_enqueue_plugin_map_with_state<'a>(
+    profiles: impl IntoIterator<Item = &'a Profile>,
+    preemption: Option<&Arc<AsyncPreemption>>,
+    claims: Option<&ResourceClaimCache>,
+) -> PreEnqueuePluginMap {
     let mut map = PreEnqueuePluginMap::new();
     for p in profiles {
         let plugins: Vec<Arc<dyn PreEnqueuePlugin>> = p
@@ -71,6 +83,10 @@ pub fn build_pre_enqueue_plugin_map_with_preemption<'a>(
                 names::DEFAULT_PREEMPTION => preemption.map(|state| {
                     Arc::new(DefaultPreemptionPreEnqueue::new(Arc::clone(state)))
                         as Arc<dyn PreEnqueuePlugin>
+                }),
+                // DynamicResources' PreEnqueue needs the ResourceClaim lister.
+                names::DYNAMIC_RESOURCES => claims.map(|c| {
+                    Arc::new(DynamicResourcesPreEnqueue(c.clone())) as Arc<dyn PreEnqueuePlugin>
                 }),
                 // SchedulingGates and out-of-tree plugins are the framework's
                 // objects (`profile.PreEnqueuePlugins()`, scheduler.go:390).

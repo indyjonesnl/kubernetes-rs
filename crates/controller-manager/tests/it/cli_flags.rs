@@ -982,3 +982,10 @@ mod debug_routes_tests {
         );
     }
 }
+
+// cloud-provider config/v1alpha1/defaults.go:62-64 (`SetDefaults_KubeCloudSharedConfiguration`).
+#[test]
+fn cluster_name_defaults_to_upstream() {
+    let args = Args::try_parse_from(["controller-manager"]).unwrap();
+    assert_eq!(args.cluster_name, "kubernetes");
+}

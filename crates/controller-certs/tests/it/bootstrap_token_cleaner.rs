@@ -245,4 +245,29 @@ mod tests {
         assert!(!c.process_next_work_item(&queue).await);
         assert_eq!(QUEUE_NAME, "token_cleaner");
     }
+
+    /// `AddFunc` (tokencleaner.go, `NewTokenCleaner`): a Secret created already
+    /// expired is deleted when it is added, not at a later poll.
+    #[tokio::test]
+    async fn run_deletes_an_expired_token_when_it_is_added() {
+        let st = Arc::new(MemoryStorage::new());
+        let run = tokio::spawn(Arc::new(TokenCleaner::new(st.clone())).run());
+        tokio::time::sleep(Duration::from_millis(200)).await;
+
+        let mut s = new_token_secret("tokenID", "tokenSecret");
+        add_expiration(&mut s, &time_string(Utc::now(), D::hours(-1)));
+        let key = build_key("secrets", Some("kube-system"), &s.metadata.name);
+        st.create(&key, &s).await.unwrap();
+
+        let mut deleted = false;
+        for _ in 0..40 {
+            if !exists(&st, &key).await {
+                deleted = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        run.abort();
+        assert!(deleted);
+    }
 }

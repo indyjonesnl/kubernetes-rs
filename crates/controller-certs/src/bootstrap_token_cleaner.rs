@@ -19,21 +19,21 @@
 //! deletes an expired one or `queue.AddAfter(key, ttl)`s a not-yet-expired one,
 //! so a token is deleted when it expires.
 //!
-//! Deviations (storage seam instead of informer):
-//! - Upstream enqueues from informer Add/Update events filtered on
-//!   `Type == SecretTypeBootstrapToken && Namespace == tokenSecretNamespace`
-//!   (`enqueueSecrets`, no resync by default). The `Storage` trait has no event
-//!   hook, so [`TokenCleaner::enqueue_secrets`] lists the namespace's secrets
-//!   and applies the same filter every [`WORKER_PERIOD`]; the queue collapses
-//!   repeats.
+//! Secrets are enqueued as upstream's informer handlers do: every Add and
+//! Update with `Type == SecretTypeBootstrapToken && Namespace ==
+//! tokenSecretNamespace` (`enqueueSecrets`, no resync by default), here from a
+//! storage watch preceded by a list, redone when the watch ends.
+//!
+//! Deviation (storage seam):
 //! - The delete's `Preconditions{UID}` is checked by re-reading the Secret
 //!   just before deleting (no preconditions in `Storage`); a UID mismatch is
 //!   the swallowed Conflict.
 
 use anyhow::Result;
 use chrono::{DateTime, Utc};
+use futures::StreamExt;
 use kubernetes_rs_common::resources::Secret;
-use kubernetes_rs_storage::{build_key, build_prefix, Storage, WorkQueue};
+use kubernetes_rs_storage::{build_key, build_prefix, Storage, WatchEvent, WorkQueue};
 use std::sync::Arc;
 use std::time::Duration;
 use tracing::{debug, error, info};
@@ -44,8 +44,8 @@ pub use kubernetes_rs_controller_support::bootstrap_secret_util::{
 };
 /// `api.NamespaceSystem`, `DefaultTokenCleanerOptions().TokenSecretNamespace`.
 pub const DEFAULT_TOKEN_SECRET_NAMESPACE: &str = "kube-system";
-/// The worker period of `Run` (`wait.UntilWithContext(ctx, tc.worker, 10*time.Second)`).
-pub const WORKER_PERIOD: Duration = Duration::from_secs(10);
+/// The pause before listing and watching again after a failure.
+const RELIST_DELAY: Duration = Duration::from_secs(1);
 
 /// `queue`'s name (tokencleaner.go, `NewTokenCleaner`).
 pub const QUEUE_NAME: &str = "token_cleaner";
@@ -84,20 +84,15 @@ impl<S: Storage + 'static> TokenCleaner<S> {
         }
     }
 
-    /// `Run`: enqueue (the informer events) and service the queue until it
-    /// shuts down.
+    /// `Run`: enqueue from the informer and service the queue until it shuts
+    /// down.
     pub async fn run(self: Arc<Self>) -> Result<()> {
         info!("Starting token cleaner controller");
         let queue = WorkQueue::named(QUEUE_NAME);
 
-        let poker = Arc::clone(&self);
-        let poke_queue = queue.clone();
-        tokio::spawn(async move {
-            loop {
-                poker.enqueue_secrets(&poke_queue).await;
-                tokio::time::sleep(WORKER_PERIOD).await;
-            }
-        });
+        let informer = Arc::clone(&self);
+        let informer_queue = queue.clone();
+        tokio::spawn(async move { informer.inform(&informer_queue).await });
 
         // `wait.UntilWithContext(ctx, tc.worker, 10*time.Second)`: `worker`
         // loops `processNextWorkItem` until the queue quits.
@@ -106,9 +101,44 @@ impl<S: Storage + 'static> TokenCleaner<S> {
         Ok(())
     }
 
+    /// The Secret informer: list, then `AddFunc`/`UpdateFunc` from the watch.
+    async fn inform(&self, queue: &WorkQueue) {
+        let prefix = build_prefix("secrets", Some(&self.token_secret_namespace));
+        loop {
+            // Watch before listing, so nothing falls between the two.
+            match self.storage.watch(&prefix).await {
+                Ok(mut watch) => {
+                    if self.enqueue_secrets(queue).await {
+                        while let Some(Ok(event)) = watch.next().await {
+                            let (WatchEvent::Added(_, value) | WatchEvent::Modified(_, value)) =
+                                event
+                            else {
+                                continue;
+                            };
+                            if let Ok(secret) = serde_json::from_str::<Secret>(&value) {
+                                self.enqueue_secret(queue, &secret).await;
+                            }
+                        }
+                    }
+                }
+                Err(e) => error!("Watching bootstrap token secrets: {e}"),
+            }
+            tokio::time::sleep(RELIST_DELAY).await;
+        }
+    }
+
     /// The informer's FilterFunc (type + namespace) then `enqueueSecrets`
-    /// (`tc.queue.Add(key)`) for each bootstrap token Secret.
-    pub async fn enqueue_secrets(&self, queue: &WorkQueue) {
+    /// (`tc.queue.Add(key)`).
+    async fn enqueue_secret(&self, queue: &WorkQueue, secret: &Secret) {
+        if secret.secret_type.as_deref() == Some(SECRET_TYPE_BOOTSTRAP_TOKEN)
+            && secret.metadata.namespace.as_deref() == Some(&self.token_secret_namespace)
+        {
+            queue.add(queue_key(secret)).await;
+        }
+    }
+
+    /// The informer's initial list. `false` if it failed.
+    pub async fn enqueue_secrets(&self, queue: &WorkQueue) -> bool {
         let secrets: Vec<Secret> = match self
             .storage
             .list(&build_prefix("secrets", Some(&self.token_secret_namespace)))
@@ -117,16 +147,13 @@ impl<S: Storage + 'static> TokenCleaner<S> {
             Ok(s) => s,
             Err(e) => {
                 error!("Listing bootstrap token secrets: {e}");
-                return;
+                return false;
             }
         };
         for secret in secrets {
-            if secret.secret_type.as_deref() == Some(SECRET_TYPE_BOOTSTRAP_TOKEN)
-                && secret.metadata.namespace.as_deref() == Some(&self.token_secret_namespace)
-            {
-                queue.add(queue_key(&secret)).await;
-            }
+            self.enqueue_secret(queue, &secret).await;
         }
+        true
     }
 
     /// `processNextWorkItem`: `false` once the queue quits.

@@ -228,4 +228,120 @@ mod tests {
         queue.shutdown().await;
         assert!(!signer.service_config_map_queue(&queue).await);
     }
+
+    async fn data_becomes(st: &MemoryStorage, want: &ConfigMap) -> bool {
+        for _ in 0..40 {
+            if Some(stored_data(st).await) == want.data {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        false
+    }
+
+    /// `NewSigner`'s handlers: a token Secret being added and deleted pokes the
+    /// queue, so the signature follows without a poll.
+    #[tokio::test]
+    async fn run_signs_on_secret_events() {
+        let (signer, st) = setup(Some(new_config_map("", "")), &[]).await;
+        let run = tokio::spawn(Arc::new(signer).run());
+        tokio::time::sleep(Duration::from_millis(200)).await;
+
+        let mut s = new_token_secret(TEST_TOKEN_ID, "tokenSecret");
+        add_signing_usage(&mut s, "true");
+        let key = build_key("secrets", Some("kube-system"), &s.metadata.name);
+        st.create(&key, &s).await.unwrap();
+        assert!(data_becomes(&st, &new_config_map(TEST_TOKEN_ID, SIG)).await);
+
+        st.delete(&key).await.unwrap();
+        assert!(data_becomes(&st, &new_config_map("", "")).await);
+        run.abort();
+    }
+
+    /// The ConfigMap's `AddFunc`.
+    #[tokio::test]
+    async fn run_signs_a_config_map_created_later() {
+        let mut s = new_token_secret(TEST_TOKEN_ID, "tokenSecret");
+        add_signing_usage(&mut s, "true");
+        let (signer, st) = setup(None, &[s]).await;
+        let run = tokio::spawn(Arc::new(signer).run());
+        tokio::time::sleep(Duration::from_millis(200)).await;
+
+        st.create(&cm_key(), &new_config_map("", "")).await.unwrap();
+        assert!(data_becomes(&st, &new_config_map(TEST_TOKEN_ID, SIG)).await);
+        run.abort();
+    }
+
+    /// The memory store, except that lists fail.
+    struct FailingList(MemoryStorage);
+
+    #[async_trait::async_trait]
+    impl Storage for FailingList {
+        async fn create<T>(&self, key: &str, value: &T) -> kubernetes_rs_common::Result<T>
+        where
+            T: serde::Serialize + serde::de::DeserializeOwned + Send + Sync,
+        {
+            self.0.create(key, value).await
+        }
+        async fn get<T>(&self, key: &str) -> kubernetes_rs_common::Result<T>
+        where
+            T: serde::de::DeserializeOwned + Send + Sync,
+        {
+            self.0.get(key).await
+        }
+        async fn update<T>(&self, key: &str, value: &T) -> kubernetes_rs_common::Result<T>
+        where
+            T: serde::Serialize + serde::de::DeserializeOwned + Send + Sync,
+        {
+            self.0.update(key, value).await
+        }
+        async fn update_raw(
+            &self,
+            key: &str,
+            value: &serde_json::Value,
+        ) -> kubernetes_rs_common::Result<()> {
+            self.0.update_raw(key, value).await
+        }
+        async fn delete(&self, key: &str) -> kubernetes_rs_common::Result<()> {
+            self.0.delete(key).await
+        }
+        async fn list<T>(&self, _prefix: &str) -> kubernetes_rs_common::Result<Vec<T>>
+        where
+            T: serde::Serialize + serde::de::DeserializeOwned + Send + Sync,
+        {
+            Err(kubernetes_rs_common::Error::Internal(
+                "connection refused".to_string(),
+            ))
+        }
+        async fn watch(
+            &self,
+            prefix: &str,
+        ) -> kubernetes_rs_common::Result<kubernetes_rs_storage::WatchStream> {
+            self.0.watch(prefix).await
+        }
+        async fn watch_from_revision(
+            &self,
+            prefix: &str,
+            revision: i64,
+        ) -> kubernetes_rs_common::Result<kubernetes_rs_storage::WatchStream> {
+            self.0.watch_from_revision(prefix, revision).await
+        }
+        async fn current_revision(&self) -> kubernetes_rs_common::Result<i64> {
+            self.0.current_revision().await
+        }
+        async fn is_revision_compacted(&self, revision: i64) -> kubernetes_rs_common::Result<bool> {
+            self.0.is_revision_compacted(revision).await
+        }
+    }
+
+    /// A failed Secret list is not "no tokens": the signatures stay.
+    #[tokio::test]
+    async fn a_failed_secret_list_keeps_the_signatures() {
+        let st = Arc::new(FailingList(MemoryStorage::new()));
+        let signed = new_config_map(TEST_TOKEN_ID, SIG);
+        st.create(&cm_key(), &signed).await.unwrap();
+        assert!(!Signer::new(st.clone()).sign_config_map(Utc::now()).await);
+        let stored: ConfigMap = st.get(&cm_key()).await.unwrap();
+        assert_eq!(stored.data, signed.data);
+    }
 }

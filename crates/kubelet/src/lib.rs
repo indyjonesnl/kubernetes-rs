@@ -227,6 +227,9 @@ pub async fn run(storage: Arc<StorageBackend>, config: KubeletConfig) -> anyhow:
         .await?
         .with_hostname(&hostname)
         .with_resolv_conf(&config.resolv_conf)
+        .with_container_logs_dir(
+            kubernetes_rs_kubelet_runtime::legacy_logs::DEFAULT_CONTAINER_LOGS_DIR,
+        )?
         // Upstream defaults (imageGC{High,Low}ThresholdPercent 85/80,
         // imageMinimumGCAge 2m, imageMaximumGCAge 0); the all-in-one binary
         // takes no KubeletConfiguration file.

@@ -2294,6 +2294,16 @@ impl Kubelet {
         self
     }
 
+    /// `ContainerLogsDir`. Call right after construction, like
+    /// [`Self::with_resolv_conf`].
+    pub fn with_container_logs_dir(mut self, dir: &str) -> Result<Self> {
+        let rt = Arc::get_mut(&mut self.runtime)
+            .expect("runtime handle is unshared at construction time");
+        let updated = rt.clone().with_container_logs_dir(dir)?;
+        *rt = updated;
+        Ok(self)
+    }
+
     /// `--seccomp-default` / `seccompDefault`. Call right after construction,
     /// like [`Self::with_resolv_conf`].
     pub fn with_seccomp_default(mut self, seccomp_default: bool) -> Self {
@@ -4553,6 +4563,9 @@ impl Kubelet {
             self.runtime
                 .evict_pod_logs_directories(&log_dirs, should_remove_content);
         }
+        // `evictPodLogsDirectories` sweeps the symlinks whether or not all
+        // sources are ready (kuberuntime_gc.go:354-397).
+        self.runtime.remove_dead_container_log_symlinks().await;
     }
 
     /// Ensure a per-pod worker task exists for the given pod.

@@ -20,6 +20,7 @@ pub mod nodeshutdown;
 pub mod oom_watcher;
 pub mod pluginmanager;
 pub mod pod_conditions;
+pub mod pod_features;
 pub mod pod_phase;
 pub mod pod_status;
 pub mod podresources;

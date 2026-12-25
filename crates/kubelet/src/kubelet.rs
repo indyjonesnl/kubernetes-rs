@@ -8735,6 +8735,16 @@ impl Kubelet {
                 };
             }
         }
+        // `NewPodFeaturesAdmitHandler`, after it (kubelet.go:1072).
+        if result.admit {
+            if let Err(message) = crate::pod_features::admit(pod) {
+                result = crate::lifecycle_predicate::PodAdmitResult {
+                    admit: false,
+                    reason: crate::pod_features::NOT_ADMITTED_REASON.to_string(),
+                    message,
+                };
+            }
+        }
         // The graceful node shutdown manager, registered last.
         if result.admit {
             let attrs = crate::nodeshutdown::PodAdmitAttributes {

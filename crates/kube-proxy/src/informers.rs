@@ -66,7 +66,7 @@ pub(crate) async fn run_informer<T>(
     handler: &impl Handler<T>,
 ) -> Infallible
 where
-    T: Clone + DeserializeOwned + Send + Sync + 'static,
+    T: Clone + DeserializeOwned + serde::Serialize + Send + Sync + 'static,
 {
     let reflector = Reflector::new(lw, key).announcing_initial_list();
     let mut events = reflector.subscribe_buffered();

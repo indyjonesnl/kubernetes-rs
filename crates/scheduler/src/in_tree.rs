@@ -1412,9 +1412,7 @@ pub fn dynamic_resources_state_slices(
 /// Filter runs the structured-parameters allocator (`dra_allocate`) for the
 /// claims that are not allocated yet and keeps the per-node result for Reserve.
 ///
-/// Deviations: an allocated claim's devices must be
-/// advertised by a ResourceSlice of the node (driver, pool, device). A
-/// ResourceClaimTemplate reference is resolved through the pod's
+/// Deviations: a ResourceClaimTemplate reference is resolved through the pod's
 /// `status.resourceClaimStatuses` and the claim's owner is checked
 /// (`resourceclaim.Name`/`IsForPod`, see [`crate::dra_claim`]);
 /// extended-resource DRA, device binding conditions and the corresponding
@@ -1728,10 +1726,9 @@ impl PreFilterPlugin for DynamicResources {
                 }
             }
         }
-        let needs_slices = num_claims_to_allocate > 0
-            || claims
-                .iter()
-                .any(|c| claim_allocation(c).is_some_and(|a| !a.devices.results.is_empty()));
+        // Only the allocator reads ResourceSlices: an allocated claim is
+        // placed by its node selector alone (dynamicresources.go:521-567).
+        let needs_slices = num_claims_to_allocate > 0;
         let mut slices = if needs_slices {
             match handle.resource_slices().await {
                 Ok(s) => s,
@@ -2208,25 +2205,6 @@ impl FilterPlugin for DynamicResources {
                     unavailable.push(index);
                     continue;
                 }
-            }
-            // A device the allocation names that this node does not advertise
-            // makes the claim unavailable here, exactly like a node selector
-            // mismatch above. This check has no upstream counterpart (upstream
-            // relies on the allocation's node selector alone); it is recorded
-            // as unavailable rather than returning early so that the common
-            // tail (:743-760) remembers the claim and PostFilter can
-            // deallocate it.
-            let all_on_node = allocation.devices.results.iter().all(|result| {
-                s.slices.iter().any(|slice| {
-                    slice.spec.driver == result.driver
-                        && slice.spec.pool.name == result.pool
-                        && slice.spec.node_name.as_deref() == Some(node.metadata.name.as_str())
-                        && slice.spec.devices.iter().any(|d| d.name == result.device)
-                })
-            });
-            if !all_on_node {
-                unavailable.push(index);
-                continue;
             }
             // The claim is allocated, check whether it is ready for binding
             // (:672-681). If the claim is not ready yet (ready false, no

@@ -32,6 +32,9 @@ impl Handle for Dra {
             .cloned()
             .ok_or_else(|| format!("resourceclaim {name:?} not found"))
     }
+    async fn resource_claims(&self) -> Result<Vec<ResourceClaim>, String> {
+        Ok(self.claims.clone())
+    }
     async fn resource_slices(&self) -> Result<Vec<ResourceSlice>, String> {
         Ok(self.slices.clone())
     }
@@ -54,15 +57,11 @@ fn pod(claim: &str) -> Pod {
     .unwrap()
 }
 
+/// An unallocated claim: only the allocator reads ResourceSlices.
 fn claim(name: &str) -> ResourceClaim {
     serde_json::from_value(json!({
         "metadata": {"name": name, "namespace": "default"},
-        "spec": {"devices": {}},
-        "status": {"allocation": {
-            "devices": {"results": [{"request": "r", "driver": "d", "pool": "pool", "device": "dev0"}]},
-            "nodeSelector": {"nodeSelectorTerms": [{"matchExpressions": [
-                {"key": "zone", "operator": "In", "values": ["a"]}]}]}
-        }}
+        "spec": {"devices": {}}
     }))
     .unwrap()
 }
@@ -151,19 +150,21 @@ async fn gate_on_propagates_rule_fetch_error() {
     assert!(!s.is_success());
 }
 
-/// Claims that need no slices (allocated without device results, nothing to
-/// allocate) must not fetch rules; an unallocated claim does need the slices
-/// for the allocator (dynamicresources.go PreFilter, `numClaimsToAllocate`).
+/// Allocated claims need no slices, so no rules are fetched: only the
+/// allocator reads them (dynamicresources.go PreFilter,
+/// `numClaimsToAllocate`).
 #[tokio::test]
 #[serial_test::serial]
-async fn no_allocated_claim_skips_rule_fetch() {
+async fn allocated_claim_skips_rule_fetch() {
     let _g = with_feature(Feature::DRADeviceTaintRules, true);
     let called = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let h = Dra {
         claims: vec![serde_json::from_value(json!({
             "metadata": {"name": "c", "namespace": "default"},
             "spec": {"devices": {}},
-            "status": {"allocation": {"devices": {"results": []}}}
+            "status": {"allocation": {"devices": {"results": [
+                {"request": "r", "driver": "d", "pool": "pool", "device": "dev0"}
+            ]}}}
         }))
         .unwrap()],
         rules_error: Some("boom if fetched".to_string()),

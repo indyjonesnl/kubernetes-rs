@@ -101,7 +101,7 @@ pub fn kubelet_serving_tls_with_policy(
         "127.0.0.1".to_string(),
     ];
     // generate_self_signed() installs the process-wide rustls crypto provider,
-    // so it must run before ServerConfig::builder() below.
+    // so it must run before anything that relies on the default provider.
     let tls = match tls_files {
         Some((cert, key)) => kubernetes_rs_common::tls::TlsConfig::from_pem_files(cert, key)
             .map_err(|e| anyhow!("unable to load kubelet serving cert {cert}/{key}: {e}"))?,

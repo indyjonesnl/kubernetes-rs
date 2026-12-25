@@ -35,10 +35,14 @@ async fn spawn_fake_apiserver_https() -> u16 {
     // Install a process-default crypto provider for the server side; the reqwest
     // client bundles its own. Ignore the error if another test already did it.
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-    let config = rustls::ServerConfig::builder()
-        .with_no_client_auth()
-        .with_single_cert(vec![cert_der], key_der.into())
-        .unwrap();
+    let config = rustls::ServerConfig::builder_with_provider(std::sync::Arc::new(
+        rustls::crypto::aws_lc_rs::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .unwrap()
+    .with_no_client_auth()
+    .with_single_cert(vec![cert_der], key_der.into())
+    .unwrap();
     let acceptor = tokio_rustls::TlsAcceptor::from(std::sync::Arc::new(config));
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

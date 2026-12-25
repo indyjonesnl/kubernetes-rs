@@ -62,15 +62,22 @@ async fn server_with(
     for t in trusted {
         roots.add(t).unwrap();
     }
-    let mut verifier = rustls::server::WebPkiClientVerifier::builder(Arc::new(roots));
+    let mut verifier = rustls::server::WebPkiClientVerifier::builder_with_provider(
+        Arc::new(roots),
+        Arc::new(rustls::crypto::aws_lc_rs::default_provider()),
+    );
     if optional {
         verifier = verifier.allow_unauthenticated();
     }
     let verifier = verifier.build().unwrap();
-    let mut config = rustls::ServerConfig::builder()
-        .with_client_cert_verifier(verifier)
-        .with_single_cert(vec![server_cert.cert.der().clone()], key.into())
-        .unwrap();
+    let mut config = rustls::ServerConfig::builder_with_provider(std::sync::Arc::new(
+        rustls::crypto::aws_lc_rs::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .unwrap()
+    .with_client_cert_verifier(verifier)
+    .with_single_cert(vec![server_cert.cert.der().clone()], key.into())
+    .unwrap();
     if offer_h2 {
         config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
     }

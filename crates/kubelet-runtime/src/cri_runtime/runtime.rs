@@ -998,6 +998,9 @@ pub struct CriContainerRuntime {
     /// MemoryQoS inputs (`memoryThrottlingFactor`, `getNodeAllocatable`).
     /// `None` sets no `memory.min` / `memory.high`.
     pub memory_qos: Option<crate::memory_qos::MemoryQos>,
+    /// The deprecated `ChangeContainerStatusOnKubeletRestart` gate: nothing
+    /// published before a restart stands in for a probe result.
+    change_container_status_on_restart: bool,
     /// Pod cgroup placement (`runtimeHelper.GetPodCgroupParent`). `None` leaves
     /// `LinuxPodSandboxConfig.cgroup_parent` empty, as with `cgroupsPerQOS=false`.
     pub pod_cgroup_parent: Option<translate::PodCgroupParent>,
@@ -1157,6 +1160,10 @@ impl CriContainerRuntime {
             image_puller: crate::image_manager::image_puller::ImagePuller::new(true, None),
             swap_environment: None,
             memory_qos: None,
+            change_container_status_on_restart: kubernetes_rs_common::feature_gates::gate_enabled(
+                "ChangeContainerStatusOnKubeletRestart",
+            )
+            .unwrap_or(false),
             pod_cgroup_parent: None,
             image_pull_throttle: None,
             userns_manager: None,
@@ -1474,6 +1481,13 @@ impl CriContainerRuntime {
     #[must_use]
     pub fn with_memory_oom_group(mut self, memory_oom_group: bool) -> Self {
         self.memory_oom_group = memory_oom_group;
+        self
+    }
+
+    /// Override the `ChangeContainerStatusOnKubeletRestart` gate.
+    #[must_use]
+    pub fn with_change_container_status_on_restart(mut self, change: bool) -> Self {
+        self.change_container_status_on_restart = change;
         self
     }
 
@@ -3625,7 +3639,8 @@ impl CriContainerRuntime {
 
     /// `isContainerStarted` (prober_manager.go) for a running instance: the
     /// startup probe's result, else the published `Started`, which keeps it
-    /// across a kubelet restart; true without a startup probe.
+    /// across a kubelet restart (not with
+    /// `ChangeContainerStatusOnKubeletRestart`); true without a startup probe.
     fn is_container_started(&self, pod: &Pod, container: &Container, id: &str) -> bool {
         if container.startup_probe.is_none() {
             return true;
@@ -3638,7 +3653,9 @@ impl CriContainerRuntime {
             .get(&key)
             .filter(|s| s.container_id == id && (s.started || s.on_hold))
             .map(|s| s.started);
-        result.unwrap_or_else(|| published_started(pod, &container.name, id))
+        result.unwrap_or_else(|| {
+            !self.change_container_status_on_restart && published_started(pod, &container.name, id)
+        })
     }
 
     /// A sidecar with a startup probe that has not succeeded for its newest
@@ -4846,14 +4863,17 @@ impl CriContainerRuntime {
 
     /// `setReadyStateOnKubeletRestart` (prober_manager.go), for a readiness
     /// probe without a result: a container that ran before the kubelet
-    /// started stays ready while the published pod is `Ready`.
+    /// started stays ready while the published pod is `Ready`. Skipped with
+    /// `ChangeContainerStatusOnKubeletRestart`, where the worker's initial
+    /// `Failure` stands.
     fn ready_since_before_restart(&self, pod: &Pod, started_at: Option<String>) -> bool {
         // `kubeletRestartGracePeriod`.
         let restart = self.start_time - chrono::Duration::seconds(10);
         let before_restart = started_at
             .and_then(|t| chrono::DateTime::parse_from_rfc3339(&t).ok())
             .is_some_and(|t| t.with_timezone(&Utc) < restart);
-        before_restart
+        !self.change_container_status_on_restart
+            && before_restart
             && pod
                 .status
                 .as_ref()

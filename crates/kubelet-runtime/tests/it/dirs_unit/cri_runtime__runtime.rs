@@ -815,6 +815,73 @@ mod tests {
         );
     }
 
+    /// With `ChangeContainerStatusOnKubeletRestart` a restarted kubelet takes
+    /// neither the published `Started` (prober_manager.go:296) nor the pod's
+    /// `Ready` condition (prober_manager.go:372) for a result.
+    #[tokio::test]
+    async fn restart_status_gate_ignores_what_was_published() {
+        for change in [false, true] {
+            let fake = kubernetes_rs_cri::fake::FakeCri::new();
+            let dir = tempfile::tempdir().unwrap();
+            let sock = dir.path().join("cri.sock");
+            fake.serve(&sock);
+            let runtime = CriContainerRuntime::connect(&sock, dir.path().to_str().unwrap())
+                .await
+                .expect("connect to fake CRI")
+                .with_change_container_status_on_restart(change);
+            // The long delay keeps both workers from producing a result.
+            let probe: Probe =
+                serde_json::from_str(r#"{"initialDelaySeconds": 2000000000}"#).unwrap();
+            let started_probe = Container {
+                name: "slow".to_string(),
+                image: "busybox".to_string(),
+                startup_probe: Some(probe.clone()),
+                ..Default::default()
+            };
+            let ready_probe = Container {
+                name: "app".to_string(),
+                image: "busybox".to_string(),
+                readiness_probe: Some(probe),
+                ..Default::default()
+            };
+            let mut pod = Pod::new(
+                "restarted",
+                PodSpec {
+                    containers: vec![started_probe, ready_probe],
+                    ..Default::default()
+                },
+            );
+            let mut statuses: Vec<ContainerStatus> = ["slow", "app"]
+                .into_iter()
+                .map(|name| ContainerStatus {
+                    ready: true,
+                    started: Some(true),
+                    container_id: Some(format!("containerd://{name}-1")),
+                    state: Some(ContainerState {
+                        running: Some(ContainerStateRunning {
+                            started_at: Some("2020-01-01T00:00:00Z".to_string()),
+                        }),
+                        ..Default::default()
+                    }),
+                    ..waiting_status(name)
+                })
+                .collect();
+            pod.status = Some(
+                serde_json::from_value(serde_json::json!({
+                    "conditions": [{"type": "Ready", "status": "True"}],
+                }))
+                .unwrap(),
+            );
+            pod.status.as_mut().unwrap().container_statuses = Some(statuses.clone());
+
+            runtime.apply_readiness(&pod, &mut statuses).await;
+
+            assert_eq!(statuses[0].started, Some(!change), "change={change}");
+            assert_eq!(statuses[0].ready, !change, "change={change}");
+            assert_eq!(statuses[1].ready, !change, "change={change}");
+        }
+    }
+
     /// `grpcProber.Probe` over `ProbeDialer` (pkg/probe/grpc/grpc.go:61).
     #[tokio::test]
     async fn grpc_probe_reaches_a_health_server() {

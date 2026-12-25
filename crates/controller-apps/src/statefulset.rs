@@ -2,6 +2,10 @@ use crate::controller_ref_manager::{
     get_controller_of, recheck_deletion_timestamp, CanAdoptFn, ControllerKind,
     ControllerRefManager, PatchControl, StoragePatchControl,
 };
+use crate::stateful_set_revisions::{
+    apply_revision, get_stateful_set_revisions, list_revisions, truncate_history,
+    StatefulSetRevisions, STATEFUL_SET_REVISION_LABEL,
+};
 use crate::stateful_set_utils::{
     get_ordinal, get_parent_name_and_ordinal, get_persistent_volume_claim_name, get_pod_name,
     is_member_of, sort_ascending_ordinal_by, sort_descending_ordinal_by,
@@ -396,6 +400,19 @@ impl<S: Storage + 'static> StatefulSetController<S> {
         };
         self.adopt_orphan_revisions(statefulset, &selector).await?;
 
+        // `UpdateStatefulSet`: the current and update revisions, and the set
+        // as each of them describes it.
+        let mut revisions = list_revisions(self.storage.as_ref(), statefulset, &selector).await?;
+        let StatefulSetRevisions {
+            current,
+            update,
+            collision_count,
+        } = get_stateful_set_revisions(&self.storage, statefulset, &mut revisions).await?;
+        let current_set = apply_revision(statefulset, &current)?;
+        let update_set = apply_revision(statefulset, &update)?;
+        let current_revision = current.metadata.name.clone();
+        let update_revision = update.metadata.name.clone();
+
         // Get current pods for this StatefulSet
         let pod_prefix = format!("/registry/pods/{}/", namespace);
         let all_pods: Vec<Pod> = self.storage.list(&pod_prefix).await?;
@@ -547,46 +564,30 @@ impl<S: Storage + 'static> StatefulSetController<S> {
                 // Ensure PVCs exist for this ordinal before creating the pod
                 self.ensure_pvcs_for_ordinal(statefulset, i, namespace)
                     .await?;
-                // For rolling updates with partition: pods below partition should
-                // use the CURRENT revision (old template), not the update revision.
-                // This matches K8s behavior where newVersionedStatefulSetPod creates
-                // pods with the appropriate template based on ordinal vs partition.
-                let current_rev = statefulset
-                    .status
-                    .as_ref()
-                    .and_then(|s| s.current_revision.as_deref());
-                let update_rev_str = Self::compute_revision(&statefulset.spec.template);
-                if i < partition {
-                    if let Some(cr_rev) = current_rev {
-                        if cr_rev != update_rev_str {
-                            // Pod is below partition — try to create with the old template
-                            // by looking up the ControllerRevision
-                            if let Some(old_template) = self
-                                .get_template_from_revision(
-                                    namespace,
-                                    &statefulset.metadata.name,
-                                    cr_rev,
-                                )
-                                .await
-                            {
-                                self.create_pod_with_template(
-                                    statefulset,
-                                    i,
-                                    namespace,
-                                    &old_template,
-                                    cr_rev,
-                                )
-                                .await?;
-                                info!(
-                                    "Created pod {}-{} with current revision {}",
-                                    name, i, cr_rev
-                                );
-                                continue;
-                            }
-                        }
+                // `newVersionedStatefulSetPod`
+                // (stateful_set_utils.go): pods the rollout has not reached
+                // are created from the current revision. The type is only
+                // checked without `rollingUpdate`: upstream's condition is
+                // `type && nil-case || non-nil-case` (`&&` binds first).
+                let strategy = statefulset.spec.update_strategy.as_ref();
+                let rolling_update = strategy.and_then(|s| s.rolling_update.as_ref());
+                let use_current = match rolling_update {
+                    Some(rolling_update) => i < rolling_update.partition.unwrap_or(0),
+                    None => {
+                        strategy.and_then(|s| s.strategy_type.as_deref()) == Some("RollingUpdate")
+                            && i < statefulset
+                                .status
+                                .as_ref()
+                                .and_then(|s| s.current_replicas)
+                                .unwrap_or(0)
                     }
-                }
-                self.create_pod(statefulset, i, namespace).await?;
+                };
+                let (set, revision) = if use_current {
+                    (&current_set, &current_revision)
+                } else {
+                    (&update_set, &update_revision)
+                };
+                self.create_pod(set, i, namespace, revision).await?;
                 info!("Created pod {}-{}", name, i);
             }
         } else if current_replicas > desired_replicas {
@@ -739,7 +740,6 @@ impl<S: Storage + 'static> StatefulSetController<S> {
             && desired_replicas > 0
             && update_strategy == "RollingUpdate"
         {
-            let update_revision = Self::compute_revision(&statefulset.spec.template);
             debug!(
                 "StatefulSet {}/{}: rolling update check, update_revision={}",
                 namespace, name, update_revision
@@ -857,14 +857,7 @@ impl<S: Storage + 'static> StatefulSetController<S> {
         let is_created =
             |pod: &&Pod| -> bool { pod.status.as_ref().and_then(|s| s.phase.as_ref()).is_some() };
         let is_terminating = |pod: &&Pod| -> bool { pod.metadata.deletion_timestamp.is_some() };
-        let is_ready = |pod: &&Pod| -> bool {
-            // K8s isRunningAndReady excludes terminating pods so that a pod
-            // marked for graceful deletion drops out of readyReplicas
-            // immediately. Conformance tests for SS eviction/scale-down rely
-            // on this — see pkg/controller/statefulset/stateful_set_utils.go.
-            if is_terminating(pod) {
-                return false;
-            }
+        let is_running_and_ready = |pod: &&Pod| -> bool {
             matches!(
                 pod.status.as_ref().and_then(|s| s.phase.as_ref()),
                 Some(Phase::Running)
@@ -872,12 +865,18 @@ impl<S: Storage + 'static> StatefulSetController<S> {
                 .status
                 .as_ref()
                 .and_then(|s| s.conditions.as_ref())
-                .map(|conditions| {
+                .is_some_and(|conditions| {
                     conditions
                         .iter()
                         .any(|c| c.condition_type == "Ready" && c.status == "True")
                 })
-                .unwrap_or(false)
+        };
+        let is_ready = |pod: &&Pod| -> bool {
+            // K8s isRunningAndReady excludes terminating pods so that a pod
+            // marked for graceful deletion drops out of readyReplicas
+            // immediately. Conformance tests for SS eviction/scale-down rely
+            // on this — see pkg/controller/statefulset/stateful_set_utils.go.
+            !is_terminating(pod) && is_running_and_ready(pod)
         };
 
         // replicas = created pods excluding those being terminated.
@@ -933,28 +932,6 @@ impl<S: Storage + 'static> StatefulSetController<S> {
             .filter(|p| is_available(p))
             .count() as i32;
 
-        // Generate a revision hash from the current pod template spec
-        let update_revision = Self::compute_revision(&statefulset.spec.template);
-
-        // The current_revision is the revision that existing pods are running.
-        // During a rolling update, this differs from update_revision.
-        // Preserve the existing current_revision if set, otherwise derive from pods.
-        let current_revision = statefulset
-            .status
-            .as_ref()
-            .and_then(|s| s.current_revision.clone())
-            .or_else(|| {
-                // No current_revision in status — derive from actual pod labels
-                statefulset_pods_after.iter().find_map(|pod| {
-                    pod.metadata
-                        .labels
-                        .as_ref()
-                        .and_then(|l| l.get("controller-revision-hash"))
-                        .cloned()
-                })
-            })
-            .unwrap_or_else(|| update_revision.clone());
-
         // K8s: currentReplicas/updatedReplicas only count isCreated && !isTerminating pods
         let updated_count = statefulset_pods_after
             .iter()
@@ -986,14 +963,32 @@ impl<S: Storage + 'static> StatefulSetController<S> {
             })
             .count() as i32;
 
-        // Determine the final current_revision:
-        // Only advance current_revision to update_revision when ALL pods have been
-        // updated (updated_count >= desired_replicas). This ensures that during a
-        // rolling update, currentRevision != updateRevision, which conformance tests verify.
-        let final_current_revision = if updated_count >= desired_replicas {
-            update_revision.clone()
+        // `completeRollingUpdate` (stateful_set_control.go): the current
+        // revision moves only once every replica is updated and ready.
+        let complete = statefulset
+            .spec
+            .update_strategy
+            .as_ref()
+            .and_then(|s| s.strategy_type.as_deref())
+            .unwrap_or("RollingUpdate")
+            == "RollingUpdate"
+            && updated_count == desired_replicas
+            // `status.ReadyReplicas` and `status.Replicas` as
+            // `computeReplicaStatus` counts them, terminating pods included.
+            && statefulset_pods_after
+                .iter()
+                .filter(|p| is_running_and_ready(p))
+                .count() as i32
+                == desired_replicas
+            && statefulset_pods_after
+                .iter()
+                .filter(|p| is_created(p))
+                .count() as i32
+                == desired_replicas;
+        let (current_revision, current_rev_count) = if complete {
+            (update_revision.clone(), updated_count)
         } else {
-            current_revision.clone()
+            (current_revision.clone(), current_rev_count)
         };
 
         // Preserve existing conditions of unknown types — the StatefulSet controller
@@ -1005,24 +1000,15 @@ impl<S: Storage + 'static> StatefulSetController<S> {
             .as_ref()
             .and_then(|s| s.conditions.clone());
 
-        // Update status with accurate counts
-        // current_replicas = pods matching currentRevision (K8s semantics)
-        // updated_replicas = pods matching updateRevision
         let new_status = Some(StatefulSetStatus {
             replicas: final_current_replicas,
             ready_replicas: Some(final_ready_pods),
-            current_replicas: Some(if final_current_revision == update_revision {
-                // All pods are on the same (current) revision
-                final_current_replicas
-            } else {
-                // During rolling update: count pods on the old (current) revision
-                current_rev_count
-            }),
+            current_replicas: Some(current_rev_count),
             updated_replicas: Some(updated_count),
             available_replicas: Some(final_available_pods),
-            collision_count: None,
+            collision_count: Some(collision_count),
             observed_generation: statefulset.metadata.generation,
-            current_revision: Some(final_current_revision),
+            current_revision: Some(current_revision),
             update_revision: Some(update_revision),
             conditions: existing_conditions,
         });
@@ -1042,81 +1028,15 @@ impl<S: Storage + 'static> StatefulSetController<S> {
             self.storage.update_status_cas(&key, statefulset).await?;
         }
 
-        // Ensure a ControllerRevision exists for the current template revision
-        let revision = Self::compute_revision(&statefulset.spec.template);
-        let cr_name = format!(
-            "{}-{}",
-            name,
-            &revision[..std::cmp::min(10, revision.len())]
-        );
-        let cr_key = format!("/registry/controllerrevisions/{}/{}", namespace, cr_name);
-        if self
-            .storage
-            .get::<serde_json::Value>(&cr_key)
-            .await
-            .is_err()
-        {
-            // Create the ControllerRevision
-            let template_data =
-                serde_json::to_value(&statefulset.spec.template).unwrap_or_default();
-            // `newRevision`: the template's labels (so the set's selector
-            // finds the revision) plus the hash
-            // (controller_history.go `NewControllerRevision`).
-            let mut labels = statefulset
-                .spec
-                .template
-                .metadata
-                .as_ref()
-                .and_then(|m| m.labels.clone())
-                .unwrap_or_default();
-            labels.insert(
-                "controller.kubernetes.io/hash".to_string(),
-                revision.clone(),
-            );
-            let cr = serde_json::json!({
-                "apiVersion": "apps/v1",
-                "kind": "ControllerRevision",
-                "metadata": {
-                    "name": cr_name,
-                    "namespace": namespace,
-                    "uid": uuid::Uuid::new_v4().to_string(),
-                    "creationTimestamp": chrono::Utc::now().to_rfc3339(),
-                    "labels": labels,
-                    "ownerReferences": [{
-                        "apiVersion": "apps/v1",
-                        "kind": "StatefulSet",
-                        "name": name,
-                        "uid": statefulset.metadata.uid,
-                        "controller": true,
-                        "blockOwnerDeletion": true
-                    }]
-                },
-                "data": template_data,
-                "revision": 1
-            });
-            if let Err(e) = self.storage.create(&cr_key, &cr).await {
-                debug!(
-                    "ControllerRevision {} already exists or failed: {}",
-                    cr_name, e
-                );
-            } else {
-                info!(
-                    "Created ControllerRevision {} for StatefulSet {}/{}",
-                    cr_name, namespace, name
-                );
-            }
-        }
-
-        // GC ControllerRevisions beyond revisionHistoryLimit.
-        // Mirrors upstream truncateHistory() in
-        // pkg/controller/statefulset/stateful_set_control.go.
-        // The limit caps the TOTAL number of retained revisions (including the
-        // current one). Oldest revisions are deleted first; the current revision
-        // (matching the live update_revision hash) is never deleted.
-        if let Some(limit) = statefulset.spec.revision_history_limit {
-            self.truncate_history(namespace, name, &statefulset.metadata.uid, &revision, limit)
-                .await;
-        }
+        truncate_history(
+            self.storage.as_ref(),
+            statefulset,
+            &statefulset_pods_after,
+            &revisions,
+            &current,
+            &update,
+        )
+        .await?;
 
         Ok(())
     }
@@ -1224,172 +1144,6 @@ impl<S: Storage + 'static> StatefulSetController<S> {
         Ok(())
     }
 
-    /// Delete ControllerRevisions owned by this StatefulSet beyond `limit`.
-    /// Oldest-first deletion order mirrors upstream `truncateHistory`. A revision
-    /// is never deleted if it is the current one OR still referenced by a live
-    /// pod (a pod mid-rollout below the partition runs an older revision —
-    /// deleting its ControllerRevision would break partition rollouts and
-    /// rollback). Ownership is matched by ownerReference uid (with name as a
-    /// fallback for revisions written before a uid was assigned).
-    async fn truncate_history(
-        &self,
-        namespace: &str,
-        statefulset_name: &str,
-        statefulset_uid: &str,
-        current_revision_hash: &str,
-        limit: i32,
-    ) {
-        if limit < 0 {
-            return;
-        }
-
-        let owned_by_this = |refs: &[serde_json::Value]| {
-            refs.iter().any(|r| {
-                r.pointer("/kind").and_then(|v| v.as_str()) == Some("StatefulSet")
-                    && (r.pointer("/uid").and_then(|v| v.as_str()) == Some(statefulset_uid)
-                        || r.pointer("/name").and_then(|v| v.as_str()) == Some(statefulset_name))
-            })
-        };
-
-        // Revision hashes still referenced by live pods owned by this
-        // StatefulSet — these must never be GC'd. Mirrors upstream, which keeps
-        // any revision a current pod is running.
-        let pods_prefix = format!("/registry/pods/{}/", namespace);
-        let live_pods: Vec<serde_json::Value> =
-            self.storage.list(&pods_prefix).await.unwrap_or_default();
-        let mut live_hashes: std::collections::HashSet<String> = std::collections::HashSet::new();
-        live_hashes.insert(current_revision_hash.to_string());
-        for pod in &live_pods {
-            let owned = pod
-                .pointer("/metadata/ownerReferences")
-                .and_then(|v| v.as_array())
-                .map(|refs| owned_by_this(refs))
-                .unwrap_or(false);
-            if !owned {
-                continue;
-            }
-            if let Some(h) = pod
-                .pointer("/metadata/labels/controller-revision-hash")
-                .and_then(|v| v.as_str())
-            {
-                if !h.is_empty() {
-                    live_hashes.insert(h.to_string());
-                }
-            }
-        }
-
-        let prefix = format!("/registry/controllerrevisions/{}/", namespace);
-        let mut revisions: Vec<serde_json::Value> = match self.storage.list(&prefix).await {
-            Ok(v) => v,
-            Err(e) => {
-                warn!(
-                    "ControllerRevision GC: failed to list revisions for {}/{}: {}",
-                    namespace, statefulset_name, e
-                );
-                return;
-            }
-        };
-
-        // Keep only revisions owned by this StatefulSet.
-        revisions.retain(|cr| {
-            cr.pointer("/metadata/ownerReferences")
-                .and_then(|v| v.as_array())
-                .map(|refs| owned_by_this(refs))
-                .unwrap_or(false)
-        });
-
-        // Protected revisions — the current one and any still referenced by a
-        // live pod (already collected in `live_hashes`) — are never deleted and
-        // do NOT count against revisionHistoryLimit. The limit caps only the
-        // NON-current history, matching upstream truncateHistory.
-        let total = revisions.len() as i32;
-        let protected = revisions
-            .iter()
-            .filter(|cr| {
-                let h = cr
-                    .pointer("/metadata/labels/controller.kubernetes.io~1hash")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("");
-                live_hashes.contains(h)
-            })
-            .count() as i32;
-        if (total - protected) <= limit {
-            return;
-        }
-
-        // Sort by creationTimestamp ascending (oldest first), tie-broken by name
-        // so the deletion order is fully deterministic.
-        revisions.sort_by(|a, b| {
-            let ts_a = a
-                .pointer("/metadata/creationTimestamp")
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            let ts_b = b
-                .pointer("/metadata/creationTimestamp")
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            let name_a = a
-                .pointer("/metadata/name")
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            let name_b = b
-                .pointer("/metadata/name")
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            ts_a.cmp(ts_b).then_with(|| name_a.cmp(name_b))
-        });
-
-        // Delete oldest revisions until we are at or below the limit, but never
-        // delete the current revision or one still referenced by a live pod.
-        let to_delete = ((total - protected) - limit) as usize;
-        let mut deleted = 0;
-        for cr in &revisions {
-            if deleted >= to_delete {
-                break;
-            }
-            let hash = cr
-                .pointer("/metadata/labels/controller.kubernetes.io~1hash")
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            if live_hashes.contains(hash) {
-                continue;
-            }
-            let cr_name = cr
-                .pointer("/metadata/name")
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            if cr_name.is_empty() {
-                continue;
-            }
-            let key = format!("/registry/controllerrevisions/{}/{}", namespace, cr_name);
-            match self.storage.delete(&key).await {
-                Ok(_) => {
-                    info!(
-                        "ControllerRevision GC: deleted {} for StatefulSet {}/{}",
-                        cr_name, namespace, statefulset_name
-                    );
-                    deleted += 1;
-                }
-                Err(kubernetes_rs_common::Error::NotFound(_)) => {
-                    deleted += 1; // already gone, count it
-                }
-                Err(e) => {
-                    warn!(
-                        "ControllerRevision GC: failed to delete {} for {}/{}: {}",
-                        cr_name, namespace, statefulset_name, e
-                    );
-                }
-            }
-        }
-    }
-
-    /// Build the `persistentVolumeClaim` pod volumes for this StatefulSet's
-    /// `volumeClaimTemplates` at the given ordinal. Upstream's `updateStorage`
-    /// adds, for each template, a pod volume
-    /// `{name, persistentVolumeClaim:{claimName: <template>-<set>-<ordinal>}}`.
-    /// Without it the container's volumeMount has no backing volume in
-    /// `pod.spec.volumes`, so the kubelet mounts nothing and the mountPath
-    /// (e.g. /data) is absent in the container.
     fn volume_claim_template_volumes(
         statefulset: &StatefulSet,
         ordinal: i32,
@@ -1643,47 +1397,12 @@ impl<S: Storage + 'static> StatefulSetController<S> {
         Ok(())
     }
 
-    /// Compute a revision string from the pod template spec.
-    /// This produces a deterministic hash that captures template changes.
-    ///
-    /// IMPORTANT: We must convert to serde_json::Value first before serializing
-    /// to string. Direct `to_string` on the struct iterates HashMap fields in
-    /// arbitrary order (HashMap has no guaranteed iteration order), producing
-    /// non-deterministic output. Converting to Value first normalizes all maps
-    /// into BTreeMap-backed serde_json::Map, which iterates in sorted key order.
-    pub fn compute_revision(template: &kubernetes_rs_common::resources::PodTemplateSpec) -> String {
-        use sha2::{Digest, Sha256};
-        // Convert to Value first to normalize HashMap ordering to sorted BTreeMap
-        // Without the `serviceAccount` alias, which only repeats the name: the
-        // revision must not move when a stored template gains it.
-        let template =
-            kubernetes_rs_common::defaults::template_without_service_account_alias(template);
-        let value = serde_json::to_value(template).unwrap_or_default();
-        let serialized = serde_json::to_string(&value).unwrap_or_default();
-        let hash = Sha256::digest(serialized.as_bytes());
-        let revision = format!(
-            "{:010x}",
-            u64::from_be_bytes(hash[..8].try_into().unwrap_or([0u8; 8]))
-        );
-        // Log the first container's image for debugging rolling updates
-        let image = value
-            .pointer("/spec/containers/0/image")
-            .and_then(|v| v.as_str())
-            .unwrap_or("unknown");
-        debug!(
-            "compute_revision: image={}, hash={}, json_len={}",
-            image,
-            revision,
-            serialized.len()
-        );
-        revision
-    }
-
     async fn create_pod(
         &self,
         statefulset: &StatefulSet,
         ordinal: i32,
         namespace: &str,
+        revision: &str,
     ) -> Result<()> {
         let statefulset_name = &statefulset.metadata.name;
         let pod_name = get_pod_name(statefulset_name, ordinal);
@@ -1696,9 +1415,10 @@ impl<S: Storage + 'static> StatefulSetController<S> {
             .and_then(|m| m.labels.clone())
             .unwrap_or_default();
         insert_identity_labels(&mut labels, &pod_name, ordinal);
-        // Set the controller-revision-hash label so tests can verify pod revision
-        let revision = Self::compute_revision(&statefulset.spec.template);
-        labels.insert("controller-revision-hash".to_string(), revision);
+        labels.insert(
+            STATEFUL_SET_REVISION_LABEL.to_string(),
+            revision.to_string(),
+        );
 
         let mut metadata = kubernetes_rs_common::types::ObjectMeta::new(pod_name.clone())
             .with_namespace(namespace.to_string())
@@ -1811,139 +1531,6 @@ impl<S: Storage + 'static> StatefulSetController<S> {
                 Err(e.into())
             }
         }
-    }
-
-    /// Create a pod with a specific template and revision (for pods below the partition
-    /// that should use the old/current template, not the update template).
-    async fn create_pod_with_template(
-        &self,
-        statefulset: &StatefulSet,
-        ordinal: i32,
-        namespace: &str,
-        template: &kubernetes_rs_common::resources::PodTemplateSpec,
-        revision: &str,
-    ) -> Result<()> {
-        let statefulset_name = &statefulset.metadata.name;
-        let pod_name = get_pod_name(statefulset_name, ordinal);
-
-        let mut labels = template
-            .metadata
-            .as_ref()
-            .and_then(|m| m.labels.clone())
-            .unwrap_or_default();
-        insert_identity_labels(&mut labels, &pod_name, ordinal);
-        labels.insert("controller-revision-hash".to_string(), revision.to_string());
-
-        let mut metadata = kubernetes_rs_common::types::ObjectMeta::new(pod_name.clone())
-            .with_namespace(namespace.to_string())
-            .with_labels(labels)
-            .with_owner_reference(OwnerReference {
-                api_version: "apps/v1".to_string(),
-                kind: "StatefulSet".to_string(),
-                name: statefulset_name.clone(),
-                uid: statefulset.metadata.uid.clone(),
-                controller: Some(true),
-                block_owner_deletion: Some(true),
-            });
-
-        if let Some(template_meta) = &template.metadata {
-            if let Some(ref annotations) = template_meta.annotations {
-                metadata.annotations = Some(annotations.clone());
-            }
-            metadata.finalizers = template_meta.finalizers.clone();
-        }
-
-        // Stamp `pod.spec.subdomain` from `statefulset.spec.serviceName` and
-        // `pod.spec.hostname` from the pod name (mirrors initIdentity()).
-        let mut pod_spec = template.spec.clone();
-        pod_spec.hostname = Some(pod_name.clone());
-        // Unconditional: an empty serviceName clears the template's subdomain.
-        pod_spec.subdomain =
-            Some(statefulset.spec.service_name.clone()).filter(|name| !name.is_empty());
-
-        // Inject a persistentVolumeClaim pod volume per volumeClaimTemplate so the
-        // template's volumeMounts have a backing volume (mirrors updateStorage).
-        let pvc_volumes = Self::volume_claim_template_volumes(statefulset, ordinal);
-        if !pvc_volumes.is_empty() {
-            let vols = pod_spec.volumes.get_or_insert_with(Vec::new);
-            for v in pvc_volumes {
-                if !vols.iter().any(|existing| existing.name == v.name) {
-                    vols.push(v);
-                }
-            }
-        }
-
-        // Propagate the SA's imagePullSecrets (#1084) — controllers bypass the
-        // api-server admission path that normally does this.
-        kubernetes_rs_controller_support::controller_helpers::propagate_sa_image_pull_secrets(
-            &*self.storage,
-            namespace,
-            &mut pod_spec,
-        )
-        .await;
-
-        // DefaultTolerationSeconds admission (#442): controllers bypass the
-        // api-server admission path that adds these NoExecute tolerations.
-        kubernetes_rs_common::tolerations::add_default_tolerations(&mut pod_spec);
-
-        let pod = Pod {
-            type_meta: kubernetes_rs_common::types::TypeMeta {
-                kind: "Pod".to_string(),
-                api_version: "v1".to_string(),
-            },
-            metadata,
-            spec: Some(pod_spec),
-            status: Some(PodStatus {
-                phase: Some(Phase::Pending),
-                message: None,
-                reason: None,
-                pod_ip: None,
-                host_ip: None,
-                conditions: None,
-                container_statuses: None,
-                init_container_statuses: None,
-                ephemeral_container_statuses: None,
-                resize: None,
-                resource_claim_statuses: None,
-                observed_generation: None,
-                host_i_ps: None,
-                pod_i_ps: None,
-                nominated_node_name: None,
-                qos_class: None,
-                start_time: None,
-                ..Default::default()
-            }),
-        };
-
-        let key = format!("/registry/pods/{}/{}", namespace, pod_name);
-        self.create_stateful_pod(statefulset, &key, &pod).await
-    }
-
-    /// Look up a ControllerRevision and extract the PodTemplateSpec from its data field.
-    async fn get_template_from_revision(
-        &self,
-        namespace: &str,
-        statefulset_name: &str,
-        revision_hash: &str,
-    ) -> Option<kubernetes_rs_common::resources::PodTemplateSpec> {
-        // ControllerRevision names follow the pattern: {ss-name}-{revision-hash-prefix}
-        let cr_name = format!(
-            "{}-{}",
-            statefulset_name,
-            &revision_hash[..std::cmp::min(10, revision_hash.len())]
-        );
-        let cr_key = format!("/registry/controllerrevisions/{}/{}", namespace, cr_name);
-        if let Ok(cr) = self.storage.get::<serde_json::Value>(&cr_key).await {
-            if let Some(data) = cr.get("data") {
-                if let Ok(template) = serde_json::from_value::<
-                    kubernetes_rs_common::resources::PodTemplateSpec,
-                >(data.clone())
-                {
-                    return Some(template);
-                }
-            }
-        }
-        None
     }
 }
 

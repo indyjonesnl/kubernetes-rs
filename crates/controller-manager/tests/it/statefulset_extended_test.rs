@@ -777,9 +777,15 @@ async fn statefulset_should_respect_revision_history_limit() {
 
     let mut ss = make_statefulset("revision-limit", ns, 2);
     ss.spec.revision_history_limit = Some(2); // Keep only 2 revisions
+                                              // As the api-server defaults it (`SetDefaults_StatefulSet`): without
+                                              // `rollingUpdate`, `newVersionedStatefulSetPod` keeps replacing pods from
+                                              // the current revision.
     ss.spec.update_strategy = Some(StatefulSetUpdateStrategy {
         strategy_type: Some("RollingUpdate".to_string()),
-        rolling_update: None,
+        rolling_update: Some(RollingUpdateStatefulSetStrategy {
+            partition: Some(0),
+            max_unavailable: None,
+        }),
     });
 
     let key = build_key("statefulsets", Some(ns), "revision-limit");
@@ -795,7 +801,10 @@ async fn statefulset_should_respect_revision_history_limit() {
         updated.spec.template.spec.containers[0].image = format!("nginx:1.{}-alpine", 25 + i);
         storage.update(&key, &updated).await.unwrap();
 
-        for _ in 0..4 {
+        // Four syncs replace both pods. `status.currentRevision` moves only on
+        // a sync that sees them ready, and `truncateHistory` is handed the
+        // revision read before that move, so two more syncs settle the history.
+        for _ in 0..6 {
             controller.reconcile_all().await.unwrap();
             simulate_kubelet_cleanup(&storage, ns).await;
             mark_all_pods_ready(&storage, ns).await;

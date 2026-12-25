@@ -17,6 +17,7 @@ mod body_limit_mw;
 mod component_timeout;
 mod controllerrevision_request_decode;
 mod cors_filter;
+mod error_negotiation_cbor;
 mod filter_latency;
 mod gzip_response;
 mod healthz_handler;

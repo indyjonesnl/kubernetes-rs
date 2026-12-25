@@ -60,10 +60,14 @@ async fn spawn_kubelet_backend(
 ) -> (u16, tokio::task::JoinHandle<()>) {
     let tlsc = TlsConfig::generate_self_signed("127.0.0.1", vec!["127.0.0.1".to_string()])
         .expect("generate self-signed serving cert");
-    let mut server_cfg = rustls::ServerConfig::builder()
-        .with_no_client_auth()
-        .with_single_cert(tlsc.cert, tlsc.key)
-        .expect("build mock kubelet server config");
+    let mut server_cfg = rustls::ServerConfig::builder_with_provider(std::sync::Arc::new(
+        rustls::crypto::aws_lc_rs::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .unwrap()
+    .with_no_client_auth()
+    .with_single_cert(tlsc.cert, tlsc.key)
+    .expect("build mock kubelet server config");
     server_cfg.alpn_protocols = vec![b"http/1.1".to_vec()];
     let acceptor = TlsAcceptor::from(Arc::new(server_cfg));
 

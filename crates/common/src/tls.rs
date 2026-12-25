@@ -60,13 +60,17 @@ fn serving_alpn() -> Vec<Vec<u8>> {
     }
 }
 
-/// `rustls::ServerConfig::builder()` honouring [`TlsPolicy`]; mirrors
+/// The rustls server config builder honouring [`TlsPolicy`]; mirrors
 /// `middleware::secure_serving::serve::build_server_config`.
 pub fn server_builder(
     policy: Option<&TlsPolicy>,
 ) -> Result<rustls::ConfigBuilder<rustls::ServerConfig, rustls::WantsVerifier>> {
     let Some(policy) = policy else {
-        return Ok(rustls::ServerConfig::builder());
+        return rustls::ServerConfig::builder_with_provider(Arc::new(
+            rustls::crypto::aws_lc_rs::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .context("unable to build the TLS configuration");
     };
     let mut provider = rustls::crypto::aws_lc_rs::default_provider();
     if !policy.cipher_suites.is_empty() {
@@ -278,11 +282,13 @@ impl TlsConfig {
         // surfaced to the auth middleware for CN→user / O→groups mapping (#1129).
         // A mandatory verifier (`.build()`) would instead reject every
         // bearer-token client at the TLS handshake.
-        let client_cert_verifier =
-            rustls::server::WebPkiClientVerifier::builder(Arc::new(client_auth_roots))
-                .allow_unauthenticated()
-                .build()
-                .context("Failed to build client cert verifier")?;
+        let client_cert_verifier = rustls::server::WebPkiClientVerifier::builder_with_provider(
+            Arc::new(client_auth_roots),
+            Arc::new(rustls::crypto::aws_lc_rs::default_provider()),
+        )
+        .allow_unauthenticated()
+        .build()
+        .context("Failed to build client cert verifier")?;
 
         let mut config = server_builder(SERVING_POLICY.get())?
             .with_client_cert_verifier(client_cert_verifier)
@@ -320,9 +326,12 @@ pub fn client_cert_verifier_for_ca_bundle(
 ) -> Result<Arc<dyn rustls::server::danger::ClientCertVerifier>> {
     ensure_crypto_provider();
     let roots = parse_ca_bundle(name, pem)?;
-    rustls::server::WebPkiClientVerifier::builder(Arc::new(roots))
-        .build()
-        .context("Failed to build client cert verifier")
+    rustls::server::WebPkiClientVerifier::builder_with_provider(
+        Arc::new(roots),
+        Arc::new(rustls::crypto::aws_lc_rs::default_provider()),
+    )
+    .build()
+    .context("Failed to build client cert verifier")
 }
 
 /// Read PEM CA bundle files into one root store (the union of the bundles).
@@ -348,9 +357,12 @@ pub fn client_cert_verifier_for_ca_file(
 ) -> Result<Arc<dyn rustls::server::danger::ClientCertVerifier>> {
     ensure_crypto_provider();
     let roots = load_ca_roots(&[ca_path])?;
-    rustls::server::WebPkiClientVerifier::builder(Arc::new(roots))
-        .build()
-        .context("Failed to build client cert verifier")
+    rustls::server::WebPkiClientVerifier::builder_with_provider(
+        Arc::new(roots),
+        Arc::new(rustls::crypto::aws_lc_rs::default_provider()),
+    )
+    .build()
+    .context("Failed to build client cert verifier")
 }
 
 /// Whether two PEM bundles share an identical certificate

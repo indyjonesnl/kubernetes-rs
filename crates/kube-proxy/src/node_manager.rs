@@ -119,7 +119,8 @@ where
         }
     };
     between().await;
-    let stream = storage.watch_from_revision(&key, rv).await;
+    // The `NodeManager`'s informer holds this Node only (pkg/proxy/node.go:75-78).
+    let stream = storage.watch_object_from_revision(&key, rv).await;
     watch_cycle(stream, &node, node_name, initial).await
 }
 
@@ -260,6 +261,31 @@ mod tests {
             s2.update(key, &node(&["10.0.9.0/24"])).await.unwrap();
         })
         .await;
+        assert_eq!(cycle, Cycle::Exit);
+    }
+
+    // #6589: `StorageBackend` watches are recursive, so a watch of the Node's
+    // key covered only keys under it and no change ever arrived. A Node whose
+    // name starts with ours is not ours.
+    #[tokio::test]
+    async fn update_through_a_storage_backend_exits() {
+        use kubernetes_rs_storage::StorageBackend;
+        let storage = StorageBackend::Memory(Arc::new(MemoryStorage::new()));
+        let key = "/registry/nodes/n1";
+        storage.create(key, &node(&["10.0.0.0/24"])).await.unwrap();
+        let init = vec!["10.0.0.0/24".to_string()];
+        let s2 = &storage;
+        let cycle = tokio::time::timeout(
+            Duration::from_secs(5),
+            list_and_watch(&storage, "n1", &init, || async move {
+                let mut other = node(&["10.0.8.0/24"]);
+                other.metadata.name = "n10".into();
+                s2.create("/registry/nodes/n10", &other).await.unwrap();
+                s2.update(key, &node(&["10.0.9.0/24"])).await.unwrap();
+            }),
+        )
+        .await
+        .expect("the update reaches the watch");
         assert_eq!(cycle, Cycle::Exit);
     }
 

@@ -908,3 +908,86 @@ mod healthz_server_flag_tests {
         server.abort();
     }
 }
+
+/// pflag warns on every use of a deprecated flag; `AddKubeletConfigFlags`
+/// (cmd/kubelet/app/options/options.go:324-362) deprecates the config-backed
+/// ones.
+mod flag_deprecation_tests {
+    use super::*;
+
+    fn warnings(args: &[&str]) -> Vec<String> {
+        let args: Vec<std::ffi::OsString> = args.iter().map(Into::into).collect();
+        flag_deprecation_warnings(&args)
+    }
+
+    const CONFIG_FILE: &str = "This parameter should be set via the config file specified by the \
+         Kubelet's --config flag. See \
+         https://kubernetes.io/docs/tasks/administer-cluster/kubelet-config-file/ for more \
+         information.";
+
+    #[test]
+    fn config_backed_flags_warn_in_command_line_order() {
+        assert_eq!(
+            warnings(&[
+                "kubelet",
+                "--port",
+                "10250",
+                "--fail-swap-on=false",
+                "--allowed-unsafe-sysctls=a",
+                "--allowed-unsafe-sysctls=b",
+            ]),
+            [
+                "port",
+                "fail-swap-on",
+                "allowed-unsafe-sysctls",
+                "allowed-unsafe-sysctls"
+            ]
+            .map(|flag| format!("Flag --{flag} has been deprecated, {CONFIG_FILE}"))
+        );
+    }
+
+    #[test]
+    fn container_gc_flags_name_the_eviction_flags() {
+        assert_eq!(
+            warnings(&["kubelet", "--maximum-dead-containers=1"]),
+            [
+                "Flag --maximum-dead-containers has been deprecated, Use --eviction-hard or \
+              --eviction-soft instead. Will be removed in a future version."
+            ]
+        );
+    }
+
+    #[test]
+    fn experimental_flags_have_their_own_messages() {
+        assert_eq!(
+            warnings(&[
+                "kubelet",
+                "--experimental-mounter-path=/m",
+                "--experimental-allocatable-ignore-eviction",
+            ]),
+            [
+                "Flag --experimental-mounter-path has been deprecated, will be removed in 1.25 \
+                 or later. in favor of using CSI.",
+                "Flag --experimental-allocatable-ignore-eviction has been deprecated, will be \
+                 removed in 1.25 or later.",
+            ]
+        );
+    }
+
+    #[test]
+    fn kubelet_flags_and_the_permanent_exceptions_stay_silent() {
+        assert!(warnings(&[
+            "kubelet",
+            "--config=/c",
+            "--hostname-override=n",
+            "--provider-id=x",
+            "-v=2",
+            "--v=2",
+            "--vmodule=a=1",
+            "--log-flush-frequency=1s",
+            "--",
+            "--port=1",
+        ])
+        .is_empty());
+    }
+}

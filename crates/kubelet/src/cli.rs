@@ -938,12 +938,86 @@ pub fn main_blocking() -> Result<()> {
         .block_on(run_cli())
 }
 
+/// The flags `AddKubeletConfigFlags` registers and marks deprecated
+/// (cmd/kubelet/app/options/options.go:324-362, release-1.35): every one of
+/// them but `provider-id` and `fail-cgroupv1`.
+const CONFIG_FILE_FLAGS: &str = "address allowed-unsafe-sysctls anonymous-auth \
+    authentication-token-webhook authentication-token-webhook-cache-ttl authorization-mode \
+    authorization-webhook-cache-authorized-ttl authorization-webhook-cache-unauthorized-ttl \
+    cgroup-driver cgroup-root cgroups-per-qos client-ca-file cluster-dns cluster-domain \
+    container-log-max-files container-log-max-size container-runtime-endpoint \
+    contention-profiling cpu-cfs-quota cpu-cfs-quota-period cpu-manager-policy \
+    cpu-manager-policy-options cpu-manager-reconcile-period enable-controller-attach-detach \
+    enable-debugging-handlers enable-server enforce-node-allocatable event-burst event-qps \
+    eviction-hard eviction-max-pod-grace-period eviction-minimum-reclaim \
+    eviction-pressure-transition-period eviction-soft eviction-soft-grace-period fail-swap-on \
+    feature-gates file-check-frequency hairpin-mode healthz-bind-address healthz-port \
+    http-check-frequency image-gc-high-threshold image-gc-low-threshold image-service-endpoint \
+    kernel-memcg-notification kube-api-burst kube-api-content-type kube-api-qps kube-reserved \
+    kube-reserved-cgroup kubelet-cgroups local-storage-capacity-isolation \
+    make-iptables-util-chains manifest-url manifest-url-header max-open-files max-pods \
+    memory-manager-policy minimum-image-ttl-duration node-status-max-images \
+    node-status-update-frequency oom-score-adj pod-cidr pod-manifest-path pod-max-pids \
+    pods-per-core port protect-kernel-defaults qos-reserved read-only-port register-node \
+    register-with-taints registry-burst registry-qps reserved-cpus reserved-memory resolv-conf \
+    rotate-certificates rotate-server-certificates runonce runtime-request-timeout \
+    serialize-image-pulls streaming-connection-idle-timeout sync-frequency system-cgroups \
+    system-reserved system-reserved-cgroup tls-cert-file tls-cipher-suites tls-min-version \
+    tls-private-key-file topology-manager-policy topology-manager-policy-options \
+    topology-manager-scope volume-plugin-dir volume-stats-agg-period";
+
+/// pflag's message for a use of the deprecated flag `name` (spf13/pflag
+/// flag.go, `FlagSet.set`), or `None` when upstream does not deprecate it.
+fn deprecation_message(name: &str) -> Option<&'static str> {
+    match name {
+        // options.go:308-313, the KubeletFlags half.
+        "minimum-container-ttl-duration"
+        | "maximum-dead-containers-per-container"
+        | "maximum-dead-containers" => Some(
+            "Use --eviction-hard or --eviction-soft instead. Will be removed in a future version.",
+        ),
+        // options.go:314-317. The parser does not accept these two yet (#5707).
+        "experimental-mounter-path" => {
+            Some("will be removed in 1.25 or later. in favor of using CSI.")
+        }
+        "experimental-allocatable-ignore-eviction" => Some("will be removed in 1.25 or later."),
+        _ => CONFIG_FILE_FLAGS
+            .split_whitespace()
+            .any(|flag| flag == name)
+            .then_some(
+                "This parameter should be set via the config file specified by the Kubelet's \
+                 --config flag. See \
+                 https://kubernetes.io/docs/tasks/administer-cluster/kubelet-config-file/ \
+                 for more information.",
+            ),
+    }
+}
+
+/// The warnings pflag prints while parsing `args`: one per use of a
+/// deprecated flag, in command line order. `args` are already normalized
+/// (`command_line::args_os`) and accepted by the parser.
+pub fn flag_deprecation_warnings(args: &[std::ffi::OsString]) -> Vec<String> {
+    args.iter()
+        .skip(1)
+        .filter_map(|arg| arg.to_str())
+        .take_while(|arg| *arg != "--")
+        .filter_map(|arg| {
+            let flag = arg.strip_prefix("--")?;
+            let name = flag.split_once('=').map_or(flag, |(name, _)| name);
+            deprecation_message(name)
+                .map(|message| format!("Flag --{name} has been deprecated, {message}"))
+        })
+        .collect()
+}
+
 /// The kubelet command line, run to completion (see [`main_blocking`]).
 pub async fn run_cli() -> Result<()> {
     let cmd = <Args as clap::CommandFactory>::command();
-    let matches = cmd
-        .clone()
-        .get_matches_from(kubernetes_rs_common::command_line::args_os(&cmd));
+    let argv = kubernetes_rs_common::command_line::args_os(&cmd);
+    let matches = cmd.clone().get_matches_from(argv.clone());
+    for warning in flag_deprecation_warnings(&argv) {
+        eprintln!("{warning}");
+    }
     let args = <Args as clap::FromArgMatches>::from_arg_matches(&matches)
         .map_err(|e| e.exit())
         .unwrap();

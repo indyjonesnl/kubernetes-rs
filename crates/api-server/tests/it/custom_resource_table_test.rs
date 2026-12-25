@@ -121,7 +121,7 @@ async fn list_and_get_render_declared_printer_columns() {
 }
 
 #[tokio::test]
-async fn default_age_column_when_none_declared_and_no_headers() {
+async fn default_age_column_when_none_declared_and_no_headers_is_not_a_query_option() {
     let api = TestApiServer::new();
     install(&api, "gadgets", "Gadget", Value::Null).await;
     let path = "/apis/stable.example.com/v1/namespaces/default/gadgets";
@@ -147,8 +147,13 @@ async fn default_age_column_when_none_declared_and_no_headers() {
     assert_eq!(table["rows"][0]["cells"][0], "g1");
     assert!(table["rows"][0]["cells"][1].is_string());
 
+    // `TableOptions.NoHeaders` is `json:"-"`: the query cannot set it.
     let (_, _, table) = get_table(&api, &format!("{path}?noHeaders=true")).await;
-    assert_eq!(table["columnDefinitions"], json!([]), "{table}");
+    assert_eq!(
+        table["columnDefinitions"].as_array().unwrap().len(),
+        2,
+        "{table}"
+    );
     assert_eq!(table["rows"].as_array().unwrap().len(), 1);
 }
 

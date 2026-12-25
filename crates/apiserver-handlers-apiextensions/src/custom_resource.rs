@@ -264,7 +264,7 @@ pub async fn get_custom_resource(
     if !requests_table(&headers) {
         return Ok(resp);
     }
-    table_response(&crd, &version, &params, resp).await
+    table_response(&crd, &version, resp).await
 }
 
 /// Whether the request negotiated `as=Table` — the only case the CRD's
@@ -284,7 +284,6 @@ fn requests_table(headers: &axum::http::HeaderMap) -> bool {
 async fn table_response(
     crd: &CustomResourceDefinition,
     version: &str,
-    params: &HashMap<String, String>,
     resp: Response,
 ) -> Result<Response> {
     use kubernetes_rs_apiserver_registry_apiextensions::tableconvertor::{
@@ -317,10 +316,11 @@ async fn table_response(
             crd.spec.names.kind
         );
     }
-    let no_headers = params
-        .get("noHeaders")
-        .is_some_and(|v| kubernetes_rs_common::query::k8s_query_bool(v));
-    let table = convertor.convert_to_table(&value, no_headers);
+    // `TableOptions.NoHeaders` is `json:"-"` (apimachinery
+    // pkg/apis/meta/v1/types.go:1539-1541): a request cannot set it. Only
+    // `watchEmbeddedEncoder.doEncode` (apiserver pkg/endpoints/handlers/
+    // response.go:91-92) does, which the watch path handles.
+    let table = convertor.convert_to_table(&value, false);
     let mut out = Json(table).into_response();
     for (k, v) in parts.headers.iter() {
         if k != axum::http::header::CONTENT_TYPE && k != axum::http::header::CONTENT_LENGTH {
@@ -448,7 +448,7 @@ pub async fn list_custom_resources(
     );
     if requests_table(&headers) {
         let resp = kubernetes_rs_apiserver_core::audit::json_response(list).into_response();
-        return table_response(&crd, &version, &params, resp).await;
+        return table_response(&crd, &version, resp).await;
     }
     Ok(kubernetes_rs_apiserver_core::audit::json_response(list).into_response())
 }

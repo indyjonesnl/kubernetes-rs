@@ -110,6 +110,19 @@ impl<S: Storage + 'static> PVBinderController<S> {
             }
             Err(e) => return Err(e.into()),
         };
+        // `:1596-1597`.
+        let claim_key = format!(
+            "{}/{}",
+            pvc.metadata.namespace.as_deref().unwrap_or_default(),
+            pvc.metadata.name
+        );
+        let plugin = if class.provisioner == HOST_PATH_PLUGIN_NAME {
+            HOST_PATH_PLUGIN_NAME.to_string()
+        } else {
+            super::external_provisioner_name(&class.provisioner)
+        };
+        self.operation_timestamps
+            .add_if_not_exist(&claim_key, &plugin, "provision");
         if class.provisioner != HOST_PATH_PLUGIN_NAME {
             return Ok(());
         }
@@ -123,6 +136,7 @@ impl<S: Storage + 'static> PVBinderController<S> {
         let claim = pvc.clone();
         self.schedule_operation(name, async move {
             if let Err(e) = ctrl.provision_claim_operation(claim, class).await {
+                ctrl.operation_timestamps.record(&claim_key, true);
                 error!("provisionClaimOperation failed: {e}");
             }
         });
@@ -146,7 +160,7 @@ impl<S: Storage + 'static> PVBinderController<S> {
             );
             self.warn(object_ref_for_pvc(&claim), "ProvisioningFailed", &msg)
                 .await;
-            return Ok(());
+            anyhow::bail!(msg);
         }
 
         // "Add provisioner annotation to be consistent with external
@@ -171,7 +185,7 @@ impl<S: Storage + 'static> PVBinderController<S> {
             );
             self.warn(object_ref_for_pvc(&claim), "ProvisioningFailed", &msg)
                 .await;
-            return Ok(());
+            anyhow::bail!(msg);
         }
 
         // `hostPathPlugin.NewProvisioner` (`host_path.go:205-210`).
@@ -181,7 +195,7 @@ impl<S: Storage + 'static> PVBinderController<S> {
             );
             self.warn(object_ref_for_pvc(&claim), "ProvisioningFailed", &msg)
                 .await;
-            return Ok(());
+            anyhow::bail!(msg);
         }
 
         if let Some(node) = claim
@@ -198,7 +212,7 @@ impl<S: Storage + 'static> PVBinderController<S> {
                 let msg = format!("Failed to get target node: {e}");
                 self.warn(object_ref_for_pvc(&claim), "ProvisioningFailed", &msg)
                     .await;
-                return Ok(());
+                anyhow::bail!(msg);
             }
         }
 
@@ -218,7 +232,7 @@ impl<S: Storage + 'static> PVBinderController<S> {
                 );
                 self.warn(object_ref_for_pvc(&claim), "ProvisioningFailed", &msg)
                     .await;
-                return Ok(());
+                anyhow::bail!(msg);
             }
         };
 

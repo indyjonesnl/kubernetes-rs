@@ -2,5 +2,6 @@
 #![allow(non_snake_case)]
 mod pv_binder;
 mod pv_hostpath_provisioner;
+mod pv_metrics;
 mod pv_recycler;
 mod volume_expansion;

@@ -28,6 +28,7 @@ mod create_filename;
 mod create_generator_flags;
 mod create_service_clusterip;
 mod create_subcommand_flags;
+mod delete_dry_run;
 mod delete_file;
 mod delete_wait;
 mod describe_builder;

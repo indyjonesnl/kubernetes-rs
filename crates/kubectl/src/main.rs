@@ -302,8 +302,8 @@ enum Commands {
         #[arg(long, default_value = "background")]
         cascade: String,
 
-        /// Server-side dry run (no changes persisted). Use --dry-run=server
-        #[arg(long)]
+        /// Must be "none", "server", or "client"
+        #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "unchanged")]
         dry_run: Option<String>,
 
         /// If true, wait for resources to be gone before returning
@@ -2188,6 +2188,10 @@ async fn main() -> Result<()> {
             timeout,
             output,
         } => {
+            // `cmdutil.GetDryRunStrategy`: an invalid value is an error,
+            // never a real delete.
+            use commands::drain::DryRunStrategy;
+            let dry_run = DryRunStrategy::parse(dry_run.as_deref().unwrap_or("none"))?;
             let mut opts = commands::delete::DeleteOptions {
                 grace_period: commands::delete::DeleteOptions::complete_grace(
                     now,
@@ -2196,7 +2200,8 @@ async fn main() -> Result<()> {
                 )?,
                 force,
                 cascade: commands::delete::CascadeStrategy::from_str_value(&cascade)?,
-                dry_run: dry_run.as_deref() == Some("server"),
+                dry_run: dry_run == DryRunStrategy::Server,
+                client_dry_run: dry_run == DryRunStrategy::Client,
                 wait,
                 output,
                 ignore_not_found: false,

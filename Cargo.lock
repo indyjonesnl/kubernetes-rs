@@ -4001,6 +4001,7 @@ dependencies = [
  "kubernetes-rs-client",
  "kubernetes-rs-common",
  "kubernetes-rs-validation-base",
+ "libc",
  "mimalloc",
  "rcgen",
  "regex",

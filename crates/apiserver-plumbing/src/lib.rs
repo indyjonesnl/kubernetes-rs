@@ -25,6 +25,7 @@ pub mod flow_control_stats_poller;
 pub mod flow_control_watch_tracker;
 pub mod flow_control_work_estimator;
 pub mod gnostic;
+pub mod kmsv2;
 pub mod konnectivity;
 pub mod kube_openapi;
 pub mod legacy_token_tracking;

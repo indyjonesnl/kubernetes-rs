@@ -201,6 +201,33 @@ pub fn is_valid_user_id(uid: i64) -> Vec<String> {
     vec![inclusive_range_error(MIN_ID, MAX_ID)]
 }
 
+/// `IsFullyQualifiedDomainName`: like `IsFullyQualifiedName` but needs at
+/// least two segments and accepts one trailing dot.
+pub fn is_fully_qualified_domain_name(fld_path: &Path, name: &str) -> ErrorList {
+    if name.is_empty() {
+        return vec![Error::required(fld_path, "")];
+    }
+    let name = name.strip_suffix('.').unwrap_or(name);
+    let errs = is_dns1123_subdomain(name);
+    if !errs.is_empty() {
+        return vec![Error::invalid(fld_path, name.to_string(), errs.join(","))];
+    }
+    if name.split('.').count() < 2 {
+        return vec![Error::invalid(
+            fld_path,
+            name.to_string(),
+            "should be a domain with at least two segments separated by dots",
+        )];
+    }
+    for label in name.split('.') {
+        let errs = is_dns1123_label(label);
+        if !errs.is_empty() {
+            return vec![Error::invalid(fld_path, label.to_string(), errs.join(","))];
+        }
+    }
+    Vec::new()
+}
+
 /// Upstream `validation.IsDNS1123Subdomain`.
 pub fn is_dns1123_subdomain(value: &str) -> Vec<String> {
     let mut errs = Vec::new();

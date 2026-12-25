@@ -1334,6 +1334,44 @@ mod tests {
         assert!(w.next().await.is_none(), "stream must close for a relist");
     }
 
+    /// `Storage::watch` is established when it returns: its consumers watch
+    /// first and list after, so a watch still connecting would miss what
+    /// changes between that list and the connect (#6590). client-go's `Watch`
+    /// likewise returns once the server has answered
+    /// (`rest/request.go` `Request.Watch`). A subscriber joining a shared
+    /// upstream that is still connecting waits for it too.
+    #[tokio::test]
+    async fn shared_watch_returns_once_the_server_has_answered() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (answer, answered) = tokio::sync::oneshot::channel::<()>();
+        tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            read_request(&mut stream).await;
+            answered.await.unwrap();
+            respond(&mut stream, "200 OK", &ev("ADDED", "a", "5")).await;
+        });
+        let storage = Arc::new(storage_for(&format!("http://{addr}")));
+        let watch = || {
+            let storage = storage.clone();
+            tokio::spawn(async move { storage.watch(CM_PREFIX).await.unwrap() })
+        };
+        let first = watch();
+        let second = watch();
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        assert!(!first.is_finished(), "returned before the server answered");
+        assert!(!second.is_finished(), "joined before the server answered");
+
+        answer.send(()).unwrap();
+        for watch in [first, second] {
+            let mut w = tokio::time::timeout(std::time::Duration::from_secs(5), watch)
+                .await
+                .expect("watch() returns")
+                .unwrap();
+            assert!(matches!(w.next().await, Some(Ok(WatchEvent::Added(..)))));
+        }
+    }
+
     /// Accept one request, answer 200 with `body`, and return what was sent.
     async fn one_request(body: &'static str) -> (String, tokio::task::JoinHandle<String>) {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};

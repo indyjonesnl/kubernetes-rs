@@ -72,7 +72,15 @@ use tokio::time::Instant;
 const SHARED_WATCH_BUFFER: usize = 256;
 
 /// Registry of live shared upstream watches, keyed by resolved collection path.
-type SharedWatches = Arc<Mutex<HashMap<String, broadcast::Sender<Arc<WatchEvent>>>>>;
+type SharedWatches = Arc<Mutex<HashMap<String, SharedWatch>>>;
+
+/// One shared upstream as its subscribers see it.
+struct SharedWatch {
+    events: broadcast::Sender<Arc<WatchEvent>>,
+    /// Turns true once the api-server has answered the first connect, or the
+    /// connect has failed.
+    answered: tokio::sync::watch::Receiver<bool>,
+}
 
 /// The reflector's `backoffManager` for each collection path. It outlives the
 /// watches, so repeated failures keep growing the delay.
@@ -1440,26 +1448,39 @@ impl ApiStorage {
         }
 
         // Get-or-create the shared upstream for this collection path.
-        let rx = {
+        let (rx, mut answered) = {
             let mut guard = self.shared_watches.lock().await;
             match guard.get(&path) {
-                Some(tx) => tx.subscribe(),
+                Some(shared) => (shared.events.subscribe(), shared.answered.clone()),
                 None => {
                     let (tx, rx) = broadcast::channel::<Arc<WatchEvent>>(SHARED_WATCH_BUFFER);
-                    guard.insert(path.clone(), tx.clone());
+                    let (answer, answered) = tokio::sync::watch::channel(false);
+                    guard.insert(
+                        path.clone(),
+                        SharedWatch {
+                            events: tx.clone(),
+                            answered: answered.clone(),
+                        },
+                    );
                     tokio::spawn(shared_upstream(
                         self.reader().clone(),
                         path,
                         rt,
                         namespaced,
-                        tx,
+                        (tx, answer),
                         self.shared_watches.clone(),
                         self.watch_backoffs.clone(),
                     ));
-                    rx
+                    (rx, answered)
                 }
             }
         };
+        // Established on return, as client-go's `Watch` is (`rest/request.go`
+        // `Request.Watch` returns once the server has answered): consumers
+        // watch first and list after, and a connect made later than that list
+        // would not replay what changed in between (#6590). An error means the
+        // upstream task is gone, and the closed stream says so below.
+        let _ = answered.wait_for(|answered| *answered).await;
 
         // Adapt the broadcast receiver to a storage `WatchStream`. A lagged
         // subscriber (fell behind the buffer) yields an error so its controller
@@ -1605,14 +1626,20 @@ async fn shared_upstream(
     path: String,
     rt: String,
     namespaced: bool,
-    tx: broadcast::Sender<Arc<WatchEvent>>,
+    (tx, answered): (
+        broadcast::Sender<Arc<WatchEvent>>,
+        tokio::sync::watch::Sender<bool>,
+    ),
     registry: SharedWatches,
     backoffs: WatchBackoffs,
 ) {
     let url = watch_url(&path);
     let mut last_rv: Option<String> = None;
     'connect: loop {
-        let raw = match watch_stream::<Value>(&client, &url, last_rv.as_deref()).await {
+        let connected = watch_stream::<Value>(&client, &url, last_rv.as_deref()).await;
+        // Release `watch()` callers before reading (or backing off).
+        answered.send_replace(true);
+        let raw = match connected {
             Ok(s) => s,
             // Connect failed; drop the registration so the next watch() retries.
             Err(_) => break,
@@ -1660,7 +1687,7 @@ async fn remove_shared(
 ) {
     let mut guard = registry.lock().await;
     if let Some(current) = guard.get(path) {
-        if current.same_channel(tx) {
+        if current.events.same_channel(tx) {
             guard.remove(path);
         }
     }

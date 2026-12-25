@@ -28,6 +28,8 @@ kubernetes-rs-logging = { path = "../logging" }
 # the storage crate; resolves the old controller-manager dependency, #1146).
 kubernetes-rs-storage = { path = "../storage", features = ["api-client"] }
 kubernetes-rs-client = { path = "../client" }
+# StorageListWatch, the informers' list+watch over the Storage seam.
+kubernetes-rs-controller-support = { path = "../controller-support" }
 tokio.workspace = true
 axum.workspace = true
 anyhow.workspace = true

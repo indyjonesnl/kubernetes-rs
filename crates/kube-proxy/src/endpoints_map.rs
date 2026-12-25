@@ -19,6 +19,7 @@ use kubernetes_rs_common::resources::EndpointSlice;
 use crate::endpointslice_cache::{
     cache_keys, EndpointSliceCache, EndpointsChange, EndpointsMap, NamespacedName, ServicePortName,
 };
+use crate::serve_metrics::kube_proxy_metrics;
 
 /// `v1.EndpointsLastChangeTriggerTime`.
 pub const ENDPOINTS_LAST_CHANGE_TRIGGER_TIME: &str =
@@ -92,11 +93,13 @@ impl EndpointsChangeTracker {
         let Ok((namespaced_name, _)) = cache_keys(slice) else {
             return false;
         };
+        kube_proxy_metrics().endpoint_changes_total.inc();
         let change_needed = self
             .endpoint_slice_cache
             .update_pending(slice, remove_slice)
             .unwrap_or(false);
         if change_needed {
+            kube_proxy_metrics().endpoint_changes_pending.inc();
             // On deletion the annotation is the time of the last update, which
             // is not what is measured, so it is ignored.
             if remove_slice {
@@ -115,6 +118,7 @@ impl EndpointsChangeTracker {
 
     /// `checkoutChanges`: apply and return the pending changes per service.
     pub fn checkout_changes(&mut self) -> BTreeMap<NamespacedName, EndpointsChange> {
+        kube_proxy_metrics().endpoint_changes_pending.set(0);
         self.endpoint_slice_cache.checkout_changes()
     }
 
@@ -150,7 +154,7 @@ pub fn update_endpoints_map(
     let Some(ect) = ect else {
         return result;
     };
-    let changes = ect.endpoint_slice_cache.checkout_changes();
+    let changes = ect.checkout_changes();
     for (nn, change) in changes {
         if let Some(f) = ect.process_endpoints_map_change.as_mut() {
             f(&change.previous, &change.current);

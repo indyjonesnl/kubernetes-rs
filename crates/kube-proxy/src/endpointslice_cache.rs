@@ -207,7 +207,8 @@ impl EndpointSliceCache {
     }
 }
 
-/// Full-snapshot `EndpointsMap` for a list of `EndpointSlice`s, mirroring
+/// Full-snapshot `EndpointsMap` for a list of `EndpointSlice`s (tests; the
+/// proxier tracks watch events), mirroring
 /// the address-type gate in `EndpointsChangeTracker.EndpointSliceUpdate`:
 /// slices of another `address_type` are skipped, as are slices without the
 /// service-name label.

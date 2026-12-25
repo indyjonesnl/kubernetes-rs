@@ -10,11 +10,10 @@
 //! after a restart keeps hitting the dead pod for the 30s UDP timeout).
 //!
 //! Deviations, stated explicitly:
-//! - The health-check path builds `ServicePortMap` / `EndpointsMap` from the
-//!   full slice listing on every sync, but [`clean_stale_entries`] keeps its
-//!   already-flattened per-service-port view ([`ServiceConntrackInfo`]),
-//!   holding exactly the fields `CleanStaleEntries` reads from `ServicePort`
-//!   and `Endpoint`.
+//! - [`clean_stale_entries`] takes a flattened per-service-port view
+//!   ([`ServiceConntrackInfo`], built from the proxier's `ServicePortMap` and
+//!   `EndpointsMap`), holding exactly the fields `CleanStaleEntries` reads
+//!   from `ServicePort` and `Endpoint`.
 //! - Upstream records the `ReconcileConntrackFlows*` Prometheus metrics; this
 //!   function returns the number of deleted entries so the caller can.
 //! - The netlink-backed `Interface` ([`Conntracker`], conntrack.go) talks
@@ -845,123 +844,39 @@ impl NetlinkHandler for LibcNetlink {
 // ServicePortMap / EndpointsMap view for CleanStaleEntries
 // ---------------------------------------------------------------------------
 
-fn parse_ips(ips: &[String], family: IpFamily) -> Vec<IpAddr> {
-    ips.iter()
-        .filter_map(|s| s.trim().parse::<IpAddr>().ok())
-        .filter(|ip| ip.is_ipv4() == (family == IpFamily::IPv4))
-        .collect()
-}
-
-/// The per-service-port view [`clean_stale_entries`] reads, computed from the
-/// listed objects the way `ServicePortMap` (`newBaseServiceInfo`,
-/// serviceport.go:176-253) and `EndpointsMap` (`addEndpoints`,
-/// endpointslicecache.go:204-243) would hold it for `family`.
+/// The per-service-port view [`clean_stale_entries`] reads from the proxier's
+/// `svcPortMap` and `endpointsMap` (cleanup.go:46-90), for `family`.
 pub fn service_conntrack_infos(
-    services: &[kubernetes_rs_common::resources::Service],
-    slices: &[kubernetes_rs_common::resources::EndpointSlice],
+    services: &crate::service_map::ServicePortMap,
+    endpoints: &crate::endpointslice_cache::EndpointsMap,
     family: IpFamily,
 ) -> Vec<ServiceConntrackInfo> {
-    use crate::iptables::{cluster_ip_for_family, IpFamily as IptFamily};
-    use kubernetes_rs_common::resources::ServiceType;
-    let ipt_family = match family {
-        IpFamily::IPv4 => IptFamily::V4,
-        IpFamily::IPv6 => IptFamily::V6,
+    let of_family = |ip: &IpAddr| match family {
+        IpFamily::IPv4 => ip.is_ipv4(),
+        IpFamily::IPv6 => ip.is_ipv6(),
     };
-    let address_type = family.label();
-    let mut out = Vec::new();
-    for svc in services {
-        // ShouldSkipService (proxy/util/utils.go:55-67) and the per-family
-        // ClusterIP lookup (a Service without one is not tracked).
-        if svc.spec.service_type == Some(ServiceType::ExternalName) {
-            continue;
-        }
-        let Some(cluster_ip) =
-            cluster_ip_for_family(svc, ipt_family).and_then(|ip| ip.parse::<IpAddr>().ok())
-        else {
-            continue;
-        };
-        let namespace = svc.metadata.namespace.as_deref().unwrap_or("");
-        let external_ips = parse_ips(svc.spec.external_ips.as_deref().unwrap_or(&[]), family);
-        // IsVIPMode: ipMode unset or "VIP"; only `ip` entries count.
-        let lb_ips: Vec<String> = svc
-            .status
-            .as_ref()
-            .and_then(|s| s.load_balancer.as_ref())
-            .map(|lb| {
-                lb.ingress
-                    .iter()
-                    .filter(|i| i.ip_mode.as_deref().is_none_or(|m| m == "VIP"))
-                    .filter_map(|i| i.ip.clone())
-                    .collect()
-            })
-            .unwrap_or_default();
-        let load_balancer_ips = parse_ips(&lb_ips, family);
-        for port in &svc.spec.ports {
-            let port_name = port.name.as_deref().unwrap_or("");
-            let mut endpoints: Vec<EndpointInfo> = Vec::new();
-            for slice in slices {
-                if slice.address_type != address_type
-                    || slice.metadata.namespace.as_deref().unwrap_or("") != namespace
-                    || slice
-                        .metadata
-                        .labels
-                        .as_ref()
-                        .and_then(|l| l.get("kubernetes.io/service-name"))
-                        .map(String::as_str)
-                        != Some(svc.metadata.name.as_str())
-                {
-                    continue;
-                }
-                for sp in &slice.ports {
-                    // endpointInfoByServicePort: name + protocol key, a zero
-                    // port number is ignored.
-                    let Some(num) = sp.port.filter(|n| *n > 0 && *n <= i32::from(u16::MAX)) else {
-                        continue;
-                    };
-                    if sp.name.as_deref().unwrap_or("") != port_name || sp.protocol != port.protocol
-                    {
-                        continue;
-                    }
-                    for ep in &slice.endpoints {
-                        let Some(addr) =
-                            ep.addresses.first().and_then(|a| a.parse::<IpAddr>().ok())
-                        else {
-                            continue;
-                        };
-                        let info = EndpointInfo {
-                            ip: addr,
-                            port: num as u16,
-                            // serving := Conditions.Serving == nil || *Serving
-                            serving: ep
-                                .conditions
-                                .as_ref()
-                                .and_then(|c| c.serving)
-                                .unwrap_or(true),
-                        };
-                        if !endpoints
-                            .iter()
-                            .any(|e| e.ip == info.ip && e.port == info.port)
-                        {
-                            endpoints.push(info);
-                        }
-                    }
-                }
-            }
-            // Validation bounds `port` to 1-65535; anything else cannot have
-            // a conntrack entry.
-            let Ok(service_port) = u16::try_from(port.port) else {
-                continue;
-            };
-            out.push(ServiceConntrackInfo {
-                protocol: port.protocol.clone(),
-                port: service_port,
-                cluster_ip,
-                load_balancer_ips: load_balancer_ips.clone(),
-                external_ips: external_ips.clone(),
-                node_port: u16::try_from(port.node_port.unwrap_or(0)).unwrap_or(0),
-                endpoints,
-            });
-        }
-    }
-    out
+    services
+        .iter()
+        .filter(|(_, svc)| of_family(&svc.cluster_ip))
+        .map(|(name, svc)| ServiceConntrackInfo {
+            protocol: svc.protocol.clone(),
+            port: svc.port as u16,
+            cluster_ip: svc.cluster_ip,
+            load_balancer_ips: svc.load_balancer_vips.clone(),
+            external_ips: svc.external_ips.clone(),
+            node_port: svc.node_port as u16,
+            endpoints: endpoints
+                .get(name)
+                .into_iter()
+                .flatten()
+                .filter_map(|ep| {
+                    Some(EndpointInfo {
+                        ip: ep.ip.parse().ok()?,
+                        port: ep.port,
+                        serving: ep.serving,
+                    })
+                })
+                .collect(),
+        })
+        .collect()
 }

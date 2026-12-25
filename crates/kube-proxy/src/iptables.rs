@@ -579,6 +579,12 @@ impl IptablesManager {
         self
     }
 
+    #[cfg(test)]
+    pub(crate) fn with_restore_command(mut self, command: &str) -> Self {
+        self.restore_cmd = command.to_string();
+        self
+    }
+
     /// Set at the beginning of every sync (iptables/proxier.go:912-918).
     pub fn set_large_cluster_mode(&self, large: bool) {
         self.large_cluster_mode.store(large, Ordering::Relaxed);

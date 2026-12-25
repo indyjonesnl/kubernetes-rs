@@ -3967,6 +3967,7 @@ dependencies = [
  "kubernetes-rs-client",
  "kubernetes-rs-common",
  "kubernetes-rs-controller-manager",
+ "kubernetes-rs-controller-support",
  "kubernetes-rs-logging",
  "kubernetes-rs-storage",
  "kubernetes-rs-validation-base",

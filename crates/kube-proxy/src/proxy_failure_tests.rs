@@ -54,7 +54,7 @@ async fn failed_sync_is_not_cached() {
         bind_ip: None,
         service_health_server: None,
         conntrack: None,
-        last_udp_endpoints: None,
+        changes: crate::changes::ProxyChanges::new("n"),
     };
     assert!(
         proxy.sync().await.is_err(),
@@ -141,7 +141,7 @@ async fn forced_sync_rewrites_and_failed_forced_sync_retries() {
         bind_ip: None,
         service_health_server: None,
         conntrack: None,
-        last_udp_endpoints: None,
+        changes: crate::changes::ProxyChanges::new("n"),
     };
     proxy.sync().await.expect("initial sync");
     let after_first = runs();
@@ -249,7 +249,7 @@ async fn sync_restores_filter_and_nat_in_one_restore() {
         bind_ip: None,
         service_health_server: None,
         conntrack: None,
-        last_udp_endpoints: None,
+        changes: crate::changes::ProxyChanges::new("n"),
     };
     proxy.sync().await.expect("sync");
     assert_eq!(
@@ -339,7 +339,7 @@ async fn sync_programs_no_pod_hostport_rules() {
         bind_ip: None,
         service_health_server: None,
         conntrack: None,
-        last_udp_endpoints: None,
+        changes: crate::changes::ProxyChanges::new("n"),
     };
     proxy.sync().await.expect("sync");
     let restored = std::fs::read_to_string(directory.join("restore.log")).unwrap();
@@ -421,7 +421,7 @@ exit 0
         bind_ip: None,
         service_health_server: None,
         conntrack: None,
-        last_udp_endpoints: None,
+        changes: crate::changes::ProxyChanges::new("n"),
     };
     proxy.sync().await.expect("first sync");
     let first = rules();
@@ -599,7 +599,7 @@ async fn partial_sync_restores_only_changed_services() {
         bind_ip: None,
         service_health_server: None,
         conntrack: None,
-        last_udp_endpoints: None,
+        changes: crate::changes::ProxyChanges::new("n"),
     };
     let m = crate::serve_metrics::kube_proxy_metrics();
     let partial_latency = m
@@ -777,17 +777,21 @@ async fn another_proxys_services_and_slices_are_not_synced() {
         bind_ip: None,
         service_health_server: None,
         conntrack: None,
-        last_udp_endpoints: None,
+        changes: crate::changes::ProxyChanges::new("n"),
     };
     proxy.sync().await.expect("sync");
-    let synced = proxy.last_synced.as_ref().expect("synced state");
-    let names: Vec<&str> = synced
-        .services
+    let names: Vec<&str> = proxy
+        .changes
+        .service_map
         .keys()
         .map(|n| n.namespaced_name.name.as_str())
         .collect();
     assert_eq!(names, ["ours"]);
-    assert!(synced.endpoints.values().all(|eps| eps.is_empty()));
+    assert!(proxy
+        .changes
+        .endpoints_map
+        .values()
+        .all(|eps| eps.is_empty()));
 
     // The Service informer's `spec.clusterIP!=None` field selector
     // (server.go:590-595): a headless Service without the label is not seen.
@@ -804,4 +808,89 @@ async fn another_proxys_services_and_slices_are_not_synced() {
         .unwrap();
     proxy.sync().await.expect("sync");
     assert_eq!(runs(), restores, "nothing kube-proxy sees has changed");
+}
+
+/// `syncProxyRules` observes NetworkProgrammingLatency for every
+/// `EndpointsLastChangeTriggerTime` the change tracker collected
+/// (iptables/proxier.go:1509-1516), and only once.
+#[tokio::test]
+async fn a_sync_observes_network_programming_latency_of_changed_slices() {
+    let storage = Arc::new(MemoryStorage::new());
+    let mut proxy = KubeProxy {
+        storage: Arc::clone(&storage),
+        iptables: IptablesManager::for_testing(false)
+            .with_iptables_command("true")
+            .with_restore_command("true"),
+        node_name: "n".into(),
+        last_sync_hash: 0,
+        force_sync: Default::default(),
+        last_full_sync: None,
+        large_cluster_mode: false,
+        last_synced: None,
+        bind_ip: None,
+        service_health_server: None,
+        conntrack: None,
+        changes: crate::changes::ProxyChanges::new("n"),
+    };
+    let _ = proxy.sync().await;
+    let trigger = (chrono::Utc::now() + chrono::Duration::seconds(1)).to_rfc3339();
+    storage
+        .create(
+            "/registry/endpointslices/default/s-1",
+            &serde_json::json!({
+                "apiVersion": "discovery.k8s.io/v1", "kind": "EndpointSlice",
+                "metadata": {"name": "s-1", "namespace": "default",
+                    "labels": {"kubernetes.io/service-name": "s"},
+                    "annotations": {"endpoints.kubernetes.io/last-change-trigger-time": trigger}},
+                "addressType": "IPv4",
+                "ports": [{"name": "p", "port": 80, "protocol": "TCP"}],
+                "endpoints": [{"addresses": ["10.0.0.1"]}]
+            }),
+        )
+        .await
+        .unwrap();
+    let latency = crate::serve_metrics::kube_proxy_metrics()
+        .network_programming_latency
+        .with_label_values(&["IPv4"]);
+    let before = latency.get_sample_count();
+    proxy.sync().await.expect("sync");
+    assert_eq!(latency.get_sample_count(), before + 1);
+    proxy.sync().await.expect("sync");
+    assert_eq!(latency.get_sample_count(), before + 1);
+}
+
+/// The informers for tests that write to storage between syncs: each call
+/// lists both resources, hands the proxier the differences from the previous
+/// list as add/update/delete events, and syncs.
+impl KubeProxy<MemoryStorage> {
+    async fn sync(&mut self) -> anyhow::Result<()> {
+        let services: Vec<Service> = self.storage.list("/registry/services/").await?;
+        let slices: Vec<EndpointSlice> = self.storage.list("/registry/endpointslices/").await?;
+        let (old_services, old_slices) = self.changes.listed.clone();
+        for (old, new) in diff(&old_services, &services, crate::informers::service_key) {
+            self.on_service(old, new);
+        }
+        for (old, new) in diff(&old_slices, &slices, crate::informers::endpoint_slice_key) {
+            self.on_endpoint_slice(old, new);
+        }
+        self.changes.listed = (services, slices);
+        self.on_services_synced();
+        self.on_endpoint_slices_synced();
+        self.sync_proxy_rules().await
+    }
+}
+
+fn diff<'a, T>(
+    old: &'a [T],
+    new: &'a [T],
+    key: fn(&T) -> String,
+) -> Vec<(Option<&'a T>, Option<&'a T>)> {
+    let find = |items: &'a [T], k: String| items.iter().find(|i| key(i) == k);
+    let mut changes: Vec<_> = new.iter().map(|n| (find(old, key(n)), Some(n))).collect();
+    changes.extend(
+        old.iter()
+            .filter(|o| find(new, key(o)).is_none())
+            .map(|o| (Some(o), None)),
+    );
+    changes
 }

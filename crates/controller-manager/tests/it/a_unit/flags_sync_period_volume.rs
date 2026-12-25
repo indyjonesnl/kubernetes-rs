@@ -34,7 +34,12 @@ fn overrides_parse_and_are_reported() {
     assert!(f.enable_hostpath_provisioner);
     // --enable-dynamic-provisioning is honoured too.
     assert!(!f.enable_dynamic_provisioning);
-    assert_eq!(f.given(), vec!["--namespace-sync-period"]);
+    // --namespace-sync-period is honoured, so it is not reported.
+    assert!(f.given().is_empty());
+    assert_eq!(
+        f.namespace_resync_period(),
+        Some(std::time::Duration::from_secs(60))
+    );
 }
 
 /// pflag DurationVar uses time.ParseDuration, which accepts negative values;
@@ -48,8 +53,30 @@ fn negative_durations_are_accepted_like_go() {
     ]);
     assert_eq!(f.namespace_sync_period, -5_000_000_000);
     assert_eq!(f.pvclaimbinder_sync_period, -60_000_000_000);
+    // A negative informer resync period means no resync.
+    assert_eq!(f.namespace_resync_period(), None);
     assert_eq!(
-        f.given(),
-        vec!["--namespace-sync-period", "--pvclaimbinder-sync-period"]
+        f.pv_claim_binder_sync_period(),
+        std::time::Duration::from_millis(1)
     );
+}
+
+#[test]
+fn sync_periods_default_and_have_the_informer_floor() {
+    let f = parse(&[]);
+    assert_eq!(
+        f.namespace_resync_period(),
+        Some(std::time::Duration::from_secs(300))
+    );
+    assert_eq!(
+        f.pv_claim_binder_sync_period(),
+        std::time::Duration::from_secs(15)
+    );
+    // client-go raises a shorter informer resync to minimumResyncPeriod.
+    assert_eq!(
+        parse(&["--namespace-sync-period=1ms"]).namespace_resync_period(),
+        Some(std::time::Duration::from_secs(1))
+    );
+    let f = parse(&["--resource-quota-sync-period=1m"]);
+    assert_eq!(f.given(), vec!["--resource-quota-sync-period"]);
 }

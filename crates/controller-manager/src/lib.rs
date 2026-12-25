@@ -211,6 +211,8 @@ pub struct ControllerManagerConfig {
     pub pv_recycler: controllers::pv_recycler::RecyclerConfig,
     /// `--enable-dynamic-provisioning`.
     pub pv_dynamic_provisioning: bool,
+    /// `--namespace-sync-period` and `--pvclaimbinder-sync-period`.
+    pub sync_periods: flags_sync_period_volume::SyncPeriodVolumeFlags,
     /// Metrics client config for the HPA controller. When `None`,
     /// `HttpMetricsConfig::default()` is used (api-server:6443 + /etc/kubernetes/pki).
     pub metrics_config: Option<HttpMetricsConfig>,
@@ -585,11 +587,13 @@ where
     if let Some(s) = client("PVBinder", "PV/PVC Binder controller") {
         let pv_recycler = config.pv_recycler.clone();
         let pv_dynamic_provisioning = config.pv_dynamic_provisioning;
+        let pv_sync_period = config.sync_periods.pv_claim_binder_sync_period();
         handles.push(tokio::spawn(async move {
             let c = Arc::new(
                 PVBinderController::new(s)
                     .with_recycler_config(pv_recycler)
-                    .with_dynamic_provisioning(pv_dynamic_provisioning),
+                    .with_dynamic_provisioning(pv_dynamic_provisioning)
+                    .with_sync_period(pv_sync_period),
             );
             if let Err(e) = c.run().await {
                 error!("PV/PVC Binder controller error: {}", e);
@@ -1017,8 +1021,13 @@ where
 
     if let Some(s) = client(NAMESPACE_CONTROLLER_CLIENT, "Namespace controller") {
         let namespace_workers = workers(config.concurrent_syncs.concurrent_namespace_syncs);
+        let namespace_resync = config.sync_periods.namespace_resync_period();
         handles.push(tokio::spawn(async move {
-            let c = Arc::new(NamespaceController::new(s).with_workers(namespace_workers));
+            let c = Arc::new(
+                NamespaceController::new(s)
+                    .with_workers(namespace_workers)
+                    .with_resync_period(namespace_resync),
+            );
             if let Err(e) = c.run().await {
                 error!("Namespace controller error: {}", e);
             }

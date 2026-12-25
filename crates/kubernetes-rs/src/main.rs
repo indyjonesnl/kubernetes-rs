@@ -1051,6 +1051,7 @@ async fn async_main() -> Result<()> {
         // recycler template aborts startup.
         pv_recycler,
         pv_dynamic_provisioning: args.enable_dynamic_provisioning,
+        sync_periods: Default::default(),
         metrics_config,
         ca_cert_pem: cm_ca_pem,
         // `startNodeIpamController` (app/core.go:106): node IPAM runs only with

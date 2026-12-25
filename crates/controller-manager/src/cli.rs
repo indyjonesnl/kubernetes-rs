@@ -1115,6 +1115,7 @@ pub fn api_mode_config(
         endpointslice_mirroring: args.endpoint_flags.mirroring_options(),
         pv_recycler: recycler_config!(args, crate::controllers::pv_recycler)?,
         pv_dynamic_provisioning: args.sync_period_volume_flags.enable_dynamic_provisioning,
+        sync_periods: args.sync_period_volume_flags.clone(),
         // `--csi-attacher` is still not parsed here (see `spawn_controller!` in
         // `run_cli`, which API mode never reaches); the opt-in controllers below
         // are plain booleans the library spawns itself, so a flag given with
@@ -1779,7 +1780,8 @@ pub async fn run_cli() -> Result<()> {
     let pv_binder_controller = Arc::new(
         PVBinderController::new(storage.clone())
             .with_recycler_config(recycler_config!(&args, controllers::pv_recycler)?)
-            .with_dynamic_provisioning(args.sync_period_volume_flags.enable_dynamic_provisioning),
+            .with_dynamic_provisioning(args.sync_period_volume_flags.enable_dynamic_provisioning)
+            .with_sync_period(args.sync_period_volume_flags.pv_claim_binder_sync_period()),
     );
     spawn_controller!("PV/PVC Binder controller", leader_elector, {
         let controller = pv_binder_controller.clone();

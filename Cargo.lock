@@ -3877,6 +3877,7 @@ dependencies = [
  "kubernetes-rs-kubelet-core",
  "kubernetes-rs-storage",
  "prometheus",
+ "serde",
  "serde_json",
  "serde_yaml",
  "tempfile",

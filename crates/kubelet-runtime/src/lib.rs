@@ -9,6 +9,7 @@ pub mod allocation {
     pub mod resize_status;
     pub mod state;
 }
+pub mod cgroup_manager;
 pub mod cgroup_name;
 pub mod config;
 pub mod container_log_manager;

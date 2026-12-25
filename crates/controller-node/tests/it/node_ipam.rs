@@ -56,6 +56,41 @@ mod tests {
         assert_eq!(patched.metadata.labels.unwrap()["x"], "y");
     }
 
+    /// `RunWithMetrics` (`node_ipam_controller.go:156-161`):
+    /// `running_managed_controllers` is 1 while nodeipam runs, 0 once it stops.
+    #[tokio::test]
+    async fn running_node_ipam_sets_the_running_gauge() {
+        fn gauge() -> Option<f64> {
+            let labels =
+                HashMap::from([("manager", "kube-controller-manager"), ("name", "nodeipam")]);
+            let families = prometheus::gather();
+            let family = families
+                .iter()
+                .find(|f| f.name() == "running_managed_controllers")?;
+            let metric = family.get_metric().iter().find(|m| {
+                m.get_label()
+                    .iter()
+                    .all(|l| labels.get(l.name()) == Some(&l.value()))
+            })?;
+            Some(metric.get_gauge().value())
+        }
+        async fn wait_for(value: f64) {
+            tokio::time::timeout(Duration::from_secs(10), async {
+                while gauge() != Some(value) {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap_or_else(|_| panic!("gauge is {:?}, want {value}", gauge()));
+        }
+
+        let cfg = NodeIpamConfig::new("10.0.0.0/16", 24).unwrap();
+        let task = tokio::spawn(run_node_ipam(Arc::new(MemoryStorage::new()), cfg));
+        wait_for(1.0).await;
+        task.abort();
+        wait_for(0.0).await;
+    }
+
     fn ipn(s: &str) -> IpNet {
         s.parse::<IpNet>().unwrap().trunc()
     }

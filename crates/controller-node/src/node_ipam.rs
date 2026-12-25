@@ -26,17 +26,19 @@ use crate::cidrset_metrics;
 use std::collections::HashMap;
 use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 use anyhow::Result;
 use futures::StreamExt;
 use ipnet::IpNet;
+use kubernetes_rs_common::observability::register_vec;
 use kubernetes_rs_common::resources::{EventSource, EventType, Node, ObjectReference};
 use kubernetes_rs_common::Error;
 use kubernetes_rs_storage::{
     build_key, build_prefix, extract_key, EventRecorder, Storage, WatchEvent, WorkQueue,
 };
+use prometheus::{default_registry, IntGauge, IntGaugeVec, Opts};
 use tracing::{debug, error, info, warn};
 
 /// The no. of NodeSpec updates the allocator can process concurrently.
@@ -979,10 +981,39 @@ impl<S: Storage + 'static> RangeAllocator<S> {
     }
 }
 
+/// `running_managed_controllers` of one controller
+/// (`component-base/metrics/prometheus/controllers/metrics.go`): 1 while the
+/// value lives, 0 once dropped (`ControllerStarted` / `ControllerStopped`).
+struct RunningController(IntGauge);
+
+impl RunningController {
+    fn started(name: &str) -> Self {
+        static INSTANCES: LazyLock<IntGaugeVec> = LazyLock::new(|| {
+            let opts = Opts::new(
+                "running_managed_controllers",
+                "[ALPHA] Indicates where instances of a controller are currently running",
+            );
+            let g = IntGaugeVec::new(opts, &["name", "manager"]).expect("valid metric");
+            let _ = register_vec(default_registry(), &g);
+            g
+        });
+        let gauge = INSTANCES.with_label_values(&[name, "kube-controller-manager"]);
+        gauge.set(1);
+        Self(gauge)
+    }
+}
+
+impl Drop for RunningController {
+    fn drop(&mut self) {
+        self.0.set(0);
+    }
+}
+
 /// Run node IPAM against `storage`: list the existing nodes (retrying until the
 /// list succeeds), build the allocator from them, then run it. Upstream's
 /// `NewNodeIpamController` passes the initial node list into
-/// `NewCIDRRangeAllocator` the same way.
+/// `NewCIDRRangeAllocator` the same way. The running gauge is set as
+/// `RunWithMetrics` does (`node_ipam_controller.go:156-161`).
 pub async fn run_node_ipam<S: Storage + 'static>(
     storage: Arc<S>,
     cfg: NodeIpamConfig,
@@ -997,5 +1028,6 @@ pub async fn run_node_ipam<S: Storage + 'static>(
         }
     };
     let ra = Arc::new(RangeAllocator::new(storage, cfg, &nodes).map_err(|e| anyhow::anyhow!(e))?);
+    let _running = RunningController::started("nodeipam");
     ra.run(nodes).await
 }

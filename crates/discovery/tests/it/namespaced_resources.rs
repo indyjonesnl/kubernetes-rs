@@ -2,7 +2,7 @@
 //! `discoverResourcesFn` + `discovery.FilteredBy(SupportsAllVerbs{delete})`
 //! (`pkg/controller/namespace/deletion/namespaced_resources_deleter.go:512-519`).
 
-use kubernetes_rs_discovery::restmapper::{namespaced_deletable_resources, NamespacedResource};
+use kubernetes_rs_discovery::restmapper::{namespaced_deletable_resources, DiscoveredResource};
 use serde_json::json;
 
 fn crd(
@@ -28,10 +28,10 @@ fn crd(
 }
 
 fn find<'a>(
-    all: &'a [NamespacedResource],
+    all: &'a [DiscoveredResource],
     group: &str,
     resource: &str,
-) -> Option<&'a NamespacedResource> {
+) -> Option<&'a DiscoveredResource> {
     all.iter()
         .find(|r| r.group == group && r.resource == resource)
 }

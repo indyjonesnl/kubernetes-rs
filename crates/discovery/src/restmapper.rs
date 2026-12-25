@@ -1310,9 +1310,9 @@ pub fn served_resources_for_group_version(
     }
 }
 
-/// A namespaced resource whose content a namespace deletion removes.
+/// One served resource, at the version it was discovered at.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct NamespacedResource {
+pub struct DiscoveredResource {
     pub group: String,
     /// The version it was discovered at (the group's preferred one when it is
     /// served there).
@@ -1333,7 +1333,29 @@ pub struct NamespacedResource {
 /// served at several versions is listed once, at the group's preferred version
 /// when it is served there; the order is core first, then the built-in groups,
 /// then the CRD groups, as [`served_group_resources`] lists them.
-pub fn namespaced_deletable_resources(crds: &[serde_json::Value]) -> Vec<NamespacedResource> {
+pub fn namespaced_deletable_resources(crds: &[serde_json::Value]) -> Vec<DiscoveredResource> {
+    preferred_resources(crds, |r| {
+        r.namespaced && r.verbs.iter().any(|v| v == "delete")
+    })
+}
+
+/// What the garbage collector monitors: `GetDeletableResources`
+/// (`pkg/controller/garbagecollector/garbagecollector.go:786-817`), every
+/// preferred resource, namespaced or not, that supports `delete`, `list` and
+/// `watch`.
+pub fn deletable_resources(crds: &[serde_json::Value]) -> Vec<DiscoveredResource> {
+    preferred_resources(crds, |r| {
+        ["delete", "list", "watch"]
+            .iter()
+            .all(|verb| r.verbs.iter().any(|v| v == verb))
+    })
+}
+
+/// `ServerPreferredResources` filtered by `keep`.
+fn preferred_resources(
+    crds: &[serde_json::Value],
+    keep: impl Fn(&ServedResource) -> bool,
+) -> Vec<DiscoveredResource> {
     let mut seen = std::collections::BTreeSet::new();
     let mut out = Vec::new();
     for g in served_group_resources(crds) {
@@ -1352,11 +1374,11 @@ pub fn namespaced_deletable_resources(crds: &[serde_json::Value]) -> Vec<Namespa
             let builtins =
                 served_resources_for_group_version(&g.name, &version, &[]).unwrap_or_default();
             for r in resources {
-                if !r.namespaced || !r.verbs.iter().any(|v| v == "delete") {
+                if !keep(&r) {
                     continue;
                 }
                 if seen.insert((g.name.clone(), r.name.clone())) {
-                    out.push(NamespacedResource {
+                    out.push(DiscoveredResource {
                         custom: !builtins.iter().any(|b| b.name == r.name),
                         group: g.name.clone(),
                         version: version.clone(),

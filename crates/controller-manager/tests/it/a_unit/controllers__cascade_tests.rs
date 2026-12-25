@@ -573,6 +573,14 @@ mod tests {
 
         gc.scan_and_collect().await.unwrap();
 
+        // The pod carries the job-tracking finalizer, which holds it until the
+        // Job controller releases the orphan (`syncOrphanPod`).
+        let pods = get_pods(&storage, "default").await;
+        assert!(pods[0].metadata.deletion_timestamp.is_some());
+
+        job_controller.reconcile_all().await.unwrap();
+        gc.scan_and_collect().await.unwrap();
+
         assert_eq!(
             get_pods(&storage, "default").await.len(),
             0,

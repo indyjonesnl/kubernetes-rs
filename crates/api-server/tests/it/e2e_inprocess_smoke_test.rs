@@ -299,9 +299,32 @@ async fn test_e2e_deployment_to_pods_and_foreground_cascade() {
     // Deployment, then removes the foregroundDeletion finalizer so the
     // Deployment itself can be reaped on the next pass.
     let gc = GarbageCollector::new(mem.clone());
-    // One scan is enough: `process_deletion` deletes dependents, strips the
-    // foregroundDeletion finalizer, then re-reads and deletes the now
-    // finalizer-free Deployment all in the same pass.
+    gc.scan_and_collect().await.expect("gc scan");
+
+    // The pods are bound, so the collector's delete is graceful: they stay,
+    // terminating, until the kubelet removes them, and the owners wait.
+    let terminating: Vec<Pod> = mem
+        .list(&build_prefix("pods", Some(ns)))
+        .await
+        .expect("list terminating pods");
+    assert_eq!(terminating.len(), 3);
+    assert!(terminating
+        .iter()
+        .all(|p| p.metadata.deletion_timestamp.is_some()));
+    let (st, _) = get(
+        &router,
+        &format!("/apis/apps/v1/namespaces/{}/deployments/web", ns),
+    )
+    .await;
+    assert_eq!(st, 200, "the deployment waits for its pods");
+
+    // Simulate the kubelet finishing each pod.
+    for pod in &terminating {
+        let key = kubernetes_rs_storage::build_key("pods", Some(ns), &pod.metadata.name);
+        mem.delete(&key).await.expect("kubelet removes the pod");
+    }
+    // One scan frees the ReplicaSet, the next the Deployment.
+    gc.scan_and_collect().await.expect("gc scan");
     gc.scan_and_collect().await.expect("gc scan");
 
     // ---- 8. Assert everything is gone ------------------------------------

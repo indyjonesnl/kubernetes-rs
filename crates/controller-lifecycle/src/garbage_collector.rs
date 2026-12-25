@@ -6,7 +6,12 @@
 // - Orphan deletion
 // - Finalizer handling for deletion protection
 
+use crate::gc_api::StorageGcApi;
+use crate::gc_monitors::{default_ignored_resources, GroupResource};
+use crate::gc_workers::{ApiError, GcApi};
 use kubernetes_rs_common::types::{DeletionPropagation, ObjectMeta};
+use kubernetes_rs_discovery::restmapper::deletable_resources;
+use kubernetes_rs_storage::preconditions::Preconditions as DeletePreconditions;
 use kubernetes_rs_storage::Storage;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -20,36 +25,6 @@ use tracing::{debug, error, info, warn};
 /// deletable resource (`pkg/controller/garbagecollector/garbagecollector.go`
 /// `resyncMonitors` over `GetDeletableResources`).
 const REGISTRY_PREFIX: &str = "/registry/";
-
-/// The resources the collector scans and watches.
-const GC_RESOURCE_TYPES: &[&str] = &[
-    "namespaces",
-    "pods",
-    "services",
-    "endpoints",
-    "endpointslices",
-    "ingresses",
-    "networkpolicies",
-    "verticalpodautoscalers",
-    "resourceclaims",
-    "certificatesigningrequests",
-    "customresourcedefinitions",
-    "deployments",
-    "replicationcontrollers",
-    "replicasets",
-    "statefulsets",
-    "daemonsets",
-    "controllerrevisions",
-    "jobs",
-    "cronjobs",
-    "configmaps",
-    "secrets",
-    "serviceaccounts",
-    "persistentvolumeclaims",
-    "persistentvolumes",
-    "clusterroles",
-    "clusterrolebindings",
-];
 
 /// How long a watch-kicked scan waits before running, so a cascade that
 /// deletes many objects costs one scan rather than one per object. Also the
@@ -93,6 +68,11 @@ const GC_CONFLICT_RETRY_DELAY: Duration = Duration::from_millis(10);
 pub enum DependentOp {
     /// Delete this dependent — its only owner is going away.
     Delete(String),
+    /// As [`DependentOp::Delete`], for a dependent that has blocking
+    /// dependents of its own: it is deleted in the foreground, so the owner
+    /// waits for them too (`attemptToDeleteItem`,
+    /// `garbagecollector.go:575-599`).
+    DeleteForeground(String),
     /// Keep the dependent, drop its reference to the owner being deleted.
     ///
     /// Carries the owner's uid rather than a precomputed object: the new value
@@ -108,89 +88,68 @@ pub enum DependentOp {
 
 /// Delete an orphaned resource, but only after re-verifying the owner is gone.
 ///
-/// The initial orphan detection uses a snapshot which can be stale — resources
-/// created between the scan start and the orphan check won't be in the snapshot.
-/// K8s GC re-reads the owner from the API server before deleting dependents:
-/// see attemptToDeleteItem → getObject in garbagecollector.go:521.
+/// The initial orphan detection uses a snapshot which can be stale, so both the
+/// dependent and every owner are read again: `attemptToDeleteItem` and
+/// `isDangling` (`pkg/controller/garbagecollector/garbagecollector.go:383-461`,
+/// `:503-535`). An owner is resolved by its `apiVersion`/`kind` and scope
+/// through the REST mapper; anything that cannot be resolved keeps the object.
 ///
-/// Free function over `&S` (not a `&self` method) so the executor can run it
-/// from a spawned task; see [`GarbageCollector::run_dependent_ops`].
-///
-/// We re-read both the dependent (to get fresh ownerRefs) and then look up
-/// each owner by constructing the storage key from the ownerReference fields.
-async fn delete_orphan_verified<S: Storage>(
+/// Free function (not a `&self` method) so the executor can run it from a
+/// spawned task; see [`GarbageCollector::run_dependent_ops`].
+async fn delete_orphan_verified<S: Storage + 'static>(
     storage: &S,
+    api: &StorageGcApi<S>,
     orphan: &ResourceInfo,
 ) -> kubernetes_rs_common::Result<()> {
     // Re-read the resource from storage to get fresh ownerReferences.
     // It may have been updated since the scan snapshot.
-    let fresh: Value = match storage.get(&orphan.key).await {
-        Ok(v) => v,
-        Err(kubernetes_rs_common::Error::NotFound(_)) => return Ok(()), // already gone
-        Err(e) => return Err(e),
+    let Some(meta) = live_metadata(storage, &orphan.key).await? else {
+        return Ok(());
     };
-    let fresh_meta: ObjectMeta = match fresh
-        .get("metadata")
-        .and_then(|m| serde_json::from_value(m.clone()).ok())
-    {
-        Some(m) => m,
-        None => return Ok(()), // can't parse metadata, skip
-    };
+    // "being deleted" is a one-way trip to the final deletion
+    // (`garbagecollector.go:511`).
+    if meta.deletion_timestamp.is_some() {
+        return Ok(());
+    }
 
     // If ownerReferences were removed (orphan policy processed), skip deletion
-    let owner_refs = match &fresh_meta.owner_references {
+    let owner_refs = match &meta.owner_references {
         Some(refs) if !refs.is_empty() => refs,
         _ => return Ok(()), // no owners = not an orphan (or already orphaned)
     };
 
-    // For each ownerReference, construct the storage key and check if the owner exists.
-    // K8s uses the owner's GVR + namespace + name to look it up.
-    // We use kind → plural resource name mapping + namespace from the dependent.
-    let namespace = fresh_meta.namespace.as_deref();
-
     for owner_ref in owner_refs {
-        let plural = kind_to_plural(&owner_ref.kind);
-        if plural.is_empty() {
-            // Unknown kind — be conservative, don't delete
+        let Ok(namespaced) = api
+            .is_namespaced(&owner_ref.api_version, &owner_ref.kind)
+            .await
+        else {
             debug!(
-                "GC: {} has owner of unknown kind '{}', skipping",
-                orphan.key, owner_ref.kind
+                "GC: {} has owner of unmapped kind {}/{}, skipping",
+                orphan.key, owner_ref.api_version, owner_ref.kind
             );
             return Ok(());
-        }
-        let owner_key = if let Some(ns) = namespace {
-            format!("/registry/{}/{}/{}", plural, ns, owner_ref.name)
-        } else {
-            format!("/registry/{}/{}", plural, owner_ref.name)
         };
-
-        // Try to read the owner from storage
-        match storage.get::<Value>(&owner_key).await {
-            Ok(owner_value) => {
-                // Owner exists — verify UID matches
-                if let Some(uid) = owner_value
-                    .pointer("/metadata/uid")
-                    .and_then(|u| u.as_str())
-                {
-                    if uid == owner_ref.uid {
-                        // Owner with matching UID exists — NOT an orphan
-                        debug!(
-                            "GC: {} is NOT orphan — owner {}/{} (uid={}) still exists",
-                            orphan.key, owner_ref.kind, owner_ref.name, uid
-                        );
-                        return Ok(());
-                    }
-                    // UID mismatch — the resource was recreated with a different UID.
-                    // The old owner is gone, this ownerRef is dangling.
-                }
-            }
-            Err(kubernetes_rs_common::Error::NotFound(_)) => {
-                // Owner not found — this ownerRef is dangling
-            }
-            Err(_) => {
-                // Storage error — be conservative, don't delete
-                return Ok(());
-            }
+        // A cluster scoped object cannot have a namespaced owner; upstream
+        // reports it and leaves the object (`garbagecollector.go:402-413`).
+        if namespaced && meta.namespace.is_none() {
+            return Ok(());
+        }
+        let namespace = meta.namespace.as_deref().unwrap_or("");
+        match api
+            .get(
+                &owner_ref.api_version,
+                &owner_ref.kind,
+                namespace,
+                &owner_ref.name,
+            )
+            .await
+        {
+            // The owner exists. A different uid is a re-created object, so
+            // this reference is dangling.
+            Ok(owner) if owner.uid == owner_ref.uid => return Ok(()),
+            Ok(_) | Err(ApiError::NotFound(_)) => {}
+            // Read error — be conservative, don't delete
+            Err(_) => return Ok(()),
         }
     }
 
@@ -199,7 +158,76 @@ async fn delete_orphan_verified<S: Storage>(
         "Deleting orphaned resource: {} ({}) — all owners verified gone",
         orphan.key, orphan.resource_type
     );
-    storage.delete(&orphan.key).await
+    gc_delete(storage, &orphan.key, meta, None).await
+}
+
+/// The stored object's metadata, `None` when the object is gone.
+async fn live_metadata<S: Storage>(
+    storage: &S,
+    key: &str,
+) -> kubernetes_rs_common::Result<Option<ObjectMeta>> {
+    let object: Value = match storage.get(key).await {
+        Ok(v) => v,
+        Err(kubernetes_rs_common::Error::NotFound(_)) => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    Ok(object
+        .get("metadata")
+        .and_then(|m| serde_json::from_value(m.clone()).ok()))
+}
+
+/// `deleteObject` (`pkg/controller/garbagecollector/operations.go:56-95`) with
+/// the policy of `attemptToDeleteItem`'s default case
+/// (`garbagecollector.go:600-620`): the object's own `orphan` or
+/// `foregroundDeletion` finalizer, else background. The server's deletion
+/// lifecycle applies, so finalizers hold the object.
+async fn gc_delete<S: Storage>(
+    storage: &S,
+    key: &str,
+    meta: ObjectMeta,
+    policy: Option<DeletionPropagation>,
+) -> kubernetes_rs_common::Result<()> {
+    let has = |f: &str| meta.finalizers.iter().flatten().any(|x| x == f);
+    let policy = if let Some(policy) = policy {
+        policy
+    } else if has("orphan") {
+        DeletionPropagation::Orphan
+    } else if has("foregroundDeletion") {
+        DeletionPropagation::Foreground
+    } else {
+        DeletionPropagation::Background
+    };
+    let mut preconditions = DeletePreconditions {
+        uid: (!meta.uid.is_empty()).then(|| meta.uid.clone()),
+        resource_version: meta.resource_version.clone(),
+    };
+    let mut result = storage
+        .delete_with_propagation(key, &preconditions, Some(policy.clone()))
+        .await;
+    // A write unrelated to the ownerReferences must not starve the collector:
+    // retry without the resourceVersion precondition (`operations.go:73-92`).
+    if matches!(result, Err(kubernetes_rs_common::Error::Conflict(_)))
+        && preconditions.resource_version.is_some()
+    {
+        match live_metadata(storage, key).await? {
+            None => return Ok(()),
+            Some(live)
+                if live.uid == meta.uid
+                    && live.resource_version != meta.resource_version
+                    && live.owner_references == meta.owner_references =>
+            {
+                preconditions.resource_version = None;
+                result = storage
+                    .delete_with_propagation(key, &preconditions, Some(policy))
+                    .await;
+            }
+            Some(_) => {}
+        }
+    }
+    match result {
+        Err(kubernetes_rs_common::Error::NotFound(_)) => Ok(()),
+        other => other,
+    }
 }
 
 /// Garbage collector controller
@@ -325,8 +353,9 @@ impl<S: Storage + 'static> GarbageCollector<S> {
         if let Ok(watch) = self.storage.watch(REGISTRY_PREFIX).await {
             return Ok(watch);
         }
-        let mut monitors = Vec::with_capacity(GC_RESOURCE_TYPES.len());
-        for resource_type in GC_RESOURCE_TYPES {
+        let resource_types = self.collected_resources().await;
+        let mut monitors = Vec::with_capacity(resource_types.len());
+        for resource_type in resource_types {
             let prefix = format!("/registry/{resource_type}/");
             let watch = self.storage.watch(&prefix).await?;
             // The merged stream outlives any one monitor, so an ended one
@@ -570,13 +599,40 @@ impl<S: Storage + 'static> GarbageCollector<S> {
             .load(std::sync::atomic::Ordering::SeqCst)
     }
 
+    /// The storage segment of every resource the collector scans and watches:
+    /// the deletable resources of discovery, built-in and custom, less
+    /// `DefaultIgnoredResources` (`graph_builder.go:411-420`). A failure to
+    /// read the CRDs leaves the built-ins.
+    async fn collected_resources(&self) -> Vec<String> {
+        let crds: Vec<Value> = self
+            .storage
+            .list("/registry/customresourcedefinitions/")
+            .await
+            .unwrap_or_else(|e| {
+                warn!("GC: cannot list CustomResourceDefinitions: {}", e);
+                Vec::new()
+            });
+        let ignored = default_ignored_resources();
+        deletable_resources(&crds)
+            .into_iter()
+            .filter(|r| !ignored.contains(&GroupResource::new(&r.group, &r.resource)))
+            .map(|r| {
+                if r.custom {
+                    format!("{}_{}", r.group.replace('.', "_"), r.resource)
+                } else {
+                    r.resource
+                }
+            })
+            .collect()
+    }
+
     /// Get all resources from storage
     async fn get_all_resources(&self) -> kubernetes_rs_common::Result<Vec<ResourceInfo>> {
         self.list_passes
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let mut resources = Vec::new();
 
-        for resource_type in GC_RESOURCE_TYPES {
+        for resource_type in &self.collected_resources().await {
             let prefix = format!("/registry/{}/", resource_type);
             if let Ok(items) = self
                 .list_resources_with_metadata(&prefix, resource_type)
@@ -963,9 +1019,21 @@ impl<S: Storage + 'static> GarbageCollector<S> {
         let semaphore = Arc::new(tokio::sync::Semaphore::new(self.workers));
         let mut tasks = Vec::with_capacity(ops.len());
 
+        // One REST mapper for the batch, with the custom resources.
+        let api = Arc::new(StorageGcApi::new(Arc::clone(&self.storage)));
+        if ops
+            .iter()
+            .any(|op| matches!(op, DependentOp::DeleteIfOrphan(_)))
+        {
+            if let Err(e) = api.reset().await {
+                warn!("GC: cannot reset the REST mapper: {}", e);
+            }
+        }
+
         for op in ops {
             let sem = Arc::clone(&semaphore);
             let storage = Arc::clone(&self.storage);
+            let api = Arc::clone(&api);
             let inflight = Arc::clone(&self.dependent_ops_inflight);
             let peak = Arc::clone(&self.dependent_ops_peak);
 
@@ -980,19 +1048,26 @@ impl<S: Storage + 'static> GarbageCollector<S> {
                 peak.fetch_max(now, Ordering::SeqCst);
 
                 let outcome = match &op {
-                    DependentOp::Delete(key) => match storage.delete(key).await {
-                        Ok(_) => None,
-                        Err(kubernetes_rs_common::Error::NotFound(_)) => {
-                            debug!("Dependent {} already gone", key);
-                            None
+                    DependentOp::Delete(key) | DependentOp::DeleteForeground(key) => {
+                        let waiting = matches!(op, DependentOp::DeleteForeground(_))
+                            .then_some(DeletionPropagation::Foreground);
+                        let deleted = match live_metadata(storage.as_ref(), key).await {
+                            Ok(Some(meta)) if meta.deletion_timestamp.is_none() => {
+                                gc_delete(storage.as_ref(), key, meta, waiting).await
+                            }
+                            Ok(_) => Ok(()),
+                            Err(e) => Err(e),
+                        };
+                        match deleted {
+                            Ok(()) => None,
+                            Err(e) => {
+                                error!("Failed to delete dependent {}: {}", key, e);
+                                Some(format!("{key}: {e}"))
+                            }
                         }
-                        Err(e) => {
-                            error!("Failed to delete dependent {}: {}", key, e);
-                            Some(format!("{key}: {e}"))
-                        }
-                    },
+                    }
                     DependentOp::DeleteIfOrphan(orphan) => {
-                        match delete_orphan_verified(storage.as_ref(), orphan).await {
+                        match delete_orphan_verified(storage.as_ref(), &api, orphan).await {
                             Ok(()) => None,
                             Err(e) => {
                                 error!("Failed to delete orphan {}: {}", orphan.key, e);
@@ -1187,6 +1262,16 @@ impl<S: Storage + 'static> GarbageCollector<S> {
                         dependent.key
                     );
 
+                    // A blocking dependent of its own that the walk has not
+                    // reached yet. One it has is an ancestor, and an ownership
+                    // cycle would never drain.
+                    let waits = all_resources.iter().any(|r| {
+                        !visited.contains(&r.metadata.uid)
+                            && r.metadata.owner_references.iter().flatten().any(|o| {
+                                o.uid == dependent.metadata.uid
+                                    && o.block_owner_deletion == Some(true)
+                            })
+                    });
                     // Descend first so a dependent's own dependents are
                     // recorded before it is. The ops themselves then run in
                     // arbitrary order, exactly as upstream's 20 workers drain
@@ -1202,7 +1287,12 @@ impl<S: Storage + 'static> GarbageCollector<S> {
                         ops,
                     );
 
-                    ops.push(DependentOp::Delete(dependent.key.clone()));
+                    let key = dependent.key.clone();
+                    ops.push(if waits {
+                        DependentOp::DeleteForeground(key)
+                    } else {
+                        DependentOp::Delete(key)
+                    });
                 }
             }
         }
@@ -1475,53 +1565,6 @@ impl Default for DeleteOptions {
             grace_period_seconds: Some(30),
             preconditions: None,
             orphan_dependents: None,
-        }
-    }
-}
-
-/// Map K8s Kind names to their plural storage resource names.
-/// K8s uses discovery API for this; we use a static mapping.
-fn kind_to_plural(kind: &str) -> &str {
-    match kind {
-        "Pod" => "pods",
-        "Service" => "services",
-        "Endpoints" => "endpoints",
-        "EndpointSlice" => "endpointslices",
-        "Namespace" => "namespaces",
-        "Node" => "nodes",
-        "ConfigMap" => "configmaps",
-        "Secret" => "secrets",
-        "ServiceAccount" => "serviceaccounts",
-        "Deployment" => "deployments",
-        "ReplicaSet" => "replicasets",
-        "StatefulSet" => "statefulsets",
-        "DaemonSet" => "daemonsets",
-        "ReplicationController" => "replicationcontrollers",
-        "Job" => "jobs",
-        "CronJob" => "cronjobs",
-        "Ingress" => "ingresses",
-        "NetworkPolicy" => "networkpolicies",
-        "PersistentVolumeClaim" => "persistentvolumeclaims",
-        "PersistentVolume" => "persistentvolumes",
-        "StorageClass" => "storageclasses",
-        "ClusterRole" => "clusterroles",
-        "ClusterRoleBinding" => "clusterrolebindings",
-        "Role" => "roles",
-        "RoleBinding" => "rolebindings",
-        "CustomResourceDefinition" => "customresourcedefinitions",
-        "ControllerRevision" => "controllerrevisions",
-        "HorizontalPodAutoscaler" => "horizontalpodautoscalers",
-        "PodDisruptionBudget" => "poddisruptionbudgets",
-        "ResourceQuota" => "resourcequotas",
-        "LimitRange" => "limitranges",
-        _ => {
-            // Fallback: lowercase + "s" (works for many K8s kinds)
-            // This is imperfect but better than failing
-            tracing::warn!("GC: unknown kind '{}', using lowercase+s fallback", kind);
-            // Return a static str — caller should handle the fallback case
-            // We can't return a dynamically constructed string as &str,
-            // so return an empty string to signal "unknown"
-            ""
         }
     }
 }

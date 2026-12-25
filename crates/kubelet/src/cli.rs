@@ -336,6 +336,16 @@ pub struct Args {
     #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
     pub serialize_image_pulls: Option<bool>,
 
+    /// `--lock-file` (options.go:304, alpha): a file the kubelet locks.
+    #[arg(long, default_value = "")]
+    pub lock_file: String,
+
+    /// `--exit-on-lock-contention` (options.go:305): exit when another process
+    /// opens the lock file.
+    #[arg(long, value_name = "BOOL", num_args = 0..=1, require_equals = true,
+        default_missing_value = "true", default_value_t = false, action = clap::ArgAction::Set)]
+    pub exit_on_lock_contention: bool,
+
     /// `--enable-server` (options.go:362): run the kubelet server; overrides
     /// `enableServer`.
     #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
@@ -1063,6 +1073,9 @@ pub async fn run_cli() -> Result<()> {
         }
         None
     };
+
+    // server.go:629-645: the lock is taken before any client is built.
+    let lock_contention = crate::lock_file::obtain(&args.lock_file, args.exit_on_lock_contention)?;
 
     // nodeStatusUpdateFrequency from the config file (None => upstream default 10s).
     let kernel_memcg_notification = args
@@ -1858,7 +1871,18 @@ pub async fn run_cli() -> Result<()> {
         });
     }
 
-    kubelet.run().await?;
+    let Some(contention) = lock_contention else {
+        kubelet.run().await?;
+        return Ok(());
+    };
+    tokio::select! {
+        run = kubelet.run() => run?,
+        // `<-done` (server.go:919-926): another kubelet wants the lock. Exit
+        // rather than return, so no background task delays the handover.
+        _ = contention => {
+            kubernetes_rs_logging::flush_and_exit(kubernetes_rs_logging::EXIT_FLUSH_TIMEOUT, 0)
+        }
+    }
 
     Ok(())
 }

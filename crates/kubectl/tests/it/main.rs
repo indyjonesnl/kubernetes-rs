@@ -63,6 +63,7 @@ mod go_filepath;
 mod go_template;
 mod info_commands_tests;
 mod kc_unit;
+mod kuberc;
 mod label_wiring;
 mod logs_tests;
 mod mock_client_example;

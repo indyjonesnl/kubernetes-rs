@@ -4,13 +4,17 @@
 //! `addCmdHeaderHooks` (`kubectl/pkg/cmd/cmd.go`).
 
 /// `Kubectl-Session`, one per invocation, and `Kubectl-Command`, the command
-/// path such as `kubectl create secret generic`.
-pub fn command_headers(matches: &clap::ArgMatches) -> Vec<(String, String)> {
+/// path such as `kubectl create secret generic`. A kuberc `alias` is a command
+/// of its own under the root (kuberc.go: `newCmd.Use = alias.Name`).
+pub fn command_headers(matches: &clap::ArgMatches, alias: Option<&str>) -> Vec<(String, String)> {
     let mut path = vec!["kubectl"];
     let mut matches = matches;
     while let Some((name, sub)) = matches.subcommand() {
         path.push(name);
         matches = sub;
+    }
+    if let Some(alias) = alias {
+        path = vec!["kubectl", alias];
     }
     vec![
         (

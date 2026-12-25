@@ -824,6 +824,80 @@ mod equivalence_tests {
         assert_eq!(p.convert(obj.clone(), &scale[0].1).await.unwrap(), obj);
     }
 
+    /// generic/webhook.go `ShouldCallHook`: a failed lookup of the equivalent
+    /// resources is an internal error, never "no match". A CRD list failing
+    /// under the real provider must therefore fail admission instead of
+    /// skipping a `matchPolicy: Equivalent` webhook.
+    #[tokio::test]
+    async fn real_provider_storage_failure_fails_mutating_admission() {
+        use kubernetes_rs_admission_webhook::AdmissionWebhookManager;
+        use kubernetes_rs_common::admission::{Operation, UserInfo};
+        use kubernetes_rs_storage::MemoryStorage;
+
+        let webhooks = Arc::new(MemoryStorage::new());
+        let cfg: kubernetes_rs_common::resources::MutatingWebhookConfiguration =
+            serde_json::from_value(serde_json::json!({
+                "apiVersion": "admissionregistration.k8s.io/v1",
+                "kind": "MutatingWebhookConfiguration",
+                "metadata": {"name": "eq"},
+                "webhooks": [{
+                    "name": "eq.example.com",
+                    "clientConfig": {"url": "http://127.0.0.1:1/mutate"},
+                    "rules": [{"operations": ["*"], "apiGroups": ["example.com"],
+                               "apiVersions": ["v2"], "resources": ["widgets"]}],
+                    "failurePolicy": "Ignore",
+                    "sideEffects": "None",
+                    "admissionReviewVersions": ["v1"]
+                }]
+            }))
+            .unwrap();
+        webhooks
+            .create("/registry/mutatingwebhookconfigurations/eq", &cfg)
+            .await
+            .unwrap();
+        let crds = Arc::new(MemoryStorage::new());
+        crds.inject_list_errors(1);
+
+        let manager = AdmissionWebhookManager::new(webhooks)
+            .with_equivalence_provider(Arc::new(CrdEquivalence { storage: crds }));
+        let widget = serde_json::json!({
+            "apiVersion": "example.com/v1", "kind": "Widget",
+            "metadata": {"name": "w", "namespace": "default"}
+        });
+        let err = manager
+            .run_mutating_webhooks(
+                &Operation::Create,
+                &GroupVersionKind {
+                    group: "example.com".into(),
+                    version: "v1".into(),
+                    kind: "Widget".into(),
+                },
+                &GroupVersionResource {
+                    group: "example.com".into(),
+                    version: "v1".into(),
+                    resource: "widgets".into(),
+                },
+                Some("default"),
+                "w",
+                Some(widget),
+                None,
+                &UserInfo {
+                    username: "u".into(),
+                    uid: "1".into(),
+                    groups: vec![],
+                    extra: Default::default(),
+                },
+            )
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("unable to determine equivalent resources of widgets")
+                && err.contains("unable to list CustomResourceDefinitions"),
+            "{err}"
+        );
+    }
+
     use kubernetes_rs_common::admission::{GroupVersionKind, GroupVersionResource};
 
     /// `autoscaling` v1 and v2 HPAs are equivalents of each other, converted by

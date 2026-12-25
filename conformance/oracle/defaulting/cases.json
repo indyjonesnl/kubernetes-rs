@@ -1969,6 +1969,189 @@
   }
  },
  {
+  "apiVersion": "v1",
+  "id": "pod/round-status",
+  "kind": "Pod",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c"
+     }
+    ]
+   },
+   "status": {
+    "allocatedResources": {
+     "cpu": "0.0003"
+    },
+    "containerStatuses": [
+     {
+      "allocatedResources": {
+       "cpu": "0.0002"
+      },
+      "name": "c",
+      "resources": {
+       "limits": {
+        "cpu": "1.0005"
+       },
+       "requests": {
+        "cpu": "0.0001"
+       }
+      }
+     }
+    ],
+    "ephemeralContainerStatuses": [
+     {
+      "allocatedResources": {
+       "cpu": "0.0002"
+      },
+      "name": "e",
+      "resources": {
+       "limits": {
+        "cpu": "1.0005"
+       },
+       "requests": {
+        "cpu": "0.0001"
+       }
+      }
+     }
+    ],
+    "initContainerStatuses": [
+     {
+      "allocatedResources": {
+       "cpu": "0.0002"
+      },
+      "name": "i",
+      "resources": {
+       "limits": {
+        "cpu": "1.0005"
+       },
+       "requests": {
+        "cpu": "0.0001"
+       }
+      }
+     }
+    ],
+    "resources": {
+     "limits": {
+      "cpu": "1.0005"
+     },
+     "requests": {
+      "cpu": "0.0001"
+     }
+    }
+   }
+  }
+ },
+ {
+  "apiVersion": "v1",
+  "id": "pod/round-ephemeral-claim",
+  "kind": "Pod",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c"
+     }
+    ],
+    "volumes": [
+     {
+      "ephemeral": {
+       "volumeClaimTemplate": {
+        "spec": {
+         "resources": {
+          "limits": {
+           "storage": "1.0005"
+          },
+          "requests": {
+           "storage": "0.0001"
+          }
+         }
+        }
+       }
+      },
+      "name": "v"
+     }
+    ]
+   }
+  }
+ },
+ {
+  "apiVersion": "apps/v1",
+  "id": "statefulset/round-claim-template",
+  "kind": "StatefulSet",
+  "object": {
+   "apiVersion": "apps/v1",
+   "kind": "StatefulSet",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "selector": {
+     "matchLabels": {
+      "a": "b"
+     }
+    },
+    "serviceName": "s",
+    "template": {
+     "metadata": {
+      "labels": {
+       "a": "b"
+      }
+     },
+     "spec": {
+      "containers": [
+       {
+        "image": "busybox",
+        "name": "c"
+       }
+      ]
+     }
+    },
+    "volumeClaimTemplates": [
+     {
+      "metadata": {
+       "name": "d"
+      },
+      "spec": {
+       "resources": {
+        "limits": {
+         "storage": "1.0005"
+        },
+        "requests": {
+         "storage": "0.0001"
+        }
+       }
+      },
+      "status": {
+       "allocatedResources": {
+        "storage": "0.0003"
+       },
+       "capacity": {
+        "storage": "0.0002"
+       }
+      }
+     }
+    ]
+   }
+  }
+ },
+ {
   "apiVersion": "apps/v1",
   "id": "deployment/minimal",
   "kind": "Deployment",

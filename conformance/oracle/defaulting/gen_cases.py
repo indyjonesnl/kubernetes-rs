@@ -143,6 +143,27 @@ add("limitrange/round", "v1", "LimitRange", {"spec": {"limits": [{"type": "Conta
 add("node/round", "v1", "Node", {"spec": {}, "status": {"capacity": {"cpu": "0.0001"}, "allocatable": {"cpu": "1.0005"}}})
 add("pv/round", "v1", "PersistentVolume", {"spec": {"capacity": {"storage": "0.0001"}, "hostPath": {"path": "/x"}}})
 add("pvc/round", "v1", "PersistentVolumeClaim", {"spec": {"resources": {"requests": {"storage": "0.0001"}, "limits": {"storage": "1.0005"}}}, "status": {"capacity": {"storage": "0.0002"}, "allocatedResources": {"storage": "0.0003"}}})
+def round_resources():
+    return {"limits": {"cpu": "1.0005"}, "requests": {"cpu": "0.0001"}}
+
+
+def round_status(name):
+    return {"name": name, "allocatedResources": {"cpu": "0.0002"}, "resources": round_resources()}
+
+
+add("pod/round-status", "v1", "Pod", {"spec": podspec(), "status": {
+    "initContainerStatuses": [round_status("i")],
+    "containerStatuses": [round_status("c")],
+    "ephemeralContainerStatuses": [round_status("e")],
+    "allocatedResources": {"cpu": "0.0003"},
+    "resources": round_resources()}})
+ROUND_CLAIM = {"spec": {"resources": {"requests": {"storage": "0.0001"}, "limits": {"storage": "1.0005"}}}}
+add("pod/round-ephemeral-claim", "v1", "Pod", {"spec": podspec(volumes=[
+    {"name": "v", "ephemeral": {"volumeClaimTemplate": ROUND_CLAIM}}])})
+add("statefulset/round-claim-template", "apps/v1", "StatefulSet", {"spec": {
+    "selector": SEL, "serviceName": "s", "template": tmpl(podspec()),
+    "volumeClaimTemplates": [dict(ROUND_CLAIM, metadata={"name": "d"}, status={
+        "capacity": {"storage": "0.0002"}, "allocatedResources": {"storage": "0.0003"}})]}})
 
 for api in ("apps/v1",):
     add("deployment/minimal", api, "Deployment", {"spec": {"selector": SEL, "template": tmpl(podspec())}})

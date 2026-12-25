@@ -740,6 +740,10 @@ enum Commands {
         #[arg(long)]
         subresource: Option<String>,
 
+        /// Validation directive: strict (or true), warn, ignore (or false)
+        #[arg(long, num_args = 0..=1, default_missing_value = "strict")]
+        validate: Option<String>,
+
         /// Record current kubectl command in the resource annotation
         /// (deprecated).
         #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
@@ -2621,6 +2625,7 @@ async fn main() -> Result<()> {
             subresource,
             record,
             save_config,
+            validate,
         } => {
             commands::edit::execute_with(
                 &client,
@@ -2633,6 +2638,7 @@ async fn main() -> Result<()> {
                     subresource,
                     recorder: recorder(record),
                     save_config,
+                    validate,
                 },
             )
             .await?;

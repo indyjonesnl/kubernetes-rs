@@ -14,7 +14,7 @@ use serde_json::{json, Value};
 use tokio::net::TcpListener;
 
 #[derive(Clone, Copy, PartialEq)]
-enum Server {
+pub(crate) enum Server {
     /// Lists `fieldValidation` on the ConfigMap PATCH operation.
     Validates,
     /// Does not.
@@ -23,7 +23,7 @@ enum Server {
     V2Only,
 }
 
-type Seen = Arc<Mutex<Vec<String>>>;
+pub(crate) type Seen = Arc<Mutex<Vec<String>>>;
 
 fn operation(parameters: Value) -> Value {
     json!({"patch": {
@@ -75,16 +75,25 @@ fn respond(server: Server, path: &str) -> (u16, Value) {
                     "io.k8s.ObjectMeta": {"type": "object", "properties": {
                         "name": {"type": "string"},
                         "namespace": {"type": "string"},
+                        "annotations": {"type": "object", "additionalProperties": {"type": "string"}},
                         "finalizers": {"type": "array", "items": {"type": "string"}},
                     }},
                 },
             }),
         ),
+        "/api/v1/namespaces/default/configmaps/a" => (
+            200,
+            json!({"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "a",
+                "namespace": "default", "annotations": {
+                    "kubectl.kubernetes.io/last-applied-configuration":
+                        r#"{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"a","namespace":"default"}}"#,
+                }}, "data": {"k": "v"}}),
+        ),
         _ => (404, json!({})),
     }
 }
 
-async fn start(server: Server) -> (String, Seen) {
+pub(crate) async fn start(server: Server) -> (String, Seen) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let seen: Seen = Arc::default();

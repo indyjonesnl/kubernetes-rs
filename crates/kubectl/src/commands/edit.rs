@@ -115,10 +115,14 @@ impl Editor {
     }
 }
 
+use crate::commands::create_common::get_validation_directive;
 use crate::record::Recorder;
-use anyhow::{Context, Result};
+use crate::validation::Validator;
+use anyhow::{anyhow, Context, Result};
 use kubernetes_rs_client::http::ApiClient;
+use serde_json::Value;
 use std::fs;
+use std::path::PathBuf;
 use std::process::Command;
 
 /// `EditOptions` flags (kubectl/pkg/cmd/util/editor/editoptions.go,
@@ -133,6 +137,8 @@ pub struct EditFlags {
     pub recorder: Recorder,
     /// `--save-config` (`ApplyAnnotation`).
     pub save_config: bool,
+    /// `--validate`; `None` is its default, strict.
+    pub validate: Option<String>,
 }
 
 /// Finish with the file the user edited, as `EditOptions.Run`: removed on
@@ -152,6 +158,160 @@ pub fn preserve_on_error<T>(result: Result<T>, path: &std::path::Path) -> Result
 /// `crlf.NewCRLFWriter`: every `\n` not already preceded by `\r` becomes `\r\n`.
 pub fn to_crlf(s: &str) -> String {
     s.replace("\r\n", "\n").replace('\n', "\r\n")
+}
+
+/// `editHeader.writeTo`; `apply_mode` is `ApplyEditMode`.
+pub(crate) fn header(reasons: &[String], apply_mode: bool) -> String {
+    let mut out = String::from(if apply_mode {
+        "# Please edit the 'last-applied-configuration' annotations below.\n\
+         # Lines beginning with a '#' will be ignored, and an empty file will abort the edit.\n\
+         #\n"
+    } else {
+        "# Please edit the object below. Lines beginning with a '#' will be ignored,\n\
+         # and an empty file will abort the edit. If an error occurs while saving this file will be\n\
+         # reopened with the relevant failures.\n\
+         #\n"
+    });
+    for reason in reasons {
+        out.push_str(&format!("# {}\n#\n", hash_on_line_break(reason)));
+    }
+    out
+}
+
+/// `hashOnLineBreak`: every continuation line is a comment too.
+fn hash_on_line_break(s: &str) -> String {
+    let mut lines = s.split('\n');
+    let mut out = lines.next().unwrap_or_default().to_string();
+    for line in lines {
+        out.push_str(if line.starts_with('#') || line.is_empty() {
+            "\n"
+        } else {
+            "\n# "
+        });
+        out.push_str(line);
+    }
+    out
+}
+
+/// `cmdutil.ManualStrip`: drop the comment lines (not `#!`).
+pub(crate) fn manual_strip(text: &str) -> String {
+    text.split_inclusive('\n')
+        .filter(|line| {
+            let line = line.trim();
+            !line.starts_with('#') || line.starts_with("#!")
+        })
+        .collect()
+}
+
+/// `cmdutil.StripComments`: the content as data, or without its comment lines
+/// when it does not parse.
+pub(crate) fn strip_comments(text: &str) -> Result<Value, String> {
+    serde_yaml::from_str(text).map_err(|_| manual_strip(text))
+}
+
+/// `hasLines`: some line is neither blank nor a comment.
+pub(crate) fn has_lines(text: &str) -> bool {
+    text.lines()
+        .map(str::trim)
+        .any(|l| !l.is_empty() && !l.starts_with('#'))
+}
+
+/// `preservedFile`: say where the user's edits are.
+pub(crate) fn preserved(e: anyhow::Error, file: Option<&PathBuf>) -> anyhow::Error {
+    if let Some(file) = file.filter(|f| f.exists()) {
+        eprintln!(
+            "A copy of your changes has been stored to \"{}\"",
+            file.display()
+        );
+    }
+    e
+}
+
+/// `metadata.uid`, the key `extractManagedFields` saves them under.
+/// The header reason `editResults.addError` records for text that fails the
+/// schema (`editoptions.go:318-324,832-852`).
+pub(crate) fn invalid_reason(resource: &str, name: &str, error: &anyhow::Error) -> String {
+    format!(
+        "{resource} \"{name}\" was not valid:\n* <nil>: Invalid value: \"The edited file failed validation\": {error}"
+    )
+}
+
+/// `<resource>[.<group>]` of an object's API path, as `addError` names it.
+pub(crate) fn resource_of(path: &str) -> String {
+    let parts: Vec<&str> = path.trim_start_matches('/').split('/').collect();
+    let plural = parts.len().checked_sub(2).map_or("", |i| parts[i]);
+    match parts.as_slice() {
+        ["apis", group, ..] => format!("{plural}.{group}"),
+        _ => plural.to_string(),
+    }
+}
+
+/// One object in the editor: the editor loop of `EditOptions.Run`.
+pub(crate) struct EditSession<'a> {
+    pub editor: &'a Editor,
+    pub validator: Validator,
+    pub apply_mode: bool,
+    pub json: bool,
+    pub windows_line_endings: bool,
+    pub resource: String,
+    pub name: &'a str,
+}
+
+impl EditSession<'_> {
+    /// Edit `original`, reopening the editor while the text fails the schema.
+    /// The text and the file holding it, or `None` when nothing is to be saved.
+    pub async fn run(&mut self, original: &str) -> Result<Option<(String, PathBuf)>> {
+        let (resource, name) = (self.resource.as_str(), self.name);
+        let suffix = if self.json { ".json" } else { ".yaml" };
+        let mut reasons: Vec<String> = Vec::new();
+        let mut edited = String::new();
+        let mut file: Option<PathBuf> = None;
+        loop {
+            let mut text = if self.json {
+                String::new()
+            } else {
+                header(&reasons, self.apply_mode)
+            };
+            let retry = !reasons.is_empty();
+            text.push_str(&if retry {
+                manual_strip(&edited)
+            } else {
+                original.to_string()
+            });
+            if self.windows_line_endings {
+                text = to_crlf(&text);
+            }
+            let (bytes, path) = self
+                .editor
+                .launch_temp_file("kubectl-edit-", suffix, text.as_bytes())
+                .map_err(|e| preserved(e, file.as_ref()))?;
+            let previous = std::mem::replace(&mut edited, String::from_utf8_lossy(&bytes).into());
+            if retry && strip_comments(&previous) == strip_comments(&edited) {
+                return Err(preserved(
+                    anyhow!("Edit cancelled, no valid changes were saved."),
+                    Some(&path),
+                ));
+            }
+            if let Some(old) = file.replace(path.clone()) {
+                let _ = fs::remove_file(old);
+            }
+            if let Err(e) = self.validator.validate_bytes(&edited).await {
+                eprintln!("error: {resource} \"{name}\" is invalid");
+                reasons = vec![invalid_reason(resource, name, &e)];
+                continue;
+            }
+            let cancelled = if strip_comments(original) == strip_comments(&edited) {
+                "Edit cancelled, no changes made."
+            } else if !has_lines(&edited) {
+                "Edit cancelled, saved file was empty."
+            } else {
+                return Ok(Some((edited.replace("\r\n", "\n"), path)));
+            };
+            let _ = fs::remove_file(path);
+            eprintln!("{cancelled}");
+            return Ok(None);
+        }
+    }
 }
 
 /// Edit a resource in an editor
@@ -202,6 +362,7 @@ pub async fn execute_with(
             crate::ops::build_path(m, Some(namespace), Some(name))
         }
     };
+    let object_path = api_path.clone();
     if let Some(sub) = flags.subresource.as_deref().filter(|s| !s.is_empty()) {
         api_path = format!("{api_path}/{sub}");
     }
@@ -219,30 +380,21 @@ pub async fn execute_with(
         serde_yaml::to_string(&resource)?
     };
 
-    // Launch the editor on a temp file (`LaunchTempFile`).
-    let suffix = if output_format == "json" {
-        ".json"
-    } else {
-        ".yaml"
+    // `GetValidationDirective`: `--validate` defaults to strict.
+    let directive = get_validation_directive(flags.validate.as_deref().unwrap_or("strict"))?;
+    let mut session = EditSession {
+        editor: &editor,
+        validator: Validator::new(client, directive),
+        apply_mode: false,
+        json: output_format == "json",
+        windows_line_endings: flags.windows_line_endings,
+        resource: resource_of(&object_path),
+        name,
     };
-    let to_edit = if flags.windows_line_endings {
-        to_crlf(&content)
-    } else {
-        content.clone()
+    let Some((edited_content, temp_path)) = session.run(&content).await? else {
+        return Ok(());
     };
-    let (edited_bytes, temp_path) =
-        editor.launch_temp_file("kubectl-edit-", suffix, to_edit.as_bytes())?;
     let saved = async {
-        let edited_content = String::from_utf8(edited_bytes)
-            .context("Failed to read edited file")?
-            .replace("\r\n", "\n");
-
-        // Check if content changed
-        if edited_content.trim() == content.trim() {
-            println!("Edit cancelled, no changes made.");
-            return Ok(false);
-        }
-
         // Parse edited content
         let mut edited_resource: serde_json::Value = if output_format == "json" {
             serde_json::from_str(&edited_content).context("Failed to parse edited JSON")?
@@ -259,15 +411,16 @@ pub async fn execute_with(
 
         // Update resource
         let _updated: serde_json::Value = client
-            .put(&api_path, &edited_resource)
+            .put(
+                &format!("{api_path}?fieldValidation={directive}"),
+                &edited_resource,
+            )
             .await
             .context("Failed to update resource")?;
-        anyhow::Ok(true)
+        anyhow::Ok(())
     }
     .await;
-    if !preserve_on_error(saved, &temp_path)? {
-        return Ok(());
-    }
+    preserve_on_error(saved, &temp_path)?;
 
     println!("{}/{} edited", resource_type, name);
 

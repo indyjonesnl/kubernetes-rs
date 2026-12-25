@@ -11,7 +11,9 @@ use crate::commands::create_common::{
     create_or_update_annotation, create_printer, create_query, get_validation_directive,
     DryRunStrategy,
 };
-use crate::commands::edit::{to_crlf, Editor};
+use crate::commands::edit::{
+    has_lines, header, invalid_reason, manual_strip, preserved, strip_comments, to_crlf, Editor,
+};
 use crate::commands::get::OutputFormat;
 use crate::commands::patch::print_object;
 use crate::discovery::RestMapper;
@@ -72,70 +74,6 @@ pub async fn raw(
     Ok(())
 }
 
-/// `editHeader.writeTo` outside `ApplyEditMode`.
-fn header(reasons: &[String]) -> String {
-    let mut out = String::from(
-        "# Please edit the object below. Lines beginning with a '#' will be ignored,\n\
-         # and an empty file will abort the edit. If an error occurs while saving this file will be\n\
-         # reopened with the relevant failures.\n\
-         #\n",
-    );
-    for reason in reasons {
-        out.push_str(&format!("# {}\n#\n", hash_on_line_break(reason)));
-    }
-    out
-}
-
-/// `hashOnLineBreak`: every continuation line is a comment too.
-fn hash_on_line_break(s: &str) -> String {
-    let mut lines = s.split('\n');
-    let mut out = lines.next().unwrap_or_default().to_string();
-    for line in lines {
-        out.push_str(if line.starts_with('#') || line.is_empty() {
-            "\n"
-        } else {
-            "\n# "
-        });
-        out.push_str(line);
-    }
-    out
-}
-
-/// `cmdutil.ManualStrip`: drop the comment lines (not `#!`).
-fn manual_strip(text: &str) -> String {
-    text.split_inclusive('\n')
-        .filter(|line| {
-            let line = line.trim();
-            !line.starts_with('#') || line.starts_with("#!")
-        })
-        .collect()
-}
-
-/// `cmdutil.StripComments`: the content as data, or without its comment lines
-/// when it does not parse.
-fn strip_comments(text: &str) -> Result<Value, String> {
-    serde_yaml::from_str(text).map_err(|_| manual_strip(text))
-}
-
-/// `hasLines`: some line is neither blank nor a comment.
-fn has_lines(text: &str) -> bool {
-    text.lines()
-        .map(str::trim)
-        .any(|l| !l.is_empty() && !l.starts_with('#'))
-}
-
-/// `preservedFile`: say where the user's edits are.
-fn preserved(e: anyhow::Error, file: Option<&PathBuf>) -> anyhow::Error {
-    if let Some(file) = file.filter(|f| f.exists()) {
-        eprintln!(
-            "A copy of your changes has been stored to \"{}\"",
-            file.display()
-        );
-    }
-    e
-}
-
-/// `metadata.uid`, the key `extractManagedFields` saves them under.
 fn uid(object: &Value) -> Option<&Value> {
     object.pointer("/metadata/uid")
 }
@@ -176,7 +114,7 @@ struct Create<'a> {
     client: &'a ApiClient,
     args: &'a CreateFileArgs,
     selection: Selection<'a>,
-    validation: &'a str,
+    validation: &'static str,
     format: Option<OutputFormat>,
     json: bool,
     windows_line_endings: bool,
@@ -268,7 +206,13 @@ impl Create<'_> {
         object: Value,
         out: &mut dyn Write,
     ) -> Result<()> {
-        let (_, object) = self.target(mapper, object).await?;
+        let (target, object) = self.target(mapper, object).await?;
+        let resource = match target.mapping.group.as_str() {
+            "" => target.mapping.plural.clone(),
+            group => format!("{}.{group}", target.mapping.plural),
+        };
+        let name = crate::ops::value_name(&object).unwrap_or_default();
+        let mut validator = crate::validation::Validator::new(self.client, self.validation);
         let original = self.serialize(object.clone())?;
         let mut reasons: Vec<String> = Vec::new();
         let mut edited = String::new();
@@ -277,7 +221,7 @@ impl Create<'_> {
             let mut text = if self.json {
                 String::new()
             } else {
-                header(&reasons)
+                header(&reasons, false)
             };
             // After an error the user's edits are reopened.
             let retry = !reasons.is_empty();
@@ -302,6 +246,11 @@ impl Create<'_> {
             }
             if let Some(old) = file.replace(path.clone()) {
                 let _ = fs::remove_file(old);
+            }
+            if let Err(e) = validator.validate_bytes(&edited).await {
+                eprintln!("error: {resource} \"{name}\" is invalid");
+                reasons = vec![invalid_reason(&resource, &name, &e)];
+                continue;
             }
             if strip_comments(&original) == strip_comments(&edited) {
                 let _ = fs::remove_file(path);

@@ -1,11 +1,15 @@
-use crate::commands::edit::{preserve_on_error, Editor};
+use crate::commands::create_common::get_validation_directive;
+use crate::commands::edit::{preserve_on_error, resource_of, EditSession, Editor};
 use crate::discovery::RestMapper;
 use crate::record::Recorder;
+use crate::resource_builder::aggregate;
 use crate::types::ApplyCommands;
+use crate::validation::Validator;
 use anyhow::{Context, Result};
 use kubernetes_rs_client::csaupgrade;
 use kubernetes_rs_client::http::ApiClient;
 use kubernetes_rs_common::fieldmanager::fieldset::{field_path, Set};
+use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use std::fs;
@@ -127,19 +131,40 @@ pub async fn execute_with_options(client: &ApiClient, options: &ApplyOptions) ->
         .is_some_and(|o| !o.is_empty() && o != "name");
     let mut applied: Vec<ApplyResult> = Vec::new();
 
+    // `GetObjects`: everything is read and passed through the builder's
+    // `Schema` (apply.go:468-475) before anything is applied.
+    let directive = match options.validate.as_deref() {
+        Some(flag) => get_validation_directive(flag)?,
+        None => "Ignore",
+    };
+    let mut validator = Validator::new(client, directive);
+    let mut documents = Vec::new();
+    let mut errs = Vec::new();
     for path in &file_paths {
-        // Read + split the single source into its YAML documents. Empty
-        // documents (e.g. a trailing `---`) are skipped by the shared helper.
-        for value in crate::manifest::read_documents(path)? {
-            let result = apply_resource(client, &mut mapper, &value, &query, options).await?;
+        read_objects(path, &mut validator, &mut documents, &mut errs).await;
+    }
+    if documents.is_empty() && errs.is_empty() {
+        anyhow::bail!("no objects passed to apply");
+    }
 
-            // Format output based on --output flag
-            if print_at_end {
-                applied.push(result);
-            } else {
-                format_output(&result, options)?;
+    for value in &documents {
+        let result = match apply_resource(client, &mut mapper, value, &query, options).await {
+            Ok(result) => result,
+            Err(e) => {
+                errs.push(e);
+                continue;
             }
+        };
+        // Format output based on --output flag
+        if print_at_end {
+            applied.push(result);
+        } else {
+            format_output(&result, options)?;
         }
+    }
+    // `printObjects` is the post-processor, which `Run` skips after an error.
+    if let Some(e) = aggregate(errs) {
+        return Err(e);
     }
 
     // Several objects are printed as one `v1.List`.
@@ -154,6 +179,40 @@ pub async fn execute_with_options(client: &ApiClient, options: &ApplyOptions) ->
     }
 
     Ok(())
+}
+
+/// `StreamVisitor.Visit` (cli-runtime/pkg/resource/visitor.go:590-618): the
+/// documents of one source up to the first that does not parse or validate.
+/// Its error, or that of a source that cannot be read, goes to `errs`, and the
+/// other sources are still read (`ContinueOnError`).
+async fn read_objects(
+    path: &str,
+    validator: &mut Validator,
+    documents: &mut Vec<Value>,
+    errs: &mut Vec<anyhow::Error>,
+) {
+    let text = match crate::manifest::read_source(path) {
+        Ok(text) => text,
+        Err(e) => return errs.push(e),
+    };
+    for document in serde_yaml::Deserializer::from_str(&text) {
+        let value = match Value::deserialize(document) {
+            Ok(value) => value,
+            Err(e) => {
+                errs.push(anyhow::anyhow!("error parsing {path}: {e}"));
+                break;
+            }
+        };
+        // Empty documents (e.g. a trailing `---`) are skipped.
+        if value.is_null() {
+            continue;
+        }
+        if let Err(e) = validator.validate(path, &value).await {
+            errs.push(e);
+            break;
+        }
+        documents.push(value);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -705,12 +764,11 @@ async fn run_set_last_applied(
 async fn apply_resource(
     client: &ApiClient,
     mapper: &mut RestMapper,
-    value: &serde_yaml::Value,
+    value: &Value,
     query: &str,
     options: &ApplyOptions,
 ) -> Result<ApplyResult> {
-    // YAML doc -> JSON Value.
-    let mut json: Value = serde_json::to_value(value)?;
+    let mut json = value.clone();
     // apply.go:558: before anything is sent, or saved as last applied.
     options.recorder.record(&mut json);
     let kind = json
@@ -1119,6 +1177,7 @@ pub async fn execute_subcommand(
             name,
             namespace,
             record: _,
+            validate,
         } => {
             let ns = namespace.as_deref().unwrap_or(default_namespace);
             let path = resolve_api_path(&resource_type, &name, ns)?;
@@ -1151,15 +1210,20 @@ pub async fn execute_subcommand(
             let yaml_str = serde_yaml::to_string(&parsed)?;
             // `editor.NewDefaultEditor(editorEnvs())`.
             let editor = Editor::new_default(&["KUBE_EDITOR", "EDITOR"]);
-            let (edited, tmp_path) =
-                editor.launch_temp_file("kubectl-edit-", ".yaml", yaml_str.as_bytes())?;
+            let directive = get_validation_directive(validate.as_deref().unwrap_or("strict"))?;
+            let mut session = EditSession {
+                editor: &editor,
+                validator: Validator::new(client, directive),
+                apply_mode: true,
+                json: false,
+                windows_line_endings: cfg!(windows),
+                resource: resource_of(&path),
+                name: &name,
+            };
+            let Some((edited, tmp_path)) = session.run(&yaml_str).await? else {
+                return Ok(());
+            };
             let saved = async {
-                let edited = String::from_utf8(edited).context("Failed to read edited file")?;
-                // `EditOptions.Run`: an untouched file is not saved, or recorded.
-                if edited.trim() == yaml_str.trim() {
-                    eprintln!("Edit cancelled, no changes made.");
-                    return Ok(false);
-                }
                 let mut edited_value: Value = serde_yaml::from_str(&edited)?;
                 // `visitAnnotation` then `annotationPatch`: the change cause goes
                 // into the configuration stored in the annotation.
@@ -1175,15 +1239,17 @@ pub async fn execute_subcommand(
                     }
                 });
                 let _: Value = client
-                    .patch(&path, &patch, "application/strategic-merge-patch+json")
+                    .patch(
+                        &format!("{path}?fieldValidation={directive}"),
+                        &patch,
+                        "application/strategic-merge-patch+json",
+                    )
                     .await
                     .context("Failed to update last-applied-configuration")?;
-                anyhow::Ok(true)
+                anyhow::Ok(())
             }
             .await;
-            if !preserve_on_error(saved, &tmp_path)? {
-                return Ok(());
-            }
+            preserve_on_error(saved, &tmp_path)?;
 
             println!(
                 "{}/{} last-applied-configuration edited",

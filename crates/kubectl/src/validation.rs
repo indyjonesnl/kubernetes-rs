@@ -575,6 +575,16 @@ impl Validator {
         })
     }
 
+    /// `Schema.ValidateBytes` of the editor's text (`editoptions.go`), which
+    /// reports the errors without the builder's file name around them.
+    pub async fn validate_bytes(&mut self, text: &str) -> Result<()> {
+        if self.directive == "Ignore" {
+            return Ok(());
+        }
+        let document = crate::manifest::parse_documents(text)?.into_iter().next();
+        self.errors(&document.unwrap_or_default()).await
+    }
+
     /// [`Self::validate`] for every document of a manifest's text.
     pub async fn validate_manifest(&mut self, source: &str, text: &str) -> Result<()> {
         if self.directive == "Ignore" {

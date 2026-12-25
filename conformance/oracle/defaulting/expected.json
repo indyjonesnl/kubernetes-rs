@@ -3231,6 +3231,298 @@
   ]
  },
  {
+  "id": "pod/round-status",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "imagePullPolicy": "Always",
+      "name": "c",
+      "resources": {},
+      "terminationMessagePath": "/dev/termination-log",
+      "terminationMessagePolicy": "File"
+     }
+    ],
+    "dnsPolicy": "ClusterFirst",
+    "enableServiceLinks": true,
+    "restartPolicy": "Always",
+    "schedulerName": "default-scheduler",
+    "securityContext": {},
+    "terminationGracePeriodSeconds": 30
+   },
+   "status": {
+    "allocatedResources": {
+     "cpu": "1m"
+    },
+    "containerStatuses": [
+     {
+      "allocatedResources": {
+       "cpu": "1m"
+      },
+      "image": "",
+      "imageID": "",
+      "lastState": {},
+      "name": "c",
+      "ready": false,
+      "resources": {
+       "limits": {
+        "cpu": "1001m"
+       },
+       "requests": {
+        "cpu": "1m"
+       }
+      },
+      "restartCount": 0,
+      "state": {}
+     }
+    ],
+    "ephemeralContainerStatuses": [
+     {
+      "allocatedResources": {
+       "cpu": "1m"
+      },
+      "image": "",
+      "imageID": "",
+      "lastState": {},
+      "name": "e",
+      "ready": false,
+      "resources": {
+       "limits": {
+        "cpu": "1001m"
+       },
+       "requests": {
+        "cpu": "1m"
+       }
+      },
+      "restartCount": 0,
+      "state": {}
+     }
+    ],
+    "initContainerStatuses": [
+     {
+      "allocatedResources": {
+       "cpu": "1m"
+      },
+      "image": "",
+      "imageID": "",
+      "lastState": {},
+      "name": "i",
+      "ready": false,
+      "resources": {
+       "limits": {
+        "cpu": "1001m"
+       },
+       "requests": {
+        "cpu": "1m"
+       }
+      },
+      "restartCount": 0,
+      "state": {}
+     }
+    ],
+    "resources": {
+     "limits": {
+      "cpu": "1001m"
+     },
+     "requests": {
+      "cpu": "1m"
+     }
+    }
+   }
+  },
+  "ok": true,
+  "valueStructs": [
+   "metadata",
+   "spec",
+   "spec.containers.0",
+   "spec.containers.0.resources",
+   "status",
+   "status.initContainerStatuses.0",
+   "status.initContainerStatuses.0.state",
+   "status.initContainerStatuses.0.lastState",
+   "status.containerStatuses.0",
+   "status.containerStatuses.0.state",
+   "status.containerStatuses.0.lastState",
+   "status.ephemeralContainerStatuses.0",
+   "status.ephemeralContainerStatuses.0.state",
+   "status.ephemeralContainerStatuses.0.lastState"
+  ]
+ },
+ {
+  "id": "pod/round-ephemeral-claim",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "imagePullPolicy": "Always",
+      "name": "c",
+      "resources": {},
+      "terminationMessagePath": "/dev/termination-log",
+      "terminationMessagePolicy": "File"
+     }
+    ],
+    "dnsPolicy": "ClusterFirst",
+    "enableServiceLinks": true,
+    "restartPolicy": "Always",
+    "schedulerName": "default-scheduler",
+    "securityContext": {},
+    "terminationGracePeriodSeconds": 30,
+    "volumes": [
+     {
+      "ephemeral": {
+       "volumeClaimTemplate": {
+        "metadata": {},
+        "spec": {
+         "resources": {
+          "limits": {
+           "storage": "1001m"
+          },
+          "requests": {
+           "storage": "1m"
+          }
+         },
+         "volumeMode": "Filesystem"
+        }
+       }
+      },
+      "name": "v"
+     }
+    ]
+   },
+   "status": {}
+  },
+  "ok": true,
+  "valueStructs": [
+   "metadata",
+   "spec",
+   "spec.volumes.0",
+   "spec.volumes.0.ephemeral.volumeClaimTemplate.metadata",
+   "spec.volumes.0.ephemeral.volumeClaimTemplate.spec",
+   "spec.volumes.0.ephemeral.volumeClaimTemplate.spec.resources",
+   "spec.containers.0",
+   "spec.containers.0.resources",
+   "status"
+  ]
+ },
+ {
+  "id": "statefulset/round-claim-template",
+  "object": {
+   "apiVersion": "apps/v1",
+   "kind": "StatefulSet",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "persistentVolumeClaimRetentionPolicy": {
+     "whenDeleted": "Retain",
+     "whenScaled": "Retain"
+    },
+    "podManagementPolicy": "OrderedReady",
+    "replicas": 1,
+    "revisionHistoryLimit": 10,
+    "selector": {
+     "matchLabels": {
+      "a": "b"
+     }
+    },
+    "serviceName": "s",
+    "template": {
+     "metadata": {
+      "labels": {
+       "a": "b"
+      }
+     },
+     "spec": {
+      "containers": [
+       {
+        "image": "busybox",
+        "imagePullPolicy": "Always",
+        "name": "c",
+        "resources": {},
+        "terminationMessagePath": "/dev/termination-log",
+        "terminationMessagePolicy": "File"
+       }
+      ],
+      "dnsPolicy": "ClusterFirst",
+      "restartPolicy": "Always",
+      "schedulerName": "default-scheduler",
+      "securityContext": {},
+      "terminationGracePeriodSeconds": 30
+     }
+    },
+    "updateStrategy": {
+     "rollingUpdate": {
+      "partition": 0
+     },
+     "type": "RollingUpdate"
+    },
+    "volumeClaimTemplates": [
+     {
+      "metadata": {
+       "name": "d"
+      },
+      "spec": {
+       "resources": {
+        "limits": {
+         "storage": "1001m"
+        },
+        "requests": {
+         "storage": "1m"
+        }
+       },
+       "volumeMode": "Filesystem"
+      },
+      "status": {
+       "allocatedResources": {
+        "storage": "1m"
+       },
+       "capacity": {
+        "storage": "1m"
+       },
+       "phase": "Pending"
+      }
+     }
+    ]
+   },
+   "status": {
+    "availableReplicas": 0,
+    "replicas": 0
+   }
+  },
+  "ok": true,
+  "valueStructs": [
+   "metadata",
+   "spec",
+   "spec.template",
+   "spec.template.metadata",
+   "spec.template.spec",
+   "spec.template.spec.containers.0",
+   "spec.template.spec.containers.0.resources",
+   "spec.volumeClaimTemplates.0",
+   "spec.volumeClaimTemplates.0.metadata",
+   "spec.volumeClaimTemplates.0.spec",
+   "spec.volumeClaimTemplates.0.spec.resources",
+   "spec.volumeClaimTemplates.0.status",
+   "spec.updateStrategy",
+   "status"
+  ]
+ },
+ {
   "id": "deployment/minimal",
   "object": {
    "apiVersion": "apps/v1",

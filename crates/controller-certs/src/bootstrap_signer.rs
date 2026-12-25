@@ -25,11 +25,14 @@
 //! `Add`ed to, never `AddRateLimited`/`Forget`). `updateConfigMap` does not log
 //! Conflict or NotFound.
 //!
+//! The queue is poked as upstream's informer handlers do (no resync by
+//! default): Add/Update of the ConfigMap, and Add/Update/Delete of a bootstrap
+//! token Secret, here from storage watches redone when one ends.
+//!
 //! Deviations (storage seam instead of informers):
-//! - Upstream pokes the queue from ConfigMap/Secret informer events (no resync
-//!   by default). The `Storage` trait has no event hook here, so `run` pokes it
-//!   every [`SYNC_PERIOD`]; `sign_config_map` is idempotent and only writes on
-//!   change, as upstream, and the queue collapses the pokes.
+//! - Upstream reads both objects from its listers, which cannot fail. Here a
+//!   failed read leaves the ConfigMap as it is and the sync is retried, rate
+//!   limited.
 //! - Upstream's `Update` carries the resourceVersion read from the lister;
 //!   the cloned ConfigMap carries it here too.
 //! - Upstream's informer filters secrets by type; here the `kube-system`
@@ -39,9 +42,10 @@ use anyhow::Result;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use chrono::{DateTime, Utc};
+use futures::StreamExt;
 use hmac::{Hmac, Mac};
 use kubernetes_rs_common::resources::{ConfigMap, Secret};
-use kubernetes_rs_storage::{build_key, build_prefix, Storage, WorkQueue};
+use kubernetes_rs_storage::{build_key, build_prefix, Storage, WatchEvent, WorkQueue};
 use sha2::Sha256;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -63,8 +67,8 @@ pub const JWS_SIGNATURE_KEY_PREFIX: &str = "jws-kubeconfig-";
 pub const NAMESPACE_PUBLIC: &str = "kube-public";
 /// `api.NamespaceSystem`, `DefaultSignerOptions().TokenSecretNamespace`.
 pub const NAMESPACE_SYSTEM: &str = "kube-system";
-/// Re-evaluation period standing in for the informer event pokes.
-pub const SYNC_PERIOD: Duration = Duration::from_secs(10);
+/// The pause before watching again after a watch ends or fails.
+const RELIST_DELAY: Duration = Duration::from_secs(1);
 /// `syncQueue`'s name (bootstrapsigner.go, `NewSigner`).
 pub const QUEUE_NAME: &str = "bootstrap_signer_queue";
 
@@ -156,25 +160,72 @@ impl<S: Storage + 'static> Signer<S> {
         )
     }
 
-    /// `Run`: poke the queue now and every [`SYNC_PERIOD`] (the informer event
-    /// pokes), and service it until it shuts down.
+    /// `Run`: poke the queue from the informers and service it until it shuts
+    /// down.
     pub async fn run(self: Arc<Self>) -> Result<()> {
         info!("Starting bootstrap signer controller");
         let queue = WorkQueue::named(QUEUE_NAME);
-        queue.add(self.config_map_key()).await;
 
-        let poker = queue.clone();
-        let key = self.config_map_key();
-        tokio::spawn(async move {
-            loop {
-                tokio::time::sleep(SYNC_PERIOD).await;
-                poker.add(key.clone()).await;
-            }
-        });
+        let informer = Arc::clone(&self);
+        let informer_queue = queue.clone();
+        tokio::spawn(async move { informer.inform(&informer_queue).await });
 
         while self.service_config_map_queue(&queue).await {}
         info!("Shutting down bootstrap signer controller");
         Ok(())
+    }
+
+    /// The ConfigMap and Secret informers' handlers (`NewSigner`).
+    async fn inform(&self, queue: &WorkQueue) {
+        let config_maps = build_prefix("configmaps", Some(&self.options.config_map_namespace));
+        let secrets = build_prefix("secrets", Some(&self.options.token_secret_namespace));
+        loop {
+            let watches = futures::future::try_join(
+                self.storage.watch(&config_maps),
+                self.storage.watch(&secrets),
+            );
+            match watches.await {
+                Ok((mut config_maps, mut secrets)) => {
+                    // The informers' initial Adds.
+                    queue.add(self.config_map_key()).await;
+                    loop {
+                        let poke = tokio::select! {
+                            event = config_maps.next() => event
+                                .and_then(Result::ok)
+                                .map(|e| self.is_signed_config_map(&e)),
+                            event = secrets.next() => event
+                                .and_then(Result::ok)
+                                .map(|e| self.is_token_secret(&e)),
+                        };
+                        // Either watch ending: watch both again.
+                        let Some(poke) = poke else { break };
+                        if poke {
+                            queue.add(self.config_map_key()).await;
+                        }
+                    }
+                }
+                Err(e) => error!("Watching for the bootstrap signer: {e}"),
+            }
+            tokio::time::sleep(RELIST_DELAY).await;
+        }
+    }
+
+    /// The ConfigMap handler's filter; it has no `DeleteFunc`.
+    fn is_signed_config_map(&self, event: &WatchEvent) -> bool {
+        let (WatchEvent::Added(_, value) | WatchEvent::Modified(_, value)) = event else {
+            return false;
+        };
+        serde_json::from_str::<ConfigMap>(value)
+            .is_ok_and(|cm| cm.metadata.name == self.options.config_map_name)
+    }
+
+    /// The Secret handler's filter.
+    fn is_token_secret(&self, event: &WatchEvent) -> bool {
+        let (WatchEvent::Added(_, value)
+        | WatchEvent::Modified(_, value)
+        | WatchEvent::Deleted(_, value)) = event;
+        serde_json::from_str::<Secret>(value)
+            .is_ok_and(|s| s.secret_type.as_deref() == Some(SECRET_TYPE_BOOTSTRAP_TOKEN))
     }
 
     /// `serviceConfigMapQueue`: Get, sign, Done. `false` once the queue is shut
@@ -183,46 +234,45 @@ impl<S: Storage + 'static> Signer<S> {
         let Some(key) = queue.get().await else {
             return false;
         };
-        self.sign_config_map(Utc::now()).await;
+        match self.try_sign_config_map(Utc::now()).await {
+            Ok(_) => queue.forget(&key).await,
+            Err(e) => {
+                error!("Reading for the bootstrap signer: {e}");
+                queue.requeue_rate_limited(key.clone()).await;
+            }
+        }
         queue.done(&key).await;
         true
     }
 
-    /// `getConfigMap`: `None` when absent (the resync catches up later).
-    async fn get_config_map(&self) -> Option<ConfigMap> {
+    /// `getConfigMap`: `None` when absent.
+    async fn get_config_map(&self) -> Result<Option<ConfigMap>, kubernetes_rs_common::Error> {
         let key = build_key(
             "configmaps",
             Some(&self.options.config_map_namespace),
             &self.options.config_map_name,
         );
         match self.storage.get::<ConfigMap>(&key).await {
-            Ok(cm) => Some(cm),
-            Err(kubernetes_rs_common::Error::NotFound(_)) => None,
-            Err(e) => {
-                error!("Reading bootstrap signer ConfigMap: {e}");
-                None
-            }
+            Ok(cm) => Ok(Some(cm)),
+            Err(kubernetes_rs_common::Error::NotFound(_)) => Ok(None),
+            Err(e) => Err(e),
         }
     }
 
     /// `listSecrets` + `getTokens`: tokenID -> tokenSecret for every
     /// signing-enabled, unexpired bootstrap token Secret.
-    async fn get_tokens(&self, now: DateTime<Utc>) -> HashMap<String, String> {
+    async fn get_tokens(
+        &self,
+        now: DateTime<Utc>,
+    ) -> Result<HashMap<String, String>, kubernetes_rs_common::Error> {
         let mut ret = HashMap::new();
-        let secrets: Vec<Secret> = match self
+        let secrets: Vec<Secret> = self
             .storage
             .list(&build_prefix(
                 "secrets",
                 Some(&self.options.token_secret_namespace),
             ))
-            .await
-        {
-            Ok(s) => s,
-            Err(e) => {
-                error!("Listing bootstrap token secrets: {e}");
-                return ret;
-            }
-        };
+            .await?;
         for secret in secrets {
             if secret.secret_type.as_deref() != Some(SECRET_TYPE_BOOTSTRAP_TOKEN)
                 || secret.metadata.namespace.as_deref()
@@ -243,13 +293,20 @@ impl<S: Storage + 'static> Signer<S> {
             }
             ret.insert(token_id, token_secret);
         }
-        ret
+        Ok(ret)
     }
 
     /// `signConfigMap`. Returns whether the ConfigMap was updated.
     pub async fn sign_config_map(&self, now: DateTime<Utc>) -> bool {
-        let Some(orig) = self.get_config_map().await else {
-            return false;
+        self.try_sign_config_map(now).await.unwrap_or(false)
+    }
+
+    async fn try_sign_config_map(
+        &self,
+        now: DateTime<Utc>,
+    ) -> Result<bool, kubernetes_rs_common::Error> {
+        let Some(orig) = self.get_config_map().await? else {
+            return Ok(false);
         };
         let mut need_update = false;
         let mut new_cm = orig.clone();
@@ -261,7 +318,7 @@ impl<S: Storage + 'static> Signer<S> {
                 "No {KUBECONFIG_KEY} key in ConfigMap {}",
                 orig.metadata.name
             );
-            return false;
+            return Ok(false);
         };
 
         // Remove and save all existing signatures.
@@ -277,7 +334,7 @@ impl<S: Storage + 'static> Signer<S> {
         }
 
         // Recompute signatures and store them on the new map.
-        for (token_id, token_value) in self.get_tokens(now).await {
+        for (token_id, token_value) in self.get_tokens(now).await? {
             let sig =
                 compute_detached_signature(&content, &token_id, &token_value).unwrap_or_else(|e| {
                     // HandleError; the (empty) signature is stored regardless.
@@ -300,7 +357,7 @@ impl<S: Storage + 'static> Signer<S> {
         if need_update {
             self.update_config_map(&new_cm).await;
         }
-        need_update
+        Ok(need_update)
     }
 
     /// `updateConfigMap`: NotFound/Conflict are not logged.

@@ -458,7 +458,11 @@ pub fn compile(source: &str) -> Result<CompiledExpression, String> {
         // Evaluation is in `StoredExpressions`, which has every library;
         // the expansions are the checker parser's, not those of the `cel`
         // crate that `base_env` has.
-        kubernetes_rs_cel_checker::parser::parser(true, true).parse(source)
+        // cel-go plans the tree it checks: `optMap` / `optFlatMap` hold a
+        // copy of a non-identifier target, and each use is evaluated and
+        // charged.
+        use kubernetes_rs_cel_checker::parser::{parse_for_check, parser};
+        parse_for_check(parser(true, true), source).map(|(expr, _)| expr)
     }))
     .map_err(|_| format!("invalid CEL expression '{source}'"))?
     .map_err(|e| e.to_string())?;

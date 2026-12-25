@@ -182,8 +182,12 @@ fn apply_volume_default_mode(vol: &mut kubernetes_rs_common::resources::pod::Vol
             }
         }
     }
-    // SetDefaults_Volume (ImageVolume, beta/on): pullPolicy from the tag.
-    if let Some(img) = vol.image.as_mut() {
+    // SetDefaults_Volume (pkg/apis/core/v1/defaults.go:72): behind the
+    // ImageVolume gate, pullPolicy from the tag.
+    let image_volume = kubernetes_rs_common::feature_gates::enabled(
+        kubernetes_rs_common::feature_gates::Feature::ImageVolume,
+    );
+    if let Some(img) = vol.image.as_mut().filter(|_| image_volume) {
         if is_unset_or_empty(&img.pull_policy) {
             img.pull_policy = Some(default_image_pull_policy(
                 img.reference.as_deref().unwrap_or(""),
@@ -420,6 +424,11 @@ fn apply_probe_defaults(probe: &mut kubernetes_rs_common::resources::pod::Probe)
     }
     if probe.failure_threshold.is_none() || probe.failure_threshold == Some(0) {
         probe.failure_threshold = Some(3);
+    }
+    // `SetObjectDefaults_Pod` (pkg/apis/core/v1/zz_generated.defaults.go:328-333):
+    // a gRPC probe's `service` is a pointer declared `+default=""`.
+    if let Some(ref mut grpc) = probe.grpc {
+        grpc.service.get_or_insert_with(String::new);
     }
     // SetDefaults_HTTPGetAction: default the probe's httpGet path/scheme.
     if let Some(ref mut hg) = probe.http_get {

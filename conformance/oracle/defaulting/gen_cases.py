@@ -318,5 +318,13 @@ add("eps/empty-port", "discovery.k8s.io/v1", "EndpointSlice", {"addressType": "I
 add("eps/port-fields", "discovery.k8s.io/v1", "EndpointSlice", {"addressType": "IPv4",
     "ports": [{"name": "", "protocol": "UDP", "port": 53}], "endpoints": []})
 
+# Non-default feature gates: SetDefaults_Volume (ImageVolume) and SetDefaults_Pod
+# (PodLevelResources), pkg/apis/core/v1/defaults.go.
+add("gates/image-volume-off", "v1", "Pod", {"spec": podspec(volumes=[{"name": "v", "image": {"reference": "r"}}])})
+cases[-1]["featureGates"] = {"ImageVolume": False}
+add("gates/pod-level-resources-off", "v1", "Pod", {"spec": podspec(
+    resources={"limits": {"cpu": "2", "hugepages-2Mi": "2Mi"}})})
+cases[-1]["featureGates"] = {"PodLevelResources": False}
+
 json.dump(cases, open(sys.argv[1], "w"), indent=1, sort_keys=True)
 open(sys.argv[1], "a").write("\n")

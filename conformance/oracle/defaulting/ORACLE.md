@@ -30,12 +30,13 @@ compared (Node, PVC and ResourceQuota status ResourceLists are rounded by the
 generated chain).
 
 ## Blind spots (deliberate)
-- Explicit-empty versus omitted (`[]`/`""`/`false`) is not distinguished;
-  Go `omitempty` and Rust `skip_serializing_if` disagree on representation.
+- Explicit-empty versus omitted is distinguished for pointer-to-scalar fields
+  only (`pointerScalars`). Elsewhere `[]`/`""`/`false` are dropped: Go cannot
+  tell them apart there either (`omitempty`, or a zero it always writes).
 - Defaulting only, not conversion between API versions (autoscaling/v1 -> v2
   is a conversion; needs its own oracle).
-- Default feature gates only. `ImageVolume` and `PodLevelResources`
-  behaviour is whatever the 1.35 defaults are.
+- Default feature gates, except the `gates/*` cases (`featureGates` in
+  `cases.json`), which turn `ImageVolume` and `PodLevelResources` off.
 
 ## Found by this oracle (fixed)
 - Image pull policy used `contains(':')`: `registry:5000/app` (no tag) got

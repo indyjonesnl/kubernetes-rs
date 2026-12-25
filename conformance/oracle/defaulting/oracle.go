@@ -14,6 +14,8 @@ import (
 
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	utilfeature "k8s.io/apiserver/pkg/util/feature"
+	"k8s.io/component-base/featuregate"
 	"k8s.io/kubernetes/pkg/api/legacyscheme"
 
 	_ "k8s.io/kubernetes/pkg/apis/apps/install"
@@ -31,6 +33,8 @@ type kase struct {
 	APIVersion string          `json:"apiVersion"`
 	Kind       string          `json:"kind"`
 	Object     json.RawMessage `json:"object"`
+	// FeatureGates are set for this case only.
+	FeatureGates map[string]bool `json:"featureGates,omitempty"`
 }
 
 type result struct {
@@ -42,15 +46,23 @@ type result struct {
 	// are not pointers: encoding/json always writes them, so an empty one
 	// says nothing, unlike the `{}` of a non-nil pointer.
 	ValueStructs []string `json:"valueStructs,omitempty"`
+	// PointerScalars lists the paths of the pointer-to-scalar fields, set or
+	// nil: there an explicit `false`, `""` or `0` is not the same as omitted.
+	PointerScalars []string `json:"pointerScalars,omitempty"`
+}
+
+func isScalar(k reflect.Kind) bool {
+	return k == reflect.Bool || k == reflect.String || (k >= reflect.Int && k <= reflect.Float64)
 }
 
 // valueStructs walks v the way encoding/json does and appends to out the path
-// of every non-pointer struct field or element.
-func valueStructs(v reflect.Value, path []string, pointer bool, out *[]string) {
+// of every non-pointer struct field or element, and to scalars the path of every
+// pointer-to-scalar field.
+func valueStructs(v reflect.Value, path []string, pointer bool, out, scalars *[]string) {
 	switch v.Kind() {
 	case reflect.Pointer:
 		if !v.IsNil() {
-			valueStructs(v.Elem(), path, true, out)
+			valueStructs(v.Elem(), path, true, out, scalars)
 		}
 	case reflect.Struct:
 		if _, ok := v.Addr().Interface().(json.Marshaler); ok {
@@ -68,14 +80,17 @@ func valueStructs(v reflect.Value, path []string, pointer bool, out *[]string) {
 			switch {
 			case name == "-":
 			case name == "" && f.Anonymous:
-				valueStructs(v.Field(i), path, true, out)
+				valueStructs(v.Field(i), path, true, out, scalars)
 			default:
-				valueStructs(v.Field(i), append(path, name), false, out)
+				if f.Type.Kind() == reflect.Pointer && isScalar(f.Type.Elem().Kind()) {
+					*scalars = append(*scalars, strings.Join(append(path, name), "."))
+				}
+				valueStructs(v.Field(i), append(path, name), false, out, scalars)
 			}
 		}
 	case reflect.Slice:
 		for i := 0; i < v.Len(); i++ {
-			valueStructs(v.Index(i), append(path, strconv.Itoa(i)), false, out)
+			valueStructs(v.Index(i), append(path, strconv.Itoa(i)), false, out, scalars)
 		}
 	}
 }
@@ -92,14 +107,24 @@ func run(c kase) result {
 	if err := json.Unmarshal(c.Object, obj); err != nil {
 		return result{ID: c.ID, Error: err.Error()}
 	}
+	for name, enabled := range c.FeatureGates {
+		previous := utilfeature.DefaultFeatureGate.Enabled(featuregate.Feature(name))
+		set := func(value bool) {
+			if err := utilfeature.DefaultMutableFeatureGate.SetFromMap(map[string]bool{name: value}); err != nil {
+				panic(err)
+			}
+		}
+		set(enabled)
+		defer set(previous)
+	}
 	legacyscheme.Scheme.Default(obj)
 	out, err := json.Marshal(obj.(runtime.Object))
 	if err != nil {
 		return result{ID: c.ID, Error: err.Error()}
 	}
-	var values []string
-	valueStructs(reflect.ValueOf(obj), nil, false, &values)
-	return result{ID: c.ID, OK: true, Object: out, ValueStructs: values}
+	var values, scalars []string
+	valueStructs(reflect.ValueOf(obj), nil, false, &values, &scalars)
+	return result{ID: c.ID, OK: true, Object: out, ValueStructs: values, PointerScalars: scalars}
 }
 
 func main() {

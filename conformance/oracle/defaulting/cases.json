@@ -24990,5 +24990,67 @@
     }
    ]
   }
+ },
+ {
+  "apiVersion": "v1",
+  "featureGates": {
+   "ImageVolume": false
+  },
+  "id": "gates/image-volume-off",
+  "kind": "Pod",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c"
+     }
+    ],
+    "volumes": [
+     {
+      "image": {
+       "reference": "r"
+      },
+      "name": "v"
+     }
+    ]
+   }
+  }
+ },
+ {
+  "apiVersion": "v1",
+  "featureGates": {
+   "PodLevelResources": false
+  },
+  "id": "gates/pod-level-resources-off",
+  "kind": "Pod",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c"
+     }
+    ],
+    "resources": {
+     "limits": {
+      "cpu": "2",
+      "hugepages-2Mi": "2Mi"
+     }
+    }
+   }
+  }
  }
 ]

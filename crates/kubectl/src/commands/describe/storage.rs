@@ -155,7 +155,7 @@ fn persistent_volume_class(pv: &Value) -> String {
 }
 
 /// `GetPersistentVolumeClaimClass` (storage.go:99-111).
-fn persistent_volume_claim_class(pvc: &Value) -> String {
+pub(super) fn persistent_volume_claim_class(pvc: &Value) -> String {
     persistent_volume_class(pvc)
 }
 

@@ -271,9 +271,15 @@ async fn grpc_probe(addr: String, service: String, timeout: std::time::Duration)
     let limit = kubernetes_rs_common::go_duration::format_go_duration(timeout.as_nanos() as i64);
     let deadline = tokio::time::Instant::now() + timeout;
     let connect = async {
+        let dialer = tower::service_fn(|uri: tonic::transport::Uri| async move {
+            let authority = uri.authority().map_or("", |a| a.as_str());
+            super::probe_dialer::dial(authority)
+                .await
+                .map(hyper_util::rt::TokioIo::new)
+        });
         tonic::transport::Channel::from_shared(format!("http://{addr}"))
             .map_err(|e| e.to_string())?
-            .connect()
+            .connect_with_connector(dialer)
             .await
             .map_err(|e| e.to_string())
     };
@@ -4206,7 +4212,7 @@ impl CriContainerRuntime {
                 None => published_pod_ip(pod),
             };
             let addr = probe::join_host_port(dial_host(&host), port);
-            let connect = tokio::net::TcpStream::connect(&addr);
+            let connect = super::probe_dialer::dial(&addr);
             return Ok(match tokio::time::timeout(timeout, connect).await {
                 Ok(Ok(_)) => ProbeOutcome::Success,
                 Ok(Err(e)) => ProbeOutcome::Failure(format!("dial tcp {addr}: {e}")),

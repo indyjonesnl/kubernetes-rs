@@ -232,6 +232,56 @@ mod tests {
         }
     }
 
+    /// cel-go `ext/lists.go` `ProgramOptions`: each list call costs its
+    /// tracker's `size * factor + 1 + ListCreateBaseCost`.
+    #[test]
+    fn list_calls_are_charged_by_their_trackers() {
+        let l = |n: i64| Value::List(Arc::new((0..n).map(Value::Int).collect()));
+        let s = Value::List(Arc::new(vec![Value::String(Arc::new("a".into())); 10]));
+        // the output size
+        assert_eq!(call_cost("slice", &[l(9), l(1), l(1)], Some(&l(4))), 15);
+        assert_eq!(call_cost("reverse", &[l(9)], Some(&l(9))), 20);
+        // the input size times the depth
+        assert_eq!(call_cost("flatten", &[l(5)], Some(&l(50))), 16);
+        assert_eq!(
+            call_cost("flatten", &[l(5), Value::Int(3)], Some(&l(50))),
+            26
+        );
+        // quadratic, 2 per comparison and 2.1 for strings
+        assert_eq!(call_cost("distinct", &[l(10)], Some(&l(10))), 211);
+        assert_eq!(call_cost("sort", std::slice::from_ref(&s), Some(&s)), 221);
+        assert_eq!(call_cost("sort", &[l(0)], Some(&l(0))), 11);
+        assert_eq!(
+            call_cost("@sortByAssociatedKeys", &[l(10), s.clone()], Some(&l(10))),
+            221
+        );
+    }
+
+    /// The same, through an evaluation. A constant list costs nothing here.
+    #[test]
+    fn list_calls_are_charged_in_an_evaluation() {
+        let cost = |expr: &str| {
+            let (result, cost) =
+                CELEvaluator::new().evaluate_with_cost(expr, &ctx(), CostOptions::default());
+            assert!(result.is_ok(), "{expr}: {}", result.unwrap_err());
+            cost
+        };
+        // Each against the same expression with the call's result spelled out.
+        for (call, literal, extra) in [
+            ("[2, 1].sort()", "[1, 2]", 19),
+            ("[1, 2].reverse()", "[2, 1]", 13),
+            ("[1, 2, 3].slice(0, 2)", "[1, 2]", 13),
+            ("[[1], [2]].flatten()", "[1, 2]", 13),
+            ("[1, 1].distinct()", "[1]", 19),
+        ] {
+            let call = format!("{call}.size() > 0");
+            let literal = format!("{literal}.size() > 0");
+            assert_eq!(cost(&call) - cost(&literal), extra, "{call}");
+        }
+        // The key list built by `sortBy`, then 2 * 2^2 + 11.
+        assert!(cost("[2, 1].sortBy(x, x).size() > 0") > cost("[2, 1].map(x, x).size() > 0") + 18);
+    }
+
     type Outcome = (Vec<Result<Value, String>>, i64);
 
     // activation.go: the `TestRuntimeCELCostBudget` flow (`condition.ForInput`).

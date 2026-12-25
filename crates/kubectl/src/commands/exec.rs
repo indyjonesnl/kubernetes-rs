@@ -568,6 +568,9 @@ pub async fn execute(
         .and_then(Value::as_str)
         .unwrap_or(target.namespace);
 
+    // `SetupTTY`: a TTY needs a terminal, and a raw one has no stderr stream.
+    let tty = crate::term::setup_tty(stdin, tty, quiet, &mut std::io::stderr());
+
     // Build the exec URL path
     let mut url_path = format!("/api/v1/namespaces/{pod_ns}/pods/{pod_name}/exec");
     let mut query_params = vec![];
@@ -576,7 +579,9 @@ pub async fn execute(
     }
     query_params.push(format!("container={container_name}"));
     query_params.push("stdout=true".to_string());
-    query_params.push("stderr=true".to_string());
+    if !tty {
+        query_params.push("stderr=true".to_string());
+    }
     if stdin {
         query_params.push("stdin=true".to_string());
     }

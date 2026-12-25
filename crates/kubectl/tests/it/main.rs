@@ -91,6 +91,7 @@ mod set_env_builder;
 mod set_env_from;
 mod set_record;
 mod taint_selection;
+mod terminal;
 mod top_tests;
 mod verbosity;
 mod version_command;

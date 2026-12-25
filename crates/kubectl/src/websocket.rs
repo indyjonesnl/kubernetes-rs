@@ -1,6 +1,7 @@
 /// WebSocket streaming support for kubectl
 ///
 /// Implements the Kubernetes streaming protocol for exec, attach, and port-forward
+use crate::term;
 use anyhow::{anyhow, Result};
 use bytes::Bytes;
 use futures::stream::FuturesUnordered;
@@ -330,15 +331,45 @@ pub async fn exec_stream(
     client: &ApiClient,
     path: &str,
     stdin_enabled: bool,
-    _tty_enabled: bool,
+    tty_enabled: bool,
 ) -> Result<()> {
-    exec_stream_io(
+    terminal_stream(client, path, stdin_enabled, tty_enabled, false).await
+}
+
+/// As [`exec_stream`], for `attach`: with a TTY the size goes out one larger
+/// first and then as it is, so the running program redraws
+/// (`AttachOptions.Run`, attach.go).
+pub async fn attach_stream(
+    client: &ApiClient,
+    path: &str,
+    stdin_enabled: bool,
+    tty_enabled: bool,
+) -> Result<()> {
+    terminal_stream(client, path, stdin_enabled, tty_enabled, true).await
+}
+
+/// `term.TTY.Safe` around the stream: with `-i -t` on a terminal it is raw for
+/// the length of the session and its size changes go to the container.
+async fn terminal_stream(
+    client: &ApiClient,
+    path: &str,
+    stdin_enabled: bool,
+    tty_enabled: bool,
+    nudge_size: bool,
+) -> Result<()> {
+    let mut raw = if stdin_enabled && tty_enabled {
+        term::Raw::enter(nudge_size)?
+    } else {
+        None
+    };
+    stream(
         client,
         path,
-        stdin_enabled.then(tokio::io::stdin),
+        stdin_enabled.then(term::stdin),
         tokio::io::stdout(),
         tokio::io::stderr(),
         Heartbeat::default(),
+        raw.as_mut().and_then(|raw| raw.sizes.take()),
     )
     .await
 }
@@ -359,9 +390,26 @@ pub async fn exec_stream_io<I, O, E>(
     client: &ApiClient,
     path: &str,
     stdin: Option<I>,
+    stdout: O,
+    stderr: E,
+    heartbeat: Heartbeat,
+) -> Result<()>
+where
+    I: tokio::io::AsyncRead + Send + Unpin + 'static,
+    O: tokio::io::AsyncWrite + Unpin,
+    E: tokio::io::AsyncWrite + Unpin,
+{
+    stream(client, path, stdin, stdout, stderr, heartbeat, None).await
+}
+
+async fn stream<I, O, E>(
+    client: &ApiClient,
+    path: &str,
+    stdin: Option<I>,
     mut stdout: O,
     mut stderr: E,
     heartbeat: Heartbeat,
+    sizes: Option<tokio::sync::mpsc::Receiver<term::TerminalSize>>,
 ) -> Result<()>
 where
     I: tokio::io::AsyncRead + Send + Unpin + 'static,
@@ -426,6 +474,23 @@ where
             }
         }
     }));
+
+    // `handleResizes` (v3.go): one JSON `TerminalSize` per message.
+    if let Some(mut sizes) = sizes {
+        let tx = tx.clone();
+        tasks.0.push(tokio::spawn(async move {
+            while let Some(size) = sizes.recv().await {
+                let mut frame = vec![StreamChannel::Resize as u8];
+                if serde_json::to_writer(&mut frame, &size).is_err() {
+                    break;
+                }
+                frame.push(b'\n');
+                if tx.send(Message::Binary(frame)).await.is_err() {
+                    break;
+                }
+            }
+        }));
+    }
 
     // `copyStdin`: stdin EOF closes only the stdin stream (v5 CLOSE signal) and
     // the command keeps running until the server ends the session.

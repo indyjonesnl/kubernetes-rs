@@ -13,6 +13,7 @@ pub mod printers;
 pub mod record;
 pub mod resource_builder;
 pub mod template_flag;
+pub mod term;
 pub mod types;
 pub mod validation;
 pub mod websocket;

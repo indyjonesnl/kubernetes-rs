@@ -89,5 +89,5 @@ pub async fn execute(
 
     // Execute with WebSocket streaming, through the client's own connection
     // settings (CA, client certificate, Authorization header).
-    websocket::exec_stream(client, &url_path, stdin, tty).await
+    websocket::attach_stream(client, &url_path, stdin, tty).await
 }

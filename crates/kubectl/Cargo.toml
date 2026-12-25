@@ -50,6 +50,8 @@ hyper-util = { version = "0.1", features = ["tokio"] }
 http-body-util = "0.1"
 walkdir = "2.5"
 sha2 = "0.10"
+# `util/term`: raw mode and the terminal size.
+libc = "0.2"
 
 [dev-dependencies]
 serial_test = { workspace = true }

@@ -1098,8 +1098,6 @@ pub struct TerminalStatus {
     /// Re-read container statuses from the runtime after the generated status
     /// is applied.
     pub refresh_containers: bool,
-    /// Replaces the kubelet-owned conditions; `None` keeps the prior ones.
-    pub kubelet_conditions: Option<Vec<PodCondition>>,
 }
 
 /// `base` / `max` / `factor` of `syncLoop`'s runtime-error back-off
@@ -1116,7 +1114,6 @@ impl Default for TerminalStatus {
             container_statuses: None,
             refresh_init_containers: false,
             refresh_containers: false,
-            kubelet_conditions: None,
         }
     }
 }
@@ -2581,6 +2578,17 @@ impl Kubelet {
 
     pub async fn run(self: &Arc<Self>) -> Result<()> {
         info!("Kubelet started for node: {}", self.node_name);
+        // Probe workers run on their own tickers (prober_manager.go), and a
+        // changed result syncs its pod (`handleProbeSync`).
+        let mut probe_updates = self.runtime.start_probe_workers();
+        {
+            let k = Arc::clone(self);
+            tokio::spawn(async move {
+                while let Some(pod) = probe_updates.recv().await {
+                    k.ensure_pod_worker(&pod.namespace, &pod.name).await;
+                }
+            });
+        }
         // `kl.BirthCry()` (`cmd/kubelet/app/server.go`, `RunKubelet`).
         self.birth_cry().await;
         // `cgroupVersionCheck` only warns (kubelet.go:1826-1828).
@@ -5068,7 +5076,6 @@ impl Kubelet {
                             {
                                 if *exit_code == 0 {
                                     ic.ready = true;
-                                    ic.started = Some(true);
                                 }
                             } else {
                                 // Docker removed the container — mark as completed
@@ -5085,7 +5092,6 @@ impl Kubelet {
                                     ..Default::default()
                                 });
                                 ic.ready = true;
-                                ic.started = Some(true);
                             }
                         }
                     }
@@ -5186,10 +5192,6 @@ impl Kubelet {
                 if let Some(mut p) = stored_pod_of(self.storage.as_ref(), &key, pod_uid).await {
                     let original = p.clone();
                     if let Some(ref mut status) = p.status {
-                        status.conditions = Some(Self::merge_pod_conditions(
-                            status.conditions.as_deref().unwrap_or(&[]),
-                            Self::not_ready_pod_conditions(),
-                        ));
                         if let Some(ref mut cs) = status.container_statuses {
                             for c in cs.iter_mut() {
                                 c.ready = false;
@@ -5200,6 +5202,7 @@ impl Kubelet {
                                 ic.ready = false;
                             }
                         }
+                        replace_kubelet_conditions(&original, status);
                     }
                     if !pod_status_equal(&original, &p) {
                         let _ = self.storage.update_status(&key, &p).await;
@@ -5278,7 +5281,7 @@ impl Kubelet {
                                 host_ips: status.host_i_ps.clone(),
                                 pod_ip: status.pod_ip.clone(),
                                 pod_ips: status.pod_i_ps.clone(),
-                                conditions: Self::failed_pod_conditions(),
+                                conditions: Vec::new(),
                                 container_statuses: not_ready(&status.container_statuses),
                                 init_container_statuses: not_ready(&status.init_container_statuses),
                                 ephemeral_container_statuses:
@@ -5386,6 +5389,9 @@ impl Kubelet {
         {
             return Ok(());
         }
+        // `probeManager.AddPod` (`SyncPod`, kubelet.go): before any
+        // container is started.
+        self.runtime.add_probe_workers(pod);
 
         // Stale-read guard: re-read the pod from storage to detect a concurrent
         // phase update (e.g., admission controller sets Phase::Failed between
@@ -5848,12 +5854,6 @@ impl Kubelet {
                             let init_container_statuses =
                                 self.get_init_container_statuses(&new_pod).await;
 
-                            let conditions = Self::running_write_conditions(
-                                &new_pod,
-                                container_statuses.as_deref(),
-                                init_container_statuses.as_deref(),
-                            );
-
                             let ephemeral_container_statuses = self
                                 .runtime
                                 .get_ephemeral_container_statuses(&new_pod)
@@ -5876,7 +5876,7 @@ impl Kubelet {
                                     host_ips,
                                     pod_ip,
                                     pod_ips: pod_i_ps,
-                                    conditions,
+                                    conditions: Vec::new(),
                                     container_statuses,
                                     init_container_statuses,
                                     ephemeral_container_statuses,
@@ -6277,12 +6277,6 @@ impl Kubelet {
                     let qos = Self::compute_qos_class(&new_pod);
                     let init_container_statuses = self.get_init_container_statuses(&new_pod).await;
 
-                    let conditions = Self::running_write_conditions(
-                        &new_pod,
-                        container_statuses.as_deref(),
-                        init_container_statuses.as_deref(),
-                    );
-
                     let ephemeral_container_statuses = self
                         .runtime
                         .get_ephemeral_container_statuses(&new_pod)
@@ -6305,7 +6299,7 @@ impl Kubelet {
                             host_ips,
                             pod_ip,
                             pod_ips: pod_i_ps,
-                            conditions,
+                            conditions: Vec::new(),
                             container_statuses,
                             init_container_statuses,
                             ephemeral_container_statuses,
@@ -6458,9 +6452,6 @@ impl Kubelet {
                                             message: Some("Pod completed successfully".to_string()),
                                             container_statuses: Some(container_statuses),
                                             refresh_init_containers: true,
-                                            kubelet_conditions: Some(
-                                                Self::succeeded_pod_conditions(),
-                                            ),
                                             ..Default::default()
                                         },
                                         |_| {},
@@ -6475,11 +6466,6 @@ impl Kubelet {
 
                 // For restartPolicy=Always, detect exited containers and restart them.
                 // Track restart counts and set CrashLoopBackOff when appropriate.
-                // IMPORTANT: Use has_terminated_containers() instead of get_container_statuses()
-                // to avoid running readiness probes here. Running probes twice per sync cycle
-                // (once here and once in the readiness update below) causes the probe state
-                // machine to advance twice, which can make intermittent probe results flip
-                // the ready state from true to false within a single sync cycle.
                 // Detect exited containers and restart them per restartPolicy,
                 // paced by CrashLoopBackOff. restartCount is owned by the
                 // per-container backoff map (incremented only on an actual
@@ -6625,23 +6611,8 @@ impl Kubelet {
                 if let Ok(mut container_statuses) =
                     self.get_container_statuses(&readiness_pod).await
                 {
-                    // Gate each container's `ready` on its readiness probe
-                    // (threshold + initialDelay tracked). Without this a
-                    // running container is always ready, so a failing
-                    // readiness probe never holds the pod not-ready. This
-                    // is the single per-cycle readiness eval point (the
-                    // restart path deliberately avoids probing — see the
-                    // has_terminated_containers note above).
-                    self.runtime
-                        .apply_readiness(&readiness_pod, &mut container_statuses)
-                        .await;
                     let mut init_container_statuses =
                         self.get_init_container_statuses(&readiness_pod).await;
-                    if let Some(init_statuses) = init_container_statuses.as_mut() {
-                        self.runtime
-                            .apply_readiness(&readiness_pod, init_statuses)
-                            .await;
-                    }
                     // Gates/sidecars evaluated on `readiness_pod` (re-read
                     // above), NOT the cycle-start `pod`; see
                     // evaluate_pod_readiness (#2384, #2387).
@@ -6733,7 +6704,6 @@ impl Kubelet {
                                     message: Some("Pod completed successfully".to_string()),
                                     container_statuses: Some(container_statuses),
                                     refresh_init_containers: true,
-                                    kubelet_conditions: Some(Self::succeeded_pod_conditions()),
                                     ..Default::default()
                                 },
                                 |_| {},
@@ -6912,7 +6882,6 @@ impl Kubelet {
                                     message: Some("Pod completed successfully".to_string()),
                                     container_statuses: container_statuses.clone(),
                                     refresh_init_containers: true,
-                                    kubelet_conditions: Some(Self::succeeded_pod_conditions()),
                                     ..Default::default()
                                 },
                                 Self::fixup_init_container_ready,
@@ -6935,16 +6904,6 @@ impl Kubelet {
                             "Pod {}/{} terminated (restartPolicy=Never, phase={:?})",
                             namespace, pod_name, terminal_phase
                         );
-                        // A terminal pod is never Ready. `IsPodReady` (which
-                        // the conformance suite checks) reads the Ready
-                        // CONDITION, so set it False for BOTH terminal phases
-                        // — not just Succeeded (the Failed case previously
-                        // leaked the Running conditions with Ready=True).
-                        let kubelet_conditions = if terminal_phase == Phase::Succeeded {
-                            Self::succeeded_pod_conditions()
-                        } else {
-                            Self::failed_pod_conditions()
-                        };
                         self.publish_terminal_status(
                             pod,
                             TerminalStatus {
@@ -6952,7 +6911,6 @@ impl Kubelet {
                                 message: Some(message),
                                 container_statuses: container_statuses.clone(),
                                 refresh_init_containers: true,
-                                kubelet_conditions: Some(kubelet_conditions),
                                 ..Default::default()
                             },
                             Self::fixup_init_container_ready,
@@ -7385,6 +7343,9 @@ impl Kubelet {
     async fn get_container_statuses(&self, pod: &Pod) -> Result<Vec<ContainerStatus>> {
         let mut statuses = self.runtime.get_container_statuses(pod).await?;
         self.overlay_restart_backoff(&mut statuses, pod);
+        // The probe workers run whatever the pod's phase (prober/worker.go);
+        // ours run here, at most once per `periodSeconds`.
+        self.runtime.apply_readiness(pod, &mut statuses).await;
         Ok(statuses)
     }
 
@@ -7392,6 +7353,7 @@ impl Kubelet {
     async fn get_init_container_statuses(&self, pod: &Pod) -> Option<Vec<ContainerStatus>> {
         let mut statuses = self.runtime.get_init_container_statuses(pod).await?;
         self.overlay_restart_backoff(&mut statuses, pod);
+        self.runtime.apply_readiness(pod, &mut statuses).await;
         Some(statuses)
     }
 
@@ -7408,25 +7370,36 @@ impl Kubelet {
             return Ok(());
         };
         let original = fresh.clone();
-        let status = fresh.status.get_or_insert_with(|| PodStatus {
-            phase: Some(Phase::Pending),
-            ..Default::default()
-        });
-        let containers = observed_statuses(containers, status.container_statuses.as_deref(), false);
-        if containers.iter().any(|c| !c.ready) {
-            status.conditions = Some(Self::merge_pod_conditions(
-                status.conditions.as_deref().unwrap_or(&[]),
-                Self::not_ready_pod_conditions(),
-            ));
-        }
-        status.container_statuses = Some(containers);
-        if let Some(observed) = init_containers {
-            status.init_container_statuses = Some(observed_statuses(
+        let prior = fresh.status.as_ref();
+        let containers = observed_statuses(
+            containers,
+            prior.and_then(|s| s.container_statuses.as_deref()),
+            false,
+        );
+        let init_containers = init_containers.map(|observed| {
+            observed_statuses(
                 observed,
-                status.init_container_statuses.as_deref(),
+                prior.and_then(|s| s.init_container_statuses.as_deref()),
                 true,
-            ));
+            )
+        });
+        // `generateAPIPodStatus` (kubelet.go:2001): the conditions follow from
+        // the statuses written.
+        let mut input = crate::pod_status::ApiPodStatusInput::from_prior(
+            &fresh,
+            prior
+                .and_then(|s| s.phase.clone())
+                .unwrap_or(Phase::Pending),
+            prior.and_then(|s| s.reason.clone()),
+            prior.and_then(|s| s.message.clone()),
+            self.host_ip_fields(),
+            chrono::Utc::now(),
+        );
+        input.container_statuses = Some(containers);
+        if init_containers.is_some() {
+            input.init_container_statuses = init_containers;
         }
+        fresh.status = Some(self.generate_api_pod_status(&fresh, input));
         if !pod_status_equal(&original, &fresh) {
             self.storage.update_status(&key, &fresh).await?;
         }
@@ -7456,37 +7429,6 @@ impl Kubelet {
         let m = self.terminal_finalize_failures.lock().unwrap();
         let (count, last) = m.get(key)?;
         terminal_finalize_backoff(*count).checked_sub(last.elapsed())
-    }
-
-    /// Preserve `last_transition_time` from existing conditions whose
-    /// type+status match the incoming ones. Without this every status
-    /// sync re-stamps the time → pod_status_equal returns false → write
-    /// → watch event → next sync repeats. Hot loop at ~30 Hz per pod.
-    pub fn merge_pod_conditions(
-        existing: &[PodCondition],
-        mut incoming: Vec<PodCondition>,
-    ) -> Vec<PodCondition> {
-        for new in incoming.iter_mut() {
-            if let Some(prev) = existing
-                .iter()
-                .find(|c| c.condition_type == new.condition_type && c.status == new.status)
-            {
-                new.last_transition_time = prev.last_transition_time;
-            }
-        }
-        // Preserve existing conditions this writer doesn't manage — notably the
-        // custom conditions a readinessGate refers to, supplied out-of-band via
-        // the pod status subresource. Without this the kubelet clobbers them on
-        // every status sync and the readinessGate can never be satisfied.
-        for prev in existing {
-            if !incoming
-                .iter()
-                .any(|c| c.condition_type == prev.condition_type)
-            {
-                incoming.push(prev.clone());
-            }
-        }
-        incoming
     }
 
     fn incomplete_init_container_names(
@@ -7561,7 +7503,6 @@ impl Kubelet {
             self.host_ip_fields(),
             chrono::Utc::now(),
         );
-        input.conditions = Self::not_ready_pod_conditions();
         input.container_statuses = Some(container_statuses);
         self.generate_api_pod_status(pod, input)
     }
@@ -7625,11 +7566,6 @@ impl Kubelet {
         } else {
             Phase::Pending
         };
-        let conditions = if is_port_conflict {
-            Self::failed_pod_conditions()
-        } else {
-            Self::not_ready_pod_conditions()
-        };
         // App containers blocked behind an incomplete
         // init container must report PodInitializing (not
         // ContainerCreating), and carry no init-error
@@ -7684,7 +7620,7 @@ impl Kubelet {
             host_ips: prior.and_then(|s| s.host_i_ps.clone()).or(host_ips),
             pod_ip: prior.and_then(|s| s.pod_ip.clone()),
             pod_ips: prior.and_then(|s| s.pod_i_ps.clone()),
-            conditions,
+            conditions: Vec::new(),
             container_statuses,
             init_container_statuses,
             ephemeral_container_statuses: prior
@@ -7823,7 +7759,7 @@ impl Kubelet {
                     .or(host_i_ps),
                 pod_ip: prior_status.and_then(|status| status.pod_ip.clone()),
                 pod_ips: prior_status.and_then(|status| status.pod_i_ps.clone()),
-                conditions: Self::init_failed_pod_conditions(&incomplete_inits),
+                conditions: Vec::new(),
                 container_statuses: Self::pod_initializing_container_statuses(pod),
                 init_container_statuses: init_statuses,
                 ephemeral_container_statuses: prior_status
@@ -7836,66 +7772,6 @@ impl Kubelet {
                 should_evict: None,
             },
         )
-    }
-
-    /// Build the standard pod conditions with ContainersReady and Ready set
-    /// independently. ContainersReady reflects only container/sidecar readiness;
-    /// Ready additionally requires every spec.readinessGates condition to be True
-    /// (upstream GeneratePodReadyCondition). Initialized and PodScheduled are
-    /// always True here (the pod has been admitted and its containers created).
-    fn pod_readiness_conditions(containers_ready: bool, pod_ready: bool) -> Vec<PodCondition> {
-        let now = Some(chrono::Utc::now());
-        let bool_str = |b: bool| if b { "True" } else { "False" }.to_string();
-        let not_ready_reason = |b: bool| {
-            if b {
-                (None, None)
-            } else {
-                (
-                    Some("ContainersNotReady".to_string()),
-                    Some("containers or readiness gates not ready".to_string()),
-                )
-            }
-        };
-        let (cr_reason, cr_msg) = not_ready_reason(containers_ready);
-        let (rd_reason, rd_msg) = not_ready_reason(pod_ready);
-        vec![
-            PodCondition {
-                condition_type: "Initialized".to_string(),
-                status: "True".to_string(),
-                reason: None,
-                message: None,
-                last_probe_time: None,
-                last_transition_time: now,
-                observed_generation: None,
-            },
-            PodCondition {
-                condition_type: "PodScheduled".to_string(),
-                status: "True".to_string(),
-                reason: None,
-                message: None,
-                last_probe_time: None,
-                last_transition_time: now,
-                observed_generation: None,
-            },
-            PodCondition {
-                condition_type: "ContainersReady".to_string(),
-                status: bool_str(containers_ready),
-                reason: cr_reason,
-                message: cr_msg,
-                last_probe_time: None,
-                last_transition_time: now,
-                observed_generation: None,
-            },
-            PodCondition {
-                condition_type: "Ready".to_string(),
-                status: bool_str(pod_ready),
-                reason: rd_reason,
-                message: rd_msg,
-                last_probe_time: None,
-                last_transition_time: now,
-                observed_generation: None,
-            },
-        ]
     }
 
     /// The per-sync Running-branch API status (the readiness re-evaluation
@@ -7950,27 +7826,6 @@ impl Kubelet {
         let host_ip = prior.and_then(|s| s.host_ip.clone());
         let host_ips = prior.and_then(|s| s.host_i_ps.clone());
 
-        // Time preservation is applied to kubelet-owned conditions only — the
-        // generator preserves non-kubelet conditions (e.g. DisruptionTarget)
-        // from the prior status, so they must not be merged here or they would
-        // be duplicated.
-        let prior_kubelet_conditions: Vec<PodCondition> = prior
-            .and_then(|s| s.conditions.as_ref())
-            .map(|cs| {
-                cs.iter()
-                    .filter(|c| crate::pod_status::pod_condition_by_kubelet(&c.condition_type))
-                    .cloned()
-                    .collect()
-            })
-            .unwrap_or_default();
-        let mut incoming = Vec::new();
-        crate::pod_conditions::carry_pod_ready_to_start_containers(
-            &prior_kubelet_conditions,
-            &mut incoming,
-        );
-        incoming.extend(Self::pod_readiness_conditions(containers_ready, all_ready));
-        let conditions = Self::merge_pod_conditions(&prior_kubelet_conditions, incoming);
-
         // Deliberate divergence kept from the pre-migration Running branch:
         // the message is refreshed on every sync (upstream generateAPIPodStatus
         // copies the old Reason/Message when the phase is unchanged).
@@ -7995,7 +7850,7 @@ impl Kubelet {
                 host_ips,
                 pod_ip: input_pod_ip,
                 pod_ips: input_pod_ips,
-                conditions,
+                conditions: Vec::new(),
                 container_statuses: Some(container_statuses),
                 init_container_statuses,
                 ephemeral_container_statuses,
@@ -8005,106 +7860,6 @@ impl Kubelet {
                 resize_conditions,
             },
         )
-    }
-
-    /// Conditions for the first Running status write, generated the way
-    /// upstream's `generateAPIPodStatus` does (kubelet_pods.go:1992-1994) from
-    /// the observed container statuses and the pod's existing conditions (the
-    /// readiness-gate conditions live there). Containers with a readiness probe
-    /// have not been probed yet, so they count as not ready here, as the
-    /// prober manager reports them before the first result; the per-cycle sync
-    /// then flips them. Replaces the hand-written all-True/not-ready sets.
-    fn running_write_conditions(
-        pod: &Pod,
-        container_statuses: Option<&[ContainerStatus]>,
-        init_container_statuses: Option<&[ContainerStatus]>,
-    ) -> Vec<PodCondition> {
-        let spec = pod.spec.as_ref();
-        let unprobed = |statuses: Option<&[ContainerStatus]>, probed: &dyn Fn(&str) -> bool| {
-            statuses.map(|list| {
-                list.iter()
-                    .cloned()
-                    .map(|mut s| {
-                        if probed(&s.name) {
-                            s.ready = false;
-                        }
-                        s
-                    })
-                    .collect::<Vec<_>>()
-            })
-        };
-        let regular = unprobed(container_statuses, &|n| {
-            spec.is_some_and(|sp| {
-                sp.containers
-                    .iter()
-                    .any(|c| c.name == n && c.readiness_probe.is_some())
-            })
-        });
-        let init = unprobed(init_container_statuses, &|n| {
-            spec.and_then(|sp| sp.init_containers.as_ref())
-                .is_some_and(|ics| {
-                    ics.iter().any(|c| {
-                        c.name == n
-                            && c.restart_policy.as_deref() == Some("Always")
-                            && c.readiness_probe.is_some()
-                    })
-                })
-        });
-        let existing = pod
-            .status
-            .as_ref()
-            .and_then(|s| s.conditions.as_deref())
-            .unwrap_or(&[]);
-        crate::pod_conditions::generate_pod_conditions(
-            pod,
-            existing,
-            regular.as_deref(),
-            init.as_deref(),
-            &Phase::Running,
-            chrono::Utc::now(),
-        )
-    }
-
-    fn not_ready_pod_conditions() -> Vec<PodCondition> {
-        let now = Some(chrono::Utc::now());
-        vec![
-            PodCondition {
-                condition_type: "Initialized".to_string(),
-                status: "True".to_string(),
-                reason: None,
-                message: None,
-                last_probe_time: None,
-                last_transition_time: now,
-                observed_generation: None,
-            },
-            PodCondition {
-                condition_type: "PodScheduled".to_string(),
-                status: "True".to_string(),
-                reason: None,
-                message: None,
-                last_probe_time: None,
-                last_transition_time: now,
-                observed_generation: None,
-            },
-            PodCondition {
-                condition_type: "ContainersReady".to_string(),
-                status: "False".to_string(),
-                reason: Some("ContainersNotReady".to_string()),
-                message: Some("Not all containers are ready".to_string()),
-                last_probe_time: None,
-                last_transition_time: now,
-                observed_generation: None,
-            },
-            PodCondition {
-                condition_type: "Ready".to_string(),
-                status: "False".to_string(),
-                reason: Some("ContainersNotReady".to_string()),
-                message: Some("Not all containers are ready".to_string()),
-                last_probe_time: None,
-                last_transition_time: now,
-                observed_generation: None,
-            },
-        ]
     }
 
     /// Fix up init container ready status per K8s prober_manager.go:377.
@@ -8120,153 +7875,10 @@ impl Kubelet {
                 {
                     if *exit_code == 0 {
                         ic.ready = true;
-                        ic.started = Some(true);
                     }
                 }
             }
         }
-    }
-
-    /// Build conditions for a pod that has succeeded (all containers completed successfully).
-    /// K8s ref: pkg/kubelet/status/generate.go — PodCompleted reason
-    fn succeeded_pod_conditions() -> Vec<PodCondition> {
-        let now = Some(chrono::Utc::now());
-        vec![
-            PodCondition {
-                condition_type: "Initialized".to_string(),
-                status: "True".to_string(),
-                reason: Some("PodCompleted".to_string()),
-                message: None,
-                last_probe_time: None,
-                last_transition_time: now,
-                observed_generation: None,
-            },
-            PodCondition {
-                condition_type: "PodScheduled".to_string(),
-                status: "True".to_string(),
-                reason: None,
-                message: None,
-                last_probe_time: None,
-                last_transition_time: now,
-                observed_generation: None,
-            },
-            PodCondition {
-                condition_type: "ContainersReady".to_string(),
-                status: "False".to_string(),
-                reason: Some("PodCompleted".to_string()),
-                message: None,
-                last_probe_time: None,
-                last_transition_time: now,
-                observed_generation: None,
-            },
-            PodCondition {
-                condition_type: "Ready".to_string(),
-                status: "False".to_string(),
-                reason: Some("PodCompleted".to_string()),
-                message: None,
-                last_probe_time: None,
-                last_transition_time: now,
-                observed_generation: None,
-            },
-        ]
-    }
-
-    /// Conditions for a pod that has reached the terminal `Failed` phase
-    /// (e.g. restartPolicy=Never with a non-zero container exit). Like the
-    /// Succeeded set, `Ready` and `ContainersReady` MUST be `False` —
-    /// `podutil.IsPodReady` (which the conformance suite checks) keys off the
-    /// `Ready` condition, not the container `ready` field.
-    fn failed_pod_conditions() -> Vec<PodCondition> {
-        let now = Some(chrono::Utc::now());
-        vec![
-            PodCondition {
-                condition_type: "Initialized".to_string(),
-                status: "True".to_string(),
-                reason: None,
-                message: None,
-                last_probe_time: None,
-                last_transition_time: now,
-                observed_generation: None,
-            },
-            PodCondition {
-                condition_type: "PodScheduled".to_string(),
-                status: "True".to_string(),
-                reason: None,
-                message: None,
-                last_probe_time: None,
-                last_transition_time: now,
-                observed_generation: None,
-            },
-            PodCondition {
-                condition_type: "ContainersReady".to_string(),
-                status: "False".to_string(),
-                reason: Some("PodFailed".to_string()),
-                message: None,
-                last_probe_time: None,
-                last_transition_time: now,
-                observed_generation: None,
-            },
-            PodCondition {
-                condition_type: "Ready".to_string(),
-                status: "False".to_string(),
-                reason: Some("PodFailed".to_string()),
-                message: None,
-                last_probe_time: None,
-                last_transition_time: now,
-                observed_generation: None,
-            },
-        ]
-    }
-
-    /// Build conditions for a pod whose init containers failed.
-    pub fn init_failed_pod_conditions(incomplete_init_names: &[String]) -> Vec<PodCondition> {
-        let now = Some(chrono::Utc::now());
-        let msg = if !incomplete_init_names.is_empty() {
-            format!(
-                "containers with incomplete status: [{}]",
-                incomplete_init_names.join(" ")
-            )
-        } else {
-            "Init container failed".to_string()
-        };
-        vec![
-            PodCondition {
-                condition_type: "Initialized".to_string(),
-                status: "False".to_string(),
-                reason: Some("ContainersNotInitialized".to_string()),
-                message: Some(msg.clone()),
-                last_probe_time: None,
-                last_transition_time: now,
-                observed_generation: None,
-            },
-            PodCondition {
-                condition_type: "PodScheduled".to_string(),
-                status: "True".to_string(),
-                reason: None,
-                message: None,
-                last_probe_time: None,
-                last_transition_time: now,
-                observed_generation: None,
-            },
-            PodCondition {
-                condition_type: "ContainersReady".to_string(),
-                status: "False".to_string(),
-                reason: Some("ContainersNotReady".to_string()),
-                message: Some(msg.clone()),
-                last_probe_time: None,
-                last_transition_time: now,
-                observed_generation: None,
-            },
-            PodCondition {
-                condition_type: "Ready".to_string(),
-                status: "False".to_string(),
-                reason: Some("ContainersNotReady".to_string()),
-                message: Some(msg),
-                last_probe_time: None,
-                last_transition_time: now,
-                observed_generation: None,
-            },
-        ]
     }
 
     /// The pod's `status.qosClass`, as upstream `generateAPIPodStatus` sets it
@@ -8410,12 +8022,9 @@ impl Kubelet {
         // Every app container has terminated if this is terminal, so the pod
         // has been initialized.
         let phase = crate::pod_phase::get_phase(pod, &info, false, true);
-        let (message, kubelet_conditions) = match phase {
-            Phase::Succeeded => (
-                "Pod completed successfully",
-                Self::succeeded_pod_conditions(),
-            ),
-            Phase::Failed => ("Pod failed", Self::failed_pod_conditions()),
+        let message = match phase {
+            Phase::Succeeded => "Pod completed successfully",
+            Phase::Failed => "Pod failed",
             _ => return false,
         };
         self.publish_terminal_status(
@@ -8425,7 +8034,6 @@ impl Kubelet {
                 message: Some(message.to_string()),
                 container_statuses: Some(container_statuses),
                 refresh_init_containers: true,
-                kubelet_conditions: Some(kubelet_conditions),
                 ..Default::default()
             },
             Self::fixup_init_container_ready,
@@ -8509,13 +8117,6 @@ impl Kubelet {
         if init_container_statuses.is_some() {
             status.init_container_statuses = init_container_statuses;
         }
-        if let Some(kubelet_conditions) = terminal.kubelet_conditions {
-            // Replace the kubelet-owned conditions, keep the others
-            // (kubelet_pods.go:1957-1962).
-            let conditions = status.conditions.get_or_insert_with(Vec::new);
-            conditions.retain(|c| !crate::pod_status::pod_condition_by_kubelet(&c.condition_type));
-            conditions.extend(kubelet_conditions);
-        }
         adjust(&mut status);
         p.status = Some(status);
         if terminal.refresh_containers {
@@ -8525,6 +8126,21 @@ impl Kubelet {
                     status.container_statuses = Some(cs);
                 }
             }
+        }
+        // `UpdatePodStatus` over what `adjust` and the refresh left, then the
+        // conditions follow the statuses actually published
+        // (kubelet_pods.go:1961, :1992-2012).
+        if let Some(ref mut status) = p.status {
+            for statuses in [
+                &mut status.container_statuses,
+                &mut status.init_container_statuses,
+            ]
+            .into_iter()
+            .flatten()
+            {
+                self.runtime.apply_readiness_results(pod, statuses);
+            }
+            replace_kubelet_conditions(&original, status);
         }
         // The host-IP block of `generateAPIPodStatus`
         // (kubelet_pods.go:2005-2040): sets HostIP/HostIPs, lets hostNetwork
@@ -8667,6 +8283,16 @@ impl Kubelet {
             .resize
             .resize_conditions_for_status(&pod.metadata.uid, pod_is_terminal);
         self.set_sandbox_condition(pod, &mut input);
+        // `probeManager.UpdatePodStatus`, before the conditions are generated.
+        for statuses in [
+            &mut input.container_statuses,
+            &mut input.init_container_statuses,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            self.runtime.apply_readiness_results(pod, statuses);
+        }
         crate::pod_status::generate_api_pod_status(pod, input)
     }
 
@@ -9314,6 +8940,32 @@ impl Kubelet {
         }
         out
     }
+}
+
+/// Swap `status`'s kubelet-owned conditions for ones regenerated from the
+/// statuses and phase it carries. The status manager's resize conditions and
+/// the conditions others own stay (kubelet_pods.go:1957-1980).
+fn replace_kubelet_conditions(prior: &Pod, status: &mut PodStatus) {
+    let phase = status.phase.clone().unwrap_or(Phase::Pending);
+    let mut conditions = status.conditions.take().unwrap_or_default();
+    let generated = crate::pod_conditions::regenerate_kubelet_conditions(
+        prior,
+        &conditions,
+        &conditions,
+        status.container_statuses.as_deref(),
+        status.init_container_statuses.as_deref(),
+        &phase,
+        chrono::Utc::now(),
+    );
+    conditions.retain(|c| {
+        !crate::pod_status::pod_condition_by_kubelet(&c.condition_type)
+            || matches!(
+                c.condition_type.as_str(),
+                "PodResizePending" | "PodResizeInProgress"
+            )
+    });
+    conditions.extend(generated);
+    status.conditions = Some(conditions);
 }
 
 pub use crate::managed_hosts::build_managed_hosts_content;

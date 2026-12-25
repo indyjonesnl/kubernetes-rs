@@ -302,6 +302,65 @@ pub fn carry_pod_ready_to_start_containers(existing: &[PodCondition], out: &mut 
     }
 }
 
+/// The kubelet-owned conditions of one status write, regenerated from the
+/// statuses and phase being written, as `generateAPIPodStatus` does on every
+/// call. Nothing is carried over from the prior status except transition times
+/// (`updateLastTransitionTime`, status_manager.go). A
+/// `PodReadyToStartContainers` in `supplied` wins over the prior one: its
+/// generator needs the runtime's sandbox state, which only the caller has.
+/// `written` is the rest of the condition set this status carries: the
+/// readiness gates are read from it (`s.Conditions` at
+/// `GeneratePodReadyCondition`, kubelet_pods.go).
+pub fn regenerate_kubelet_conditions(
+    pod: &Pod,
+    supplied: &[PodCondition],
+    written: &[PodCondition],
+    container_statuses: Option<&[ContainerStatus]>,
+    init_container_statuses: Option<&[ContainerStatus]>,
+    phase: &Phase,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Vec<PodCondition> {
+    let existing = pod
+        .status
+        .as_ref()
+        .and_then(|s| s.conditions.as_deref())
+        .unwrap_or_default();
+    // Others' conditions as they are about to be written; the kubelet-owned
+    // ones of the prior status, for the sandbox carry-over.
+    let basis: Vec<PodCondition> = written
+        .iter()
+        .filter(|c| !crate::pod_status::pod_condition_by_kubelet(&c.condition_type))
+        .chain(
+            existing
+                .iter()
+                .filter(|c| crate::pod_status::pod_condition_by_kubelet(&c.condition_type)),
+        )
+        .cloned()
+        .collect();
+    let mut out = generate_pod_conditions(
+        pod,
+        &basis,
+        container_statuses,
+        init_container_statuses,
+        phase,
+        now,
+    );
+    const SANDBOX: &str = "PodReadyToStartContainers";
+    if let Some(c) = supplied.iter().find(|c| c.condition_type == SANDBOX) {
+        out.retain(|c| c.condition_type != SANDBOX);
+        out.insert(0, c.clone());
+    }
+    for c in out.iter_mut() {
+        if let Some(prev) = existing
+            .iter()
+            .find(|p| p.condition_type == c.condition_type && p.status == c.status)
+        {
+            c.last_transition_time = prev.last_transition_time.or(c.last_transition_time);
+        }
+    }
+    out
+}
+
 /// `generateAPIPodStatus` (pkg/kubelet/kubelet_pods.go:1992-1994) from
 /// `allContainerStatuses := append(s.InitContainerStatuses, s.ContainerStatuses...)`
 /// and `s.Conditions` (the Ready generator reads the readiness-gate conditions
@@ -360,6 +419,30 @@ mod tests {
             "spec": v
         }))
         .unwrap()
+    }
+
+    /// `GeneratePodReadyCondition` reads the gates from the conditions being
+    /// written, not from the prior status.
+    #[test]
+    fn readiness_gates_are_read_from_the_written_conditions() {
+        let mut p = pod(json!({
+            "containers": [{"name": "a", "image": "i"}],
+            "readinessGates": [{"conditionType": "g"}]
+        }));
+        let gate = |status: &str| -> PodCondition {
+            serde_json::from_value(json!({"type": "g", "status": status})).unwrap()
+        };
+        p.status = Some(serde_json::from_value(json!({"conditions": [gate("False")]})).unwrap());
+        let c = regenerate_kubelet_conditions(
+            &p,
+            &[],
+            &[gate("True")],
+            Some(&[cs("a", true, true)]),
+            None,
+            &Phase::Running,
+            chrono::Utc::now(),
+        );
+        assert_eq!(by_type(&c, "Ready").status, "True");
     }
 
     #[test]

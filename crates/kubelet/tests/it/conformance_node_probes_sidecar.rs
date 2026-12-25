@@ -14,7 +14,7 @@ use kubernetes_rs_common::resources::{Container, ContainerStatus, Event, Pod, Po
 use kubernetes_rs_cri::fake::FakeCri;
 use kubernetes_rs_cri::v1::ContainerState;
 use kubernetes_rs_kubelet::cri_runtime::translate::labels;
-use kubernetes_rs_kubelet::cri_runtime::CriContainerRuntime;
+use kubernetes_rs_kubelet::cri_runtime::{CriContainerRuntime, ProbedPod};
 use kubernetes_rs_storage::{Storage, StorageBackend};
 
 const SIDECAR_ID: &str = "sidecar-1";
@@ -76,6 +76,9 @@ async fn publish(rt: &CriContainerRuntime, pod: &mut Pod) {
     let mut statuses = rt.get_init_container_statuses(pod).await.unwrap();
     // The fake's `add_container` stores no CRI metadata to name it by.
     statuses[0].name = "sidecar".into();
+    // `AddPod`, then `UpdatePodStatus` as every published status gets it.
+    rt.add_probe_workers(pod);
+    rt.apply_readiness_results(pod, &mut statuses);
     pod.status = Some(PodStatus {
         init_container_statuses: Some(statuses),
         ..Default::default()
@@ -213,8 +216,9 @@ async fn sidecar_restarted_by_liveness_after_startup_enables_it() {
     let (fake, rt, _tmp) = runtime_with_sidecar(&mut pod, 20).await;
     fake.set_exec_exit_code("/bin/false", 1);
 
-    rt.check_liveness(&pod).await.unwrap(); // startup passes, liveness enabled
+    rt.check_liveness(&pod).await.unwrap(); // startup passes
     assert_eq!(sidecar_state(&fake), ContainerState::ContainerRunning);
+    publish(&rt, &mut pod).await; // `Started`, which enables liveness
     rt.check_liveness(&pod).await.unwrap(); // liveness runs and fails
     assert_eq!(sidecar_state(&fake), ContainerState::ContainerExited);
 }
@@ -249,6 +253,7 @@ async fn sidecar_not_started_or_ready_until_startup_probe_succeeds() {
     fake.set_exec_exit_code("/tmp/startup", 0);
     tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
     rt.check_liveness(&pod).await.unwrap();
+    publish(&rt, &mut pod).await; // `Started`, which enables readiness
     let mut st = [status()];
     rt.apply_readiness(&pod, &mut st).await;
     assert_eq!(st[0].started, Some(true));
@@ -533,6 +538,9 @@ async fn probe_state_is_keyed_by_pod_uid() {
     assert_eq!(started(&second).await, Some(true));
 
     rt.retain_probe_states(&std::collections::HashSet::from(["uid-2".to_string()]));
+    // The first pod's workers and results are gone: a new worker starts over.
+    assert_eq!(started(&first).await, Some(true));
+    rt.add_probe_workers(&first);
     assert_eq!(started(&first).await, Some(false));
     assert_eq!(started(&second).await, Some(true));
 }
@@ -674,10 +682,71 @@ async fn readiness_is_kept_across_a_kubelet_restart_only_for_a_ready_pod() {
         let (fake, _rt, _tmp) = runtime_with_sidecar(&mut pod, age).await;
         set_pod_ready(&mut pod, pod_ready);
         let (rt, _tmp2) = restarted_kubelet(&fake).await;
+        // `AddPod`: without a readiness worker the container counts as ready.
+        rt.add_probe_workers(&pod);
         assert_eq!(
             started_and_ready(&rt, &pod).await,
             (Some(true), ready),
             "age={age} pod Ready={pod_ready}"
         );
     }
+}
+
+/// `worker.run` (prober/worker.go): the worker probes on its own
+/// `periodSeconds` ticker, so a ready sidecar whose probe starts failing turns
+/// not ready without another pod sync probing it, and each changed result asks
+/// for the pod to be synced (`handleProbeSync`).
+#[tokio::test]
+async fn readiness_worker_probes_without_a_pod_sync() {
+    let readiness = exec_probe_with(
+        &["/bin/cat", "/tmp/ready"],
+        serde_json::json!({"periodSeconds": 1, "failureThreshold": 1}),
+    );
+    let mut pod = sidecar_pod(None, Some(readiness), None);
+    let (fake, rt, _tmp) = runtime_with_sidecar(&mut pod, 60).await;
+    let mut updates = rt.start_probe_workers();
+    fake.set_exec_exit_code("/tmp/ready", 0);
+    publish(&rt, &mut pod).await;
+
+    wait_for_update(&mut updates).await;
+    assert!(published_after_update(&rt, &pod).ready);
+    fake.set_exec_exit_code("/tmp/ready", 1);
+    wait_for_update(&mut updates).await;
+    assert!(!published_after_update(&rt, &pod).ready);
+    rt.retain_probe_states(&Default::default());
+}
+
+/// A startup success asks for the sync that publishes `Started`.
+#[tokio::test]
+async fn startup_result_asks_for_a_pod_sync() {
+    let startup = exec_probe_with(&["/bin/true"], serde_json::json!({"periodSeconds": 1}));
+    let mut pod = sidecar_pod(Some(startup), None, None);
+    let (_fake, rt, _tmp) = runtime_with_sidecar(&mut pod, 1).await;
+    let mut updates = rt.start_probe_workers();
+    publish(&rt, &mut pod).await;
+
+    wait_for_update(&mut updates).await;
+    assert_eq!(published_after_update(&rt, &pod).started, Some(true));
+    rt.retain_probe_states(&Default::default());
+}
+
+async fn wait_for_update(updates: &mut tokio::sync::mpsc::UnboundedReceiver<ProbedPod>) {
+    let update = tokio::time::timeout(std::time::Duration::from_secs(10), updates.recv())
+        .await
+        .expect("no probe update")
+        .unwrap();
+    assert_eq!(update.name, "startup-sidecar");
+}
+
+/// The sidecar status the sync for an update publishes.
+fn published_after_update(rt: &CriContainerRuntime, pod: &Pod) -> ContainerStatus {
+    let mut statuses = pod
+        .status
+        .as_ref()
+        .unwrap()
+        .init_container_statuses
+        .clone()
+        .unwrap();
+    rt.apply_readiness_results(pod, &mut statuses);
+    statuses.remove(0)
 }

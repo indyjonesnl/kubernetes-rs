@@ -15,4 +15,4 @@ pub mod runtime;
 pub mod status;
 pub mod translate;
 
-pub use runtime::{CriContainerRuntime, CriRuntimeError};
+pub use runtime::{CriContainerRuntime, CriRuntimeError, ProbeState, ProbedPod};

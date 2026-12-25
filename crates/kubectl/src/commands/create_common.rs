@@ -174,7 +174,9 @@ pub fn print_obj(obj: &Value, output: &str, dry_run: DryRunStrategy) -> Result<S
 /// anything is sent: an unknown format must not create an object first.
 pub fn create_printer(output: &str) -> Result<Option<OutputFormat>> {
     let lower = output.to_lowercase();
-    if matches!(lower.as_str(), "" | "json" | "yaml" | "name") {
+    if matches!(lower.as_str(), "" | "json" | "yaml" | "name")
+        || (lower == "kyaml" && crate::commands::get::kyaml_enabled())
+    {
         return printer(Some(&lower));
     }
     let format = output.split_once('=').map_or(output, |(f, _)| f);
@@ -197,7 +199,7 @@ pub fn create_printer(output: &str) -> Result<Option<OutputFormat>> {
         return Ok(format);
     }
     anyhow::bail!(
-        "unable to match a printer suitable for the output format \"{output}\", allowed formats are: go-template,go-template-file,json,jsonpath,jsonpath-as-json,jsonpath-file,name,template,templatefile,yaml"
+        "unable to match a printer suitable for the output format \"{output}\", allowed formats are: go-template,go-template-file,json,jsonpath,jsonpath-as-json,jsonpath-file,kyaml,name,template,templatefile,yaml"
     )
 }
 
@@ -215,6 +217,11 @@ pub fn print_obj_with_operation(obj: &Value, output: &str, operation: &str) -> R
             omit_managed_fields(&mut o);
             Ok(serde_yaml::to_string(&o)?)
         }
+        "kyaml" if crate::commands::get::kyaml_enabled() => {
+            let mut o = obj.clone();
+            omit_managed_fields(&mut o);
+            crate::printers::kyaml::to_kyaml(&o)
+        }
         "name" => print_name(obj, ""),
         "" => print_name(obj, operation),
         _ if output
@@ -229,7 +236,7 @@ pub fn print_obj_with_operation(obj: &Value, output: &str, operation: &str) -> R
             Ok(String::from_utf8_lossy(&out).into_owned())
         }
         other => anyhow::bail!(
-            "unable to match a printer suitable for the output format \"{other}\", allowed formats are: json,yaml,name"
+            "unable to match a printer suitable for the output format \"{other}\", allowed formats are: json,kyaml,yaml,name"
         ),
     }
 }
@@ -325,7 +332,7 @@ impl CreateSubcommandOptions {
                 m.insert("namespace".into(), Value::String(self.namespace.clone()));
             }
         }
-        let format = create_printer(&self.output)?;
+        let format = create_printer(&self.output)?.map(OutputFormat::typed);
         let mut out = Vec::new();
         print_object(
             &mut out,

@@ -860,6 +860,17 @@ mod get_test {
 
         #[test]
         fn test_output_format_error_message_includes_supported_formats() {
+            // json_yaml_flags.go:56, name_flags.go:61: these four lowercase.
+            for (given, format) in [
+                ("JSON", OutputFormat::Json),
+                ("Yaml", OutputFormat::Yaml),
+                ("KYAML", OutputFormat::Kyaml),
+                ("Name", OutputFormat::Name),
+            ] {
+                assert_eq!(OutputFormat::from_str(given).unwrap(), format);
+            }
+            assert!(OutputFormat::from_str("Wide").is_err());
+
             let result = OutputFormat::from_str("xml");
             assert!(result.is_err());
             let err_msg = result.unwrap_err().to_string();

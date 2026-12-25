@@ -391,13 +391,16 @@ pub async fn execute(
                 .context("Failed to get user identity")?;
 
             if let Some(fmt) = output {
-                match fmt.as_str() {
+                match super::get::canonical_format(fmt.as_str()).as_str() {
                     "json" => println!("{}", serde_json::to_string_pretty(&result)?),
                     "yaml" => println!("{}", serde_yaml::to_string(&result)?),
                     // A template that cannot be parsed fails the command
                     // (`ToPrinter` in whoami.go `Complete`).
-                    o if super::get::is_template_format(o) => {
-                        super::get::format_output(&result, &super::get::OutputFormat::from_str(o)?)?
+                    o if (o == "kyaml" && super::get::kyaml_enabled())
+                        || super::get::is_template_format(o) =>
+                    {
+                        let format = super::get::OutputFormat::from_str(o)?.typed();
+                        super::get::format_output(&result, &format)?
                     }
                     _ => println!("{}", serde_json::to_string_pretty(&result)?),
                 }

@@ -128,7 +128,7 @@ pub async fn execute_with_options(client: &ApiClient, options: &ApplyOptions) ->
     let print_at_end = options
         .output
         .as_deref()
-        .is_some_and(|o| !o.is_empty() && o != "name");
+        .is_some_and(|o| !o.is_empty() && !o.eq_ignore_ascii_case("name"));
     let mut applied: Vec<ApplyResult> = Vec::new();
 
     // `GetObjects`: everything is read and passed through the builder's
@@ -364,7 +364,8 @@ impl ApplyResult {
 }
 
 pub fn format_output(result: &ApplyResult, options: &ApplyOptions) -> Result<()> {
-    match options.output.as_deref() {
+    let output = options.output.as_deref().map(super::get::canonical_format);
+    match output.as_deref() {
         Some("json") => {
             if let Ok(pretty) = serde_json::to_string_pretty(&result.response) {
                 println!("{}", pretty);

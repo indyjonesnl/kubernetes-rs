@@ -259,12 +259,13 @@ pub fn view(a: &ViewArgs, out: &mut dyn Write) -> Result<()> {
         format,
         OutputFormat::Json
             | OutputFormat::Yaml
+            | OutputFormat::Kyaml
             | OutputFormat::JsonPath(_)
             | OutputFormat::JsonPathAsJson(_)
             | OutputFormat::GoTemplate(_)
     ) {
         bail!(
-            "unable to match a printer suitable for the output format \"{}\", allowed formats are: go-template,go-template-file,json,jsonpath,jsonpath-as-json,jsonpath-file,template,templatefile,yaml",
+            "unable to match a printer suitable for the output format \"{}\", allowed formats are: go-template,go-template-file,json,jsonpath,jsonpath-as-json,jsonpath-file,kyaml,template,templatefile,yaml",
             o.unwrap_or("")
         );
     }
@@ -284,6 +285,9 @@ pub fn view(a: &ViewArgs, out: &mut dyn Write) -> Result<()> {
 /// `PrintFlags.ToPrinter().PrintObj` for the configuration files kubectl keeps.
 pub(crate) fn print_value(format: &OutputFormat, value: &Value, out: &mut dyn Write) -> Result<()> {
     match format {
+        OutputFormat::Kyaml => {
+            write!(out, "{}", crate::printers::kyaml::to_kyaml_typed(value)?)?;
+        }
         OutputFormat::Json => {
             let formatter = serde_json::ser::PrettyFormatter::with_indent(b"    ");
             let mut ser = serde_json::Serializer::with_formatter(&mut *out, formatter);

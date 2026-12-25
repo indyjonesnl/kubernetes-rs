@@ -221,7 +221,7 @@ pub async fn execute(
     a: &TaintArgs,
     out: &mut dyn Write,
 ) -> Result<()> {
-    let format = printer(a.output.as_deref())?;
+    let format = printer(a.output.as_deref())?.map(super::get::OutputFormat::typed);
     let validation = get_validation_directive(&a.validate)?;
 
     let is_taint = |s: &str| s.contains('=') || s.contains(':') || s.ends_with('-');

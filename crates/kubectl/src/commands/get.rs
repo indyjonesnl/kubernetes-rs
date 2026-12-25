@@ -16,6 +16,10 @@ pub enum OutputFormat {
     Table,
     Json,
     Yaml,
+    /// `-o kyaml` (`KYAMLPrinter`) of an unstructured object.
+    Kyaml,
+    /// `-o kyaml` of a typed object; see [`OutputFormat::typed`].
+    KyamlTyped,
     Wide,
     Name,
     JsonPath(String),
@@ -89,7 +93,7 @@ pub fn template_output(output: Option<String>, template: Option<String>) -> Resu
         .is_some_and(|(name, _)| TEMPLATE_ARGUMENT_FORMATS.contains(&name))
     {
         anyhow::bail!(
-            "unable to match a printer suitable for the output format {format:?}, allowed formats are: {},json,name,wide,yaml",
+            "unable to match a printer suitable for the output format {format:?}, allowed formats are: {},json,kyaml,name,wide,yaml",
             TEMPLATE_ARGUMENT_FORMATS.join(",")
         );
     }
@@ -97,6 +101,24 @@ pub fn template_output(output: Option<String>, template: Option<String>) -> Resu
 }
 
 /// `GoTemplatePrintFlags.ToPrinter` for `<format>[=<template or file>]`.
+/// `KUBECTL_KYAML` gates `-o kyaml`, on unless set to `false`
+/// (genericclioptions/json_yaml_flags.go:36).
+pub(crate) fn kyaml_enabled() -> bool {
+    std::env::var("KUBECTL_KYAML").map_or(true, |v| !v.eq_ignore_ascii_case("false"))
+}
+
+/// `output` as the printers see it: `JSONYamlPrintFlags.ToPrinter`
+/// (json_yaml_flags.go:56) and `NamePrintFlags.ToPrinter` (name_flags.go:61)
+/// lowercase the format; every other printer matches it as given.
+pub(crate) fn canonical_format(output: &str) -> String {
+    let lower = output.to_lowercase();
+    if matches!(lower.as_str(), "json" | "yaml" | "kyaml" | "name") {
+        lower
+    } else {
+        output.to_string()
+    }
+}
+
 fn go_template_format(output: &str) -> Option<Result<OutputFormat>> {
     let (format, value) = output.split_once('=').unwrap_or((output, ""));
     if !TEMPLATE_FORMATS.contains(&format) {
@@ -139,14 +161,32 @@ pub(crate) fn write_go_template(
 }
 
 impl OutputFormat {
+    /// For the commands that print typed objects (builders `WithScheme`, typed
+    /// clients), not `Unstructured()` ones: only KYAML tells them apart.
+    ///
+    /// `set env` (set_env.go:288, :360), `rollout` (rollout_history.go:145,
+    /// rollout_pause.go:136, rollout_restart.go:147, rollout_resume.go:140,
+    /// rollout_undo.go:143) and `taint` (taint.go:189) are typed, although
+    /// they are held as `Value` here: `Builder.WithScheme` decodes through
+    /// `UniversalDecoder` into Go structs (cli-runtime resource/builder.go:345).
+    /// Only `Builder.Unstructured` (:308) yields maps.
+    pub(crate) fn typed(self) -> Self {
+        match self {
+            Self::Kyaml => Self::KyamlTyped,
+            other => other,
+        }
+    }
+
     #[allow(clippy::should_implement_trait)]
     pub fn from_str(s: &str) -> Result<Self> {
         if let Some(format) = go_template_format(s) {
             return format;
         }
-        match s {
+        match canonical_format(s).as_str() {
             "json" => Ok(Self::Json),
             "yaml" => Ok(Self::Yaml),
+            // json_yaml_flags.go:36, :68.
+            "kyaml" if kyaml_enabled() => Ok(Self::Kyaml),
             "wide" => Ok(Self::Wide),
             "name" => Ok(Self::Name),
             _ if s.starts_with("custom-columns=") => {
@@ -215,6 +255,14 @@ pub fn format_output<T: Serialize>(resource: &T, format: &OutputFormat) -> Resul
         }
         OutputFormat::Yaml => {
             println!("{}", serde_yaml::to_string(resource)?);
+        }
+        OutputFormat::Kyaml => {
+            let value = serde_json::to_value(resource)?;
+            print!("{}", crate::printers::kyaml::to_kyaml(&value)?);
+        }
+        OutputFormat::KyamlTyped => {
+            let value = serde_json::to_value(resource)?;
+            print!("{}", crate::printers::kyaml::to_kyaml_typed(&value)?);
         }
         OutputFormat::JsonPath(expr) => {
             let value = serde_json::to_value(resource)?;
@@ -529,7 +577,14 @@ pub fn format_labels(labels: &Option<std::collections::HashMap<String, String>>)
 /// `OmitManagedFieldsPrinter` (cli-runtime printers/managedfields.go:45), which
 /// only the JSON and YAML printers are wrapped in (json_yaml_flags.go:74).
 fn omit_managed_fields_for(format: &OutputFormat, show: bool) -> bool {
-    !show && matches!(format, OutputFormat::Json | OutputFormat::Yaml)
+    !show
+        && matches!(
+            format,
+            OutputFormat::Json
+                | OutputFormat::Yaml
+                | OutputFormat::Kyaml
+                | OutputFormat::KyamlTyped
+        )
 }
 
 /// Objects that are printed and then not watched: `Result.Watch`

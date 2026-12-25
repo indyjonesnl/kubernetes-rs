@@ -433,7 +433,7 @@ pub async fn run(client: &ApiClient, o: &EnvOptions, out: &mut dyn Write) -> Res
         );
     };
     let dry_run = super::label::validate_dry_run(&o.dry_run).map_err(anyhow::Error::msg)?;
-    let format = printer(o.output.as_deref())?;
+    let format = printer(o.output.as_deref())?.map(super::get::OutputFormat::typed);
     if o.local && dry_run == "server" {
         bail!("cannot specify --local and --dry-run=server - did you mean --dry-run=client?");
     }

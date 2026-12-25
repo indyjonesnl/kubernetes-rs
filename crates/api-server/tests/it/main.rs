@@ -151,6 +151,7 @@ mod generic_leftovers_store_test;
 mod handler_sources;
 mod handlers_unit;
 mod health_any_method_test;
+mod hpa_admission_conversion_test;
 mod hpa_default_minreplicas_test;
 mod hpa_status_validation_test;
 mod hpa_store_test;

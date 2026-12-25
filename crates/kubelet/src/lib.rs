@@ -6,6 +6,7 @@ pub mod certificate;
 pub mod cli;
 pub mod container_statuses;
 pub mod cri_stats_provider;
+pub mod declared_features;
 pub mod devicemanager;
 pub mod dra;
 pub mod dra_plugin;

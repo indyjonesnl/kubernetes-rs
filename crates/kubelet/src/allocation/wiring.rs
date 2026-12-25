@@ -33,6 +33,9 @@ use super::state::{NoopStateCheckpoint, State, StateCheckpoint};
 use crate::events::{self, EventSink};
 use crate::podcertificate::wiring::PodDelta;
 
+/// The only CPU manager policy the kubelet runs.
+pub(crate) const CPU_MANAGER_POLICY: &str = "none";
+
 /// `resizeOperationForResources` (kubelet.go:2927-2941).
 fn resize_operation(new: &Quantity, old: &Quantity) -> Option<&'static str> {
     if new.is_zero() && !old.is_zero() {
@@ -532,7 +535,7 @@ pub fn build_resize_lifecycle<S: kubernetes_rs_storage::Storage + ?Sized + 'stat
     manager.set_resize_config(ResizeConfig {
         // `cm.NodeConfig` defaults: the kubelet runs neither the static CPU
         // manager nor the Static memory manager.
-        cpu_manager_policy: "none".to_string(),
+        cpu_manager_policy: CPU_MANAGER_POLICY.to_string(),
         memory_manager_policy: "None".to_string(),
         node_allocatable_absolute: w
             .node_allocatable

@@ -360,3 +360,276 @@ mod tests {
         }
     }
 }
+
+/// The last steps of `Kustomizer.Run` (vendor/sigs.k8s.io/kustomize/api):
+/// `IgnoreLocal`, `applySortOrder`, `AsYaml`, and what `Append` and
+/// `dropBadNodes` reject.
+mod output {
+    use kubernetes_rs_kubectl::commands::kustomize::build_yaml;
+
+    fn root(kustomization: &str, resources: &str) -> tempfile::TempDir {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("kustomization.yaml"), kustomization).unwrap();
+        std::fs::write(d.path().join("r.yaml"), resources).unwrap();
+        d
+    }
+
+    fn object(kind: &str, name: &str) -> String {
+        format!("apiVersion: v1\nkind: {kind}\nmetadata:\n  name: {name}\n---\n")
+    }
+
+    /// The `kind name` of every document, in output order.
+    fn order(yaml: &str) -> Vec<String> {
+        serde_yaml::Deserializer::from_str(yaml)
+            .map(|d| {
+                let v: serde_yaml::Value = serde::Deserialize::deserialize(d).unwrap();
+                format!(
+                    "{} {}",
+                    v["kind"].as_str().unwrap(),
+                    v["metadata"]["name"].as_str().unwrap()
+                )
+            })
+            .collect()
+    }
+
+    fn mixed() -> String {
+        [
+            ("ValidatingWebhookConfiguration", "w"),
+            ("Deployment", "d"),
+            ("Widget", "x"),
+            ("Service", "s"),
+            ("ConfigMap", "b"),
+            ("ConfigMap", "a"),
+            ("Namespace", "n"),
+        ]
+        .map(|(k, n)| object(k, n))
+        .concat()
+    }
+
+    #[test]
+    fn legacy_order_is_the_default() {
+        let d = root("resources: [r.yaml]\n", &mixed());
+        assert_eq!(
+            order(&build_yaml(d.path()).unwrap()),
+            [
+                "Namespace n",
+                "ConfigMap a",
+                "ConfigMap b",
+                "Service s",
+                "Deployment d",
+                "Widget x",
+                "ValidatingWebhookConfiguration w",
+            ]
+        );
+    }
+
+    #[test]
+    fn sort_options_override_the_order() {
+        let d = root(
+            "resources: [r.yaml]\nsortOptions:\n  order: fifo\n",
+            &mixed(),
+        );
+        assert_eq!(order(&build_yaml(d.path()).unwrap())[1], "Deployment d");
+
+        let d = root(
+            "resources: [r.yaml]\nsortOptions:\n  order: legacy\n  legacySortOptions:\n    orderFirst: [Widget]\n    orderLast: [Namespace]\n",
+            &mixed(),
+        );
+        let got = order(&build_yaml(d.path()).unwrap());
+        assert_eq!(got.first().unwrap(), "Widget x");
+        assert_eq!(got.last().unwrap(), "Namespace n");
+
+        for (options, error) in [
+            ("{}", "the field 'sortOptions.order' must be one of [fifo, legacy]"),
+            (
+                "{order: fifo, legacySortOptions: {}}",
+                "the field 'sortOptions.legacySortOptions' is set but the selected sort order is 'fifo', not 'legacy'",
+            ),
+        ] {
+            let d = root(
+                &format!("resources: [r.yaml]\nsortOptions: {options}\n"),
+                &mixed(),
+            );
+            assert_eq!(build_yaml(d.path()).unwrap_err().to_string(), error);
+        }
+    }
+
+    #[test]
+    fn keys_are_sorted_as_go_yaml_sorts_them() {
+        let d = root(
+            "resources: [r.yaml]\n",
+            "metadata:\n  name: a\nkind: ConfigMap\ndata:\n  k10: x\n  k2: x\n  ab: x\n  a.b: x\napiVersion: v1\n",
+        );
+        assert_eq!(
+            build_yaml(d.path()).unwrap(),
+            "apiVersion: v1\ndata:\n  a.b: x\n  ab: x\n  k2: x\n  k10: x\nkind: ConfigMap\nmetadata:\n  name: a\n"
+        );
+    }
+
+    #[test]
+    fn local_config_objects_are_dropped() {
+        let local = "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: local\n  annotations:\n    config.kubernetes.io/local-config: \"true\"\n---\n";
+        let kept = "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: kept\n  annotations:\n    config.kubernetes.io/local-config: \"false\"\n";
+        let bare = "---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: unquoted\n  annotations:\n    config.kubernetes.io/local-config: false\n";
+        let d = root("resources: [r.yaml]\n", &format!("{local}{kept}{bare}"));
+        assert_eq!(
+            order(&build_yaml(d.path()).unwrap()),
+            ["ConfigMap kept", "ConfigMap unquoted"]
+        );
+        // Kept annotations are strings in the output.
+        assert!(!build_yaml(d.path())
+            .unwrap()
+            .contains("local-config: false"));
+        // The text decides, not the boolean it parses as.
+        let shouting = format!("{local}{kept}{}", bare.replace("false", "FALSE"));
+        let d = root("resources: [r.yaml]\n", &shouting);
+        assert_eq!(order(&build_yaml(d.path()).unwrap()), ["ConfigMap kept"]);
+        // `items` of any shape is just a field.
+        for items in ["not-a-list", "{a: 1}", "[1, [2]]", "3"] {
+            let widget = format!(
+                "{}items: {items}\n",
+                bare.replace("false", "FALSE").replace("unquoted", "widget")
+            );
+            let d = root("resources: [r.yaml]\n", &format!("{kept}{widget}"));
+            assert_eq!(order(&build_yaml(d.path()).unwrap()), ["ConfigMap kept"]);
+        }
+    }
+
+    #[test]
+    fn only_string_keys_reach_the_output() {
+        let cm = "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: a\n";
+        for data in [
+            "data:\n  10: ten\n",
+            "data:\n  true: t\n",
+            "data:\n  ~: n\n",
+        ] {
+            let d = root("resources: [r.yaml]\n", &format!("{cm}{data}"));
+            let error = format!("{:#}", build_yaml(d.path()).unwrap_err());
+            assert!(error.contains("json: unsupported type"), "{error}");
+        }
+        // The keys of the object itself are read as text.
+        let d = root("resources: [r.yaml]\n", &format!("{cm}7: seven\n"));
+        assert!(build_yaml(d.path()).unwrap().starts_with("'7': seven\n"));
+        // `keyList.Less` has cycles; they must not upset the sort.
+        let keys: String = (0..300)
+            .map(|i| format!("  a{i}: x\n  a{i}b{}: x\n", i % 9))
+            .collect();
+        let d = root("resources: [r.yaml]\n", &format!("{cm}data:\n{keys}"));
+        assert!(build_yaml(d.path()).is_ok());
+    }
+
+    #[test]
+    fn local_objects_count_as_duplicates_until_the_root_drops_them() {
+        let real = object("ConfigMap", "a");
+        let local =
+            format!("{real}  annotations:\n    config.kubernetes.io/local-config: \"true\"\n");
+        let d = root("resources: [r.yaml]\n", &format!("{local}---\n{real}"));
+        assert!(build_yaml(d.path()).is_err());
+        // A base does not drop its local objects either.
+        let d = root("resources: [base, r.yaml]\n", &real);
+        std::fs::create_dir(d.path().join("base")).unwrap();
+        std::fs::write(
+            d.path().join("base/kustomization.yaml"),
+            "resources: [r.yaml]\n",
+        )
+        .unwrap();
+        std::fs::write(d.path().join("base/r.yaml"), &local).unwrap();
+        assert!(build_yaml(d.path()).is_err());
+    }
+
+    #[test]
+    fn scope_of_a_custom_type_comes_only_from_openapi() {
+        let global = |namespace: &str| {
+            format!("apiVersion: example.io/v1\nkind: Global\nmetadata:\n  name: g\n  namespace: {namespace}\n---\n")
+        };
+        let crd = "apiVersion: apiextensions.k8s.io/v1\nkind: CustomResourceDefinition\nmetadata:\n  name: globals.example.io\nspec:\n  group: example.io\n  names:\n    kind: Global\n  scope: Cluster\n---\n";
+        let resources = format!("{crd}{}{}", global("a"), global("b"));
+        let d = root("resources: [r.yaml]\n", &resources);
+        assert!(build_yaml(d.path()).is_ok());
+        let d = root(
+            "resources: [r.yaml]\nopenapi:\n  path: s.json\n",
+            &resources,
+        );
+        let error = format!("{:#}", build_yaml(d.path()).unwrap_err());
+        assert!(error.contains("\"openapi\" is not supported"), "{error}");
+    }
+
+    #[test]
+    fn scalar_names_empty_documents_and_field_errors() {
+        let numbered = "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: 5\n  namespace: 7\n";
+        let d = root("resources: [r.yaml]\n", &format!("{{}}\n---\n{numbered}"));
+        assert_eq!(build_yaml(d.path()).unwrap(), numbered);
+        let d = root("resources: [r.yaml]\n", "hello\n");
+        let error = format!("{:#}", build_yaml(d.path()).unwrap_err());
+        assert!(error.contains("missing Resource metadata"), "{error}");
+        for options in ["{foo: 1}", "{order: legacy, legacySortOptions: {foo: 1}}"] {
+            let d = root(
+                &format!("resources: [r.yaml]\nsortOptions: {options}\n"),
+                numbered,
+            );
+            let error = format!("{:#}", build_yaml(d.path()).unwrap_err());
+            assert!(error.contains("json: unknown field \"foo\""), "{error}");
+        }
+    }
+
+    #[test]
+    fn duplicate_ids_and_nameless_objects_are_rejected() {
+        let error = |resources: String| {
+            let d = root("resources: [r.yaml]\n", &resources);
+            format!("{:#}", build_yaml(d.path()).unwrap_err())
+        };
+        // No namespace and `default` are the same one.
+        let explicit =
+            "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: a\n  namespace: default\n";
+        assert!(error(object("ConfigMap", "a") + explicit).contains(
+            "may not add resource with an already registered id: ConfigMap.v1.[noGrp]/a.default"
+        ));
+        assert!(
+            error(object("Namespace", "n") + &object("Namespace", "n")).contains(
+                "may not add resource with an already registered id: Namespace.v1.[noGrp]/n.[noNs]"
+            )
+        );
+        assert!(
+            error("apiVersion: v1\nkind: ConfigMap\nmetadata: {}\n".into())
+                .contains("missing metadata.name in object")
+        );
+        assert!(error("apiVersion: v1\nmetadata:\n  name: a\n".into())
+            .contains("missing kind in object"));
+    }
+
+    #[test]
+    fn scope_is_known_by_api_version_and_kind() {
+        let role = |version: &str, namespace: &str| {
+            format!(
+                "apiVersion: rbac.authorization.k8s.io/{version}\nkind: ClusterRole\nmetadata:\n  name: r\n  namespace: {namespace}\n---\n"
+            )
+        };
+        let d = root(
+            "resources: [r.yaml]\n",
+            &(role("v1", "a") + &role("v1", "b")),
+        );
+        assert!(build_yaml(d.path()).is_err());
+        // An unknown version counts as namespaced.
+        let d = root(
+            "resources: [r.yaml]\n",
+            &(role("v2", "a") + &role("v2", "b")),
+        );
+        assert!(build_yaml(d.path()).is_ok());
+    }
+
+    /// `dropBadNodes` calls `HasNilEntryInList`, which type-switches on maps
+    /// and slices but is handed a `*yaml.Node` (kyaml/yaml/rnode.go,
+    /// `TODO(broken)`), so it never fires: `kubectl kustomize` v1.35 drops a
+    /// null `List` item and keeps a null in any other list.
+    #[test]
+    fn null_list_entries_are_not_rejected() {
+        let d = root(
+            "resources: [r.yaml]\n",
+            "apiVersion: v1\nkind: PodList\nmetadata:\n  name: l\nitems:\n- null\n- apiVersion: v1\n  kind: Pod\n  metadata:\n    name: p\n",
+        );
+        assert_eq!(order(&build_yaml(d.path()).unwrap()), ["Pod p"]);
+        let nested = "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: a\nspec:\n  xs:\n  - null\n  - 1\n";
+        let d = root("resources: [r.yaml]\n", nested);
+        assert_eq!(build_yaml(d.path()).unwrap(), nested);
+    }
+}

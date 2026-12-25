@@ -1,0 +1,572 @@
+//! What `Kustomizer.Run` does with the accumulated resources: `IgnoreLocal`,
+//! `applySortOrder`, `AsYaml`, and the objects the loader and `ResMap.Append`
+//! reject. Paths below are under vendor/sigs.k8s.io/kustomize/.
+
+use anyhow::{bail, Result};
+use regex::Regex;
+use serde::de::value::MapAccessDeserializer;
+use serde::de::{Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
+use serde::Deserialize;
+use serde_yaml::Value;
+use std::cmp::Ordering;
+use std::collections::HashSet;
+use std::fmt;
+use std::sync::LazyLock;
+
+/// `konfig.IgnoredByKustomizeAnnotation`.
+const LOCAL_CONFIG: &str = "config.kubernetes.io/local-config";
+
+/// `defaultOrderFirst` (api/internal/builtins/SortOrderTransformer.go).
+const ORDER_FIRST: [&str; 22] = [
+    "Namespace",
+    "ResourceQuota",
+    "StorageClass",
+    "CustomResourceDefinition",
+    "ServiceAccount",
+    "PodSecurityPolicy",
+    "Role",
+    "ClusterRole",
+    "RoleBinding",
+    "ClusterRoleBinding",
+    "ConfigMap",
+    "Secret",
+    "Endpoints",
+    "Service",
+    "LimitRange",
+    "PriorityClass",
+    "PersistentVolume",
+    "PersistentVolumeClaim",
+    "Deployment",
+    "StatefulSet",
+    "CronJob",
+    "PodDisruptionBudget",
+];
+
+/// `defaultOrderLast`.
+const ORDER_LAST: [&str; 2] = [
+    "MutatingWebhookConfiguration",
+    "ValidatingWebhookConfiguration",
+];
+
+/// The cluster-scoped types of `precomputedIsNamespaceScoped`
+/// (kyaml/openapi/openapi.go), as (apiVersion, kind). `IsNamespaceScoped` is
+/// keyed by both; a type it does not know counts as namespaced.
+const CLUSTER_SCOPED: [(&str, &str); 36] = [
+    (
+        "admissionregistration.k8s.io/v1",
+        "MutatingWebhookConfiguration",
+    ),
+    (
+        "admissionregistration.k8s.io/v1",
+        "ValidatingWebhookConfiguration",
+    ),
+    (
+        "admissionregistration.k8s.io/v1beta1",
+        "MutatingWebhookConfiguration",
+    ),
+    (
+        "admissionregistration.k8s.io/v1beta1",
+        "ValidatingWebhookConfiguration",
+    ),
+    ("apiextensions.k8s.io/v1", "CustomResourceDefinition"),
+    ("apiextensions.k8s.io/v1beta1", "CustomResourceDefinition"),
+    ("apiregistration.k8s.io/v1", "APIService"),
+    ("apiregistration.k8s.io/v1beta1", "APIService"),
+    ("certificates.k8s.io/v1", "CertificateSigningRequest"),
+    ("certificates.k8s.io/v1beta1", "CertificateSigningRequest"),
+    ("flowcontrol.apiserver.k8s.io/v1beta1", "FlowSchema"),
+    (
+        "flowcontrol.apiserver.k8s.io/v1beta1",
+        "PriorityLevelConfiguration",
+    ),
+    ("networking.k8s.io/v1", "IngressClass"),
+    ("networking.k8s.io/v1beta1", "IngressClass"),
+    ("node.k8s.io/v1", "RuntimeClass"),
+    ("node.k8s.io/v1beta1", "RuntimeClass"),
+    ("policy/v1beta1", "PodSecurityPolicy"),
+    ("rbac.authorization.k8s.io/v1", "ClusterRole"),
+    ("rbac.authorization.k8s.io/v1", "ClusterRoleBinding"),
+    ("rbac.authorization.k8s.io/v1beta1", "ClusterRole"),
+    ("rbac.authorization.k8s.io/v1beta1", "ClusterRoleBinding"),
+    ("scheduling.k8s.io/v1", "PriorityClass"),
+    ("scheduling.k8s.io/v1beta1", "PriorityClass"),
+    ("storage.k8s.io/v1", "CSIDriver"),
+    ("storage.k8s.io/v1", "CSINode"),
+    ("storage.k8s.io/v1", "StorageClass"),
+    ("storage.k8s.io/v1", "VolumeAttachment"),
+    ("storage.k8s.io/v1beta1", "CSIDriver"),
+    ("storage.k8s.io/v1beta1", "CSINode"),
+    ("storage.k8s.io/v1beta1", "StorageClass"),
+    ("storage.k8s.io/v1beta1", "VolumeAttachment"),
+    ("v1", "ComponentStatus"),
+    ("v1", "Namespace"),
+    ("v1", "Node"),
+    ("v1", "NodeProxyOptions"),
+    ("v1", "PersistentVolume"),
+];
+
+/// `types.SortOptions` (api/types/sortoptions.go).
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields, rename_all = "camelCase")]
+pub(super) struct SortOptions {
+    order: Option<String>,
+    legacy_sort_options: Option<LegacySortOptions>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields, rename_all = "camelCase")]
+struct LegacySortOptions {
+    order_first: Option<Vec<String>>,
+    order_last: Option<Vec<String>>,
+}
+
+pub(super) fn decode_sort_options(value: Option<&Value>) -> Result<Option<SortOptions>> {
+    match value {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => {
+            // `DisallowUnknownFields`, in its own words.
+            let legacy = v.get("legacySortOptions");
+            unknown_field(Some(v), &["order", "legacySortOptions"])?;
+            unknown_field(legacy, &["orderFirst", "orderLast"])?;
+            serde_yaml::from_value(v.clone())
+                .map(Some)
+                .map_err(|e| anyhow::anyhow!("invalid Kustomization: sortOptions: {e}"))
+        }
+    }
+}
+
+fn unknown_field(value: Option<&Value>, known: &[&str]) -> Result<()> {
+    let keys = value.and_then(Value::as_mapping).into_iter().flatten();
+    for key in keys.filter_map(|(key, _)| key.as_str()) {
+        if !known.contains(&key) {
+            bail!("invalid Kustomization: json: unknown field \"{key}\"");
+        }
+    }
+    Ok(())
+}
+
+/// The `group/version`, kind, name and namespace of an object.
+struct Id<'a> {
+    api_version: &'a str,
+    group: &'a str,
+    version: &'a str,
+    kind: &'a str,
+    name: String,
+    namespace: String,
+}
+
+fn id(doc: &Value) -> Id<'_> {
+    let api_version = doc
+        .get("apiVersion")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let (group, version) = api_version.split_once('/').unwrap_or(("", api_version));
+    let meta = doc.get("metadata");
+    // `ResourceMeta` decodes both into strings, so any scalar is its text.
+    let field = |name: &str| match meta.and_then(|m| m.get(name)) {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Number(n)) => n.to_string(),
+        Some(Value::Bool(b)) => b.to_string(),
+        _ => String::new(),
+    };
+    Id {
+        api_version,
+        group,
+        version,
+        kind: doc.get("kind").and_then(Value::as_str).unwrap_or_default(),
+        name: field("name"),
+        namespace: field("namespace"),
+    }
+}
+
+fn or<'a>(value: &'a str, empty: &'a str) -> &'a str {
+    if value.is_empty() {
+        empty
+    } else {
+        value
+    }
+}
+
+impl Id<'_> {
+    /// `Gvk.String`.
+    fn gvk(&self) -> String {
+        format!(
+            "{}.{}.{}",
+            or(self.kind, "[noKind]"),
+            or(self.version, "[noVer]"),
+            or(self.group, "[noGrp]")
+        )
+    }
+
+    /// `ResId.EffectiveNamespace`. A type the table does not know is namespaced,
+    /// also when its CRD is among the resources: upstream learns other scopes
+    /// only from the `openapi` field, which the native build rejects.
+    fn effective_namespace(&self) -> &str {
+        if CLUSTER_SCOPED.contains(&(self.api_version, self.kind)) {
+            "_non_namespaceable_"
+        } else {
+            or(&self.namespace, "default")
+        }
+    }
+}
+
+/// `Factory.dropBadNodes`: `GetValidatedMetadata`.
+pub(super) fn validate(doc: &Value) -> Result<()> {
+    let id = id(doc);
+    let object = || serde_json::to_string(doc).unwrap_or_default();
+    if id.kind.is_empty() {
+        bail!("missing kind in object {}", object());
+    }
+    if !id.kind.ends_with("List") && id.name.is_empty() {
+        bail!("missing metadata.name in object {}", object());
+    }
+    Ok(())
+}
+
+/// `resWrangler.Append`: no two resources with the same `ResId`.
+pub(super) fn reject_duplicates(docs: &[Value]) -> Result<()> {
+    let mut seen = HashSet::new();
+    for doc in docs {
+        let id = id(doc);
+        let namespace = id.effective_namespace().to_string();
+        if !seen.insert((id.gvk(), id.name.clone(), namespace)) {
+            bail!(
+                "may not add resource with an already registered id: {}/{}.{}",
+                id.gvk(),
+                or(&id.name, "[noName]"),
+                or(&id.namespace, "[noNs]")
+            );
+        }
+    }
+    Ok(())
+}
+
+/// An object as far as `keep_scalar_text` needs it, every scalar as text.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Raw {
+    api_version: Option<String>,
+    kind: Option<String>,
+    metadata: Option<RawMeta>,
+    /// Any resource may have a field of this name, of any shape.
+    #[serde(default)]
+    items: RawItems,
+}
+
+/// The mappings of `items` if it is a list, and nothing of any other value.
+/// The visitors hand the underlying mapping on, so that scalars keep their text.
+#[derive(Default)]
+struct RawItems(Vec<Raw>);
+
+struct RawItem(Option<Raw>);
+
+/// Ignores the scalar values: `deserialize_any` names each type.
+macro_rules! ignore_scalars {
+    ($empty:expr) => {
+        fn visit_bool<E>(self, _: bool) -> Result<Self::Value, E> {
+            Ok($empty)
+        }
+        fn visit_i64<E>(self, _: i64) -> Result<Self::Value, E> {
+            Ok($empty)
+        }
+        fn visit_u64<E>(self, _: u64) -> Result<Self::Value, E> {
+            Ok($empty)
+        }
+        fn visit_f64<E>(self, _: f64) -> Result<Self::Value, E> {
+            Ok($empty)
+        }
+        fn visit_str<E>(self, _: &str) -> Result<Self::Value, E> {
+            Ok($empty)
+        }
+        fn visit_unit<E>(self) -> Result<Self::Value, E> {
+            Ok($empty)
+        }
+    };
+}
+
+impl<'de> Deserialize<'de> for RawItems {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct Items;
+        impl<'de> Visitor<'de> for Items {
+            type Value = RawItems;
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str("any value")
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<RawItems, A::Error> {
+                let mut items = Vec::new();
+                while let Some(RawItem(item)) = seq.next_element()? {
+                    items.extend(item);
+                }
+                Ok(RawItems(items))
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<RawItems, A::Error> {
+                while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+                Ok(RawItems::default())
+            }
+            ignore_scalars!(RawItems::default());
+        }
+        d.deserialize_any(Items)
+    }
+}
+
+impl<'de> Deserialize<'de> for RawItem {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct Item;
+        impl<'de> Visitor<'de> for Item {
+            type Value = RawItem;
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str("any value")
+            }
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<RawItem, A::Error> {
+                Raw::deserialize(MapAccessDeserializer::new(map)).map(|r| RawItem(Some(r)))
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<RawItem, A::Error> {
+                while seq.next_element::<IgnoredAny>()?.is_some() {}
+                Ok(RawItem(None))
+            }
+            ignore_scalars!(RawItem(None));
+        }
+        d.deserialize_any(Item)
+    }
+}
+
+#[derive(Deserialize)]
+struct RawMeta {
+    name: Option<String>,
+    namespace: Option<String>,
+    annotations: Option<RawAnnotations>,
+}
+
+#[derive(Deserialize)]
+struct RawAnnotations {
+    #[serde(rename = "config.kubernetes.io/local-config")]
+    local_config: Option<String>,
+}
+
+/// kyaml reads an annotation as the scalar's text (`RNode.GetValue`), so
+/// `FALSE` is not `false`, though both parse as the same boolean. Puts that
+/// text back into the objects read from `text`.
+pub(super) fn keep_scalar_text(text: &str, docs: &mut [Value]) {
+    let mut queue: Vec<Raw> = serde_yaml::Deserializer::from_str(text)
+        .filter_map(|d| Raw::deserialize(d).ok())
+        .collect();
+    while let Some(raw) = queue.pop() {
+        queue.extend(raw.items.0);
+        let Some(meta) = raw.metadata else { continue };
+        let Some(local) = meta.annotations.and_then(|a| a.local_config) else {
+            continue;
+        };
+        // `drop_local` takes a boolean `false` as the text "false".
+        if local == "false" {
+            continue;
+        }
+        let same = |value: &str, raw: &Option<String>| value == raw.as_deref().unwrap_or_default();
+        for doc in docs.iter_mut() {
+            let id = id(doc);
+            if same(id.api_version, &raw.api_version)
+                && same(id.kind, &raw.kind)
+                && same(&id.name, &meta.name)
+                && same(&id.namespace, &meta.namespace)
+            {
+                if let Some(value) = doc
+                    .get_mut("metadata")
+                    .and_then(|m| m.get_mut("annotations"))
+                    .and_then(|a| a.get_mut(LOCAL_CONFIG))
+                {
+                    *value = Value::String(local.clone());
+                }
+            }
+        }
+    }
+}
+
+/// `KustTarget.IgnoreLocal` (`Factory.DropLocalNodes`). Only the root target
+/// runs it, after accumulation: a local object still counts in
+/// `reject_duplicates`. A kept annotation is written back as a string
+/// (`SetAnnotations`, kyaml/yaml/rnode.go).
+pub(super) fn drop_local(docs: &mut Vec<Value>) {
+    docs.retain_mut(|doc| {
+        let Some(value) = doc
+            .get_mut("metadata")
+            .and_then(|m| m.get_mut("annotations"))
+            .and_then(|a| a.get_mut(LOCAL_CONFIG))
+        else {
+            return true;
+        };
+        // `GetValue` is the scalar's text, so an unquoted `false` keeps it.
+        let keep = value.as_bool() == Some(false) || value.as_str() == Some("false");
+        if keep {
+            *value = Value::String("false".into());
+        }
+        keep
+    });
+}
+
+/// `SortOrderTransformerPlugin.Transform`; without `sortOptions`, kubectl asks
+/// for the legacy order (`ReorderOptionLegacy`).
+pub(super) fn sort(docs: &mut [Value], options: Option<&SortOptions>) -> Result<()> {
+    let mut first: Vec<&str> = ORDER_FIRST.to_vec();
+    let mut last: Vec<&str> = ORDER_LAST.to_vec();
+    if let Some(options) = options {
+        let legacy = options.legacy_sort_options.as_ref();
+        match options.order.as_deref().unwrap_or_default() {
+            "legacy" => {}
+            "fifo" if legacy.is_none() => return Ok(()),
+            "fifo" => bail!("the field 'sortOptions.legacySortOptions' is set but the selected sort order is 'fifo', not 'legacy'"),
+            _ => bail!("the field 'sortOptions.order' must be one of [fifo, legacy]"),
+        }
+        if let Some(legacy) = legacy {
+            first = legacy
+                .order_first
+                .iter()
+                .flatten()
+                .map(String::as_str)
+                .collect();
+            last = legacy
+                .order_last
+                .iter()
+                .flatten()
+                .map(String::as_str)
+                .collect();
+        }
+    }
+    sort_by_kind(docs, &first, &last);
+    Ok(())
+}
+
+/// `legacyIDSorter`.
+fn sort_by_kind(docs: &mut [Value], first: &[&str], last: &[&str]) {
+    let rank = |kind: &str| -> isize {
+        if let Some(i) = last.iter().rposition(|k| *k == kind) {
+            i as isize + 1
+        } else if let Some(i) = first.iter().rposition(|k| *k == kind) {
+            i as isize - first.len() as isize
+        } else {
+            0
+        }
+    };
+    // `legacyGVKSortString`.
+    let gvk = |id: &Id| {
+        format!(
+            "{}_{}_{}",
+            or(id.group, "~G"),
+            or(id.version, "~V"),
+            or(id.kind, "~K")
+        )
+    };
+    docs.sort_by(|a, b| {
+        let (a, b) = (id(a), id(b));
+        if (a.group, a.version, a.kind) != (b.group, b.version, b.kind) {
+            let by_rank = rank(a.kind).cmp(&rank(b.kind));
+            let by_gvk = gvk(&a).cmp(&gvk(&b));
+            let reversed = a.kind == "Namespace"
+                && b.kind == "Namespace"
+                && (a.group.is_empty() || b.group.is_empty());
+            return by_rank.then(if reversed { by_gvk.reverse() } else { by_gvk });
+        }
+        // `legacyResIDSortString`.
+        let key = |id: &Id| format!("{}|{}", or(&id.namespace, "~X"), or(&id.name, "~N"));
+        key(&a).cmp(&key(&b))
+    });
+}
+
+/// A Unicode general category, as Go's `unicode` package tests it.
+struct Category(LazyLock<Regex>);
+
+impl Category {
+    fn has(&self, c: char) -> bool {
+        self.0.is_match(c.encode_utf8(&mut [0; 4]))
+    }
+}
+
+/// `unicode.IsLetter`.
+static LETTER: Category = Category(LazyLock::new(|| Regex::new(r"^\p{L}$").unwrap()));
+/// `unicode.IsDigit`.
+static DIGIT: Category = Category(LazyLock::new(|| Regex::new(r"^\p{Nd}$").unwrap()));
+
+/// `keyList.Less` (go.yaml.in/yaml/v2/sorter.go) on two string keys: letters
+/// after other characters, and runs of digits by their value.
+fn go_key_order(a: &str, b: &str) -> Ordering {
+    let a: Vec<char> = a.chars().collect();
+    let b: Vec<char> = b.chars().collect();
+    for i in 0..a.len().min(b.len()) {
+        if a[i] == b[i] {
+            continue;
+        }
+        match (LETTER.has(a[i]), LETTER.has(b[i])) {
+            (true, true) => return a[i].cmp(&b[i]),
+            (true, false) => return Ordering::Greater,
+            (false, true) => return Ordering::Less,
+            (false, false) => {}
+        }
+        // A leading zero counts only after a non-zero digit.
+        let zero = (a[i] == '0' || b[i] == '0')
+            && a[..i]
+                .iter()
+                .rev()
+                .take_while(|c| DIGIT.has(**c))
+                .any(|c| *c != '0');
+        let number = |s: &[char]| {
+            let digits = s[i..].iter().take_while(|c| DIGIT.has(**c));
+            digits.fold((i64::from(zero), 0usize), |(n, len), c| {
+                // `int64(r - '0')`, for digits of any script.
+                let d = i64::from(u32::from(*c)) - i64::from(b'0');
+                (n.wrapping_mul(10).wrapping_add(d), len + 1)
+            })
+        };
+        return number(&a).cmp(&number(&b)).then(a[i].cmp(&b[i]));
+    }
+    a.len().cmp(&b.len())
+}
+
+/// The keys of `AsYaml`. `RNode.MarshalJSON` (kyaml/yaml/rnode.go) decodes into
+/// `map[string]interface{}`, so a key of the object itself is taken as text,
+/// while a nested mapping with any other key becomes a `map[interface{}]`
+/// that JSON cannot encode. `JSONToYAML` then only sorts strings.
+pub(super) fn sort_keys(doc: &mut Value) -> Result<()> {
+    if let Value::Mapping(map) = doc {
+        *map = std::mem::take(map)
+            .into_iter()
+            .filter_map(|(key, value)| match key {
+                Value::Number(n) => Some((Value::String(n.to_string()), value)),
+                Value::Bool(b) => Some((Value::String(b.to_string()), value)),
+                // A null key does not decode into a string: the entry is lost.
+                Value::Null => None,
+                key => Some((key, value)),
+            })
+            .collect();
+    }
+    sort_string_keys(doc)
+}
+
+fn sort_string_keys(value: &mut Value) -> Result<()> {
+    match value {
+        Value::Mapping(map) => {
+            let mut entries = std::mem::take(map)
+                .into_iter()
+                .map(|(key, value)| match key {
+                    Value::String(key) => Ok((key, value)),
+                    _ => bail!("json: unsupported type: map[interface {{}}]interface {{}}"),
+                })
+                .collect::<Result<Vec<_>>>()?;
+            // `keyList.Less` is not transitive ("a1b2" < "a9" < "a10" <
+            // "a1b2"), which `slice::sort_by` may panic on. Insertion sort is
+            // what Go's `sort.Sort` runs on up to 12 keys; above that upstream's
+            // order for such keys follows its random map iteration.
+            for i in 1..entries.len() {
+                let mut j = i;
+                while j > 0 && go_key_order(&entries[j].0, &entries[j - 1].0).is_lt() {
+                    entries.swap(j, j - 1);
+                    j -= 1;
+                }
+            }
+            for (key, mut child) in entries {
+                sort_string_keys(&mut child)?;
+                map.insert(Value::String(key), child);
+            }
+        }
+        Value::Sequence(items) => items.iter_mut().try_for_each(sort_string_keys)?,
+        _ => {}
+    }
+    Ok(())
+}

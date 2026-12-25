@@ -3,7 +3,7 @@
 //! `kmsHealthChecker`.
 use super::*;
 use crate::kmsv2::{DecryptRequest, EncryptResponse};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 /// A plugin whose status and encrypt key IDs the test sets. "Encryption" is
 /// the identity.
@@ -166,7 +166,7 @@ fn the_health_checker_names_each_failing_provider() {
     let good = Plugin::healthy();
     let bad = Plugin::healthy();
     bad.set_status(Err("boom".into()));
-    let probes = vec![
+    let probes: Vec<Arc<dyn HealthProbe>> = vec![
         Arc::new(probe(&good, UNCACHED)),
         Arc::new(probe(&bad, UNCACHED)),
     ];
@@ -207,4 +207,45 @@ fn the_poll_loop_recovers_rotates_and_stops() {
     let calls = plugin.status_calls.load(Ordering::SeqCst);
     std::thread::sleep(Duration::from_millis(30));
     assert_eq!(plugin.status_calls.load(Ordering::SeqCst), calls);
+}
+
+/// `TestKMSPluginHealthzTTL`: a v1 probe encrypts and decrypts, and serves the
+/// result from memory until its TTL.
+#[test]
+fn a_v1_probe_encrypts_and_decrypts_and_caches_the_result() {
+    #[derive(Default)]
+    struct V1 {
+        calls: AtomicUsize,
+        fail_decrypt: AtomicBool,
+    }
+    impl kmsv1::Service for V1 {
+        fn encrypt(&self, data: &[u8]) -> Result<Vec<u8>, Error> {
+            assert_eq!(data, b"ping");
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Ok(b"cipher".to_vec())
+        }
+        fn decrypt(&self, data: &[u8]) -> Result<Vec<u8>, Error> {
+            assert_eq!(data, b"cipher");
+            if self.fail_decrypt.load(Ordering::SeqCst) {
+                return Err(Error::new("boom"));
+            }
+            Ok(b"ping".to_vec())
+        }
+    }
+    let service = Arc::new(V1::default());
+    let cached = V1PluginProbe::new("p", service.clone(), ProbeTimings::default());
+    assert_eq!(cached.check(), Ok(()));
+    service.fail_decrypt.store(true, Ordering::SeqCst);
+    assert_eq!(cached.check(), Ok(()));
+    assert_eq!(service.calls.load(Ordering::SeqCst), 1);
+
+    let fresh = V1PluginProbe::new("p", service.clone(), UNCACHED);
+    assert_eq!(
+        fresh.check(),
+        Err("failed to perform decrypt section of the healthz check for KMS Provider p, error: boom".to_string())
+    );
+    let slow = V1PluginProbe::new("p", service.clone(), ProbeTimings::default());
+    slow.check().unwrap_err();
+    // the cached failure is the plain error
+    assert_eq!(slow.check(), Err("boom".to_string()));
 }

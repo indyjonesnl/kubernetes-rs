@@ -27,6 +27,7 @@ pub mod flow_control_watch_tracker;
 pub mod flow_control_work_estimator;
 pub mod gnostic;
 mod jose_jwk;
+pub mod kmsv1;
 pub mod kmsv2;
 pub mod konnectivity;
 pub mod kube_openapi;

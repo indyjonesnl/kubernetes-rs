@@ -1,9 +1,11 @@
-//! `envelope/metrics/metrics.go`, without the KMS v1 families.
+//! `envelope/metrics/metrics.go`, of both KMS API versions.
 
-use prometheus::{exponential_buckets, CounterVec, GaugeVec, HistogramOpts, HistogramVec, Opts};
+use prometheus::{
+    exponential_buckets, CounterVec, Gauge, GaugeVec, HistogramOpts, HistogramVec, Opts,
+};
 use std::collections::VecDeque;
 use std::sync::{LazyLock, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::encryption_config_metrics::get_hash;
 
@@ -71,6 +73,39 @@ static KMS_OPERATIONS_LATENCY: LazyLock<HistogramVec> = LazyLock::new(|| {
     register(HistogramVec::new(opts, &labels).expect("valid"))
 });
 
+/// Only used by the KMS v1 API.
+static DEK_CACHE_FILL_PERCENT: LazyLock<Gauge> = LazyLock::new(|| {
+    let help = "Percent of the cache slots currently occupied by cached DEKs.";
+    register(Gauge::with_opts(opts("dek_cache_fill_percent", help)).expect("valid"))
+});
+
+/// Only used by the KMS v1 API.
+static DEK_CACHE_INTER_ARRIVALS: LazyLock<HistogramVec> = LazyLock::new(|| {
+    let opts = HistogramOpts::new(
+        format!("{PREFIX}dek_cache_inter_arrival_time_seconds"),
+        "[ALPHA] Time (in seconds) of inter arrival of transformation requests.",
+    )
+    .buckets(exponential_buckets(60.0, 2.0, 10).expect("valid buckets"));
+    register(HistogramVec::new(opts, &["transformation_type"]).expect("valid"))
+});
+
+/// `RecordArrival`: the time since the previous transformation in the same
+/// direction, zero for the first.
+pub fn record_arrival(transformation_type: &str, start: Instant) {
+    static LAST: [Mutex<Option<Instant>>; 2] = [Mutex::new(None), Mutex::new(None)];
+    let last = &LAST[usize::from(transformation_type == TO_STORAGE_LABEL)];
+    let mut last = last.lock().unwrap_or_else(|e| e.into_inner());
+    let previous = last.replace(start).unwrap_or(start);
+    DEK_CACHE_INTER_ARRIVALS
+        .with_label_values(&[transformation_type])
+        .observe(start.saturating_duration_since(previous).as_secs_f64());
+}
+
+/// `RecordDekCacheFillPercent`: a fraction, as upstream passes it.
+pub fn record_dek_cache_fill_percent(percent: f64) {
+    DEK_CACHE_FILL_PERCENT.set(percent);
+}
+
 /// `RegisterMetrics`.
 pub fn register_metrics() {
     LazyLock::force(&KEY_ID_HASH_TOTAL);
@@ -79,6 +114,8 @@ pub fn register_metrics() {
     LazyLock::force(&INVALID_KEY_ID_FROM_STATUS);
     LazyLock::force(&DEK_SOURCE_CACHE_SIZE);
     LazyLock::force(&KMS_OPERATIONS_LATENCY);
+    LazyLock::force(&DEK_CACHE_FILL_PERCENT);
+    LazyLock::force(&DEK_CACHE_INTER_ARRIVALS);
 }
 
 /// `lru.Cache` of label sets, most recently used first.

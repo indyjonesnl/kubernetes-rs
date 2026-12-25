@@ -9,10 +9,8 @@
 //! `staging/src/k8s.io/apiserver/pkg/apis/apiserver/validation/validation_encryption.go`
 //! (`ValidateEncryptionConfiguration`).
 //!
-//! `kmsPrefixTransformer` (:777) builds the KMS v2 providers; their probes are
-//! in `encryption_kms`. The deprecated KMS v1 API is not ported: with the
-//! `KMSv1` gate off (the default) it is refused as upstream refuses it, and with
-//! the gate on it is refused as unsupported (#6592). The file-hash reload controller
+//! `kmsPrefixTransformer` (:777) builds the KMS providers, the deprecated v1
+//! ones behind the `KMSv1` gate; their probes are in `encryption_kms`. The file-hash reload controller
 //! (`encryptionconfig/controller`) is in `encryption_reload`.
 
 use std::collections::{HashMap, HashSet};
@@ -21,7 +19,10 @@ use std::time::Duration;
 
 use crate::authorization_config::{each_item, unknown_fields};
 use crate::egress_selector::parse_yaml_strict;
-use crate::encryption_kms::{prime_and_probe, PluginProbe, ProbeTimings};
+use crate::encryption_kms::{
+    prime_and_probe, HealthProbe, PluginProbe, ProbeTimings, V1PluginProbe,
+};
+use crate::kmsv1;
 use crate::kmsv2::{new_envelope_transformer, GrpcService};
 use base64::Engine;
 use kubernetes_rs_common::feature_gates::gate_enabled;
@@ -36,6 +37,7 @@ use serde::Deserialize;
 const AESGCM_PREFIX_V1: &str = "k8s:enc:aesgcm:v1:";
 const AESCBC_PREFIX_V1: &str = "k8s:enc:aescbc:v1:";
 const SECRETBOX_PREFIX_V1: &str = "k8s:enc:secretbox:v1:";
+const KMS_PREFIX_V1: &str = "k8s:enc:kms:v1:";
 const KMS_PREFIX_V2: &str = "k8s:enc:kms:v2:";
 
 /// `SetDefaults_KMSConfiguration` (apis/apiserver/v1/defaults.go:38).
@@ -634,13 +636,27 @@ impl Write for Shared {
 fn kms_prefix_transformer(
     cfg: &KmsConfiguration,
     api_server_id: &str,
-) -> Result<(PrefixTransformer, Arc<PluginProbe>), String> {
+) -> Result<(PrefixTransformer, Arc<dyn HealthProbe>), String> {
     let name = &cfg.name;
     match cfg.api_version.as_str() {
         "v1" if gate_enabled("KMSv1") != Some(true) => Err("KMSv1 is deprecated and will only receive security updates going forward. Use KMSv2 instead.  Set --feature-gates=KMSv1=true to use the deprecated KMSv1 feature.".into()),
-        "v1" => Err(format!(
-            "could not configure KMS plugin {name:?}: the KMSv1 API is not supported by kubernetes-rs"
-        )),
+        "v1" => {
+            tracing::info!("KMSv1 is deprecated and will only receive security updates going forward. Use KMSv2 instead.");
+            let service = kmsv1::GrpcService::new(&cfg.endpoint, cfg.timeout()).map_err(|e| {
+                format!("could not configure KMSv1-Plugin's probe {name:?}, error: {e}")
+            })?;
+            let service = Arc::new(service);
+            let probe = V1PluginProbe::new(name, service.clone(), ProbeTimings::default());
+            // `SetDefaults_KMSConfiguration` sets the size of a v1 provider.
+            let cache_size = cfg.cache_size.unwrap_or(DEFAULT_KMS_CACHE_SIZE);
+            Ok((
+                PrefixTransformer {
+                    prefix: format!("{KMS_PREFIX_V1}{name}:").into_bytes(),
+                    transformer: kmsv1::new_envelope_transformer(service, cache_size),
+                },
+                Arc::new(probe),
+            ))
+        }
         "v2" => {
             let service = GrpcService::new(&cfg.endpoint, name, cfg.timeout()).map_err(|e| {
                 format!("could not configure KMSv2-Plugin's probe {name:?}, error: {e}")
@@ -684,7 +700,7 @@ type Provider = (Vec<u8>, Arc<dyn Transformer>);
 fn prefix_transformers(
     rc: &ResourceConfiguration,
     api_server_id: &str,
-    probes: &mut Vec<Arc<PluginProbe>>,
+    probes: &mut Vec<Arc<dyn HealthProbe>>,
 ) -> Result<Vec<Provider>, String> {
     let mut out = Vec::new();
     for p in &rc.providers {
@@ -717,7 +733,7 @@ fn prefix_transformers(
 fn build_transformers(
     c: &EncryptionConfiguration,
     api_server_id: &str,
-) -> Result<(StaticTransformers, Vec<Arc<PluginProbe>>), String> {
+) -> Result<(StaticTransformers, Vec<Arc<dyn HealthProbe>>), String> {
     let mut by_resource: HashMap<GroupResource, Vec<Provider>> = HashMap::new();
     let mut probes = Vec::new();
     for rc in &c.resources {
@@ -793,7 +809,9 @@ pub fn get_encryption_config_hash(path: &str) -> Result<String, String> {
 pub struct LoadedEncryptionConfiguration {
     pub transformers: StaticTransformers,
     /// The KMS plugins behind the health check.
-    pub kms_probes: Vec<Arc<PluginProbe>>,
+    pub kms_probes: Vec<Arc<dyn HealthProbe>>,
+    /// Whether they are one `kms-providers` check (config.go:237).
+    pub kms_combined_check: bool,
     /// `EncryptionFileContentHash`.
     pub content_hash: String,
     /// `KMSCloseGracePeriod`.
@@ -857,17 +875,29 @@ pub fn parse_and_build(
     }
     let (transformers, kms_probes) = build_transformers(&config, api_server_id)
         .map_err(|e| format!("error while building transformers: {e}"))?;
-    // Twice the sum of the KMS timeouts: the providers are probed serially.
+    // Twice the sum of the KMS timeouts: the providers are probed serially. A
+    // v1 probe is two calls, so its timeout counts twice.
     let kms_timeouts = config
         .resources
         .iter()
         .flat_map(|r| &r.providers)
         .filter_map(|p| p.kms.as_ref())
-        .map(KmsConfiguration::timeout)
+        .map(|kms| match kms.api_version.as_str() {
+            "v1" => kms.timeout() * 2,
+            _ => kms.timeout(),
+        })
         .sum::<Duration>();
+    let versions: Vec<&str> = config
+        .resources
+        .iter()
+        .flat_map(|r| &r.providers)
+        .filter_map(|p| p.kms.as_ref())
+        .map(|kms| kms.api_version.as_str())
+        .collect();
     Ok(LoadedEncryptionConfiguration {
         transformers,
         kms_probes,
+        kms_combined_check: reload || (versions.contains(&"v2") && !versions.contains(&"v1")),
         content_hash: compute_encryption_config_hash(data),
         kms_close_grace_period: kms_timeouts * 2,
     })

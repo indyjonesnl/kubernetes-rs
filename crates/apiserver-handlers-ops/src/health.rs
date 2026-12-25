@@ -107,7 +107,7 @@ pub fn health_checks(state: &Arc<ApiServerState>, endpoint: HealthEndpoint) -> V
     }
     // `addHealthChecksWithoutLivez` (server/options/etcd.go).
     if endpoint != HealthEndpoint::Livez {
-        checks.extend(kms_providers_check());
+        checks.extend(kms_checks());
     }
     if matches!(endpoint, HealthEndpoint::Readyz) {
         // `addReadyzShutdownCheck` (genericapiserver.go:459-462):
@@ -140,25 +140,46 @@ pub fn health_checks(state: &Arc<ApiServerState>, endpoint: HealthEndpoint) -> V
     checks
 }
 
-/// The `kms-providers` check, when `--encryption-provider-config` installed
-/// one (`kmsHealthChecker`, encryptionconfig/config.go).
-fn kms_providers_check() -> Option<HealthChecker> {
+/// The checks of the KMS plugins of `--encryption-provider-config`: one
+/// `kms-providers`, or a `kms-provider-{i}` each (`LoadEncryptionConfig`,
+/// encryptionconfig/config.go).
+fn kms_checks() -> Vec<HealthChecker> {
     use kubernetes_rs_apiserver_plumbing::encryption_kms::{
         check_providers, health_check, KMS_PROVIDERS_CHECK,
     };
-    health_check()?;
-    Some(HealthChecker::new(KMS_PROVIDERS_CHECK, || {
-        Box::pin(async {
-            // The `Status` calls block. A reload replaces the providers, so
-            // they are read here.
-            tokio::task::spawn_blocking(|| match health_check() {
-                Some(probes) => check_providers(&probes),
-                None => Ok(()),
-            })
-            .await
-            .unwrap_or_else(|e| Err(e.to_string()))
+    let Some(installed) = health_check() else {
+        return Vec::new();
+    };
+    if installed.combined {
+        // A reload replaces the providers, so they are read when checking.
+        return vec![kms_check(KMS_PROVIDERS_CHECK, || {
+            health_check().map_or(Ok(()), |c| check_providers(&c.probes))
+        })];
+    }
+    installed
+        .probes
+        .iter()
+        .enumerate()
+        .map(|(i, probe)| {
+            let probe = probe.clone();
+            kms_check(format!("kms-provider-{i}"), move || probe.check())
         })
-    }))
+        .collect()
+}
+
+fn kms_check(
+    name: impl Into<String>,
+    check: impl Fn() -> Result<(), String> + Clone + Send + Sync + 'static,
+) -> HealthChecker {
+    HealthChecker::new(name, move || {
+        let check = check.clone();
+        Box::pin(async move {
+            // The KMS calls block.
+            tokio::task::spawn_blocking(check)
+                .await
+                .unwrap_or_else(|e| Err(e.to_string()))
+        })
+    })
 }
 
 /// An `etcd` or `etcd-readiness` grouped check, of the default servers or of

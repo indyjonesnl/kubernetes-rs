@@ -159,7 +159,7 @@ impl DynamicEncryptionConfigContent {
             Ok(Some(loaded)) => {
                 // `dynamicTransformers.Set`.
                 self.dynamic_transformers.set(Arc::new(loaded.transformers));
-                install_health_check(loaded.kms_probes);
+                install_health_check(loaded.kms_probes, loaded.kms_combined_check);
                 self.last_loaded_encryption_config_hash = loaded.content_hash.clone();
                 info!("Loaded new encryption config content ({})", self.name);
                 self.metrics
@@ -222,7 +222,7 @@ impl DynamicEncryptionConfigContent {
 /// `maybeApplyResourceTransformers` (etcd.go:292-335): the transformers of
 /// `--encryption-provider-config` and, with automatic reload, the controller
 /// that swaps them (start it with [`register_post_start_hook`]). Installs the
-/// `kms-providers` health check when KMS plugins or automatic reload are
+/// KMS health checks when KMS plugins or automatic reload are
 /// configured. A bad file stops startup.
 pub fn load_transformers(
     path: &str,
@@ -236,7 +236,7 @@ pub fn load_transformers(
     // With reload the check is there even without a plugin: a later
     // configuration may add one.
     if automatic_reload || !loaded.kms_probes.is_empty() {
-        install_health_check(loaded.kms_probes);
+        install_health_check(loaded.kms_probes, loaded.kms_combined_check);
     }
     let hash = loaded.content_hash;
     let controller = automatic_reload.then(|| {

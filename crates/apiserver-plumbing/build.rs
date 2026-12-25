@@ -8,6 +8,7 @@ fn main() {
     println!("cargo:rerun-if-changed=proto/openapiv2.proto");
     println!("cargo:rerun-if-changed=proto/openapiv3.proto");
     println!("cargo:rerun-if-changed=proto/konnectivity.proto");
+    println!("cargo:rerun-if-changed=proto/kmsv1beta1_api.proto");
     println!("cargo:rerun-if-changed=proto/kmsv2_api.proto");
     println!("cargo:rerun-if-changed=proto/kmsv2_encrypted_object.proto");
 
@@ -37,6 +38,11 @@ fn main() {
     prost_build::Config::new()
         .compile_protos(&["proto/konnectivity.proto"], &["proto/"])
         .expect("Failed to compile konnectivity.proto");
+
+    // The deprecated KMS v1 plugin API (`k8s.io/kms/apis/v1beta1/api.proto`).
+    tonic_build::configure()
+        .compile_protos(&["proto/kmsv1beta1_api.proto"], &["proto/"])
+        .expect("Failed to compile kmsv1beta1_api.proto");
 
     // KMS v2 plugin API (`staging/src/k8s.io/kms/apis/v2/api.proto`); the
     // server half serves the fake plugin of the tests.

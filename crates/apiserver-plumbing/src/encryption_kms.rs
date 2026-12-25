@@ -1,8 +1,10 @@
-//! The KMS plugin probes of the encryption configuration: the `Status` poll
-//! that rotates the write DEK/seed, and the `kms-providers` health check.
+//! The KMS plugin probes of the encryption configuration: the v2 `Status`
+//! poll that rotates the write DEK/seed, the v1 encrypt and decrypt probe, and
+//! the health checks over them.
 //!
 //! Ports `staging/src/k8s.io/apiserver/pkg/server/options/encryptionconfig/config.go`
-//! (`kmsv2PluginProbe`, `check` :423, `rotateDEKOnKeyIDChange` :446,
+//! (`kmsPluginProbe.check` :329,
+//! `kmsv2PluginProbe`, `check` :423, `rotateDEKOnKeyIDChange` :446,
 //! `getCurrentState` :522, `isKMSv2ProviderHealthyAndMaybeRotateDEK` :554,
 //! `primeAndProbeKMSv2` :831, `kmsHealthChecker` :191).
 //!
@@ -18,6 +20,7 @@ use std::time::{Duration, Instant, SystemTime};
 use kubernetes_rs_common::storage_value::Error;
 
 use crate::encryption_config_metrics::get_hash;
+use crate::kmsv1;
 use crate::kmsv2::{
     self, generate_transformer, metrics, validate_encrypted_object, validate_key_id, Service,
     State, StatusResponse,
@@ -68,6 +71,68 @@ struct LastResponse {
     version: String,
 }
 
+/// `healthChecker`: the health of one KMS provider.
+pub trait HealthProbe: Send + Sync {
+    /// Blocks for the RPCs, unless a recent result is served from memory.
+    fn check(&self) -> Result<(), String>;
+}
+
+/// When a v1 probe got its last result, and the failure.
+type ProbeResult = Option<(Instant, Result<(), String>)>;
+
+/// `kmsPluginProbe`: a KMS v1 plugin is healthy when it can encrypt and
+/// decrypt.
+pub struct V1PluginProbe {
+    name: String,
+    service: Arc<dyn kmsv1::Service>,
+    last: Mutex<ProbeResult>,
+    timings: ProbeTimings,
+}
+
+impl V1PluginProbe {
+    pub fn new(name: &str, service: Arc<dyn kmsv1::Service>, timings: ProbeTimings) -> Self {
+        Self {
+            name: name.to_string(),
+            service,
+            last: Mutex::default(),
+            timings,
+        }
+    }
+}
+
+impl HealthProbe for V1PluginProbe {
+    fn check(&self) -> Result<(), String> {
+        let mut last = self.last.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((received, result)) = &*last {
+            let ttl = match result {
+                Ok(()) => self.timings.positive_ttl,
+                Err(_) => self.timings.negative_ttl,
+            };
+            if received.elapsed() < ttl {
+                return result.clone();
+            }
+        }
+        let result = match self.service.encrypt(b"ping") {
+            Err(e) => Err(("encrypt", e)),
+            Ok(cipher) => self
+                .service
+                .decrypt(&cipher)
+                .map(drop)
+                .map_err(|e| ("decrypt", e)),
+        };
+        // As in v2, the first caller gets the wrapped error, cached reads the
+        // plain one.
+        let cached = result.as_ref().map(|_| ()).map_err(|(_, e)| e.to_string());
+        *last = Some((Instant::now(), cached));
+        result.map_err(|(section, e)| {
+            format!(
+                "failed to perform {section} section of the healthz check for KMS Provider {}, error: {e}",
+                self.name
+            )
+        })
+    }
+}
+
 /// `kmsv2PluginProbe`.
 pub struct PluginProbe {
     name: String,
@@ -94,37 +159,6 @@ impl PluginProbe {
             last: Mutex::default(),
             timings,
         }
-    }
-
-    /// `check`: the health from the plugin's `Status`, rotating the DEK/seed
-    /// when its key ID changed. Blocks for the RPCs.
-    pub fn check(&self) -> Result<(), String> {
-        let mut last = self.last.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((received, result)) = &last.received {
-            let ttl = match result {
-                Ok(()) => self.timings.positive_ttl,
-                Err(_) => self.timings.negative_ttl,
-            };
-            if received.elapsed() < ttl {
-                return result.clone();
-            }
-        }
-        let (result, returned) = match self.service.status() {
-            Ok(status) => {
-                let result = self.healthy_and_maybe_rotate(&status, &mut last.version);
-                (result.clone(), result)
-            }
-            // The first caller gets the wrapped error, cached reads the plain one.
-            Err(e) => (
-                Err(e.to_string()),
-                Err(format!(
-                    "failed to perform status section of the healthz check for KMS Provider {}, error: {e}",
-                    self.name
-                )),
-            ),
-        };
-        last.received = Some((Instant::now(), result));
-        returned
     }
 
     /// `isKMSv2ProviderHealthyAndMaybeRotateDEK`.
@@ -269,6 +303,39 @@ impl PluginProbe {
     }
 }
 
+impl HealthProbe for PluginProbe {
+    /// `check`: the health from the plugin's `Status`, rotating the DEK/seed
+    /// when its key ID changed. Blocks for the RPCs.
+    fn check(&self) -> Result<(), String> {
+        let mut last = self.last.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((received, result)) = &last.received {
+            let ttl = match result {
+                Ok(()) => self.timings.positive_ttl,
+                Err(_) => self.timings.negative_ttl,
+            };
+            if received.elapsed() < ttl {
+                return result.clone();
+            }
+        }
+        let (result, returned) = match self.service.status() {
+            Ok(status) => {
+                let result = self.healthy_and_maybe_rotate(&status, &mut last.version);
+                (result.clone(), result)
+            }
+            // The first caller gets the wrapped error, cached reads the plain one.
+            Err(e) => (
+                Err(e.to_string()),
+                Err(format!(
+                    "failed to perform status section of the healthz check for KMS Provider {}, error: {e}",
+                    self.name
+                )),
+            ),
+        };
+        last.received = Some((Instant::now(), result));
+        returned
+    }
+}
+
 /// The background polls of one provider; dropping it ends them.
 pub struct ProbeLoop {
     _stop: mpsc::Sender<()>,
@@ -322,7 +389,7 @@ fn aggregate(errs: Vec<String>) -> String {
 }
 
 /// `kmsHealthChecker`: every provider of one configuration, probed serially.
-pub fn check_providers(probes: &[Arc<PluginProbe>]) -> Result<(), String> {
+pub fn check_providers(probes: &[Arc<dyn HealthProbe>]) -> Result<(), String> {
     let errs: Vec<String> = probes
         .iter()
         .enumerate()
@@ -338,19 +405,26 @@ pub fn check_providers(probes: &[Arc<PluginProbe>]) -> Result<(), String> {
     }
 }
 
-type Installed = Option<Arc<Vec<Arc<PluginProbe>>>>;
-
-static PROVIDERS: RwLock<Installed> = RwLock::new(None);
-
-/// Installs (or, on a reload, replaces) the providers behind the
-/// `kms-providers` health check (`addHealthChecksWithoutLivez`, etcd.go).
-pub fn install_health_check(probes: Vec<Arc<PluginProbe>>) {
-    *PROVIDERS.write().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(probes));
+/// The health checks of the KMS providers of a configuration.
+pub struct InstalledChecks {
+    pub probes: Vec<Arc<dyn HealthProbe>>,
+    /// One `kms-providers` check; otherwise a `kms-provider-{i}` per plugin.
+    pub combined: bool,
 }
 
-/// The providers of the `kms-providers` check; `None` when it is not
-/// installed (no KMS plugin and no automatic reload).
-pub fn health_check() -> Option<Arc<Vec<Arc<PluginProbe>>>> {
+static PROVIDERS: RwLock<Option<Arc<InstalledChecks>>> = RwLock::new(None);
+
+/// Installs (or, on a reload, replaces) the providers behind the health checks
+/// (`addHealthChecksWithoutLivez`, etcd.go). `combined` is upstream's
+/// `reload || (v2Used && !v1Used)` (`LoadEncryptionConfig`, config.go:237).
+pub fn install_health_check(probes: Vec<Arc<dyn HealthProbe>>, combined: bool) {
+    *PROVIDERS.write().unwrap_or_else(|e| e.into_inner()) =
+        Some(Arc::new(InstalledChecks { probes, combined }));
+}
+
+/// The installed KMS checks; `None` when there are none (no KMS plugin and no
+/// automatic reload).
+pub fn health_check() -> Option<Arc<InstalledChecks>> {
     PROVIDERS.read().unwrap_or_else(|e| e.into_inner()).clone()
 }
 

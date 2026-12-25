@@ -49,7 +49,7 @@ async fn encrypts_with_the_plugin_and_serves_its_health() {
 
     assert!(health_check().is_none());
     let _transformers = load_transformers(path, false).unwrap();
-    assert_eq!(health_check().map(|p| p.len()), Some(1));
+    assert_eq!(health_check().map(|c| c.probes.len()), Some(1));
 }
 
 /// An unavailable plugin does not stop startup; writes fail until it is up.

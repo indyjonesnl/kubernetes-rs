@@ -11,6 +11,7 @@ use std::os::unix::net::UnixStream as StdUnixStream;
 use std::time::{Duration, Instant};
 use tokio::net::UnixStream;
 use tokio::runtime::{Handle, Runtime, RuntimeFlavor};
+use tokio::time::Instant as Deadline;
 use tonic::transport::{Channel, Endpoint, Uri};
 use tonic::{Code, Request, Response, Status};
 
@@ -96,19 +97,49 @@ fn code_name(code: Code) -> &'static str {
     }
 }
 
-/// `gRPCService`.
-pub struct GrpcService {
-    client: KeyManagementServiceClient<Channel>,
-    call_timeout: Duration,
-    provider_name: String,
+fn expired() -> Status {
+    Status::deadline_exceeded("context deadline exceeded")
+}
+
+/// One RPC that ends by `deadline` (Go's `context.WithTimeout`).
+#[allow(clippy::result_large_err)]
+pub(crate) async fn until<T>(
+    deadline: Deadline,
+    rpc: impl Future<Output = Result<Response<T>, Status>>,
+) -> Result<T, Status> {
+    if Deadline::now() >= deadline {
+        return Err(expired());
+    }
+    match tokio::time::timeout_at(deadline, rpc).await {
+        Ok(Ok(response)) => Ok(response.into_inner()),
+        // tonic reports the expiry of its own `grpc-timeout` as Cancelled
+        Ok(Err(status)) if status.code() == Code::Cancelled && Deadline::now() >= deadline => {
+            Err(expired())
+        }
+        Ok(Err(status)) => Err(status),
+        Err(_) => Err(expired()),
+    }
+}
+
+/// The error text and code of a failed RPC, as grpc-go words it.
+pub(crate) fn rpc_error(status: &Status) -> Error {
+    let code = code_name(status.code());
+    Error::with_grpc_code(
+        format!("rpc error: code = {code} desc = {}", status.message()),
+        code,
+    )
+}
+
+/// The connection to a plugin's socket. It does not dial until the first RPC.
+pub(crate) struct Connection {
+    channel: Channel,
     /// Drives the connection, so that a caller blocking its own runtime's
     /// thread cannot stall the RPC it waits for. `None` only while dropping.
     runtime: Option<Runtime>,
 }
 
-impl GrpcService {
-    /// `NewGRPCService`. Does not dial: the plugin may start later.
-    pub fn new(endpoint: &str, provider_name: &str, call_timeout: Duration) -> Result<Self, Error> {
+impl Connection {
+    pub(crate) fn new(endpoint: &str) -> Result<Self, Error> {
         tracing::debug!(endpoint, "Configure KMS provider");
         let address = parse_endpoint(endpoint)?;
         let failed = |err: &dyn std::fmt::Display| {
@@ -134,19 +165,63 @@ impl GrpcService {
             let _guard = runtime.enter();
             Endpoint::from_static("http://localhost").connect_with_connector_lazy(connector)
         };
+        Ok(Self {
+            channel,
+            runtime: Some(runtime),
+        })
+    }
+
+    pub(crate) fn channel(&self) -> Channel {
+        self.channel.clone()
+    }
+
+    /// Runs `call` on the connection's runtime, blocking the caller.
+    pub(crate) fn run<T: Send + 'static>(
+        &self,
+        call: impl Future<Output = Result<T, Error>> + Send + 'static,
+    ) -> Result<T, Error> {
+        let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+        self.runtime
+            .as_ref()
+            .expect("runtime lives as long as the connection")
+            .spawn(async move {
+                let _ = sender.send(call.await);
+            });
+        blocking(|| receiver.recv())
+            .unwrap_or_else(|_| Err(rpc_error(&Status::internal("the KMS call was dropped"))))
+    }
+}
+
+impl Drop for Connection {
+    fn drop(&mut self) {
+        // a plain drop of a runtime panics inside async code
+        if let Some(runtime) = self.runtime.take() {
+            runtime.shutdown_background();
+        }
+    }
+}
+
+/// `gRPCService`.
+pub struct GrpcService {
+    connection: Connection,
+    call_timeout: Duration,
+    provider_name: String,
+}
+
+impl GrpcService {
+    /// `NewGRPCService`. Does not dial: the plugin may start later.
+    pub fn new(endpoint: &str, provider_name: &str, call_timeout: Duration) -> Result<Self, Error> {
+        let connection = Connection::new(endpoint)?;
         metrics::register_metrics();
         Ok(Self {
-            client: KeyManagementServiceClient::new(channel),
+            connection,
             call_timeout,
             provider_name: provider_name.to_string(),
-            runtime: Some(runtime),
         })
     }
 
     /// One RPC under the call timeout, recorded as `recordMetricsInterceptor`
     /// does.
-    // `tonic::Status` is the RPC's own error type
-    #[allow(clippy::result_large_err)]
     fn call<M, T, F, Fut>(&self, method: &str, message: M, rpc: F) -> Result<T, Error>
     where
         T: Send + 'static,
@@ -155,46 +230,20 @@ impl GrpcService {
     {
         let mut request = Request::new(message);
         request.set_timeout(self.call_timeout);
-        let rpc = rpc(self.client.clone(), request);
-        let timeout = self.call_timeout;
-        let expired = || Status::deadline_exceeded("context deadline exceeded");
-        let (sender, receiver) = std::sync::mpsc::sync_channel(1);
-        let start = Instant::now();
-        self.runtime
-            .as_ref()
-            .expect("runtime lives as long as the service")
-            .spawn(async move {
-                let result = if timeout.is_zero() {
-                    Err(expired())
-                } else {
-                    match tokio::time::timeout(timeout, rpc).await {
-                        Ok(result) => result,
-                        Err(_) => Err(expired()),
-                    }
-                };
-                let _ = sender.send(result);
-            });
-        let result = blocking(|| receiver.recv())
-            .unwrap_or_else(|_| Err(Status::internal("the KMS call was dropped")));
-        let code = result.as_ref().map_or_else(Status::code, |_| Code::Ok);
-        metrics::record_kms_operation_latency(
-            &self.provider_name,
-            method,
-            start.elapsed(),
-            code_name(code),
+        let rpc = rpc(
+            KeyManagementServiceClient::new(self.connection.channel()),
+            request,
         );
-        result.map(Response::into_inner).map_err(|status| {
-            // tonic reports the expiry of its own `grpc-timeout` as Cancelled
-            let status = match status.code() {
-                Code::Cancelled if start.elapsed() >= timeout => expired(),
-                _ => status,
-            };
-            let code = code_name(status.code());
-            Error::with_grpc_code(
-                format!("rpc error: code = {code} desc = {}", status.message()),
-                code,
-            )
-        })
+        let timeout = self.call_timeout;
+        let start = Instant::now();
+        let result = self.connection.run(async move {
+            until(Deadline::now() + timeout, rpc)
+                .await
+                .map_err(|status| rpc_error(&status))
+        });
+        let code = result.as_ref().map_or_else(Error::code_label, |_| "OK");
+        metrics::record_kms_operation_latency(&self.provider_name, method, start.elapsed(), code);
+        result
     }
 }
 
@@ -205,15 +254,6 @@ fn blocking<T>(wait: impl FnOnce() -> T) -> T {
             tokio::task::block_in_place(wait)
         }
         _ => wait(),
-    }
-}
-
-impl Drop for GrpcService {
-    fn drop(&mut self) {
-        // a plain drop of a runtime panics inside async code
-        if let Some(runtime) = self.runtime.take() {
-            runtime.shutdown_background();
-        }
     }
 }
 

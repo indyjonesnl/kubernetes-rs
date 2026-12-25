@@ -83,6 +83,29 @@ impl Cpuset {
     }
 }
 
+/// `CPUSet.String` (`k8s.io/utils/cpuset`): the list format with ranges,
+/// e.g. `0-2,5`.
+impl fmt::Display for Cpuset {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut ranges: Vec<(isize, isize)> = Vec::new();
+        for &cpu in &self.elems {
+            match ranges.last_mut() {
+                Some((_, end)) if *end + 1 == cpu => *end = cpu,
+                _ => ranges.push((cpu, cpu)),
+            }
+        }
+        for (i, (start, end)) in ranges.iter().enumerate() {
+            let comma = if i > 0 { "," } else { "" };
+            if start == end {
+                write!(f, "{comma}{start}")?;
+            } else {
+                write!(f, "{comma}{start}-{end}")?;
+            }
+        }
+        Ok(())
+    }
+}
+
 impl Default for Cpuset {
     fn default() -> Self {
         Cpuset::new()

@@ -1506,18 +1506,47 @@ enum Commands {
 
     /// Auto-scale a deployment, replica set, stateful set, or replication controller
     Autoscale {
-        /// Resource type (deployment, replicaset, statefulset, replicationcontroller)
-        resource_type: String,
+        /// TYPE NAME | TYPE/NAME
+        args: Vec<String>,
 
-        /// Resource name
-        name: String,
+        /// Filename, directory, or URL to files identifying the resource to autoscale
+        #[arg(short = 'f', long = "filename", value_delimiter = ',')]
+        filename: Vec<String>,
+
+        /// Process the directory used in -f, --filename recursively
+        #[arg(short = 'R', long)]
+        recursive: bool,
+
+        /// Process the kustomization directory
+        #[arg(short = 'k', long)]
+        kustomize: Option<String>,
+
+        /// Output format: json, yaml, name, jsonpath
+        #[arg(short = 'o', long)]
+        output: Option<String>,
+
+        /// Keep the managedFields when printing objects in JSON or YAML
+        #[arg(long)]
+        show_managed_fields: bool,
+
+        /// Save the configuration in the object's annotation
+        #[arg(long, num_args = 0..=1, require_equals = true, default_value_t = false, default_missing_value = "true", action = clap::ArgAction::Set)]
+        save_config: bool,
+
+        /// Target CPU: a percentage (70%) or a quantity (500m)
+        #[arg(long)]
+        cpu: Option<String>,
+
+        /// Target memory: a percentage (60%) or a quantity (200Mi)
+        #[arg(long)]
+        memory: Option<String>,
 
         /// The upper limit for the number of pods that can be set by the autoscaler (required)
         #[arg(long)]
         max: i32,
 
         /// The lower limit for the number of pods that can be set by the autoscaler
-        #[arg(long)]
+        #[arg(long, allow_hyphen_values = true)]
         min: Option<i32>,
 
         /// The target average CPU utilization (represented as a percent of requested CPU)
@@ -3330,8 +3359,15 @@ async fn main() -> Result<()> {
             commands::proxy::execute_with_filter(proxy_config, filter).await?;
         }
         Commands::Autoscale {
-            resource_type,
-            name,
+            args,
+            filename,
+            recursive,
+            kustomize,
+            output,
+            show_managed_fields,
+            save_config,
+            cpu,
+            memory,
             max,
             min,
             cpu_percent,
@@ -3341,20 +3377,27 @@ async fn main() -> Result<()> {
             record,
             namespace,
         } => {
-            commands::autoscale::execute_with(
-                &client,
-                &resource_type,
-                &name,
-                namespace.as_deref().unwrap_or(&default_namespace),
-                min,
+            let options = commands::autoscale::AutoscaleOptions {
+                args,
+                enforce_namespace: cli.config_flags.namespace.is_some(),
+                namespace: namespace.unwrap_or_else(|| default_namespace.clone()),
+                filenames: filename,
+                recursive,
+                kustomize,
+                min: min.unwrap_or(-1),
                 max,
-                cpu_percent,
-                hpa_name.as_deref(),
-                commands::create_common::get_dry_run_strategy(&dry_run)?,
-                Some(field_manager.as_str()),
-                &recorder(record),
-            )
-            .await?;
+                cpu_percent: cpu_percent.unwrap_or(-1),
+                cpu: cpu.unwrap_or_default(),
+                memory: memory.unwrap_or_default(),
+                name: hpa_name.unwrap_or_default(),
+                dry_run: commands::create_common::get_dry_run_strategy(&dry_run)?,
+                output,
+                save_config,
+                show_managed_fields,
+                field_manager,
+                recorder: recorder(record),
+            };
+            commands::autoscale::execute(&client, &options).await?;
         }
         Commands::Debug {
             target,

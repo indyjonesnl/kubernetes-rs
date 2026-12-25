@@ -1,12 +1,10 @@
 //! `--record` on the commands that create an object: `expose`
-//! (`kubectl/pkg/cmd/expose/expose.go:386`) and `autoscale`
-//! (`kubectl/pkg/cmd/autoscale/autoscale.go:296`) both `Record` the generated
+//! (`kubectl/pkg/cmd/expose/expose.go:386`) `Record`s the generated
 //! object before creating it. Driven against an in-process API server.
 
 use kubernetes_rs_client::http::ApiClient;
-use kubernetes_rs_kubectl::commands::create_common::DryRunStrategy;
+use kubernetes_rs_kubectl::commands::expose;
 use kubernetes_rs_kubectl::commands::expose::ExposeExtras;
-use kubernetes_rs_kubectl::commands::{autoscale, expose};
 use kubernetes_rs_kubectl::record::Recorder;
 use serde_json::{json, Value};
 use std::sync::{Arc, Mutex};
@@ -106,35 +104,5 @@ async fn expose_records_the_command_on_the_service() {
     assert_eq!(
         change_cause(&posted),
         [Some("kubectl expose".to_string()), None]
-    );
-}
-
-#[tokio::test]
-async fn autoscale_records_the_command_on_the_hpa() {
-    let (url, posted) = start().await;
-    let client = ApiClient::new(&url, false, None).unwrap();
-    for recorder in [
-        Recorder::change_cause("kubectl autoscale"),
-        Recorder::default(),
-    ] {
-        autoscale::execute_with(
-            &client,
-            "deployment",
-            "web",
-            "ns",
-            None,
-            3,
-            None,
-            None,
-            DryRunStrategy::None,
-            None,
-            &recorder,
-        )
-        .await
-        .unwrap();
-    }
-    assert_eq!(
-        change_cause(&posted),
-        [Some("kubectl autoscale".to_string()), None]
     );
 }

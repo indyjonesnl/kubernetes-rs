@@ -7,6 +7,8 @@ pub mod audit_format;
 pub mod audit_truncate;
 pub mod audit_webhook;
 pub mod authentication_config;
+pub mod authentication_config_metrics;
+pub mod authentication_reload;
 pub mod authorization_filter;
 pub mod autoregister;
 pub mod baggage;

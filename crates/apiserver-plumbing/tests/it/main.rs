@@ -1,5 +1,6 @@
 mod authentication_config_test;
 mod authentication_config_validation_test;
+mod authentication_reload_test;
 mod bootstrap_token_authn_test;
 mod bootstrap_token_wiring;
 mod negotiated_error_layer_test;

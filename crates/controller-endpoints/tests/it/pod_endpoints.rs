@@ -57,8 +57,8 @@ async fn sync(service: Service, pods: &[Pod]) -> Endpoints {
 }
 
 /// `(ip, port)` of every ready address, sorted.
-fn ready(endpoints: &Endpoints) -> Vec<(String, u16)> {
-    let mut out: Vec<(String, u16)> = endpoints
+fn ready(endpoints: &Endpoints) -> Vec<(String, i32)> {
+    let mut out: Vec<(String, i32)> = endpoints
         .subsets
         .iter()
         .flat_map(|s| {

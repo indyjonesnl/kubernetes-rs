@@ -339,7 +339,7 @@ fn deployment_strategy() -> impl Strategy<Value = Deployment> {
 fn service_port_strategy() -> impl Strategy<Value = ServicePort> {
     (
         option::of(k8s_name()),
-        1_u16..65535,
+        1_i32..65536,
         prop::sample::select(vec![
             "TCP".to_string(),
             "UDP".to_string(),

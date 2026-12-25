@@ -50,7 +50,7 @@ struct ServicePortKey<'a> {
     name: &'a str,
     protocol: &'a str,
     app_protocol: Option<&'a str>,
-    port: u16,
+    port: i32,
     target_port: i32,
     node_port: i32,
 }
@@ -405,7 +405,7 @@ fn health_check_node_port(svc: &Service) -> i32 {
 }
 
 fn node_port(p: &ServicePort) -> i32 {
-    p.node_port.map(i32::from).unwrap_or(0)
+    p.node_port.unwrap_or(0)
 }
 
 // ---------------------------------------------------------------------------
@@ -460,7 +460,7 @@ fn validate_service_port(
     }
 
     if let Some(msg) = is_valid_port_num(i64::from(sp.port)) {
-        errs.push(Error::invalid(&fld.child("port"), i32::from(sp.port), msg));
+        errs.push(Error::invalid(&fld.child("port"), sp.port, msg));
     }
 
     if sp.protocol.is_empty() {
@@ -783,7 +783,7 @@ fn validate_service(svc: &Service, old: Option<&Service>) -> ErrorList {
             ));
         }
     }
-    let mut ports: HashSet<(String, u16)> = HashSet::new();
+    let mut ports: HashSet<(String, i32)> = HashSet::new();
     for (i, port) in svc.spec.ports.iter().enumerate() {
         if !ports.insert((port.protocol.clone(), port.port)) {
             // `field.Duplicate(portPath, key)` renders the internal

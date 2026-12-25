@@ -70,7 +70,7 @@ fn cluster_ip_service(
             selector: Some(HashMap::new()),
             ports: vec![ServicePort {
                 name: Some("http".to_string()),
-                port,
+                port: port.into(),
                 target_port: Some(IntOrString::Int(target_port as i32)),
                 protocol: "TCP".to_string(),
                 node_port: None,
@@ -95,7 +95,7 @@ fn nodeport_service(
 ) -> Service {
     let mut svc = cluster_ip_service(name, namespace, cluster_ip, port, target_port);
     svc.spec.service_type = Some(ServiceType::NodePort);
-    svc.spec.ports[0].node_port = Some(node_port);
+    svc.spec.ports[0].node_port = Some(node_port.into());
     svc
 }
 

@@ -276,7 +276,7 @@ fn matching_endpoints(
                     if target_port == Some(*ep_port) {
                         return true;
                     }
-                    if *ep_port == svc_port.port {
+                    if i32::from(*ep_port) == svc_port.port {
                         return true;
                     }
                     service.spec.ports.len() == 1

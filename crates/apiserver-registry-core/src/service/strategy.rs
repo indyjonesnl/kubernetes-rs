@@ -64,7 +64,7 @@ fn same_cluster_ips(old: &Service, new: &Service) -> bool {
 /// `sameNodePorts` (strategy.go): the old node ports are a superset of the
 /// new ones.
 fn same_node_ports(old: &Service, new: &Service) -> bool {
-    let all = |svc: &Service| -> Vec<u16> {
+    let all = |svc: &Service| -> Vec<i32> {
         svc.spec
             .ports
             .iter()

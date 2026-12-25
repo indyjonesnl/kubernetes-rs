@@ -798,7 +798,7 @@ fn build_endpoint_subsets(service: &Service, pods: &[&Pod]) -> Vec<EndpointSubse
             // `endpointPortFromServicePort` (:671-678).
             add(Some(vec![EndpointPort {
                 name: service_port.name.clone(),
-                port: u16::try_from(port).unwrap_or_default(),
+                port,
                 protocol: service_port.protocol.clone(),
                 app_protocol: service_port.app_protocol.clone(),
             }]));

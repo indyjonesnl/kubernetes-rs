@@ -43,7 +43,7 @@ fn cluster_ip_service(
             selector: Some(HashMap::new()),
             ports: vec![ServicePort {
                 name: Some("http".to_string()),
-                port,
+                port: port.into(),
                 target_port: Some(IntOrString::Int(target_port as i32)),
                 protocol: "TCP".to_string(),
                 node_port: None,

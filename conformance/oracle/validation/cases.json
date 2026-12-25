@@ -27626,6 +27626,64 @@
  },
  {
   "apiVersion": "v1",
+  "id": "Endpoints/create/port-high",
+  "kind": "Endpoints",
+  "namespace": "default",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "Endpoints",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "subsets": [
+    {
+     "addresses": [
+      {
+       "ip": "1.2.3.4"
+      }
+     ],
+     "ports": [
+      {
+       "port": 70000
+      }
+     ]
+    }
+   ]
+  },
+  "op": "create"
+ },
+ {
+  "apiVersion": "v1",
+  "id": "Endpoints/create/port-negative",
+  "kind": "Endpoints",
+  "namespace": "default",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "Endpoints",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "subsets": [
+    {
+     "addresses": [
+      {
+       "ip": "1.2.3.4"
+      }
+     ],
+     "ports": [
+      {
+       "port": -1
+      }
+     ]
+    }
+   ]
+  },
+  "op": "create"
+ },
+ {
+  "apiVersion": "v1",
   "id": "Endpoints/create/port-name-bad",
   "kind": "Endpoints",
   "namespace": "default",
@@ -27839,7 +27897,7 @@
  },
  {
   "apiVersion": "v1",
-  "id": "Endpoints/create/combo-1:port-zero+ip-loopback",
+  "id": "Endpoints/create/combo-1:port-negative+ip-loopback",
   "kind": "Endpoints",
   "namespace": "default",
   "object": {
@@ -27858,7 +27916,7 @@
      ],
      "ports": [
       {
-       "port": 0
+       "port": -1
       }
      ]
     }
@@ -27868,7 +27926,7 @@
  },
  {
   "apiVersion": "v1",
-  "id": "Endpoints/create/combo-2:port-multi-noname+port-name-bad",
+  "id": "Endpoints/create/combo-2:port-high+port-multi-noname",
   "kind": "Endpoints",
   "namespace": "default",
   "object": {
@@ -27901,7 +27959,7 @@
  },
  {
   "apiVersion": "v1",
-  "id": "Endpoints/create/combo-3:ip-unspecified+port-multi-noname",
+  "id": "Endpoints/create/combo-3:ip-unspecified+port-high",
   "kind": "Endpoints",
   "namespace": "default",
   "object": {
@@ -27920,11 +27978,7 @@
      ],
      "ports": [
       {
-       "name": "Bad_Name",
-       "port": 80
-      },
-      {
-       "port": 81
+       "port": 70000
       }
      ]
     }
@@ -27934,7 +27988,7 @@
  },
  {
   "apiVersion": "v1",
-  "id": "Endpoints/create/combo-4:ip-unspecified+ip-linklocal",
+  "id": "Endpoints/create/combo-4:ip-unspecified+port-proto-bad",
   "kind": "Endpoints",
   "namespace": "default",
   "object": {
@@ -27948,12 +28002,13 @@
     {
      "addresses": [
       {
-       "ip": "169.254.1.1"
+       "ip": "0.0.0.0"
       }
      ],
      "ports": [
       {
-       "port": 80
+       "port": 80,
+       "protocol": "ICMP"
       }
      ]
     }
@@ -27963,7 +28018,7 @@
  },
  {
   "apiVersion": "v1",
-  "id": "Endpoints/create/combo-5:port-zero+port-proto-bad+port-multi-noname",
+  "id": "Endpoints/create/combo-5:port-negative+port-proto-bad+port-name-bad",
   "kind": "Endpoints",
   "namespace": "default",
   "object": {
@@ -27983,10 +28038,8 @@
      "ports": [
       {
        "name": "Bad_Name",
-       "port": 80
-      },
-      {
-       "port": 81
+       "port": -1,
+       "protocol": "ICMP"
       }
      ]
     }
@@ -28054,7 +28107,7 @@
  },
  {
   "apiVersion": "v1",
-  "id": "Endpoints/create/combo-8:port-name-bad+port-proto-bad",
+  "id": "Endpoints/create/combo-8:port-multi-noname+port-name-bad",
   "kind": "Endpoints",
   "namespace": "default",
   "object": {
@@ -28074,8 +28127,10 @@
      "ports": [
       {
        "name": "Bad_Name",
-       "port": 80,
-       "protocol": "ICMP"
+       "port": 80
+      },
+      {
+       "port": 81
       }
      ]
     }
@@ -28085,7 +28140,7 @@
  },
  {
   "apiVersion": "v1",
-  "id": "Endpoints/create/combo-9:ip-unspecified+port-multi-noname+port-name-bad",
+  "id": "Endpoints/create/combo-9:ip-unspecified+port-high+port-multi-noname",
   "kind": "Endpoints",
   "namespace": "default",
   "object": {
@@ -28118,7 +28173,7 @@
  },
  {
   "apiVersion": "v1",
-  "id": "Endpoints/create/combo-10:hostname-bad+port-multi-noname+name-upper",
+  "id": "Endpoints/create/combo-10:hostname-bad+port-high+name-upper",
   "kind": "Endpoints",
   "namespace": "default",
   "object": {
@@ -28138,11 +28193,7 @@
      ],
      "ports": [
       {
-       "name": "Bad_Name",
-       "port": 80
-      },
-      {
-       "port": 81
+       "port": 70000
       }
      ]
     }
@@ -28152,7 +28203,7 @@
  },
  {
   "apiVersion": "v1",
-  "id": "Endpoints/create/combo-11:port-zero+port-name-bad+ip-loopback",
+  "id": "Endpoints/create/combo-11:port-negative+port-multi-noname+ip-loopback",
   "kind": "Endpoints",
   "namespace": "default",
   "object": {
@@ -28172,7 +28223,10 @@
      "ports": [
       {
        "name": "Bad_Name",
-       "port": 0
+       "port": 80
+      },
+      {
+       "port": 81
       }
      ]
     }
@@ -28679,7 +28733,7 @@
  },
  {
   "apiVersion": "v1",
-  "id": "Endpoints/update/combo-1:name-upper+port-proto-bad",
+  "id": "Endpoints/update/combo-1:name-upper+port-negative",
   "kind": "Endpoints",
   "namespace": "default",
   "object": {
@@ -28699,8 +28753,7 @@
      ],
      "ports": [
       {
-       "port": 80,
-       "protocol": "ICMP"
+       "port": -1
       }
      ]
     }
@@ -28733,7 +28786,7 @@
  },
  {
   "apiVersion": "v1",
-  "id": "Endpoints/update/combo-2:port-zero+nodename-bad",
+  "id": "Endpoints/update/combo-2:port-negative+nodename-bad",
   "kind": "Endpoints",
   "namespace": "default",
   "object": {
@@ -28754,7 +28807,7 @@
      ],
      "ports": [
       {
-       "port": 0
+       "port": -1
       }
      ]
     }
@@ -28787,7 +28840,7 @@
  },
  {
   "apiVersion": "v1",
-  "id": "Endpoints/update/combo-3:port-zero+nodename-bad",
+  "id": "Endpoints/update/combo-3:port-negative+nodename-bad",
   "kind": "Endpoints",
   "namespace": "default",
   "object": {
@@ -28808,7 +28861,7 @@
      ],
      "ports": [
       {
-       "port": 0
+       "port": -1
       }
      ]
     }
@@ -28895,7 +28948,7 @@
  },
  {
   "apiVersion": "v1",
-  "id": "Endpoints/update/combo-5:name-upper+port-name-bad",
+  "id": "Endpoints/update/combo-5:name-upper+port-multi-noname",
   "kind": "Endpoints",
   "namespace": "default",
   "object": {
@@ -28910,61 +28963,6 @@
     {
      "addresses": [
       {
-       "ip": "1.2.3.4"
-      }
-     ],
-     "ports": [
-      {
-       "name": "Bad_Name",
-       "port": 80
-      }
-     ]
-    }
-   ]
-  },
-  "old": {
-   "apiVersion": "v1",
-   "kind": "Endpoints",
-   "metadata": {
-    "name": "x",
-    "namespace": "default",
-    "resourceVersion": "1"
-   },
-   "subsets": [
-    {
-     "addresses": [
-      {
-       "ip": "1.2.3.4"
-      }
-     ],
-     "ports": [
-      {
-       "port": 80
-      }
-     ]
-    }
-   ]
-  },
-  "op": "update"
- },
- {
-  "apiVersion": "v1",
-  "id": "Endpoints/update/combo-6:port-multi-noname+hostname-bad",
-  "kind": "Endpoints",
-  "namespace": "default",
-  "object": {
-   "apiVersion": "v1",
-   "kind": "Endpoints",
-   "metadata": {
-    "name": "x",
-    "namespace": "default",
-    "resourceVersion": "1"
-   },
-   "subsets": [
-    {
-     "addresses": [
-      {
-       "hostname": "Bad_H",
        "ip": "1.2.3.4"
       }
      ],
@@ -29007,7 +29005,61 @@
  },
  {
   "apiVersion": "v1",
-  "id": "Endpoints/update/combo-7:nodename-bad+port-proto-bad",
+  "id": "Endpoints/update/combo-6:port-high+hostname-bad",
+  "kind": "Endpoints",
+  "namespace": "default",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "Endpoints",
+   "metadata": {
+    "name": "x",
+    "namespace": "default",
+    "resourceVersion": "1"
+   },
+   "subsets": [
+    {
+     "addresses": [
+      {
+       "hostname": "Bad_H",
+       "ip": "1.2.3.4"
+      }
+     ],
+     "ports": [
+      {
+       "port": 70000
+      }
+     ]
+    }
+   ]
+  },
+  "old": {
+   "apiVersion": "v1",
+   "kind": "Endpoints",
+   "metadata": {
+    "name": "x",
+    "namespace": "default",
+    "resourceVersion": "1"
+   },
+   "subsets": [
+    {
+     "addresses": [
+      {
+       "ip": "1.2.3.4"
+      }
+     ],
+     "ports": [
+      {
+       "port": 80
+      }
+     ]
+    }
+   ]
+  },
+  "op": "update"
+ },
+ {
+  "apiVersion": "v1",
+  "id": "Endpoints/update/combo-7:nodename-bad+port-name-bad",
   "kind": "Endpoints",
   "namespace": "default",
   "object": {
@@ -29028,8 +29080,8 @@
      ],
      "ports": [
       {
-       "port": 80,
-       "protocol": "ICMP"
+       "name": "Bad_Name",
+       "port": 80
       }
      ]
     }
@@ -111238,6 +111290,110 @@
  },
  {
   "apiVersion": "v1",
+  "id": "Service/create/port-high",
+  "kind": "Service",
+  "namespace": "default",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "Service",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "ports": [
+     {
+      "port": 70000
+     }
+    ],
+    "selector": {
+     "a": "b"
+    }
+   }
+  },
+  "op": "create"
+ },
+ {
+  "apiVersion": "v1",
+  "id": "Service/create/port-negative",
+  "kind": "Service",
+  "namespace": "default",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "Service",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "ports": [
+     {
+      "port": -1
+     }
+    ],
+    "selector": {
+     "a": "b"
+    }
+   }
+  },
+  "op": "create"
+ },
+ {
+  "apiVersion": "v1",
+  "id": "Service/create/nodeport-high",
+  "kind": "Service",
+  "namespace": "default",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "Service",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "ports": [
+     {
+      "nodePort": 70000,
+      "port": 80
+     }
+    ],
+    "selector": {
+     "a": "b"
+    },
+    "type": "NodePort"
+   }
+  },
+  "op": "create"
+ },
+ {
+  "apiVersion": "v1",
+  "id": "Service/create/nodeport-negative",
+  "kind": "Service",
+  "namespace": "default",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "Service",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "ports": [
+     {
+      "nodePort": -1,
+      "port": 80
+     }
+    ],
+    "selector": {
+     "a": "b"
+    },
+    "type": "NodePort"
+   }
+  },
+  "op": "create"
+ },
+ {
+  "apiVersion": "v1",
   "id": "Service/create/protocol-bad",
   "kind": "Service",
   "namespace": "default",
@@ -112776,7 +112932,7 @@
  },
  {
   "apiVersion": "v1",
-  "id": "Service/create/combo-0:clusterips-mismatch+two-ports-dup-name+clusterip-bad",
+  "id": "Service/create/combo-0:externalip-loopback+etp-bad+port-high",
   "kind": "Service",
   "namespace": "default",
   "object": {
@@ -112787,51 +112943,13 @@
     "namespace": "default"
    },
    "spec": {
-    "clusterIP": "bad",
-    "clusterIPs": [
-     "10.0.0.2"
+    "externalIPs": [
+     "127.0.0.1"
     ],
+    "externalTrafficPolicy": "Bogus",
     "ports": [
      {
-      "name": "a",
-      "port": 80
-     },
-     {
-      "name": "a",
-      "port": 81
-     }
-    ],
-    "selector": {
-     "a": "b"
-    }
-   }
-  },
-  "op": "create"
- },
- {
-  "apiVersion": "v1",
-  "id": "Service/create/combo-1:nodeport-dup+clusterip-leading-zeros",
-  "kind": "Service",
-  "namespace": "default",
-  "object": {
-   "apiVersion": "v1",
-   "kind": "Service",
-   "metadata": {
-    "name": "x",
-    "namespace": "default"
-   },
-   "spec": {
-    "clusterIP": "010.0.0.1",
-    "ports": [
-     {
-      "name": "a",
-      "nodePort": 30000,
-      "port": 80
-     },
-     {
-      "name": "b",
-      "nodePort": 30000,
-      "port": 81
+      "port": 70000
      }
     ],
     "selector": {
@@ -112844,7 +112962,7 @@
  },
  {
   "apiVersion": "v1",
-  "id": "Service/create/combo-2:type-nodeport+externalname-empty",
+  "id": "Service/create/combo-1:externalip-headless+selector-bad",
   "kind": "Service",
   "namespace": "default",
   "object": {
@@ -112855,65 +112973,9 @@
     "namespace": "default"
    },
    "spec": {
-    "ports": [
-     {
-      "port": 80
-     }
-    ],
-    "selector": {
-     "a": "b"
-    },
-    "type": "ExternalName"
-   }
-  },
-  "op": "create"
- },
- {
-  "apiVersion": "v1",
-  "id": "Service/create/combo-3:itp-bad+externalname-clusterip",
-  "kind": "Service",
-  "namespace": "default",
-  "object": {
-   "apiVersion": "v1",
-   "kind": "Service",
-   "metadata": {
-    "name": "x",
-    "namespace": "default"
-   },
-   "spec": {
-    "clusterIP": "10.0.0.1",
-    "externalName": "example.com",
-    "internalTrafficPolicy": "Bogus",
-    "ports": [
-     {
-      "port": 80
-     }
-    ],
-    "selector": {
-     "a": "b"
-    },
-    "type": "ExternalName"
-   }
-  },
-  "op": "create"
- },
- {
-  "apiVersion": "v1",
-  "id": "Service/create/combo-4:allocate-nodeports-on-clusterip+ipfamily-mismatch",
-  "kind": "Service",
-  "namespace": "default",
-  "object": {
-   "apiVersion": "v1",
-   "kind": "Service",
-   "metadata": {
-    "name": "x",
-    "namespace": "default"
-   },
-   "spec": {
-    "allocateLoadBalancerNodePorts": true,
-    "clusterIP": "10.0.0.1",
-    "ipFamilies": [
-     "IPv6"
+    "clusterIP": "None",
+    "externalIPs": [
+     "1.2.3.4"
     ],
     "ports": [
      {
@@ -112921,7 +112983,7 @@
      }
     ],
     "selector": {
-     "a": "b"
+     "bad key!": "v"
     }
    }
   },
@@ -112929,7 +112991,7 @@
  },
  {
   "apiVersion": "v1",
-  "id": "Service/create/combo-5:clusterip-bad+type-lb",
+  "id": "Service/create/combo-2:ports-none+trafficdist-bad",
   "kind": "Service",
   "namespace": "default",
   "object": {
@@ -112940,23 +113002,18 @@
     "namespace": "default"
    },
    "spec": {
-    "clusterIP": "bad",
-    "ports": [
-     {
-      "port": 80
-     }
-    ],
+    "ports": [],
     "selector": {
      "a": "b"
     },
-    "type": "LoadBalancer"
+    "trafficDistribution": "Bogus"
    }
   },
   "op": "create"
  },
  {
   "apiVersion": "v1",
-  "id": "Service/create/combo-6:allocate-nodeports-on-clusterip+externalname-empty",
+  "id": "Service/create/combo-3:type-bad+port-negative",
   "kind": "Service",
   "namespace": "default",
   "object": {
@@ -112967,23 +113024,22 @@
     "namespace": "default"
    },
    "spec": {
-    "allocateLoadBalancerNodePorts": true,
     "ports": [
      {
-      "port": 80
+      "port": -1
      }
     ],
     "selector": {
      "a": "b"
     },
-    "type": "ExternalName"
+    "type": "Bogus"
    }
   },
   "op": "create"
  },
  {
   "apiVersion": "v1",
-  "id": "Service/create/combo-7:externalname-clusterip+ipfamilypolicy-bad",
+  "id": "Service/create/combo-4:clusterips-none-second+trafficdist-bad",
   "kind": "Service",
   "namespace": "default",
   "object": {
@@ -112995,8 +113051,10 @@
    },
    "spec": {
     "clusterIP": "10.0.0.1",
-    "externalName": "example.com",
-    "ipFamilyPolicy": "Bogus",
+    "clusterIPs": [
+     "10.0.0.1",
+     "None"
+    ],
     "ports": [
      {
       "port": 80
@@ -113005,14 +113063,14 @@
     "selector": {
      "a": "b"
     },
-    "type": "ExternalName"
+    "trafficDistribution": "Bogus"
    }
   },
   "op": "create"
  },
  {
   "apiVersion": "v1",
-  "id": "Service/create/combo-8:lb-port-kubelet+externalip-unspecified",
+  "id": "Service/create/combo-5:etp-on-clusterip+etp-bad",
   "kind": "Service",
   "namespace": "default",
   "object": {
@@ -113023,67 +113081,6 @@
     "namespace": "default"
    },
    "spec": {
-    "externalIPs": [
-     "0.0.0.0"
-    ],
-    "ports": [
-     {
-      "port": 10250
-     }
-    ],
-    "selector": {
-     "a": "b"
-    },
-    "type": "LoadBalancer"
-   }
-  },
-  "op": "create"
- },
- {
-  "apiVersion": "v1",
-  "id": "Service/create/combo-9:externalip-headless+externalname-clusterip",
-  "kind": "Service",
-  "namespace": "default",
-  "object": {
-   "apiVersion": "v1",
-   "kind": "Service",
-   "metadata": {
-    "name": "x",
-    "namespace": "default"
-   },
-   "spec": {
-    "clusterIP": "10.0.0.1",
-    "externalIPs": [
-     "1.2.3.4"
-    ],
-    "externalName": "example.com",
-    "ports": [
-     {
-      "port": 80
-     }
-    ],
-    "selector": {
-     "a": "b"
-    },
-    "type": "ExternalName"
-   }
-  },
-  "op": "create"
- },
- {
-  "apiVersion": "v1",
-  "id": "Service/create/combo-10:allocate-nodeports-on-clusterip+etp-bad",
-  "kind": "Service",
-  "namespace": "default",
-  "object": {
-   "apiVersion": "v1",
-   "kind": "Service",
-   "metadata": {
-    "name": "x",
-    "namespace": "default"
-   },
-   "spec": {
-    "allocateLoadBalancerNodePorts": true,
     "externalTrafficPolicy": "Bogus",
     "ports": [
      {
@@ -113100,7 +113097,38 @@
  },
  {
   "apiVersion": "v1",
-  "id": "Service/create/combo-11:portname-bad+trafficdist-bad",
+  "id": "Service/create/combo-6:clusterips-none-second+portname-bad",
+  "kind": "Service",
+  "namespace": "default",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "Service",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "clusterIP": "10.0.0.1",
+    "clusterIPs": [
+     "10.0.0.1",
+     "None"
+    ],
+    "ports": [
+     {
+      "name": "Bad_Name",
+      "port": 80
+     }
+    ],
+    "selector": {
+     "a": "b"
+    }
+   }
+  },
+  "op": "create"
+ },
+ {
+  "apiVersion": "v1",
+  "id": "Service/create/combo-7:port-zero+two-ports-dup",
   "kind": "Service",
   "namespace": "default",
   "object": {
@@ -113113,14 +113141,124 @@
    "spec": {
     "ports": [
      {
-      "name": "Bad_Name",
+      "name": "a",
+      "port": 80
+     },
+     {
+      "name": "b",
+      "port": 80
+     }
+    ],
+    "selector": {
+     "a": "b"
+    }
+   }
+  },
+  "op": "create"
+ },
+ {
+  "apiVersion": "v1",
+  "id": "Service/create/combo-8:type-lb-headless+lbclass-on-clusterip",
+  "kind": "Service",
+  "namespace": "default",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "Service",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "clusterIP": "None",
+    "loadBalancerClass": "example.com/lb",
+    "ports": [
+     {
       "port": 80
      }
     ],
     "selector": {
      "a": "b"
     },
-    "trafficDistribution": "Bogus"
+    "type": "LoadBalancer"
+   }
+  },
+  "op": "create"
+ },
+ {
+  "apiVersion": "v1",
+  "id": "Service/create/combo-9:lb-port-kubelet+port-zero",
+  "kind": "Service",
+  "namespace": "default",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "Service",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "ports": [
+     {
+      "port": 0
+     }
+    ],
+    "selector": {
+     "a": "b"
+    },
+    "type": "LoadBalancer"
+   }
+  },
+  "op": "create"
+ },
+ {
+  "apiVersion": "v1",
+  "id": "Service/create/combo-10:clusterips-mismatch+headless-no-ports",
+  "kind": "Service",
+  "namespace": "default",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "Service",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "clusterIP": "None",
+    "clusterIPs": [
+     "10.0.0.2"
+    ],
+    "ports": [],
+    "selector": {
+     "a": "b"
+    }
+   }
+  },
+  "op": "create"
+ },
+ {
+  "apiVersion": "v1",
+  "id": "Service/create/combo-11:lbclass-bad+clusterip-leading-zeros",
+  "kind": "Service",
+  "namespace": "default",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "Service",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "clusterIP": "010.0.0.1",
+    "loadBalancerClass": "Bad Class",
+    "ports": [
+     {
+      "port": 80
+     }
+    ],
+    "selector": {
+     "a": "b"
+    },
+    "type": "LoadBalancer"
    }
   },
   "op": "create"
@@ -113832,7 +113970,7 @@
  },
  {
   "apiVersion": "v1",
-  "id": "Service/update/combo-0:affinity-clientip+externalname-clusterip",
+  "id": "Service/update/combo-0:affinity-timeout-bad+port-zero",
   "kind": "Service",
   "namespace": "default",
   "object": {
@@ -113844,18 +113982,20 @@
     "resourceVersion": "1"
    },
    "spec": {
-    "clusterIP": "10.0.0.1",
-    "externalName": "example.com",
     "ports": [
      {
-      "port": 80
+      "port": 0
      }
     ],
     "selector": {
      "a": "b"
     },
     "sessionAffinity": "ClientIP",
-    "type": "ExternalName"
+    "sessionAffinityConfig": {
+     "clientIP": {
+      "timeoutSeconds": 90000
+     }
+    }
    }
   },
   "old": {
@@ -113881,7 +114021,7 @@
  },
  {
   "apiVersion": "v1",
-  "id": "Service/update/combo-1:lb-ranges-leading-zeros+externalname-empty",
+  "id": "Service/update/combo-1:portname-bad+lb-port-kubelet",
   "kind": "Service",
   "namespace": "default",
   "object": {
@@ -113893,18 +114033,16 @@
     "resourceVersion": "1"
    },
    "spec": {
-    "loadBalancerSourceRanges": [
-     "010.0.0.0/8"
-    ],
     "ports": [
      {
-      "port": 80
+      "name": "Bad_Name",
+      "port": 10250
      }
     ],
     "selector": {
      "a": "b"
     },
-    "type": "ExternalName"
+    "type": "LoadBalancer"
    }
   },
   "old": {
@@ -113930,7 +114068,7 @@
  },
  {
   "apiVersion": "v1",
-  "id": "Service/update/combo-2:type-nodeport+protocol-bad",
+  "id": "Service/update/combo-2:single-stack-two-families+nodeport-high",
   "kind": "Service",
   "namespace": "default",
   "object": {
@@ -113942,10 +114080,15 @@
     "resourceVersion": "1"
    },
    "spec": {
+    "ipFamilies": [
+     "IPv4",
+     "IPv6"
+    ],
+    "ipFamilyPolicy": "SingleStack",
     "ports": [
      {
-      "port": 80,
-      "protocol": "ICMP"
+      "nodePort": 70000,
+      "port": 80
      }
     ],
     "selector": {
@@ -113977,7 +114120,7 @@
  },
  {
   "apiVersion": "v1",
-  "id": "Service/update/combo-3:externalip-unspecified+nodeport-on-clusterip",
+  "id": "Service/update/combo-3:nodeport-dup+affinity-bad",
   "kind": "Service",
   "namespace": "default",
   "object": {
@@ -113989,18 +114132,23 @@
     "resourceVersion": "1"
    },
    "spec": {
-    "externalIPs": [
-     "0.0.0.0"
-    ],
     "ports": [
      {
+      "name": "a",
       "nodePort": 30000,
       "port": 80
+     },
+     {
+      "name": "b",
+      "nodePort": 30000,
+      "port": 81
      }
     ],
     "selector": {
      "a": "b"
-    }
+    },
+    "sessionAffinity": "Bogus",
+    "type": "NodePort"
    }
   },
   "old": {
@@ -114026,7 +114174,7 @@
  },
  {
   "apiVersion": "v1",
-  "id": "Service/update/combo-4:lb-ranges-bad+trafficdist-bad",
+  "id": "Service/update/combo-4:type-nodeport+clusterips-only",
   "kind": "Service",
   "namespace": "default",
   "object": {
@@ -114038,8 +114186,8 @@
     "resourceVersion": "1"
    },
    "spec": {
-    "loadBalancerSourceRanges": [
-     "bad"
+    "clusterIPs": [
+     "10.0.0.1"
     ],
     "ports": [
      {
@@ -114049,8 +114197,7 @@
     "selector": {
      "a": "b"
     },
-    "trafficDistribution": "Bogus",
-    "type": "LoadBalancer"
+    "type": "NodePort"
    }
   },
   "old": {
@@ -114076,7 +114223,7 @@
  },
  {
   "apiVersion": "v1",
-  "id": "Service/update/combo-5:type-lb-headless+itp-bad",
+  "id": "Service/update/combo-5:two-ports-unnamed+allocate-nodeports-on-clusterip",
   "kind": "Service",
   "namespace": "default",
   "object": {
@@ -114088,17 +114235,18 @@
     "resourceVersion": "1"
    },
    "spec": {
-    "clusterIP": "None",
-    "internalTrafficPolicy": "Bogus",
+    "allocateLoadBalancerNodePorts": true,
     "ports": [
      {
       "port": 80
+     },
+     {
+      "port": 81
      }
     ],
     "selector": {
      "a": "b"
-    },
-    "type": "LoadBalancer"
+    }
    }
   },
   "old": {
@@ -114124,54 +114272,7 @@
  },
  {
   "apiVersion": "v1",
-  "id": "Service/update/combo-6:type-lb+targetport-zero",
-  "kind": "Service",
-  "namespace": "default",
-  "object": {
-   "apiVersion": "v1",
-   "kind": "Service",
-   "metadata": {
-    "name": "x",
-    "namespace": "default",
-    "resourceVersion": "1"
-   },
-   "spec": {
-    "ports": [
-     {
-      "port": 80,
-      "targetPort": 0
-     }
-    ],
-    "selector": {
-     "a": "b"
-    },
-    "type": "LoadBalancer"
-   }
-  },
-  "old": {
-   "apiVersion": "v1",
-   "kind": "Service",
-   "metadata": {
-    "name": "x",
-    "namespace": "default",
-    "resourceVersion": "1"
-   },
-   "spec": {
-    "ports": [
-     {
-      "port": 80
-     }
-    ],
-    "selector": {
-     "a": "b"
-    }
-   }
-  },
-  "op": "update"
- },
- {
-  "apiVersion": "v1",
-  "id": "Service/update/combo-7:type-nodeport+two-ports-unnamed",
+  "id": "Service/update/combo-6:selector-bad+two-ports-unnamed",
   "kind": "Service",
   "namespace": "default",
   "object": {
@@ -114192,9 +114293,57 @@
      }
     ],
     "selector": {
+     "bad key!": "v"
+    }
+   }
+  },
+  "old": {
+   "apiVersion": "v1",
+   "kind": "Service",
+   "metadata": {
+    "name": "x",
+    "namespace": "default",
+    "resourceVersion": "1"
+   },
+   "spec": {
+    "ports": [
+     {
+      "port": 80
+     }
+    ],
+    "selector": {
+     "a": "b"
+    }
+   }
+  },
+  "op": "update"
+ },
+ {
+  "apiVersion": "v1",
+  "id": "Service/update/combo-7:ranges-annotation-bad+port-negative",
+  "kind": "Service",
+  "namespace": "default",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "Service",
+   "metadata": {
+    "annotations": {
+     "service.beta.kubernetes.io/load-balancer-source-ranges": "bad"
+    },
+    "name": "x",
+    "namespace": "default",
+    "resourceVersion": "1"
+   },
+   "spec": {
+    "ports": [
+     {
+      "port": -1
+     }
+    ],
+    "selector": {
      "a": "b"
     },
-    "type": "NodePort"
+    "type": "LoadBalancer"
    }
   },
   "old": {

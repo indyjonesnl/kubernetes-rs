@@ -152,7 +152,7 @@ mod tests {
         }
     }
 
-    fn lb_local(ips: &[&str], node_port: Option<u16>, hcnp: Option<i32>) -> Service {
+    fn lb_local(ips: &[&str], node_port: Option<i32>, hcnp: Option<i32>) -> Service {
         let mut s: Service = serde_json::from_value(serde_json::json!({
             "metadata": {"name": "foo"},
             "spec": {"type": "LoadBalancer", "externalTrafficPolicy": "Local",

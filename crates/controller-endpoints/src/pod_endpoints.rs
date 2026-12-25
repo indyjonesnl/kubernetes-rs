@@ -13,7 +13,7 @@ pub fn find_port(pod: &Pod, service_port: &ServicePort) -> Option<i32> {
     let name = match &service_port.target_port {
         Some(IntOrString::Int(port)) => return Some(*port),
         // API defaulting sets `targetPort` to `port`.
-        None => return Some(i32::from(service_port.port)),
+        None => return Some(service_port.port),
         Some(IntOrString::String(name)) => name,
     };
     let spec = pod.spec.as_ref()?;

@@ -97,7 +97,7 @@ fn service(name: &str, ns: &str, port: u16) -> Service {
             selector: Some(selector),
             ports: vec![ServicePort {
                 name: Some("http".to_string()),
-                port,
+                port: port.into(),
                 target_port: None,
                 protocol: "TCP".to_string(),
                 node_port: None,
@@ -239,7 +239,7 @@ fn build_srv_records(svc: &Service, slices: &[EndpointSlice]) -> Vec<SrvRecord> 
             // Regular service: SRV target is the service FQDN itself.
             out.push(SrvRecord {
                 name: srv_name,
-                port: sp.port,
+                port: sp.port as u16,
                 target: fqdn_service(svc_name, ns),
             });
             continue;
@@ -263,7 +263,7 @@ fn build_srv_records(svc: &Service, slices: &[EndpointSlice]) -> Vec<SrvRecord> 
                         .find(|p| p.name.as_deref() == Some(port_name.as_str()))
                         .and_then(|p| p.port)
                         .map(|p| p as u16)
-                        .unwrap_or(sp.port);
+                        .unwrap_or(sp.port as u16);
                     out.push(SrvRecord {
                         name: srv_name.clone(),
                         port: actual_port,

@@ -109,7 +109,7 @@ pub fn patch_allocated_values(new: &mut Service, old: &Service) {
     }
 
     if needs_node_port(old) && needs_node_port(new) {
-        let used_by = |svc: &Service| -> HashSet<u16> {
+        let used_by = |svc: &Service| -> HashSet<i32> {
             svc.spec
                 .ports
                 .iter()
@@ -117,9 +117,9 @@ pub fn patch_allocated_values(new: &mut Service, old: &Service) {
                 .collect()
         };
         // The ports in old that are also in new cannot be patched in.
-        let used: HashSet<u16> = used_by(old).intersection(&used_by(new)).copied().collect();
+        let used: HashSet<i32> = used_by(old).intersection(&used_by(new)).copied().collect();
         // Node ports by port name.
-        let np: HashMap<&str, u16> = old
+        let np: HashMap<&str, i32> = old
             .spec
             .ports
             .iter()

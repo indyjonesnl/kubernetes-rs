@@ -21,6 +21,8 @@ pub async fn execute(
     no_headers: bool,
     output: Option<&str>,
 ) -> Result<()> {
+    let canonical = output.map(super::get::canonical_format);
+    let output = canonical.as_deref();
     let ns_path = if all_namespaces {
         "/api/v1/events".to_string()
     } else {
@@ -54,9 +56,14 @@ pub async fn execute(
     if watch {
         // `ToPrinter` (events.go `ToOptions`) fails before anything is listed.
         let printer = output
-            .filter(|o| matches!(*o, "json" | "yaml") || super::get::is_template_format(o))
+            .filter(|o| {
+                matches!(*o, "json" | "yaml")
+                    || (*o == "kyaml" && super::get::kyaml_enabled())
+                    || super::get::is_template_format(o)
+            })
             .map(super::get::OutputFormat::from_str)
-            .transpose()?;
+            .transpose()?
+            .map(super::get::OutputFormat::typed);
         return execute_watch(
             client,
             &path,
@@ -117,13 +124,17 @@ pub async fn execute(
             });
             println!("{}", serde_yaml::to_string(&output_list)?);
         }
-        Some(o) if super::get::is_template_format(o) => {
+        Some(o)
+            if (o == "kyaml" && super::get::kyaml_enabled())
+                || super::get::is_template_format(o) =>
+        {
             let output_list = serde_json::json!({
                 "apiVersion": "v1",
                 "kind": "EventList",
                 "items": sorted,
             });
-            super::get::format_output(&output_list, &super::get::OutputFormat::from_str(o)?)?;
+            let format = super::get::OutputFormat::from_str(o)?.typed();
+            super::get::format_output(&output_list, &format)?;
         }
         _ => {
             // Table output

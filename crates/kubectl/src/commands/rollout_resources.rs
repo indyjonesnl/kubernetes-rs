@@ -88,7 +88,7 @@ pub async fn history(
     if revision < 0 {
         bail!("revision must be a positive integer: {revision}");
     }
-    let format = printer(r.output.as_deref())?;
+    let format = printer(r.output.as_deref())?.map(super::get::OutputFormat::typed);
     let (found, mut errors) = resources(client, r, scope).await?;
     let mut documents = 0;
     for Info { object, .. } in found {
@@ -165,7 +165,7 @@ pub async fn undo(
     out: &mut dyn Write,
 ) -> Result<()> {
     let dry_run = super::label::validate_dry_run(dry_run).map_err(anyhow::Error::msg)?;
-    let format = printer(r.output.as_deref())?;
+    let format = printer(r.output.as_deref())?.map(super::get::OutputFormat::typed);
     let (found, mut errors) = resources(client, r, scope).await?;
     for Info { object, .. } in found {
         let namespace = text(&object, "/metadata/namespace");
@@ -260,7 +260,7 @@ pub async fn patch_each(
     field_manager: &str,
     out: &mut dyn Write,
 ) -> Result<()> {
-    let format = printer(r.output.as_deref())?;
+    let format = printer(r.output.as_deref())?.map(super::get::OutputFormat::typed);
     let (found, mut errors) = resources(client, r, scope).await?;
     if found.is_empty() && errors.is_empty() {
         eprintln!("No resources found in {} namespace.", scope.namespace);

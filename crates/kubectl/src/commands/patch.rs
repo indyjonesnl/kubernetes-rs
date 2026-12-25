@@ -140,7 +140,7 @@ pub(crate) fn printer(output: Option<&str>) -> Result<Option<OutputFormat>> {
             | OutputFormat::CustomColumnsFile(_)
     ) {
         bail!(
-            "unable to match a printer suitable for the output format \"{o}\", allowed formats are: json,jsonpath,jsonpath-as-json,jsonpath-file,name,yaml"
+            "unable to match a printer suitable for the output format \"{o}\", allowed formats are: json,jsonpath,jsonpath-as-json,jsonpath-file,kyaml,name,yaml"
         );
     }
     Ok(Some(format))
@@ -208,6 +208,10 @@ pub(crate) fn print_object(
         Some(OutputFormat::Name) => writeln!(out, "{}", resource_name(&obj))?,
         Some(OutputFormat::Json) => writeln!(out, "{}", serde_json::to_string_pretty(&obj)?)?,
         Some(OutputFormat::Yaml) => write!(out, "{}", serde_yaml::to_string(&obj)?)?,
+        Some(OutputFormat::Kyaml) => write!(out, "{}", crate::printers::kyaml::to_kyaml(&obj)?)?,
+        Some(OutputFormat::KyamlTyped) => {
+            write!(out, "{}", crate::printers::kyaml::to_kyaml_typed(&obj)?)?
+        }
         Some(OutputFormat::JsonPath(e)) => write!(out, "{}", evaluate_jsonpath(&obj, e)?)?,
         Some(OutputFormat::JsonPathAsJson(e)) => {
             write!(out, "{}", evaluate_jsonpath_with(&obj, e, true)?)?

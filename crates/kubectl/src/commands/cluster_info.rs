@@ -117,12 +117,15 @@ struct Printer {
     /// `YAMLPrinter.printCount`: every object after the first is preceded by
     /// `---`, even in another file.
     printed: usize,
+    /// Of the files `--output-directory` writes.
+    extension: &'static str,
 }
 
 impl Printer {
     fn new(a: &DumpArgs) -> Result<Self> {
         let o = a.output.as_deref().filter(|o| !o.is_empty());
-        let format = OutputFormat::from_str(o.unwrap_or("json"))?;
+        // Typed lists from the client set.
+        let format = OutputFormat::from_str(o.unwrap_or("json"))?.typed();
         if matches!(
             format,
             OutputFormat::Table
@@ -131,23 +134,22 @@ impl Printer {
                 | OutputFormat::CustomColumnsFile(_)
         ) {
             bail!(
-                "unable to match a printer suitable for the output format \"{}\", allowed formats are: go-template,go-template-file,json,jsonpath,jsonpath-as-json,jsonpath-file,name,template,templatefile,yaml",
+                "unable to match a printer suitable for the output format \"{}\", allowed formats are: go-template,go-template-file,json,jsonpath,jsonpath-as-json,jsonpath-file,kyaml,name,template,templatefile,yaml",
                 o.unwrap_or("")
             );
         }
+        // `Run` picks the extension from the flag as given (clusterinfo_dump.go:179).
+        let extension = match o.unwrap_or("json") {
+            "json" => ".json",
+            "yaml" => ".yaml",
+            _ => ".txt",
+        };
         Ok(Self {
             format,
+            extension,
             show_managed_fields: a.show_managed_fields,
             printed: 0,
         })
-    }
-
-    fn extension(&self) -> &'static str {
-        match self.format {
-            OutputFormat::Json => ".json",
-            OutputFormat::Yaml => ".yaml",
-            _ => ".txt",
-        }
     }
 
     fn print(&mut self, mut list: Value, out: &mut dyn Write) -> Result<()> {
@@ -205,6 +207,9 @@ impl Printer {
             OutputFormat::JsonPath(e) => write!(out, "{}", evaluate_jsonpath(&list, e)?)?,
             OutputFormat::JsonPathAsJson(e) => {
                 write!(out, "{}", evaluate_jsonpath_with(&list, e, true)?)?
+            }
+            OutputFormat::KyamlTyped => {
+                write!(out, "{}", crate::printers::kyaml::to_kyaml_typed(&list)?)?
             }
             // Rejected by `new`.
             _ => bail!("unsupported output format"),
@@ -310,7 +315,7 @@ pub async fn dump(client: &ApiClient, a: &DumpArgs, out: &mut dyn Write) -> Resu
     let mut printer = Printer::new(a)?;
     let dir = a.output_directory.as_str();
     let nodes = list(client, "/api/v1/nodes", "v1", "NodeList").await?;
-    let extension = printer.extension();
+    let extension = printer.extension;
     with_writer(dir, out, &["nodes"], extension, |w| printer.print(nodes, w))?;
 
     let namespaces: Vec<String> = if a.all_namespaces {

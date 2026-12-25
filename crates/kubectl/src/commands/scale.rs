@@ -188,7 +188,7 @@ pub async fn execute(client: &ApiClient, a: &ScaleArgs) -> Result<()> {
                     | crate::commands::get::OutputFormat::CustomColumnsFile(_)
             ) {
                 bail!(
-                    "unable to match a printer suitable for the output format \"{o}\", allowed formats are: go-template,go-template-file,json,jsonpath,jsonpath-as-json,jsonpath-file,name,template,templatefile,yaml"
+                    "unable to match a printer suitable for the output format \"{o}\", allowed formats are: go-template,go-template-file,json,jsonpath,jsonpath-as-json,jsonpath-file,kyaml,name,template,templatefile,yaml"
                 );
             }
             Some(f)

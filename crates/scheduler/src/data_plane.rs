@@ -77,6 +77,7 @@ pub fn binding_body(pod_name: &str, node_name: &str) -> serde_json::Value {
 /// message `"<schedulerName>: preempting to accommodate a higher priority pod"`.
 pub fn preemption_disruption_condition(
     scheduler_name: &str,
+    victim: &Pod,
 ) -> kubernetes_rs_common::resources::PodCondition {
     kubernetes_rs_common::resources::PodCondition {
         condition_type: "DisruptionTarget".to_string(),
@@ -87,7 +88,9 @@ pub fn preemption_disruption_condition(
         message: Some(format!(
             "{scheduler_name}: preempting to accommodate a higher priority pod"
         )),
-        observed_generation: None,
+        // `CalculatePodConditionObservedGeneration` with
+        // `PodObservedGenerationTracking`, GA in 1.35 (preemption.go:188).
+        observed_generation: victim.metadata.generation,
     }
 }
 
@@ -1177,7 +1180,9 @@ impl<S: Storage + Send + Sync + 'static> DataPlane<S> {
                     .and_then(|s| s.conditions.as_ref())
                     .and_then(|cs| cs.iter().find(|c| c.condition_type == "DisruptionTarget"))
                     .cloned()
-                    .unwrap_or_else(|| preemption_disruption_condition("default-scheduler"));
+                    .unwrap_or_else(|| {
+                        preemption_disruption_condition("default-scheduler", mutated_pod)
+                    });
                 let patched: std::result::Result<serde_json::Value, _> = a
                     .client
                     .patch(

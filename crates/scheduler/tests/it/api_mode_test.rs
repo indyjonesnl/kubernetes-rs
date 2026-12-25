@@ -64,7 +64,14 @@ fn preemption_disruption_condition_matches_upstream() {
     use kubernetes_rs_scheduler::data_plane::{
         disruption_target_status_patch, preemption_disruption_condition,
     };
-    let c = preemption_disruption_condition("default-scheduler");
+    let victim: kubernetes_rs_common::resources::Pod = serde_json::from_value(serde_json::json!({
+        "apiVersion": "v1", "kind": "Pod",
+        "metadata": {"name": "victim", "generation": 2},
+        "spec": {"containers": []}
+    }))
+    .unwrap();
+    let c = preemption_disruption_condition("default-scheduler", &victim);
+    assert_eq!(c.observed_generation, Some(2));
     assert_eq!(c.condition_type, "DisruptionTarget");
     assert_eq!(c.status, "True");
     assert_eq!(c.reason.as_deref(), Some("PreemptionByScheduler"));

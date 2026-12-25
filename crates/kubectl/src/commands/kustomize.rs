@@ -3,6 +3,7 @@ use serde_yaml::Value;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+mod output;
 mod transformers;
 
 /// `konfig.RecognizedKustomizationFileNames()`
@@ -58,13 +59,21 @@ const KNOWN_KUSTOMIZATION_FIELDS: [&str; 33] = [
 pub fn build(dir: &Path) -> Result<Vec<Value>> {
     let root = std::fs::canonicalize(dir)
         .with_context(|| format!("accumulating resources: '{}'", dir.display()))?;
-    build_at(&root, &mut vec![root.clone()])
+    let (mut docs, sort_options) = build_at(&root, &mut vec![root.clone()])?;
+    // `Kustomizer.Run`: only the root's `sortOptions` count.
+    output::drop_local(&mut docs);
+    output::sort(&mut docs, sort_options.as_ref())?;
+    docs.iter_mut().try_for_each(output::sort_keys)?;
+    Ok(docs)
 }
 
 /// `KustTarget.accumulateResources` for one kustomization root.
 /// `visited` is the loader root history used by
 /// `FileLoader.errIfArgEqualOrHigher` (fileloader.go).
-fn build_at(root: &Path, visited: &mut Vec<PathBuf>) -> Result<Vec<Value>> {
+fn build_at(
+    root: &Path,
+    visited: &mut Vec<PathBuf>,
+) -> Result<(Vec<Value>, Option<output::SortOptions>)> {
     let dir = root;
     // `LoadKustFile` (internal/target/kusttarget.go:100): exactly one.
     let found: Vec<PathBuf> = KUSTOMIZATION_FILE_NAMES
@@ -135,7 +144,7 @@ fn build_at(root: &Path, visited: &mut Vec<PathBuf>) -> Result<Vec<Value>> {
     for (key, val) in &map {
         let key = key.as_str().unwrap_or_default();
         match key {
-            "apiVersion" | "kind" | "metadata" | "resources" | "bases" => {}
+            "apiVersion" | "kind" | "metadata" | "resources" | "bases" | "sortOptions" => {}
             _ if transformers::FIELDS.contains(&key) => {}
             _ if KNOWN_KUSTOMIZATION_FIELDS.contains(&key) => {
                 if !val.is_null() {
@@ -148,6 +157,7 @@ fn build_at(root: &Path, visited: &mut Vec<PathBuf>) -> Result<Vec<Value>> {
     // Decoded with the rest of `Unmarshal`, before any check on the content.
     let transforms = transformers::Transformers::decode(&map)?;
     transformers::warn_deprecated(&map);
+    let sort_options = output::decode_sort_options(map.get("sortOptions"))?;
     // `Kustomization.CheckEmpty` (types/kustomization.go:310), after
     // `FixKustomization`; TypeMeta is ignored. A present `resources: []` is
     // a non-nil slice, so it is not empty.
@@ -157,7 +167,12 @@ fn build_at(root: &Path, visited: &mut Vec<PathBuf>) -> Result<Vec<Value>> {
         .get("bases")
         .and_then(Value::as_sequence)
         .is_some_and(|s| !s.is_empty());
-    if !present("resources") && !bases_non_empty && !present("metadata") && !transforms.non_empty {
+    if !present("resources")
+        && !bases_non_empty
+        && !present("metadata")
+        && !present("sortOptions")
+        && !transforms.non_empty
+    {
         anyhow::bail!("kustomization.yaml is empty");
     }
     // `EnforceFields` (types/kustomization.go:324).
@@ -229,7 +244,7 @@ fn build_at(root: &Path, visited: &mut Vec<PathBuf>) -> Result<Vec<Value>> {
             visited.push(p.clone());
             let r = build_at(p, visited);
             visited.pop();
-            out.extend(r?);
+            out.extend(r?.0);
             continue;
         }
         let p = resolved.with_context(|| {
@@ -245,13 +260,16 @@ fn build_at(root: &Path, visited: &mut Vec<PathBuf>) -> Result<Vec<Value>> {
                 root.display()
             );
         }
-        out.extend(inline_lists(
+        let mut docs = inline_lists(
             crate::manifest::read_documents(&p.to_string_lossy())
                 .with_context(|| format!("accumulating resources: accumulateFile {rel:?}"))?,
-        )?);
+        )?;
+        output::keep_scalar_text(&std::fs::read_to_string(&p)?, &mut docs);
+        out.extend(docs);
     }
+    output::reject_duplicates(&out)?;
     transforms.apply(&mut out)?;
-    Ok(out)
+    Ok((out, sort_options))
 }
 
 /// `Factory.inlineAnyEmbeddedLists` (api/resource/factory.go): a `FooList`
@@ -261,6 +279,14 @@ fn inline_lists(docs: Vec<Value>) -> Result<Vec<Value>> {
     let mut out = Vec::new();
     while let Some(doc) = queue.pop_front() {
         let kind = doc.get("kind").and_then(Value::as_str).unwrap_or_default();
+        // `dropBadNodes`: `IsNilOrEmpty` nodes are skipped.
+        if doc.is_null() || doc.as_mapping().is_some_and(|m| m.is_empty()) {
+            continue;
+        }
+        if !doc.is_mapping() {
+            anyhow::bail!("missing Resource metadata");
+        }
+        output::validate(&doc)?;
         if !kind.ends_with("List") {
             out.push(doc);
             continue;

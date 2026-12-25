@@ -103,16 +103,23 @@ pub fn read_documents(source: &str) -> Result<Vec<serde_yaml::Value>> {
     Ok(docs)
 }
 
-/// The documents of manifest text, lists left as they are.
-pub fn parse_documents(contents: &str) -> Result<Vec<serde_json::Value>> {
+/// The documents of manifest text up to the first that does not parse, and
+/// that error; lists are left as they are. Upstream visits each document as it
+/// is read (`StreamVisitor.Visit`, cli-runtime/pkg/resource/visitor.go), so
+/// the ones before a bad one are already handled.
+pub fn stream_documents(contents: &str) -> (Vec<serde_json::Value>, Option<anyhow::Error>) {
     let mut out = Vec::new();
     for de in serde_yaml::Deserializer::from_str(contents) {
-        let value = serde_yaml::Value::deserialize(de)?;
-        if !value.is_null() {
-            out.push(serde_json::to_value(&value)?);
+        let value = serde_yaml::Value::deserialize(de)
+            .map_err(anyhow::Error::from)
+            .and_then(|v| Ok(serde_json::to_value(&v)?));
+        match value {
+            Ok(value) if value.is_null() => {}
+            Ok(value) => out.push(value),
+            Err(e) => return (out, Some(e)),
         }
     }
-    Ok(out)
+    (out, None)
 }
 
 /// Parse manifest text into its objects, `resource.Builder.Flatten()` applied:
@@ -131,6 +138,13 @@ pub fn parse_objects(contents: &str) -> Result<Vec<serde_json::Value>> {
         flatten_into(serde_json::to_value(&value)?, &mut out);
     }
     Ok(out)
+}
+
+/// `resource.Builder.Flatten()` of one document.
+pub fn flatten(document: serde_json::Value) -> Vec<serde_json::Value> {
+    let mut out = Vec::new();
+    flatten_into(document, &mut out);
+    out
 }
 
 fn flatten_into(obj: serde_json::Value, out: &mut Vec<serde_json::Value>) {

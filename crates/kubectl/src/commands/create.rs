@@ -1610,19 +1610,28 @@ pub(crate) async fn read_sources(
             )?),
             None => crate::manifest::read_source(&source),
         };
-        let parsed = read.and_then(|text| {
-            let objects = crate::manifest::parse_objects(&text)?;
-            Ok((text, objects))
-        });
-        match parsed {
-            // The builder's `Schema`: a document that fails it fails its file.
-            Ok((text, read)) => match validator.validate_manifest(&source, &text).await {
-                Ok(()) => objects.extend(read.into_iter().map(|o| (source.clone(), o))),
-                Err(e) => errs.push(e),
-            },
-            // `StreamVisitor.Visit`.
-            Err(e) if a.kustomize.is_none() => errs.push(anyhow!("error parsing {source}: {e:#}")),
-            Err(e) => return Err(e),
+        let (documents, parse_error) = match read {
+            Ok(text) => crate::manifest::stream_documents(&text),
+            Err(e) => (Vec::new(), Some(e)),
+        };
+        // `StreamVisitor.Visit`: a source stops at its first document that does
+        // not parse or fails the builder's `Schema`; what came before is kept.
+        let mut invalid = None;
+        for document in documents {
+            if let Err(e) = validator.validate(&source, &document).await {
+                invalid = Some(e);
+                break;
+            }
+            let read = crate::manifest::flatten(document);
+            objects.extend(read.into_iter().map(|o| (source.clone(), o)));
+        }
+        match (invalid, parse_error) {
+            (Some(e), _) => errs.push(e),
+            (None, Some(e)) if a.kustomize.is_none() => {
+                errs.push(anyhow!("error parsing {source}: {e:#}"))
+            }
+            (None, Some(e)) => return Err(e),
+            (None, None) => {}
         }
     }
     Ok(objects)

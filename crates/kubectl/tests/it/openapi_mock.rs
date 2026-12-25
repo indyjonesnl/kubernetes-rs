@@ -18,6 +18,7 @@ pub fn openapi(path: &str) -> Option<String> {
             json!({"paths": {
                 "/api/v1/namespaces/{namespace}/configmaps/{name}": patch("ConfigMap"),
                 "/api/v1/namespaces/{name}": patch("Namespace"),
+                "/api/v1/namespaces/{namespace}/pods/{name}": patch("Pod"),
             }})
             .to_string(),
         ),

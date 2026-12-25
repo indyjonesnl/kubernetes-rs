@@ -257,3 +257,17 @@ async fn openapi_v2_is_the_fallback_verifier() {
         run.stderr
     );
 }
+
+/// `StreamVisitor.Visit`: the documents before a bad one are still created.
+#[tokio::test]
+async fn documents_before_a_bad_one_are_created() {
+    let good = "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: a\n";
+    for (bad, message) in [
+        (TYPO, "error validating \"m.yaml\""),
+        ("kind: [\n", "error parsing m.yaml"),
+    ] {
+        let run = create(Server::NoParameter, &format!("{good}---\n{bad}"), &[]).await;
+        assert!(!run.ok && run.posted(), "{:?}", run.seen);
+        assert!(run.stderr.contains(message), "{}", run.stderr);
+    }
+}

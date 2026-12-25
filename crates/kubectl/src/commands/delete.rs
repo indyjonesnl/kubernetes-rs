@@ -748,7 +748,7 @@ async fn delete_one(
 /// replaced); otherwise watch it with `UntilWithSync` until it is deleted.
 /// The error text at `deadline` is `wait.ErrorInterrupted` extended with the
 /// resource.
-async fn wait_for_deletion_until(
+pub(crate) async fn wait_for_deletion_until(
     client: &ApiClient,
     api_path: &str,
     uid: Option<&str>,

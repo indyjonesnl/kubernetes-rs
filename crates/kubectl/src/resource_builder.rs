@@ -92,12 +92,14 @@ pub fn read_objects(s: &Selection<'_>, errs: &mut Vec<anyhow::Error>) -> Result<
     }
     let mut out = Vec::new();
     for f in crate::commands::apply::collect_files(s.filenames, s.recursive)? {
-        let objects =
-            crate::manifest::read_source(&f).and_then(|c| crate::manifest::parse_objects(&c));
-        match objects {
-            Ok(objects) => out.extend(objects),
-            // `StreamVisitor.Visit`.
-            Err(e) => errs.push(anyhow!("error parsing {f}: {e:#}")),
+        let (documents, error) = match crate::manifest::read_source(&f) {
+            Ok(text) => crate::manifest::stream_documents(&text),
+            Err(e) => (Vec::new(), Some(e)),
+        };
+        // `StreamVisitor.Visit`: the documents before a bad one are kept.
+        out.extend(documents.into_iter().flat_map(crate::manifest::flatten));
+        if let Some(e) = error {
+            errs.push(anyhow!("error parsing {f}: {e:#}"));
         }
     }
     Ok(out)

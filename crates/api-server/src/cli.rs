@@ -1499,29 +1499,3 @@ pub async fn run_cli() -> Result<()> {
     crate::lifecycle::run_to_termination(serve, listener_stopped, async { termination.await? })
         .await
 }
-
-/// The HTTP/2 server `SecureServingInfo.Serve` configures
-/// (secure_serving.go:175-205): 100 concurrent streams unless
-/// `--http2-max-streams-per-connection` says otherwise, 256KB per-stream window
-/// and max frame size, and a connection window for that many streams.
-pub fn tune_http2(
-    builder: &mut hyper_util::server::conn::auto::Builder<hyper_util::rt::TokioExecutor>,
-    max_streams_per_connection: i32,
-) {
-    let (streams, stream_window, connection_window) =
-        kubernetes_rs_middleware::secure_serving::serve::http2_settings(max_streams_per_connection);
-    // Set timer first: required for HTTP/2 keepalive to function.
-    builder
-        .http2()
-        .timer(hyper_util::rt::TokioTimer::new())
-        .max_concurrent_streams(streams)
-        .initial_stream_window_size(stream_window)
-        .max_frame_size(stream_window)
-        .initial_connection_window_size(connection_window)
-        // HTTP/2 PING keepalive: network intermediaries (Podman Machine
-        // virtio-net, Docker Desktop proxy) may close idle TCP connections,
-        // killing watch streams with "context canceled". K8s Go server uses
-        // net.KeepAlive = 3 minutes on the TCP listener.
-        .keep_alive_interval(std::time::Duration::from_secs(30))
-        .keep_alive_timeout(std::time::Duration::from_secs(20));
-}

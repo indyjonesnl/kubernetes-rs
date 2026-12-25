@@ -468,6 +468,425 @@ pub fn http2_settings(max_streams_per_connection: i32) -> (u32, u32, u32) {
     )
 }
 
+/// `http.Server.MaxHeaderBytes` (secure_serving.go:168).
+pub const MAX_HEADER_BYTES: u32 = 1 << 20;
+
+/// `IdleTimeout` of both the `http.Server` and the `http2.Server`
+/// (secure_serving.go:171,184): "matches http.DefaultTransport keep-alive
+/// timeout".
+pub const IDLE_TIMEOUT: Duration = Duration::from_secs(90);
+
+/// `ReadHeaderTimeout` (secure_serving.go:172): "just shy of
+/// requestTimeoutUpperBound". `net/http` also bounds the TLS handshake with it
+/// (`tlsHandshakeTimeout`), and it is all that limits a new HTTP/1 connection:
+/// `IdleTimeout` applies only between requests.
+pub const READ_HEADER_TIMEOUT: Duration = Duration::from_secs(32);
+
+/// `goAwayTimeout` (golang.org/x/net/http2/server.go): how long a connection
+/// lasts after the idle GOAWAY with no stream open.
+const GO_AWAY_TIMEOUT: Duration = Duration::from_secs(1);
+
+/// `defaultKeepAlivePeriod` (secure_serving.go:41).
+const DEFAULT_KEEP_ALIVE_PERIOD: Duration = Duration::from_secs(3 * 60);
+
+/// The probe interval Go's listener leaves on an accepted connection
+/// (`net.defaultTCPKeepAliveInterval`); `SetKeepAlivePeriod` only changes the
+/// idle time.
+const TCP_KEEP_ALIVE_INTERVAL: Duration = Duration::from_secs(15);
+
+/// The limits `SecureServingInfo.Serve` puts on the HTTP server
+/// (secure_serving.go:165-205). Like upstream's `http2.Server`, which sets no
+/// `ReadIdleTimeout`, it sends no HTTP/2 keep-alive PINGs.
+pub fn configure_http_server(
+    builder: &mut hyper_util::server::conn::auto::Builder<hyper_util::rt::TokioExecutor>,
+    disable_http2: bool,
+    max_streams_per_connection: i32,
+) {
+    // `initialReadLimitSize` (net/http/server.go): MaxHeaderBytes plus 4096
+    // bytes of bufio slop.
+    builder
+        .http1()
+        .max_buf_size(MAX_HEADER_BYTES as usize + 4096);
+    if disable_http2 {
+        return;
+    }
+    let (streams, stream_window, connection_window) = http2_settings(max_streams_per_connection);
+    builder
+        .http2()
+        .max_concurrent_streams(streams)
+        .initial_stream_window_size(stream_window)
+        .max_frame_size(stream_window)
+        .initial_connection_window_size(connection_window)
+        // `maxHeaderListSize` (golang.org/x/net/http2/server.go): ten typical
+        // headers of 32 bytes overhead on top of MaxHeaderBytes.
+        .max_header_list_size(MAX_HEADER_BYTES + 10 * 32);
+}
+
+/// `tcpKeepAliveListener.Accept` (secure_serving.go:280-289): dead TCP
+/// connections eventually go away. Like upstream, errors are ignored.
+fn set_tcp_keep_alive(tcp: &tokio::net::TcpStream) {
+    let keepalive = socket2::TcpKeepalive::new()
+        .with_time(DEFAULT_KEEP_ALIVE_PERIOD)
+        .with_interval(TCP_KEEP_ALIVE_INTERVAL);
+    if let Err(e) = socket2::SockRef::from(tcp).set_tcp_keepalive(&keepalive) {
+        tracing::debug!("unable to set TCP keep-alive: {e}");
+    }
+}
+
+/// What the timeouts of a connection depend on.
+#[derive(Default)]
+struct Activity {
+    /// The connection left `StateNew`: its first request reached the handler,
+    /// or it opened as HTTP/2.
+    started: bool,
+    http2: bool,
+    /// The connection switched protocols; what follows is not HTTP.
+    upgraded: bool,
+    in_flight: usize,
+    /// Requests handed to the handler so far.
+    requests: u64,
+    /// The client has sent part of an HTTP/1 request head, at least
+    /// [`NEXT_REQUEST_PEEK`] bytes of it.
+    partial_head: bool,
+}
+
+impl Activity {
+    /// Whether the headers of a further HTTP/1 request are being read: nothing
+    /// is in flight and part of the next head has arrived, whenever it did.
+    fn reading_header(&self) -> bool {
+        self.started && self.in_flight == 0 && self.partial_head
+    }
+}
+
+/// `c.bufr.Peek(4)` (net/http/server.go `serve`): between requests the idle
+/// timeout runs until this much of the next one has arrived, or is already
+/// buffered when the previous one ends.
+const NEXT_REQUEST_PEEK: usize = 4;
+
+/// Longest part of a line [`RequestFraming`] keeps: enough for the headers it
+/// reads.
+const FRAMING_LINE_CAP: usize = 128;
+
+/// Where the client is in the HTTP/1 message stream.
+#[derive(Default, Clone, Copy)]
+enum FramingPart {
+    #[default]
+    Head,
+    Body(u64),
+    ChunkSize,
+    /// The chunk and its CRLF.
+    ChunkData(u64),
+    Trailers,
+}
+
+/// Follows the HTTP/1 request boundaries in the bytes the client sends. hyper
+/// does not say what it has buffered, while `net/http` peeks at its buffer to
+/// tell a partly received next request from an idle connection. hyper still
+/// does the real parsing and rejects what is malformed.
+#[derive(Default)]
+struct RequestFraming {
+    part: FramingPart,
+    line: Vec<u8>,
+    /// Bytes of the head being read.
+    head_len: usize,
+    request_line_seen: bool,
+    content_length: u64,
+    chunked: bool,
+}
+
+impl RequestFraming {
+    fn partial_head(&self) -> bool {
+        matches!(self.part, FramingPart::Head) && self.head_len >= NEXT_REQUEST_PEEK
+    }
+
+    fn feed(&mut self, mut bytes: &[u8]) {
+        while !bytes.is_empty() {
+            if let FramingPart::Body(left) | FramingPart::ChunkData(left) = self.part {
+                let n = usize::try_from(left).map_or(bytes.len(), |left| left.min(bytes.len()));
+                bytes = &bytes[n..];
+                let left = left - n as u64;
+                self.part = match self.part {
+                    FramingPart::Body(_) if left > 0 => FramingPart::Body(left),
+                    FramingPart::Body(_) => FramingPart::Head,
+                    _ if left > 0 => FramingPart::ChunkData(left),
+                    _ => FramingPart::ChunkSize,
+                };
+                continue;
+            }
+            let newline = bytes.iter().position(|&b| b == b'\n');
+            let n = newline.map_or(bytes.len(), |i| i + 1);
+            let keep = n.min(FRAMING_LINE_CAP - self.line.len());
+            self.line.extend_from_slice(&bytes[..keep]);
+            if matches!(self.part, FramingPart::Head) {
+                self.head_len = self.head_len.saturating_add(n);
+            }
+            bytes = &bytes[n..];
+            if newline.is_some() {
+                let line = std::mem::take(&mut self.line);
+                self.end_line(line.trim_ascii());
+            }
+        }
+    }
+
+    fn end_line(&mut self, line: &[u8]) {
+        match self.part {
+            FramingPart::Head if !line.is_empty() => {
+                self.request_line_seen = true;
+                self.header(line);
+            }
+            FramingPart::Head => {
+                // A blank line before the request line is skipped.
+                if self.request_line_seen {
+                    self.part = if self.chunked {
+                        FramingPart::ChunkSize
+                    } else if self.content_length > 0 {
+                        FramingPart::Body(self.content_length)
+                    } else {
+                        FramingPart::Head
+                    };
+                }
+                self.request_line_seen = false;
+                self.content_length = 0;
+                self.chunked = false;
+                self.head_len = 0;
+            }
+            FramingPart::ChunkSize => {
+                let size = std::str::from_utf8(line)
+                    .ok()
+                    .and_then(|l| l.split(';').next())
+                    .and_then(|l| u64::from_str_radix(l.trim(), 16).ok());
+                self.part = match size {
+                    Some(0) => FramingPart::Trailers,
+                    Some(size) => FramingPart::ChunkData(size.saturating_add(2)),
+                    None => FramingPart::ChunkSize,
+                };
+            }
+            FramingPart::Trailers if line.is_empty() => self.part = FramingPart::Head,
+            _ => {}
+        }
+    }
+
+    fn header(&mut self, line: &[u8]) {
+        let Some(colon) = line.iter().position(|&b| b == b':') else {
+            return;
+        };
+        let (name, value) = (&line[..colon], line[colon + 1..].trim_ascii());
+        if name.eq_ignore_ascii_case(b"content-length") {
+            self.content_length = std::str::from_utf8(value)
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0);
+        } else if name.eq_ignore_ascii_case(b"transfer-encoding") {
+            self.chunked = value.to_ascii_lowercase().ends_with(b"chunked");
+        }
+    }
+}
+
+/// Resolves once reading a request's headers has taken `timeout`
+/// (net/http/server.go `readRequest`): for the first request from the start of
+/// the connection, for later ones from when the previous request has ended and
+/// their first bytes are there.
+async fn header_overdue(active: &mut watch::Receiver<Activity>, timeout: Duration) {
+    // Returning closes the connection: here the first request has not reached
+    // the handler in time, whether the client sent part of it or nothing.
+    if tokio::time::timeout(timeout, active.wait_for(|a| a.started))
+        .await
+        .is_err()
+    {
+        return;
+    }
+    loop {
+        let requests = match active.wait_for(Activity::reading_header).await {
+            Ok(activity) => activity.requests,
+            Err(_) => break,
+        };
+        let next = active.wait_for(|a| !a.reading_header() || a.requests != requests);
+        match tokio::time::timeout(timeout, next).await {
+            Err(_) => return,
+            Ok(Ok(_)) => {}
+            Ok(Err(_)) => break,
+        }
+    }
+    std::future::pending().await
+}
+
+/// Resolves once a started connection has had no request in flight for
+/// `timeout`: `IdleTimeout` between HTTP/1 requests (net/http/server.go
+/// `serve`), and the `idleTimer` of golang.org/x/net/http2/server.go, stopped
+/// when a stream opens and reset when the last one closes.
+async fn idle_for(active: &mut watch::Receiver<Activity>, timeout: Duration) {
+    loop {
+        if active
+            .wait_for(|a| a.started && a.in_flight == 0 && !a.reading_header())
+            .await
+            .is_err()
+        {
+            return std::future::pending().await;
+        }
+        match tokio::time::timeout(timeout, active.changed()).await {
+            Err(_) => return,
+            Ok(Ok(())) => {}
+            Ok(Err(_)) => return std::future::pending().await,
+        }
+    }
+}
+
+/// The client preface of HTTP/2 (RFC 9113 section 3.4).
+const HTTP2_PREFACE: &[u8] = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
+
+/// Watches what the client sends. The HTTP/2 preface marks the connection
+/// started, as the `http2.Server` idle timer runs from the start of the
+/// connection without waiting for a request; on HTTP/1, a partly received
+/// request head starts the next header read.
+struct RequestSniffer<I> {
+    inner: I,
+    /// Preface bytes matched so far; `None` once decided.
+    matched: Option<usize>,
+    framing: RequestFraming,
+    active: Arc<watch::Sender<Activity>>,
+}
+
+impl<I> RequestSniffer<I> {
+    fn new(inner: I, active: Arc<watch::Sender<Activity>>) -> Self {
+        Self {
+            inner,
+            matched: Some(0),
+            framing: RequestFraming::default(),
+            active,
+        }
+    }
+
+    fn sniff(&mut self, read: &[u8]) {
+        let (http2, upgraded) = {
+            let a = self.active.borrow();
+            (a.http2, a.upgraded)
+        };
+        if http2 || upgraded {
+            return;
+        }
+        self.framing.feed(read);
+        let partial = self.framing.partial_head();
+        self.active.send_if_modified(|a| {
+            let changed = a.partial_head != partial;
+            a.partial_head = partial;
+            changed
+        });
+        let Some(matched) = self.matched else {
+            return;
+        };
+        let rest = &HTTP2_PREFACE[matched..];
+        let n = rest.len().min(read.len());
+        self.matched = if read[..n] != rest[..n] {
+            None
+        } else if n == rest.len() {
+            self.active.send_modify(|a| {
+                a.started = true;
+                a.http2 = true;
+                a.partial_head = false;
+            });
+            None
+        } else {
+            Some(matched + n)
+        };
+    }
+}
+
+impl<I: AsyncRead + Unpin> AsyncRead for RequestSniffer<I> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<io::Result<()>> {
+        let before = buf.filled().len();
+        let polled = Pin::new(&mut self.inner).poll_read(cx, buf);
+        self.sniff(&buf.filled()[before..]);
+        polled
+    }
+}
+
+impl<I: AsyncWrite + Unpin> AsyncWrite for RequestSniffer<I> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<io::Result<usize>> {
+        Pin::new(&mut self.inner).poll_write(cx, buf)
+    }
+
+    fn poll_write_vectored(
+        mut self: Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        bufs: &[io::IoSlice<'_>],
+    ) -> std::task::Poll<io::Result<usize>> {
+        Pin::new(&mut self.inner).poll_write_vectored(cx, bufs)
+    }
+
+    fn is_write_vectored(&self) -> bool {
+        self.inner.is_write_vectored()
+    }
+
+    fn poll_flush(
+        mut self: Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(
+        mut self: Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
+}
+
+/// One request in flight, from the handler call until its response body is
+/// dropped.
+struct ActiveRequest(Arc<watch::Sender<Activity>>);
+
+impl ActiveRequest {
+    fn new(active: Arc<watch::Sender<Activity>>) -> Self {
+        active.send_modify(|a| {
+            a.started = true;
+            a.in_flight += 1;
+            a.requests += 1;
+        });
+        Self(active)
+    }
+}
+
+impl Drop for ActiveRequest {
+    fn drop(&mut self) {
+        self.0.send_modify(|a| a.in_flight -= 1);
+    }
+}
+
+/// A response body that keeps its request counted as in flight.
+struct ActiveBody {
+    inner: axum::body::Body,
+    _active: ActiveRequest,
+}
+
+impl http_body::Body for ActiveBody {
+    type Data = <axum::body::Body as http_body::Body>::Data;
+    type Error = <axum::body::Body as http_body::Body>::Error;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Result<http_body::Frame<Self::Data>, Self::Error>>> {
+        Pin::new(&mut self.inner).poll_frame(cx)
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.inner.is_end_stream()
+    }
+
+    fn size_hint(&self) -> http_body::SizeHint {
+        self.inner.size_hint()
+    }
+}
+
 /// `x509.VerifyOptionsFn` (x509.go:229): the verifier over a CA bundle's
 /// *current* content, read per connection because the CA files reload on
 /// change. `None` while no bundle is loaded (`VerifyOptions` returning
@@ -656,11 +1075,13 @@ pub struct CloseConnection;
 
 /// Wraps the per-connection service: when a response carries
 /// [`CloseConnection`], signal the connection task to shut the connection
-/// down gracefully (the response itself is still delivered).
+/// down gracefully (the response itself is still delivered). It also counts
+/// the requests in flight for the idle timeout.
 #[derive(Clone)]
 struct CloseOnResponse<S> {
     inner: S,
     close: Arc<Notify>,
+    active: Arc<watch::Sender<Activity>>,
 }
 
 impl<S, B> tower::Service<axum::http::Request<B>> for CloseOnResponse<S>
@@ -681,16 +1102,26 @@ where
     }
 
     fn call(&mut self, req: axum::http::Request<B>) -> Self::Future {
+        let active = ActiveRequest::new(self.active.clone());
         let fut = self.inner.call(req);
         let close = self.close.clone();
+        let activity = self.active.clone();
         Box::pin(async move {
             let resp = fut.await?;
+            if resp.status() == axum::http::StatusCode::SWITCHING_PROTOCOLS {
+                activity.send_modify(|a| a.upgraded = true);
+            }
             if resp.extensions().get::<CloseConnection>().is_some() {
                 // `notify_one` stores a permit, so a signal raised before the
                 // connection task starts waiting is not lost.
                 close.notify_one();
             }
-            Ok(resp)
+            Ok(resp.map(|inner| {
+                axum::body::Body::new(ActiveBody {
+                    inner,
+                    _active: active,
+                })
+            }))
         })
     }
 }
@@ -708,6 +1139,8 @@ struct HandleInner {
     state: watch::Sender<ShutdownState>,
     listening: watch::Sender<Option<Option<std::net::SocketAddr>>>,
     connections: AtomicUsize,
+    read_header_timeout: Duration,
+    idle_timeout: Duration,
 }
 
 /// Control handle of a running secure server (`stoppedCh` / `listenerStoppedCh`):
@@ -733,8 +1166,21 @@ impl ServeHandle {
                 state: watch::channel(ShutdownState::Running).0,
                 listening: watch::channel(None).0,
                 connections: AtomicUsize::new(0),
+                read_header_timeout: READ_HEADER_TIMEOUT,
+                idle_timeout: IDLE_TIMEOUT,
             }),
         }
+    }
+
+    /// A handle with other timeouts than [`READ_HEADER_TIMEOUT`] and
+    /// [`IDLE_TIMEOUT`], so tests need not wait that long.
+    pub fn with_timeouts(read_header_timeout: Duration, idle_timeout: Duration) -> Self {
+        let mut handle = Self::new();
+        if let Some(inner) = Arc::get_mut(&mut handle.inner) {
+            inner.read_header_timeout = read_header_timeout;
+            inner.idle_timeout = idle_timeout;
+        }
+        handle
     }
 
     /// Connections currently being served.
@@ -826,9 +1272,12 @@ async fn serve_connection(
 ) {
     let local_ip = tcp.local_addr().ok().map(|a| a.ip());
     let close = Arc::new(Notify::new());
+    let (active, activity) = watch::channel(Activity::default());
+    let active = Arc::new(active);
     let service = CloseOnResponse {
         inner: handler,
         close: close.clone(),
+        active: active.clone(),
     };
     // `http.Request.RemoteAddr`: handlers read the peer as `ConnectInfo`.
     let Ok(peer) = tcp.peer_addr() else {
@@ -836,7 +1285,8 @@ async fn serve_connection(
     };
     let service = Extension(axum::extract::ConnectInfo(peer)).layer(service);
     let Some(acceptor) = acceptor else {
-        return drive_connection(tcp, service, &builder, &handle, &close).await;
+        let io = RequestSniffer::new(tcp, active);
+        return drive_connection(io, service, &builder, &handle, &close, activity).await;
     };
     // `GetConfigForClient` inspects `clientHello.Conn.LocalAddr()`; scope the
     // destination IP for the certificate resolver during the handshake.
@@ -863,21 +1313,25 @@ async fn serve_connection(
         biased;
         _ = handle.wait_state(ShutdownState::Shutdown) => return,
         _ = stale_new_conn => return,
+        // `tlsHandshakeTimeout`.
+        _ = tokio::time::sleep_until(accepted_at + handle.inner.read_header_timeout) => return,
         accepted = handshake => accepted,
     };
     let Ok((stream, service)) = accepted else {
         return;
     };
-    drive_connection(stream, service, &builder, &handle, &close).await
+    let io = RequestSniffer::new(stream, active);
+    drive_connection(io, service, &builder, &handle, &close, activity).await
 }
 
-/// Serve HTTP on an accepted stream until it ends or is shut down.
+/// Serve HTTP on an accepted stream until it ends, idles out or is shut down.
 async fn drive_connection<I, S, B>(
     stream: I,
     service: S,
     builder: &hyper_util::server::conn::auto::Builder<hyper_util::rt::TokioExecutor>,
     handle: &ServeHandle,
     close: &Notify,
+    mut active: watch::Receiver<Activity>,
 ) where
     I: AsyncRead + AsyncWrite + Unpin + Send + 'static,
     S: tower::Service<
@@ -896,6 +1350,17 @@ async fn drive_connection<I, S, B>(
     let conn = builder
         .serve_connection_with_upgrades(io, hyper_util::service::TowerToHyperService::new(service));
     tokio::pin!(conn);
+    // `ReadHeaderTimeout` while request headers are read, `IdleTimeout`, and,
+    // if it does not end by itself after the GOAWAY, `goAwayTimeout` with no
+    // stream open.
+    let mut while_reading = active.clone();
+    let mut after_go_away = active.clone();
+    let header_deadline = header_overdue(&mut while_reading, handle.inner.read_header_timeout);
+    let idle = idle_for(&mut active, handle.inner.idle_timeout);
+    // Lazy: its clock starts when first polled, after the GOAWAY.
+    let go_away = idle_for(&mut after_go_away, GO_AWAY_TIMEOUT);
+    tokio::pin!(header_deadline, idle, go_away);
+    let mut idled_out = false;
     let mut draining = false;
     loop {
         tokio::select! {
@@ -910,6 +1375,14 @@ async fn drive_connection<I, S, B>(
                 conn.as_mut().graceful_shutdown();
                 draining = true;
             }
+            // As on any header read error, closed without a reply.
+            _ = &mut header_deadline => return,
+            _ = &mut idle, if !draining => {
+                conn.as_mut().graceful_shutdown();
+                draining = true;
+                idled_out = true;
+            }
+            _ = &mut go_away, if idled_out => return,
             _ = &mut conn => return,
         }
     }
@@ -994,6 +1467,7 @@ pub async fn accept_loop(
             },
         };
         temp_delay = Duration::ZERO;
+        set_tcp_keep_alive(&tcp);
         // Registered before the task exists: a connection accepted just before
         // a shutdown signal is still counted and joined below.
         let guard = handle.track_connection();
@@ -1038,16 +1512,11 @@ pub fn serve(handler: Router, info: SecureServingInfo) -> Result<ServerHandle, S
     let handle = ServeHandle::new();
     let mut builder =
         hyper_util::server::conn::auto::Builder::new(hyper_util::rt::TokioExecutor::new());
-    if !info.disable_http2 {
-        let (streams, stream_window, connection_window) =
-            http2_settings(info.http2_max_streams_per_connection);
-        builder
-            .http2()
-            .max_concurrent_streams(streams)
-            .initial_stream_window_size(stream_window)
-            .max_frame_size(stream_window)
-            .initial_connection_window_size(connection_window);
-    }
+    configure_http_server(
+        &mut builder,
+        info.disable_http2,
+        info.http2_max_streams_per_connection,
+    );
     let acceptor = PeerCertAcceptor::new(rustls_config.clone());
     let reload_config = rustls_config.clone();
     let serve_handle = handle.clone();

@@ -2,16 +2,13 @@
 //! same name.
 //!
 //! Upstream: `pkg/scheduler/framework/plugins/nodedeclaredfeatures/
-//! nodedeclaredfeatures.go`, and the scheduling half of
-//! `k8s.io/component-helpers/nodedeclaredfeatures` (`framework.go`,
-//! `features/`). Of `AllFeatures`, only `RestartAllContainersOnContainerExits`
-//! infers anything for scheduling; the two in-place resize features apply to
-//! updates only, and none has a `MaxVersion`.
+//! nodedeclaredfeatures.go`.
 
 use std::collections::BTreeSet;
 
 use async_trait::async_trait;
 use kubernetes_rs_common::feature_gates::{self, Feature};
+pub use kubernetes_rs_common::node_declared_features::infer_for_pod_scheduling;
 use kubernetes_rs_common::resources::{Node, Pod};
 
 use crate::framework_runtime::names;
@@ -20,27 +17,9 @@ use crate::fwk::{
     SignFragment, SignPlugin, Status,
 };
 
-const RESTART_ALL_CONTAINERS: &str = "RestartAllContainersOnContainerExits";
 const PRE_FILTER_STATE_KEY: &str = "PreFilterNodeDeclaredFeatures";
 
 struct Requirements(BTreeSet<String>);
-
-/// `Framework.InferForPodScheduling` over `features.AllFeatures`.
-pub fn infer_for_pod_scheduling(pod: &Pod) -> BTreeSet<String> {
-    let mut requirements = BTreeSet::new();
-    // `restartAllContainersFeature.InferForScheduling`.
-    let restarts_all = pod.spec.as_ref().is_some_and(|spec| {
-        spec.containers
-            .iter()
-            .chain(spec.init_containers.iter().flatten())
-            .flat_map(|c| c.restart_policy_rules.iter().flatten())
-            .any(|rule| rule.action == "RestartAllContainers")
-    });
-    if restarts_all {
-        requirements.insert(RESTART_ALL_CONTAINERS.to_string());
-    }
-    requirements
-}
 
 pub struct NodeDeclaredFeatures {
     enabled: bool,

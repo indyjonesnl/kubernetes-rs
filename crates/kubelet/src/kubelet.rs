@@ -898,6 +898,9 @@ pub struct Kubelet {
     /// Whether the host can enforce AppArmor, read once at start
     /// (`apparmor.NewValidator`).
     pub apparmor_host: Result<(), String>,
+    /// `nodeDeclaredFeatures`, discovered once at start behind the
+    /// `NodeDeclaredFeatures` gate (kubelet.go:1022-1035).
+    declared_features: Option<Vec<String>>,
     /// UIDs of the pods this process has admitted. Upstream runs the admit
     /// handlers when a pod is added (`HandlePodAdditions`), never on a later
     /// sync, so node pressure must not reject a pod that is already in.
@@ -1675,6 +1678,14 @@ impl Kubelet {
             static_pods,
             sysctl_allowlist: crate::sysctl::Allowlist::new(&allowed_unsafe_sysctls),
             apparmor_host: crate::apparmor::validate_host(std::path::Path::new("/sys")),
+            declared_features: kubernetes_rs_common::feature_gates::enabled(
+                kubernetes_rs_common::feature_gates::Feature::NodeDeclaredFeatures,
+            )
+            .then(|| {
+                kubernetes_rs_common::node_declared_features::discover_node_features(
+                    crate::allocation::wiring::CPU_MANAGER_POLICY,
+                )
+            }),
             admitted_pods: Default::default(),
             rejected_pods: Default::default(),
             admission_lock: Default::default(),
@@ -3500,10 +3511,7 @@ impl Kubelet {
             config: None,
             features: None,
             runtime_handlers: None,
-            // KEP-5328: leave empty until the kubelet's feature-discovery
-            // surface is wired up. The api-server treats `None` the same
-            // as "no features declared".
-            declared_features: None,
+            declared_features: self.declared_features.clone(),
             ..Default::default()
         });
 
@@ -3801,6 +3809,11 @@ impl Kubelet {
         // (kubelet_node_status.go:685-686), from the CRI Status response.
         crate::node_status::set_runtime_handlers(&mut node, &self.runtime_state.runtime_handlers());
         crate::node_status::set_node_features(&mut node, self.runtime_state.runtime_features());
+
+        // The end of `setNodeStatus` (kubelet_node_status.go:675-677).
+        if let (Some(declared), Some(status)) = (&self.declared_features, node.status.as_mut()) {
+            status.declared_features = Some(declared.clone());
+        }
 
         // `nodestatus.Images(kl.nodeStatusMaxImages, kl.imageManager.GetImageList)`
         // (kubelet_node_status.go:683): publish the image cache.
@@ -8743,6 +8756,18 @@ impl Kubelet {
                     reason: crate::pod_features::NOT_ADMITTED_REASON.to_string(),
                     message,
                 };
+            }
+        }
+        // The declared features handler, behind its gate (kubelet.go:1074-1076).
+        if result.admit {
+            if let Some(declared) = &self.declared_features {
+                if let Err(message) = crate::declared_features::admit(pod, declared) {
+                    result = crate::lifecycle_predicate::PodAdmitResult {
+                        admit: false,
+                        reason: crate::declared_features::NOT_ADMITTED_REASON.to_string(),
+                        message,
+                    };
+                }
             }
         }
         // The graceful node shutdown manager, registered last.

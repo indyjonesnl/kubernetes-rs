@@ -84,8 +84,25 @@ pub async fn apply_value(
         let resp: Value = client.put(&format!("{item}{query}"), body).await?;
         Ok(("configured", resp))
     } else {
-        let resp: Value = client.post(&format!("{collection}{query}"), body).await?;
+        // apply.go `applyOneObject`: a create drops the nulls, after the
+        // annotation was taken from the object with them.
+        let mut body = body.clone();
+        prune_nulls_from_map(&mut body);
+        let resp: Value = client.post(&format!("{collection}{query}"), &body).await?;
         Ok(("created", resp))
+    }
+}
+
+/// `pruneNullsFromMap` (apply.go:775-796): null map values are removed at any
+/// depth; null list elements stay.
+pub(crate) fn prune_nulls_from_map(value: &mut Value) {
+    match value {
+        Value::Object(map) => {
+            map.retain(|_, v| !v.is_null());
+            map.values_mut().for_each(prune_nulls_from_map);
+        }
+        Value::Array(items) => items.iter_mut().for_each(prune_nulls_from_map),
+        _ => {}
     }
 }
 

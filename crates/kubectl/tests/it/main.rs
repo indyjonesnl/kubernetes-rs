@@ -9,6 +9,7 @@
 //! reintroduces a separate binary, which is what this layout avoids.
 mod annotate_wiring;
 mod api_resources_flags;
+mod apply_prune;
 mod apply_server_side;
 mod apply_tests;
 mod apply_validation;

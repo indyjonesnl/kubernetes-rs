@@ -1,3 +1,4 @@
+use crate::commands::apply_prune;
 use crate::commands::create_common::get_validation_directive;
 use crate::commands::edit::{preserve_on_error, resource_of, EditSession, Editor};
 use crate::discovery::RestMapper;
@@ -44,6 +45,14 @@ pub struct ApplyOptions {
     pub validate: Option<String>,
     /// `--record` (apply.go `ApplyOptions.Recorder`).
     pub recorder: Recorder,
+    /// `-l`: only the objects whose labels match are applied (and pruned).
+    pub selector: Option<String>,
+    /// `--all`: prune without a selector.
+    pub all: bool,
+    /// `--prune`.
+    pub prune: bool,
+    /// `--prune-allowlist`, `<group/version/kind>`.
+    pub prune_allowlist: Vec<String>,
 }
 
 impl Default for ApplyOptions {
@@ -61,6 +70,10 @@ impl Default for ApplyOptions {
             output: None,
             validate: None,
             recorder: Recorder::default(),
+            selector: None,
+            all: false,
+            prune: false,
+            prune_allowlist: Vec::new(),
         }
     }
 }
@@ -90,6 +103,21 @@ pub fn validate_options(o: &ApplyOptions) -> Result<(), String> {
     }
     if o.dry_run.as_deref() == Some("server") && o.force {
         return Err("--dry-run=server cannot be used with --force".into());
+    }
+    let selector = o.selector.as_deref().unwrap_or("");
+    if o.all && !selector.is_empty() {
+        return Err("cannot set --all and --selector at the same time".into());
+    }
+    if o.prune {
+        if o.force {
+            return Err("--force cannot be used with --prune".into());
+        }
+        if !o.all && selector.is_empty() {
+            return Err("all resources selected for prune without explicitly passing --all. To prune all resources, pass the --all flag. If you did not mean to prune all resources, specify a label selector".into());
+        }
+        if o.server_side {
+            return Err("--prune is in alpha and doesn't currently work on objects created by server-side apply".into());
+        }
     }
     if !o.subresource.is_empty() && !o.server_side {
         return Err("--subresource can only be specified for --server-side".into());
@@ -131,6 +159,23 @@ pub async fn execute_with_options(client: &ApiClient, options: &ApplyOptions) ->
         .is_some_and(|o| !o.is_empty() && !o.eq_ignore_ascii_case("name"));
     let mut applied: Vec<ApplyResult> = Vec::new();
 
+    let selector = options.selector.as_deref().filter(|s| !s.is_empty());
+    let matcher = selector
+        .map(|s| {
+            kubernetes_rs_common::label_selector::LabelSelector::parse(s)
+                .map_err(|e| anyhow::anyhow!("the provided selector \"{s}\" is not valid: {e}"))
+        })
+        .transpose()?;
+    let prune_resources = if options.prune {
+        apply_prune::resources(client, &mut mapper, &options.prune_allowlist).await?
+    } else {
+        Vec::new()
+    };
+    let mut visited = apply_prune::Visited::default();
+    // `EnforceNamespace` (apply.go `Run`).
+    if let Some(ns) = options.namespace.as_ref().filter(|n| !n.is_empty()) {
+        visited.namespaces.insert(ns.clone());
+    }
     // `GetObjects`: everything is read and passed through the builder's
     // `Schema` (apply.go:468-475) before anything is applied.
     let directive = match options.validate.as_deref() {
@@ -142,6 +187,10 @@ pub async fn execute_with_options(client: &ApiClient, options: &ApplyOptions) ->
     let mut errs = Vec::new();
     for path in &file_paths {
         read_objects(path, &mut validator, &mut documents, &mut errs).await;
+    }
+    // `LabelSelectorParam` drops the objects read that do not match.
+    if let Some(matcher) = &matcher {
+        documents.retain(|value| matcher.matches_resource(value));
     }
     if documents.is_empty() && errs.is_empty() {
         anyhow::bail!("no objects passed to apply");
@@ -155,6 +204,12 @@ pub async fn execute_with_options(client: &ApiClient, options: &ApplyOptions) ->
                 continue;
             }
         };
+        if let Some(uid) = result.response["metadata"]["uid"].as_str() {
+            visited.uids.insert(uid.to_string());
+        }
+        if let Some(ns) = result.response["metadata"]["namespace"].as_str() {
+            visited.namespaces.insert(ns.to_string());
+        }
         // Format output based on --output flag
         if print_at_end {
             applied.push(result);
@@ -176,6 +231,42 @@ pub async fn execute_with_options(client: &ApiClient, options: &ApplyOptions) ->
     }
     if let Some(result) = applied.first() {
         format_output(result, options)?;
+    }
+
+    // `PrintAndPrunePostProcessor`: print, then prune.
+    if options.prune {
+        if options.namespace.is_some() && options.prune_allowlist.is_empty() {
+            eprintln!("Deprecated: kubectl apply will no longer prune non-namespaced resources by default when used with the --namespace flag in a future release. To preserve the current behaviour, list the resources you want to target explicitly in the --prune-allowlist flag.");
+        }
+        let pruner = apply_prune::Pruner {
+            client,
+            selector,
+            visited: &visited,
+            dry_run_client: dry_run_is_client(options.dry_run.as_deref()),
+            dry_run_server: options.dry_run.as_deref() == Some("server"),
+        };
+        for (mapping, mut object) in pruner.prune_all(&prune_resources).await? {
+            // Items of a list carry no apiVersion/kind.
+            object["apiVersion"] = Value::from(if mapping.group.is_empty() {
+                mapping.version.clone()
+            } else {
+                format!("{}/{}", mapping.group, mapping.version)
+            });
+            object["kind"] = Value::from(mapping.kind.clone());
+            format_output(
+                &ApplyResult {
+                    kind: mapping.kind.clone(),
+                    api_group: mapping.group.clone(),
+                    name: object["metadata"]["name"]
+                        .as_str()
+                        .unwrap_or("")
+                        .to_string(),
+                    action: ApplyAction::Pruned,
+                    response: object,
+                },
+                options,
+            )?;
+        }
     }
 
     Ok(())
@@ -349,6 +440,7 @@ pub enum ApplyAction {
     Created,
     Configured,
     ServerSideApplied,
+    Pruned,
 }
 
 impl ApplyResult {
@@ -392,12 +484,12 @@ pub fn format_output(result: &ApplyResult, options: &ApplyOptions) -> Result<()>
                 ApplyAction::Created => "created",
                 ApplyAction::Configured => "configured",
                 ApplyAction::ServerSideApplied => "serverside-applied",
+                ApplyAction::Pruned => "pruned",
             };
-            // `PrintFlags.Complete` (cmd/util, `%s (server dry run)`).
+            // `PrintFlagsWithDryRunStrategy`.
             let dry_run = match options.dry_run.as_deref() {
-                Some("server") if result.action == ApplyAction::ServerSideApplied => {
-                    " (server dry run)"
-                }
+                Some("server") => " (server dry run)",
+                v if dry_run_is_client(v) => " (dry run)",
                 _ => "",
             };
             println!("{} {action}{dry_run}", result.resource_label());
@@ -798,6 +890,29 @@ async fn apply_resource(
     let (action, response) = if options.server_side {
         let response = server_side_apply(client, mapping, &json, query, options).await?;
         (ApplyAction::ServerSideApplied, response)
+    } else if dry_run_is_client(options.dry_run.as_deref()) {
+        // apply.go `applyOneObject`: the object is looked up, nothing is sent.
+        // `info.Get()` replaces `info.Object` with the live object
+        // (cli-runtime resource/visitor.go `Info.Get`), so that is what an
+        // existing object prints.
+        let name = crate::ops::value_name(&json).context("resource is missing metadata.name")?;
+        let namespace = mapping.namespaced.then(|| {
+            ns.or_else(|| crate::ops::value_namespace(&json))
+                .unwrap_or_else(|| "default".to_string())
+        });
+        let path = crate::ops::build_path(mapping, namespace.as_deref(), Some(&name));
+        match client.get::<Value>(&path).await {
+            Ok(live) => (ApplyAction::Configured, live),
+            Err(kubernetes_rs_client::http::GetError::NotFound(_)) => {
+                set_last_applied_annotation(&mut json);
+                crate::ops::prune_nulls_from_map(&mut json);
+                if let Some(namespace) = namespace {
+                    json["metadata"]["namespace"] = Value::from(namespace);
+                }
+                (ApplyAction::Created, json.clone())
+            }
+            Err(e) => return Err(crate::ops::map_get_error(e)),
+        }
     } else {
         // last-applied-configuration annotation (client-side apply only).
         set_last_applied_annotation(&mut json);

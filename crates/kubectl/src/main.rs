@@ -14,8 +14,8 @@ use kubernetes_rs_kubectl::config_flags::{
     build_api_client, loading_rules_for, resolve, ConfigFlags,
 };
 use types::{
-    ApplyCommands, AuthCommands, CertificateCommands, ConfigCommands, CreateCommands,
-    KubercCommands, PluginCommands, RolloutCommands, SetCommands, TopCommands,
+    AlphaCommands, ApplyCommands, AuthCommands, CertificateCommands, ConfigCommands,
+    CreateCommands, PluginCommands, RolloutCommands, SetCommands, TopCommands,
 };
 
 #[derive(Parser)]
@@ -1596,10 +1596,10 @@ enum Commands {
         command: PluginCommands,
     },
 
-    /// KubeRC configuration (alpha)
-    Kuberc {
+    /// Commands for features in alpha
+    Alpha {
         #[command(subcommand)]
-        subcommand: Option<KubercCommands>,
+        command: Option<AlphaCommands>,
     },
 
     /// Display Kubernetes version
@@ -1925,8 +1925,57 @@ fn builds_rest_config(command: &Commands) -> bool {
             | Commands::Options {}
             | Commands::Kustomize { .. }
             | Commands::Plugin { .. }
-            | Commands::Kuberc { .. }
+            | Commands::Alpha { .. }
     )
+}
+
+/// `kubectl alpha` (`cmd/alpha.go`).
+fn alpha_command(command: Option<AlphaCommands>) -> Result<()> {
+    use kubernetes_rs_kubectl::commands::kuberc;
+    // `alpha.go`: without `KUBECTL_KUBERC` there is no alpha command.
+    if std::env::var("KUBECTL_KUBERC").is_ok_and(|v| v.to_lowercase() == "false") {
+        println!("No alpha commands are available in this version of kubectl");
+        return Ok(());
+    }
+    let Some(AlphaCommands::Kuberc { command }) = command else {
+        return print_help(&["alpha"]);
+    };
+    let Some(command) = command else {
+        return print_help(&["alpha", "kuberc"]);
+    };
+    let getenv = |key: &str| std::env::var(key).ok();
+    // `--kuberc` is added to the root command, so clap does not hand it to
+    // `Cli`.
+    let matches = cli_command().get_matches_from(apply_kuberc().args);
+    let mut env = kuberc::Env {
+        kuberc: matches
+            .get_one::<String>("kuberc")
+            .cloned()
+            .unwrap_or_default(),
+        getenv: &getenv,
+        home: kubernetes_rs_kubectl::homedir::home_dir(&getenv),
+        input: &mut std::io::stdin().lock(),
+        out: &mut std::io::stdout(),
+    };
+    if let Err(e) = kuberc::execute(&command, &mut env) {
+        eprintln!("error: {e:#}");
+        std::process::exit(1);
+    }
+    Ok(())
+}
+
+/// A command group run on its own prints its help.
+fn print_help(path: &[&str]) -> Result<()> {
+    let mut command = cli_command();
+    command.build();
+    let mut command = &mut command;
+    for name in path {
+        command = command
+            .find_subcommand_mut(name)
+            .expect("a command of this CLI");
+    }
+    command.print_help()?;
+    Ok(())
 }
 
 async fn config_command(command: ConfigCommands, flags: &ConfigFlags) -> Result<()> {
@@ -1995,6 +2044,16 @@ async fn main() -> Result<()> {
     ));
     kubernetes_rs_client::warnings::set_default_warning_handler(Some(warning_writer.clone()));
 
+    // `cmd.go`: the `PersistentPreRunE` that traces what kuberc rewrote.
+    if cli.verbosity >= 1 {
+        if let Some(original) = &kuberc.original_command {
+            eprintln!(
+                "{}",
+                kubernetes_rs_kubectl::kuberc::original_command_line(original)
+            );
+        }
+    }
+
     // The `config` subcommands read and write kubeconfig files themselves: no
     // client, and their flags that share a name with a global one
     // (`--server`, `--certificate-authority`) are not connection overrides.
@@ -2002,6 +2061,8 @@ async fn main() -> Result<()> {
         Commands::Config { command } => {
             return config_command(command, &cli.config_flags).await;
         }
+        // Like `config`, `alpha kuberc` only touches its own file.
+        Commands::Alpha { command } => return alpha_command(command),
         command => command,
     };
 
@@ -3244,9 +3305,7 @@ async fn main() -> Result<()> {
                 }
             }
         },
-        Commands::Kuberc { subcommand } => {
-            commands::kuberc::execute(subcommand.as_ref())?;
-        }
+        Commands::Alpha { .. } => unreachable!("handled before the client is built"),
         Commands::Version {
             client: client_only,
             output,

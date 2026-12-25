@@ -30,7 +30,6 @@ mod commands__explain_openapi;
 mod commands__expose;
 mod commands__get;
 mod commands__help;
-mod commands__kuberc;
 mod commands__kustomize;
 mod commands__label;
 mod commands__label_annotate;

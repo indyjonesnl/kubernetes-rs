@@ -3,6 +3,7 @@
 //! cobra command tree; here the command line is rewritten before clap parses it.
 
 use kubernetes_rs_client::exec_auth::{validate_plugin_policy, AllowlistEntry, PluginPolicy};
+use kubernetes_rs_validation_base::field::go_quote;
 use serde_json::Value;
 use std::io::Write;
 use std::path::PathBuf;
@@ -13,6 +14,9 @@ pub struct Applied {
     pub args: Vec<String>,
     /// The alias that was expanded.
     pub alias: Option<String>,
+    /// `KubeRCOriginalCommandAnnotation`: the command line without its
+    /// program name, when kuberc had a hand in it.
+    pub original_command: Option<String>,
     /// `applyPluginPolicy`: for the exec provider of the rest config.
     pub plugin_policy: PluginPolicy,
 }
@@ -70,21 +74,26 @@ pub fn apply(
     };
     validate(&preference)?;
     let mut alias_names = Vec::new();
-    let alias = apply_aliases(root, &preference, &mut args, &mut alias_names, err_out)?;
+    let (alias, mut original_command) =
+        apply_aliases(root, &preference, &mut args, &mut alias_names, err_out)?.unzip();
     match completing {
         Some(word) => args.insert(1, word),
-        None => apply_defaults(
-            root,
-            &preference,
-            &mut args,
-            alias.as_deref(),
-            &alias_names,
-            err_out,
-        )?,
+        None => {
+            let defaulted = apply_defaults(
+                root,
+                &preference,
+                &mut args,
+                alias.as_deref(),
+                &alias_names,
+                err_out,
+            )?;
+            original_command = defaulted.or(original_command);
+        }
     }
     Ok(Applied {
         args,
         alias,
+        original_command,
         plugin_policy: preference.policy,
     })
 }
@@ -109,13 +118,13 @@ fn explicit_kuberc(args: &[String]) -> Result<String, String> {
     Ok(String::new())
 }
 
-/// `LoadKuberc` + `DefaultGetPreferences`.
-fn load(
+/// `LoadKuberc`: the preferences file and whether it was asked for by name;
+/// `None` under `KUBERC=off`.
+pub fn load_kuberc(
     flag: &str,
     getenv: &dyn Fn(&str) -> Option<String>,
     home: Option<PathBuf>,
-    err_out: &mut dyn Write,
-) -> Result<Option<Preference>, String> {
+) -> Result<Option<(PathBuf, bool)>, String> {
     let env = getenv("KUBERC").unwrap_or_default();
     if env == "off" {
         if !flag.is_empty() {
@@ -126,17 +135,37 @@ fn load(
         }
         return Ok(None);
     }
-    let default = home.map(|h| h.join(".kube").join("kuberc"));
-    let is_default = flag.is_empty() || default.as_deref() == Some(flag.as_ref());
-    let (path, explicitly) = if is_default && !env.is_empty() {
+    // `RecommendedKubeRCFile`, relative without a home directory.
+    let default = home.unwrap_or_default().join(".kube").join("kuberc");
+    let is_default = flag.is_empty() || default.as_path() == std::path::Path::new(flag);
+    Ok(Some(if is_default && !env.is_empty() {
         (PathBuf::from(env), true)
     } else if !flag.is_empty() {
         (PathBuf::from(flag), true)
     } else {
-        match default {
-            Some(path) => (path, false),
-            None => return Ok(None),
-        }
+        (default, false)
+    }))
+}
+
+/// klog's line for `klog.V(1).Info(fmt.Sprintf("original command: %q", ...))`.
+pub fn original_command_line(original: &str) -> String {
+    format!(
+        "I{} {:>7} cmd.go:367] original command: {}",
+        chrono::Local::now().format("%m%d %H:%M:%S%.6f"),
+        std::process::id(),
+        go_quote(&format!("kubectl {original}")),
+    )
+}
+
+/// `LoadKuberc` + `DefaultGetPreferences`.
+fn load(
+    flag: &str,
+    getenv: &dyn Fn(&str) -> Option<String>,
+    home: Option<PathBuf>,
+    err_out: &mut dyn Write,
+) -> Result<Option<Preference>, String> {
+    let Some((path, explicitly)) = load_kuberc(flag, getenv, home)? else {
+        return Ok(None);
     };
     let shown = path.display();
     let text = match std::fs::read_to_string(&path) {
@@ -476,15 +505,17 @@ fn pflag_error(arg: &clap::Arg, value: &str, cause: &str) -> String {
     format!("invalid argument {value:?} for {flag:?} flag: {cause}")
 }
 
-/// The words that set each option the command line does not.
+/// The words that set each option the command line does not, and upstream's
+/// `originalCommand` record of them.
 fn flag_words(
     path: &[&clap::Command],
     options: &[(String, String)],
     args: &[String],
     invalid: impl Fn(&str) -> String,
     rejected: impl Fn(&str, &str, String) -> String,
-) -> Result<Vec<String>, String> {
+) -> Result<(Vec<String>, String), String> {
     let mut words: Vec<(String, String)> = Vec::new();
+    let mut record = String::new();
     for (name, value) in options {
         let Some(arg) = arg_on(path, |a| a.get_long() == Some(name.as_str())) else {
             return Err(invalid(name));
@@ -497,7 +528,10 @@ fn flag_words(
             (clap::ArgAction::SetTrue, "1" | "t" | "T" | "TRUE" | "true" | "True") => {
                 format!("--{name}")
             }
-            (clap::ArgAction::SetTrue, "0" | "f" | "F" | "FALSE" | "false" | "False") => continue,
+            (clap::ArgAction::SetTrue, "0" | "f" | "F" | "FALSE" | "false" | "False") => {
+                record.push_str(&format!(" --{name}={value}"));
+                continue;
+            }
             (clap::ArgAction::SetTrue, _) => {
                 let cause = format!("strconv.ParseBool: parsing {value:?}: invalid syntax");
                 return Err(rejected(name, value, pflag_error(arg, value, &cause)));
@@ -509,23 +543,25 @@ fn flag_words(
                 format!("--{name}={value}")
             }
         };
+        record.push_str(&format!(" --{name}={value}"));
         // Setting a flag twice keeps the last value, except for lists.
         if !matches!(arg.get_action(), clap::ArgAction::Append) {
             words.retain(|(n, _)| n != name);
         }
         words.push((name.clone(), word));
     }
-    Ok(words.into_iter().map(|(_, word)| word).collect())
+    Ok((words.into_iter().map(|(_, word)| word).collect(), record))
 }
 
-/// `applyAliases`: the name of the alias that was expanded.
+/// `applyAliases`: the name of the alias that was expanded and the original
+/// command.
 fn apply_aliases(
     root: &clap::Command,
     preference: &Preference,
     args: &mut Vec<String>,
     alias_names: &mut Vec<String>,
     err_out: &mut dyn Write,
-) -> Result<Option<String>, String> {
+) -> Result<Option<(String, String)>, String> {
     // A command that is found needs no alias.
     let Some(index) = find(root, &args[1..]).unknown.map(|i| i + 1) else {
         return Ok(None);
@@ -559,7 +595,7 @@ fn apply_aliases(
             ));
         }
         let program = args[0].clone();
-        let flags = flag_words(
+        let (flags, record) = flag_words(
             &found.path,
             &alias.options,
             args,
@@ -568,13 +604,28 @@ fn apply_aliases(
                 format!("could not apply value {value} to flag {flag} in alias {program} err: {e}")
             },
         )?;
+        // `originalCommand`: the command, its flags, then the arguments with
+        // every occurrence of the alias name taken out.
+        let rest: Vec<&str> = args[1..=index]
+            .iter()
+            .chain(&alias.prepend_args)
+            .chain(&args[index + 1..])
+            .chain(&alias.append_args)
+            .map(String::as_str)
+            .collect();
+        let rest = rest.join(" ").replace(&name, "");
+        let mut original = format!("{}{record}", alias.command);
+        if !rest.is_empty() {
+            original.push(' ');
+            original.push_str(&rest);
+        }
         let expansion = words
             .into_iter()
             .chain(flags)
             .chain(alias.prepend_args.iter().cloned());
         args.splice(index..=index, expansion);
         args.extend(alias.append_args.iter().cloned());
-        return Ok(Some(name));
+        return Ok(Some((name, original)));
     }
     Ok(None)
 }
@@ -587,11 +638,12 @@ fn apply_defaults(
     alias: Option<&str>,
     alias_names: &[String],
     err_out: &mut dyn Write,
-) -> Result<(), String> {
+) -> Result<Option<String>, String> {
     let found = find(root, &args[1..]);
     let (path, Some(last), None) = (found.path, found.last, found.unknown) else {
-        return Ok(());
+        return Ok(None);
     };
+    let mut original = None;
     // An alias is a command of its own, named after itself.
     let leaf = alias.unwrap_or_else(|| path[path.len() - 1].get_name());
     let mut added: Vec<String> = Vec::new();
@@ -616,7 +668,7 @@ fn apply_defaults(
         if alias_names.iter().any(|a| a == leaf) {
             return Err(format!("alias {leaf} can not be overridden"));
         }
-        added.extend(flag_words(
+        let (words, record) = flag_words(
             &path,
             &default.options,
             args,
@@ -627,11 +679,13 @@ fn apply_defaults(
                     default.command
                 )
             },
-        )?);
+        )?;
+        added.extend(words);
+        original = Some(format!("{}{record}", args[1..].join(" ")));
     }
     let at = last + 2;
     args.splice(at..at, added);
-    Ok(())
+    Ok(original)
 }
 
 #[cfg(test)]

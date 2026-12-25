@@ -51,6 +51,99 @@ impl fmt::Display for ParseQuantityError {
 
 impl std::error::Error for ParseQuantityError {}
 
+/// A quantity string taken apart, before its number is converted: what
+/// upstream's `parseQuantityString` (`quantity.go:164-262`) and suffix
+/// interpreter return.
+#[derive(Debug, Clone, Copy)]
+pub struct QuantityString<'a> {
+    pub positive: bool,
+    /// Digits before the point, leading zeros stripped.
+    pub num: &'a str,
+    /// Digits after the point.
+    pub denom: &'a str,
+    pub format: Format,
+    /// The suffix's power of ten, or of two for [`Format::BinarySI`].
+    pub exponent: i32,
+}
+
+/// Split `input` into a [`QuantityString`]. Accepts a number of any width.
+pub fn split_quantity(input: &str) -> Result<QuantityString<'_>, ParseQuantityError> {
+    const ERR_FORMAT: &str = "quantities must match the regular expression '^([+-]?[0-9.]+)([eEinumkKMGTP]*[-+]?[0-9]*)$'";
+    if input.is_empty() {
+        return Err(ParseQuantityError::new(ERR_FORMAT));
+    }
+    let b = input.as_bytes();
+    let end = b.len();
+    // parseQuantityString: sign, leading zeros, numerator, denominator,
+    // suffix.
+    let mut pos = 0usize;
+    let mut positive = true;
+    match b[0] {
+        b'-' => {
+            positive = false;
+            pos += 1;
+        }
+        b'+' => pos += 1,
+        _ => {}
+    }
+    while pos < end && b[pos] == b'0' {
+        pos += 1;
+    }
+    let num_start = pos;
+    while pos < end && b[pos].is_ascii_digit() {
+        pos += 1;
+    }
+    let mut num = &input[num_start..pos];
+    let mut denom = "";
+    let mut suffix = "";
+    if pos < end {
+        if num.is_empty() {
+            num = "0";
+        }
+        if b[pos] == b'.' {
+            pos += 1;
+            let d0 = pos;
+            while pos < end && b[pos].is_ascii_digit() {
+                pos += 1;
+            }
+            denom = &input[d0..pos];
+        }
+        // The suffix: letters from "eEinumkKMGTP", an optional sign,
+        // then digits; anything else is ErrFormatWrong.
+        let s0 = pos;
+        while pos < end && b"eEinumkKMGTP".contains(&b[pos]) {
+            pos += 1;
+        }
+        if pos < end && (b[pos] == b'-' || b[pos] == b'+') {
+            pos += 1;
+        }
+        while pos < end && b[pos].is_ascii_digit() {
+            pos += 1;
+        }
+        if pos < end {
+            return Err(ParseQuantityError::new(ERR_FORMAT));
+        }
+        suffix = &input[s0..];
+    } else if num.is_empty() {
+        num = "0";
+    }
+
+    let kind = interpret_suffix(suffix)
+        .ok_or_else(|| ParseQuantityError::new("unable to parse quantity's suffix"))?;
+    let (format, exponent) = match kind {
+        SuffixKind::DecimalSI(e) => (Format::DecimalSI, e),
+        SuffixKind::DecimalExponent(e) => (Format::DecimalExponent, e),
+        SuffixKind::BinarySI(e) => (Format::BinarySI, e),
+    };
+    Ok(QuantityString {
+        positive,
+        num,
+        denom,
+        format,
+        exponent,
+    })
+}
+
 impl Quantity {
     /// Parse a quantity string with upstream `resource.ParseQuantity`
     /// semantics (see [`Quantity::parse_go`]), error text included.
@@ -65,76 +158,17 @@ impl Quantity {
     /// fast path needs `precision >= 0`, a scale of at least `Nano` and a
     /// numerator that fits `int64` (`:303-350`).
     pub fn parse_go(input: &str) -> Result<(Quantity, bool), ParseQuantityError> {
-        const ERR_FORMAT: &str = "quantities must match the regular expression '^([+-]?[0-9.]+)([eEinumkKMGTP]*[-+]?[0-9]*)$'";
-        if input.is_empty() {
-            return Err(ParseQuantityError::new(ERR_FORMAT));
-        }
         if input == "0" {
             return Ok((Quantity::from_value(0, Format::DecimalSI), true));
         }
-        let b = input.as_bytes();
-        let end = b.len();
-        // parseQuantityString: sign, leading zeros, numerator, denominator,
-        // suffix.
-        let mut pos = 0usize;
-        let mut positive = true;
-        match b[0] {
-            b'-' => {
-                positive = false;
-                pos += 1;
-            }
-            b'+' => pos += 1,
-            _ => {}
-        }
-        while pos < end && b[pos] == b'0' {
-            pos += 1;
-        }
-        let num_start = pos;
-        while pos < end && b[pos].is_ascii_digit() {
-            pos += 1;
-        }
-        let mut num = &input[num_start..pos];
-        let mut denom = "";
-        let mut suffix = "";
-        if pos < end {
-            if num.is_empty() {
-                num = "0";
-            }
-            if b[pos] == b'.' {
-                pos += 1;
-                let d0 = pos;
-                while pos < end && b[pos].is_ascii_digit() {
-                    pos += 1;
-                }
-                denom = &input[d0..pos];
-            }
-            // The suffix: letters from "eEinumkKMGTP", an optional sign,
-            // then digits; anything else is ErrFormatWrong.
-            let s0 = pos;
-            while pos < end && b"eEinumkKMGTP".contains(&b[pos]) {
-                pos += 1;
-            }
-            if pos < end && (b[pos] == b'-' || b[pos] == b'+') {
-                pos += 1;
-            }
-            while pos < end && b[pos].is_ascii_digit() {
-                pos += 1;
-            }
-            if pos < end {
-                return Err(ParseQuantityError::new(ERR_FORMAT));
-            }
-            suffix = &input[s0..];
-        } else if num.is_empty() {
-            num = "0";
-        }
-
-        let kind = interpret_suffix(suffix)
-            .ok_or_else(|| ParseQuantityError::new("unable to parse quantity's suffix"))?;
-        let (format, exponent, binary) = match kind {
-            SuffixKind::DecimalSI(e) => (Format::DecimalSI, e, false),
-            SuffixKind::DecimalExponent(e) => (Format::DecimalExponent, e, false),
-            SuffixKind::BinarySI(e) => (Format::BinarySI, e, true),
-        };
+        let QuantityString {
+            positive,
+            num,
+            denom,
+            format,
+            exponent,
+        } = split_quantity(input)?;
+        let binary = format == Format::BinarySI;
         let numeric = || ParseQuantityError::new("unable to parse numeric part of quantity");
         let shifted = format!("{num}{denom}");
         let mut mantissa: i128 = shifted.parse::<i128>().map_err(|_| numeric())?;

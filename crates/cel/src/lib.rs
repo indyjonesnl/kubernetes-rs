@@ -34,5 +34,6 @@ mod cel_unstructured;
 pub mod cel_urls;
 pub mod cel_versions;
 pub mod openapi_validate;
+mod quantity_dec;
 
 pub use cel::{CELContext, CELEvaluator};

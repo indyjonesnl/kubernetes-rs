@@ -1094,6 +1094,23 @@ fn selector_cost(selector_length: u64) -> u64 {
     LIST_CREATE_BASE_COST + parse + requirement
 }
 
+/// cel-go `ext/lists.go` `trackAllocatingListCall`: `size * factor`, the call
+/// dispatch (1) and the list allocation.
+fn allocating_list_cost(factor: f64, size: u64) -> u64 {
+    ((size as f64 * factor) as u64).saturating_add(1 + LIST_CREATE_BASE_COST)
+}
+
+/// `trackListSelfCompare`: a worst case O(n^2) pass, dearer for strings and
+/// bytes, as told by the first element.
+fn self_compare_cost(list: &[Value]) -> u64 {
+    let size = list.len() as u64;
+    let mut factor = 2.0;
+    if list.first().is_some_and(|e| is_string(e) || is_bytes(e)) {
+        factor += STRING_TRAVERSAL_COST_FACTOR;
+    }
+    allocating_list_cost(factor, size.saturating_mul(size))
+}
+
 /// The regex cost shared by `matches`, `find` and `findAll`.
 fn regex_cost(text_size: u64, regex_size: u64) -> u64 {
     ceil_factor(1 + text_size, STRING_TRAVERSAL_COST_FACTOR)
@@ -1202,14 +1219,33 @@ fn library_call_cost(function: &str, args: &[Value], result: Option<&Value>) -> 
         // `MaxRegexSize`, as `matches` charges a regex.
         "validate" if args.len() >= 2 => crate::cel_format::max_regex_size(&args[0])
             .map(|max| regex_cost(actual_size(&args[1]), max)),
-        // cel-go `ext/lists.go` `trackListOutputSize`: the result list's size,
-        // the call dispatch (1) and the list allocation.
-        "lists.range" => Some(
-            result
-                .map(actual_size)
-                .unwrap_or(1)
-                .saturating_add(1 + LIST_CREATE_BASE_COST),
+        // The `ext/lists.go` cost trackers. `trackListOutputSize`: the result
+        // list's size.
+        "lists.range" => Some(allocating_list_cost(
+            1.0,
+            result.map(actual_size).unwrap_or(1),
+        )),
+        "slice" | "reverse" if matches!(args.first(), Some(Value::List(_))) => Some(
+            allocating_list_cost(1.0, result.map(actual_size).unwrap_or(1)),
         ),
+        // `trackListFlatten`: the input size times the flatten depth.
+        "flatten" if matches!(args.first(), Some(Value::List(_))) => {
+            let depth = match args.get(1) {
+                Some(Value::Int(depth)) => *depth as f64,
+                _ => 1.0,
+            };
+            Some(allocating_list_cost(depth, actual_size(&args[0])))
+        }
+        // `trackListDistinct` and `trackListSort`.
+        "distinct" | "sort" => match args.first() {
+            Some(Value::List(list)) => Some(self_compare_cost(list)),
+            _ => None,
+        },
+        // `trackListSortBy`: over the list of sort keys.
+        "@sortByAssociatedKeys" => match args.get(1) {
+            Some(Value::List(keys)) => Some(self_compare_cost(keys)),
+            _ => None,
+        },
         "format.named" => Some(1),
         "sign" | "asInteger" | "isInteger" | "asApproximateFloat" | "isGreaterThan"
         | "isLessThan" | "compareTo" | "add" | "sub" | "major" | "minor" | "patch" => Some(1),

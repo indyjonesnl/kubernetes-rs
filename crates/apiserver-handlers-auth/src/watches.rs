@@ -7,7 +7,8 @@ use axum::{
 };
 use kubernetes_rs_apiserver_endpoints::state::ApiServerState;
 use kubernetes_rs_apiserver_handlers_core::watch::{
-    watch_cluster_scoped, watch_namespaced, WatchParams,
+    watch_cluster_scoped, watch_cluster_scoped_converted, watch_namespaced,
+    watch_namespaced_converted, WatchParams,
 };
 use kubernetes_rs_common::Result;
 use kubernetes_rs_middleware::AuthContext;
@@ -35,12 +36,16 @@ pub async fn watch_clusterrolebindings(
     Extension(auth_ctx): Extension<AuthContext>,
     Query(params): Query<WatchParams>,
 ) -> Result<Response> {
-    watch_cluster_scoped::<kubernetes_rs_common::resources::ClusterRoleBinding>(
+    watch_cluster_scoped_converted::<kubernetes_rs_common::resources::ClusterRoleBinding>(
         state,
         auth_ctx,
         "clusterrolebindings",
         "rbac.authorization.k8s.io",
         params,
+        kubernetes_rs_apiserver_handlers_core::watch::decoding_converter(
+            kubernetes_rs_apiserver_registry::rbac::clusterrolebinding::convert_to_internal,
+        ),
+        None,
     )
     .await
 }
@@ -70,13 +75,17 @@ pub async fn watch_rolebindings(
     Path(namespace): Path<String>,
     Query(params): Query<WatchParams>,
 ) -> Result<Response> {
-    watch_namespaced::<kubernetes_rs_common::resources::RoleBinding>(
+    watch_namespaced_converted::<kubernetes_rs_common::resources::RoleBinding>(
         state,
         auth_ctx,
         namespace,
         "rolebindings",
         "rbac.authorization.k8s.io",
         params,
+        kubernetes_rs_apiserver_handlers_core::watch::decoding_converter(
+            kubernetes_rs_apiserver_registry::rbac::rolebinding::convert_to_internal,
+        ),
+        None,
     )
     .await
 }

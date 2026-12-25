@@ -258,12 +258,18 @@ pub async fn list_all_endpoints(
 
     // Check if this is a watch request
     if params.watch.unwrap_or(false) {
-        return kubernetes_rs_apiserver_handlers_core::watch::watch_cluster_scoped::<Endpoints>(
+        return kubernetes_rs_apiserver_handlers_core::watch::watch_cluster_scoped_converted::<
+            Endpoints,
+        >(
             state,
             auth_ctx,
             "endpoints",
             "",
             params,
+            kubernetes_rs_apiserver_handlers_core::watch::decoding_converter(
+                kubernetes_rs_apiserver_registry_core::endpoint::convert_to_internal,
+            ),
+            None,
         )
         .await;
     }

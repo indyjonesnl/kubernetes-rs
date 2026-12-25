@@ -6,7 +6,9 @@ use axum::{
     Extension,
 };
 use kubernetes_rs_apiserver_endpoints::state::ApiServerState;
-use kubernetes_rs_apiserver_handlers_core::watch::{watch_cluster_scoped, WatchParams};
+use kubernetes_rs_apiserver_handlers_core::watch::{
+    watch_cluster_scoped, watch_cluster_scoped_converted, WatchParams,
+};
 use kubernetes_rs_common::Result;
 use kubernetes_rs_middleware::AuthContext;
 use std::sync::Arc;
@@ -17,12 +19,16 @@ pub async fn watch_storageclasses(
     Extension(auth_ctx): Extension<AuthContext>,
     Query(params): Query<WatchParams>,
 ) -> Result<Response> {
-    watch_cluster_scoped::<kubernetes_rs_common::resources::StorageClass>(
+    watch_cluster_scoped_converted::<kubernetes_rs_common::resources::StorageClass>(
         state,
         auth_ctx,
         "storageclasses",
         "storage.k8s.io",
         params,
+        kubernetes_rs_apiserver_handlers_core::watch::decoding_converter(
+            crate::registry::storage::storageclass::convert_to_internal,
+        ),
+        None,
     )
     .await
 }

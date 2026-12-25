@@ -6,7 +6,7 @@ use axum::{
     Extension,
 };
 use kubernetes_rs_apiserver_endpoints::state::ApiServerState;
-use kubernetes_rs_apiserver_handlers_core::watch::{watch_cluster_scoped, WatchParams};
+use kubernetes_rs_apiserver_handlers_core::watch::{watch_cluster_scoped_converted, WatchParams};
 use kubernetes_rs_common::Result;
 use kubernetes_rs_middleware::AuthContext;
 use std::sync::Arc;
@@ -17,12 +17,13 @@ pub async fn watch_crds(
     Extension(auth_ctx): Extension<AuthContext>,
     Query(params): Query<WatchParams>,
 ) -> Result<Response> {
-    watch_cluster_scoped::<kubernetes_rs_common::resources::CustomResourceDefinition>(
+    watch_cluster_scoped_converted::<kubernetes_rs_common::resources::CustomResourceDefinition>(
         state,
         auth_ctx,
         "customresourcedefinitions",
         "apiextensions.k8s.io",
-        params,
-    )
+        params, kubernetes_rs_apiserver_handlers_core::watch::decoding_converter(
+kubernetes_rs_apiserver_registry_apiextensions::customresourcedefinition::convert_to_internal,
+), None)
     .await
 }

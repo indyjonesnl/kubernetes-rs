@@ -282,7 +282,7 @@ pub async fn patch_status(
     .await
 }
 
-/// The Store `Decorator` as a watch converter: every streamed Service (initial
+/// The storage codec's defaulting and the Store `Decorator` as a watch converter: every streamed Service (initial
 /// ADDED, live events, delete `prev` values) is decoded, run through
 /// `defaultOnReadService` (storage.go:255-274) and re-encoded. Ported from
 /// `Store.WatchPredicate` (staging/.../registry/generic/registry/store.go:
@@ -297,6 +297,7 @@ pub(crate) fn default_on_read_watch_converter(
         Box::pin(async move {
             match serde_json::from_value::<Service>(val.clone()) {
                 Ok(mut svc) => {
+                    service_storage::convert_to_internal(&mut svc);
                     service_storage::default_on_read(&mut svc, &primary);
                     serde_json::to_value(&svc).unwrap_or(val)
                 }

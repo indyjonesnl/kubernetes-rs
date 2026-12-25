@@ -89,12 +89,18 @@ pub async fn list_csidrivers(
 
     // Honor `?watch=true` on the collection endpoint (informer/Lens path).
     if kubernetes_rs_apiserver_handlers_core::watch::is_watch_request(&params) {
-        return kubernetes_rs_apiserver_handlers_core::watch::watch_cluster_scoped::<CSIDriver>(
+        return kubernetes_rs_apiserver_handlers_core::watch::watch_cluster_scoped_converted::<
+            CSIDriver,
+        >(
             state,
             auth_ctx,
             "csidrivers",
             "storage.k8s.io",
             kubernetes_rs_apiserver_handlers_core::watch::watch_params_from_query(&params),
+            kubernetes_rs_apiserver_handlers_core::watch::decoding_converter(
+                crate::registry::storage::csidriver::convert_to_internal,
+            ),
+            None,
         )
         .await;
     }

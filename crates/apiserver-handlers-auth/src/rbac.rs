@@ -457,13 +457,19 @@ pub async fn list_rolebindings(
     if kubernetes_rs_apiserver_handlers_core::watch::is_watch_request(&params) {
         let watch_params =
             kubernetes_rs_apiserver_handlers_core::watch::watch_params_from_query(&params);
-        return kubernetes_rs_apiserver_handlers_core::watch::watch_namespaced::<RoleBinding>(
+        return kubernetes_rs_apiserver_handlers_core::watch::watch_namespaced_converted::<
+            RoleBinding,
+        >(
             state,
             auth_ctx,
             namespace,
             "rolebindings",
             "rbac.authorization.k8s.io",
             watch_params,
+            kubernetes_rs_apiserver_handlers_core::watch::decoding_converter(
+                kubernetes_rs_apiserver_registry::rbac::rolebinding::convert_to_internal,
+            ),
+            None,
         )
         .await;
     }
@@ -535,12 +541,18 @@ pub async fn list_all_rolebindings(
     // Mirrors list_all_roles: the all-NS watch is just the no-namespace prefix,
     // so it routes through watch_cluster_scoped.
     if kubernetes_rs_apiserver_handlers_core::watch::is_watch_request(&params) {
-        return kubernetes_rs_apiserver_handlers_core::watch::watch_cluster_scoped::<RoleBinding>(
+        return kubernetes_rs_apiserver_handlers_core::watch::watch_cluster_scoped_converted::<
+            RoleBinding,
+        >(
             state,
             auth_ctx,
             "rolebindings",
             "rbac.authorization.k8s.io",
             kubernetes_rs_apiserver_handlers_core::watch::watch_params_from_query(&params),
+            kubernetes_rs_apiserver_handlers_core::watch::decoding_converter(
+                kubernetes_rs_apiserver_registry::rbac::rolebinding::convert_to_internal,
+            ),
+            None,
         )
         .await;
     }
@@ -936,7 +948,7 @@ pub async fn list_clusterrolebindings(
     debug!("Listing clusterrolebindings");
 
     if kubernetes_rs_apiserver_handlers_core::watch::is_watch_request(&params) {
-        return kubernetes_rs_apiserver_handlers_core::watch::watch_cluster_scoped::<
+        return kubernetes_rs_apiserver_handlers_core::watch::watch_cluster_scoped_converted::<
             ClusterRoleBinding,
         >(
             state,
@@ -944,6 +956,10 @@ pub async fn list_clusterrolebindings(
             "clusterrolebindings",
             "rbac.authorization.k8s.io",
             kubernetes_rs_apiserver_handlers_core::watch::watch_params_from_query(&params),
+            kubernetes_rs_apiserver_handlers_core::watch::decoding_converter(
+                kubernetes_rs_apiserver_registry::rbac::clusterrolebinding::convert_to_internal,
+            ),
+            None,
         )
         .await;
     }

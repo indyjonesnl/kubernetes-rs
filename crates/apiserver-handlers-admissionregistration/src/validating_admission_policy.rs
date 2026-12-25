@@ -275,15 +275,16 @@ pub async fn list_validating_admission_policies(
     if kubernetes_rs_apiserver_handlers_core::watch::is_watch_request(&params) {
         let watch_params =
             kubernetes_rs_apiserver_handlers_core::watch::watch_params_from_query(&params);
-        return kubernetes_rs_apiserver_handlers_core::watch::watch_cluster_scoped::<
+        return kubernetes_rs_apiserver_handlers_core::watch::watch_cluster_scoped_converted::<
             ValidatingAdmissionPolicy,
         >(
             state,
             auth_ctx,
             "validatingadmissionpolicies",
             "admissionregistration.k8s.io",
-            watch_params,
-        )
+            watch_params, kubernetes_rs_apiserver_handlers_core::watch::decoding_converter(
+crate::registry::admissionregistration::validatingadmissionpolicy::convert_to_internal,
+), None)
         .await;
     }
 
@@ -448,15 +449,16 @@ pub async fn list_validating_admission_policy_bindings(
     if kubernetes_rs_apiserver_handlers_core::watch::is_watch_request(&params) {
         let watch_params =
             kubernetes_rs_apiserver_handlers_core::watch::watch_params_from_query(&params);
-        return kubernetes_rs_apiserver_handlers_core::watch::watch_cluster_scoped::<
+        return kubernetes_rs_apiserver_handlers_core::watch::watch_cluster_scoped_converted::<
             ValidatingAdmissionPolicyBinding,
         >(
             state,
             auth_ctx,
             "validatingadmissionpolicybindings",
             "admissionregistration.k8s.io",
-            watch_params,
-        )
+            watch_params, kubernetes_rs_apiserver_handlers_core::watch::decoding_converter(
+crate::registry::admissionregistration::validatingadmissionpolicybinding::convert_to_internal,
+), None)
         .await;
     }
 

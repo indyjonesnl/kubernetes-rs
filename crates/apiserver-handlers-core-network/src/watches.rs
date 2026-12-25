@@ -7,7 +7,7 @@ use axum::{
 };
 use kubernetes_rs_apiserver_endpoints::state::ApiServerState;
 use kubernetes_rs_apiserver_handlers_core::watch::{
-    watch_cluster_scoped_converted, watch_namespaced, watch_namespaced_converted, WatchParams,
+    watch_cluster_scoped_converted, watch_namespaced_converted, WatchParams,
 };
 use kubernetes_rs_common::Result;
 use kubernetes_rs_middleware::AuthContext;
@@ -53,13 +53,17 @@ pub async fn watch_endpoints(
     Path(namespace): Path<String>,
     Query(params): Query<WatchParams>,
 ) -> Result<Response> {
-    watch_namespaced::<kubernetes_rs_common::resources::Endpoints>(
+    watch_namespaced_converted::<kubernetes_rs_common::resources::Endpoints>(
         state,
         auth_ctx,
         namespace,
         "endpoints",
         "",
         params,
+        kubernetes_rs_apiserver_handlers_core::watch::decoding_converter(
+            kubernetes_rs_apiserver_registry_core::endpoint::convert_to_internal,
+        ),
+        None,
     )
     .await
 }
@@ -71,13 +75,17 @@ pub async fn watch_endpointslices(
     Path(namespace): Path<String>,
     Query(params): Query<WatchParams>,
 ) -> Result<Response> {
-    watch_namespaced::<kubernetes_rs_common::resources::EndpointSlice>(
+    watch_namespaced_converted::<kubernetes_rs_common::resources::EndpointSlice>(
         state,
         auth_ctx,
         namespace,
         "endpointslices",
         "discovery.k8s.io",
         params,
+        kubernetes_rs_apiserver_handlers_core::watch::decoding_converter(
+            crate::registry::discovery::endpointslice::convert_to_internal,
+        ),
+        None,
     )
     .await
 }

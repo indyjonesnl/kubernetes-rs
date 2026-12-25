@@ -183,9 +183,14 @@ fn hpa_watch_gvk(
     Option<(String, String)>,
 ) {
     let v1 = served_version(uri) == "v1";
+    let decode = kubernetes_rs_apiserver_handlers_core::watch::decoding_converter(
+        crate::registry::autoscaling::horizontalpodautoscaler::convert_to_internal,
+    );
     let converter: kubernetes_rs_apiserver_handlers_core::watch::WatchObjectConverter =
-        Arc::new(move |mut val: serde_json::Value| {
+        Arc::new(move |val: serde_json::Value| {
+            let decoded = decode(val);
             Box::pin(async move {
+                let mut val = decoded.await;
                 if let Some(obj) = val.as_object_mut() {
                     obj.insert("apiVersion".into(), serde_json::json!("autoscaling/v2"));
                     obj.insert("kind".into(), serde_json::json!("HorizontalPodAutoscaler"));

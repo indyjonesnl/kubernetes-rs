@@ -7,7 +7,7 @@ use axum::{
 };
 use kubernetes_rs_apiserver_endpoints::state::ApiServerState;
 use kubernetes_rs_apiserver_handlers_core::watch::{
-    watch_cluster_scoped, watch_namespaced, WatchParams,
+    watch_cluster_scoped_converted, watch_namespaced, watch_namespaced_converted, WatchParams,
 };
 use kubernetes_rs_common::Result;
 use kubernetes_rs_middleware::AuthContext;
@@ -38,8 +38,17 @@ pub async fn watch_secrets(
     Path(namespace): Path<String>,
     Query(params): Query<WatchParams>,
 ) -> Result<impl IntoResponse> {
-    watch_namespaced::<kubernetes_rs_common::resources::Secret>(
-        state, auth_ctx, namespace, "secrets", "", params,
+    watch_namespaced_converted::<kubernetes_rs_common::resources::Secret>(
+        state,
+        auth_ctx,
+        namespace,
+        "secrets",
+        "",
+        params,
+        kubernetes_rs_apiserver_handlers_core::watch::decoding_converter(
+            kubernetes_rs_apiserver_registry_core::secret::convert_to_internal,
+        ),
+        None,
     )
     .await
 }
@@ -50,12 +59,16 @@ pub async fn watch_namespaces(
     Extension(auth_ctx): Extension<AuthContext>,
     Query(params): Query<WatchParams>,
 ) -> Result<Response> {
-    watch_cluster_scoped::<kubernetes_rs_common::resources::Namespace>(
+    watch_cluster_scoped_converted::<kubernetes_rs_common::resources::Namespace>(
         state,
         auth_ctx,
         "namespaces",
         "",
         params,
+        kubernetes_rs_apiserver_handlers_core::watch::decoding_converter(
+            kubernetes_rs_apiserver_registry::namespace::convert_to_internal,
+        ),
+        None,
     )
     .await
 }

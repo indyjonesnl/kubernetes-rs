@@ -257,13 +257,19 @@ pub async fn list(
     {
         let watch_params =
             kubernetes_rs_apiserver_handlers_core::watch::watch_params_from_query(&params);
-        return kubernetes_rs_apiserver_handlers_core::watch::watch_namespaced::<PodDisruptionBudget>(
+        return kubernetes_rs_apiserver_handlers_core::watch::watch_namespaced_converted::<
+            PodDisruptionBudget,
+        >(
             state,
             auth_ctx,
             namespace,
             "poddisruptionbudgets",
             "policy",
             watch_params,
+            kubernetes_rs_apiserver_handlers_core::watch::decoding_converter(
+                kubernetes_rs_apiserver_registry::policy::poddisruptionbudget::convert_to_internal,
+            ),
+            None,
         )
         .await;
     }
@@ -322,7 +328,7 @@ pub async fn list_all(
     {
         let watch_params =
             kubernetes_rs_apiserver_handlers_core::watch::watch_params_from_query(&params);
-        return kubernetes_rs_apiserver_handlers_core::watch::watch_cluster_scoped::<
+        return kubernetes_rs_apiserver_handlers_core::watch::watch_cluster_scoped_converted::<
             PodDisruptionBudget,
         >(
             state,
@@ -330,6 +336,10 @@ pub async fn list_all(
             "poddisruptionbudgets",
             "policy",
             watch_params,
+            kubernetes_rs_apiserver_handlers_core::watch::decoding_converter(
+                kubernetes_rs_apiserver_registry::policy::poddisruptionbudget::convert_to_internal,
+            ),
+            None,
         )
         .await;
     }

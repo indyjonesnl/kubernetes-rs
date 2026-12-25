@@ -178,13 +178,19 @@ pub async fn list(
     {
         let watch_params =
             kubernetes_rs_apiserver_handlers_core::watch::watch_params_from_query(&params);
-        return kubernetes_rs_apiserver_handlers_core::watch::watch_namespaced::<NetworkPolicy>(
+        return kubernetes_rs_apiserver_handlers_core::watch::watch_namespaced_converted::<
+            NetworkPolicy,
+        >(
             state,
             auth_ctx,
             namespace,
             "networkpolicies",
             "networking.k8s.io",
             watch_params,
+            kubernetes_rs_apiserver_handlers_core::watch::decoding_converter(
+                kubernetes_rs_apiserver_registry::networking::networkpolicy::convert_to_internal,
+            ),
+            None,
         )
         .await;
     }
@@ -254,12 +260,18 @@ pub async fn list_all_networkpolicies(
     {
         let watch_params =
             kubernetes_rs_apiserver_handlers_core::watch::watch_params_from_query(&params);
-        return kubernetes_rs_apiserver_handlers_core::watch::watch_cluster_scoped::<NetworkPolicy>(
+        return kubernetes_rs_apiserver_handlers_core::watch::watch_cluster_scoped_converted::<
+            NetworkPolicy,
+        >(
             state,
             auth_ctx,
             "networkpolicies",
             "networking.k8s.io",
             watch_params,
+            kubernetes_rs_apiserver_handlers_core::watch::decoding_converter(
+                kubernetes_rs_apiserver_registry::networking::networkpolicy::convert_to_internal,
+            ),
+            None,
         )
         .await;
     }

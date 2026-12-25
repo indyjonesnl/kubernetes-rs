@@ -413,6 +413,11 @@ fn scale_crd(with_scale: bool) -> Value {
                        "kind": "customresource" },
             "versions": [version],
         },
+        "status": {
+            "acceptedNames": { "plural": "customresources", "singular": "customresource",
+                               "kind": "customresource" },
+            "conditions": [{ "type": "Established", "status": "True" }],
+        },
     })
 }
 
@@ -462,6 +467,40 @@ async fn scale_resource_supplies_expected_pods() {
         0
     };
     verify(&s, allowed, pods, replicas - max_unavail, replicas).await;
+}
+
+/// `ScaleREST.Get` (apiextensions-apiserver customresource/etcd.go:196-216):
+/// an absent spec replicas field, or a value of the wrong type on the way to
+/// it, fails the Get, so the sync fails safe.
+#[tokio::test]
+async fn scale_get_errors_fail_the_sync() {
+    for (spec, want) in [
+        (
+            json!({}),
+            "the spec replicas field \".spec.replicas\" does not exist",
+        ),
+        (json!("three"), ".spec.replicas accessor error"),
+    ] {
+        let s = storage();
+        s.create(
+            &build_key(
+                "customresourcedefinitions",
+                None,
+                "customresources.custom.k8s.io",
+            ),
+            &scale_crd(true),
+        )
+        .await
+        .unwrap();
+        let mut cr = custom_resource(None);
+        cr["spec"] = spec;
+        put(&s, "custom_k8s_io_customresources", "cr", &cr).await;
+        put_pdb(&s, &max_unavailable(json!(1))).await;
+        put(&s, "pods", "p", &owned_by(pod("p"), &cr)).await;
+        sync(&s).await;
+        let msg = sync_failed_message(&s).await.expect("sync fails safe");
+        assert!(msg.contains(want), "{msg}");
+    }
 }
 
 #[tokio::test]
@@ -518,29 +557,6 @@ async fn scale_finder_resource_without_scale_subresource_is_an_error() {
         msg.contains("does not implement the scale subresource"),
         "{msg}"
     );
-}
-
-#[tokio::test]
-async fn scale_resource_with_unset_spec_replicas_reads_as_zero() {
-    // apiextensions scaleFromCustomResource (customresource/etcd.go:255-257):
-    // an absent specReplicasPath value is replicas 0, not "unresolvable".
-    let s = storage();
-    s.create(
-        &build_key(
-            "customresourcedefinitions",
-            None,
-            "customresources.custom.k8s.io",
-        ),
-        &scale_crd(true),
-    )
-    .await
-    .unwrap();
-    let cr = custom_resource(None);
-    put(&s, "custom_k8s_io_customresources", "cr", &cr).await;
-    put_pdb(&s, &max_unavailable(json!(1))).await;
-    put(&s, "pods", "p", &owned_by(pod("p"), &cr)).await;
-    sync(&s).await;
-    verify(&s, 0, 1, 0, 0).await;
 }
 
 // ---------------------------------------------------------------------------

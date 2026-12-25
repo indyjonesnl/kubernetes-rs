@@ -109,6 +109,12 @@ pub(crate) async fn mappings<S: Storage + ?Sized>(
 
 /// The `subresources.scale` of the CRD version that serves `r`.
 async fn custom_paths<S: Storage + ?Sized>(storage: &S, r: &ScaleResource) -> Result<Value> {
+    // The CRD's name is `spec.names.plural + "." + group`, and the accepted
+    // plural in `r.resource` is that same plural: it is immutable
+    // (`validation.go` `validateCustomResourceDefinitionSpecUpdate`) and the
+    // naming controller accepts it or keeps none (`naming_controller.go`
+    // `calculateNamesAndConditions`). Upstream's `crdHandler.ServeHTTP` finds
+    // the CRD by the requested resource the same way.
     let name = format!("{}.{}", r.resource, r.group);
     let crd: Value = storage
         .get(&build_key("customresourcedefinitions", None, &name))

@@ -348,29 +348,6 @@ mod tests {
     }
 
     #[test]
-    fn test_resolve_json_path_simple() {
-        let doc = serde_json::json!({"spec": {"replicas": 7, "nested": {"x": 1}}});
-        assert_eq!(
-            resolve_json_path(&doc, ".spec.replicas").and_then(|v| v.as_i64()),
-            Some(7)
-        );
-        // Leading-dot stripping is just sugar — both should work identically.
-        assert_eq!(
-            resolve_json_path(&doc, "spec.replicas").and_then(|v| v.as_i64()),
-            Some(7)
-        );
-        // Multi-level descent.
-        assert_eq!(
-            resolve_json_path(&doc, ".spec.nested.x").and_then(|v| v.as_i64()),
-            Some(1)
-        );
-        // Missing path returns None (caller falls back to pod count).
-        assert!(resolve_json_path(&doc, ".spec.missing").is_none());
-        // Empty segment is malformed input; must not panic / silently match.
-        assert!(resolve_json_path(&doc, ".spec..replicas").is_none());
-    }
-
-    #[test]
     fn test_parse_group_version() {
         // schema.ParseGroupVersion: "" and "/" are the zero value; one slash
         // splits; more is an error; core resources have no group.

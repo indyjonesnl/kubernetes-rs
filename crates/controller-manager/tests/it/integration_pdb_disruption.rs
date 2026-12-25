@@ -377,7 +377,12 @@ async fn test_pdb_with_scale_subresource_crd_variant() {
             conversion: None,
             preserve_unknown_fields: None,
         },
-        status: None,
+        // Established under its accepted names, or discovery does not list it.
+        status: serde_json::from_value(serde_json::json!({
+            "acceptedNames": {"plural": "scalecrds", "kind": "ScaleCRD"},
+            "conditions": [{"type": "Established", "status": "True"}],
+        }))
+        .unwrap(),
     };
     let crd_key = build_key("customresourcedefinitions", None, &crd.metadata.name);
     storage.create(&crd_key, &crd).await.expect("create crd");

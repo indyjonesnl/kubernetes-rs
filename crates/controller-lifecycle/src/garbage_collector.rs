@@ -357,15 +357,22 @@ impl<S: Storage + 'static> GarbageCollector<S> {
         let mut monitors = Vec::with_capacity(resource_types.len());
         for resource_type in resource_types {
             let prefix = format!("/registry/{resource_type}/");
-            let watch = self.storage.watch(&prefix).await?;
-            // The merged stream outlives any one monitor, so an ended one
-            // reports itself and `run` reconnects them all.
-            let ended = futures::stream::once(async move {
-                Err(kubernetes_rs_common::Error::Internal(format!(
-                    "watch of {prefix} ended"
-                )))
-            });
-            monitors.push(watch.chain(ended).boxed());
+            let storage = Arc::clone(&self.storage);
+            // Each monitor opens its own watch, as each of upstream's runs in
+            // its own goroutine (`startMonitors`, graph_builder.go): one that
+            // the server is slow to answer holds up neither the others nor
+            // the scans. The merged stream outlives any one monitor, so an
+            // ended one reports itself and `run` reconnects them all.
+            let monitor = async move {
+                let watch = storage.watch(&prefix).await?;
+                let ended = futures::stream::once(async move {
+                    Err(kubernetes_rs_common::Error::Internal(format!(
+                        "watch of {prefix} ended"
+                    )))
+                });
+                Ok::<_, kubernetes_rs_common::Error>(watch.chain(ended))
+            };
+            monitors.push(futures::TryFutureExt::try_flatten_stream(monitor).boxed());
         }
         Ok(futures::stream::select_all(monitors).boxed())
     }

@@ -13,7 +13,7 @@ use futures::FutureExt;
 use http_body_util::BodyExt;
 use kubernetes_rs_middleware::secure_serving::filters::build_handler_chain;
 use kubernetes_rs_middleware::secure_serving::http_logging::{
-    http_logging_middleware, AuditID, HttpLogRecord, SrcIP,
+    http_logging_middleware, AuditID, HttpLogRecord, NoStacktrace, SrcIP,
 };
 use std::sync::{Arc, Mutex};
 use tower::ServiceExt;
@@ -71,6 +71,28 @@ async fn chain_records_status_and_stack_on_error_status() {
         "line must render the stack: {line}"
     );
     assert!(!line.contains('\n'), "render must be single-line: {line}");
+}
+
+/// timeout.go:143-145: the timeout filter turns the stacktrace off for its 504.
+#[tokio::test]
+async fn no_stacktrace_marker_suppresses_the_stack() {
+    let _cap = capture_logs();
+    let app = app_with_handler(Router::new().route(
+        "/slow",
+        get(|| async {
+            let mut resp = axum::response::Response::new(Body::empty());
+            *resp.status_mut() = StatusCode::GATEWAY_TIMEOUT;
+            resp.extensions_mut().insert(NoStacktrace);
+            resp
+        }),
+    ));
+    let resp = app
+        .oneshot(Request::get("/slow").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let record = resp.extensions().get::<HttpLogRecord>().expect("record");
+    assert_eq!(record.status, 504);
+    assert!(record.status_stack.is_none());
 }
 
 #[tokio::test]

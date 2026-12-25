@@ -239,7 +239,11 @@ pub async fn request_timeout_middleware(req: Request, next: Next) -> Response {
             // `defer postTimeoutFn()` (timeout.go:56-58, :146) after
             // `tw.timeout(err)`, then the deferred post-timeout goroutine
             // (:125-142).
-            let resp = timeout_error();
+            let mut resp = timeout_error();
+            // `httplog.SetStacktracePredicate` (timeout.go:143-145): the 504 is
+            // logged without a stacktrace.
+            resp.extensions_mut()
+                .insert(kubernetes_rs_middleware::secure_serving::http_logging::NoStacktrace);
             record_request_termination(&meta, "apiserver", 504);
             detached.finish_in_background();
             resp

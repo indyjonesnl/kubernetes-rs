@@ -210,7 +210,9 @@ pub async fn request_timeout_middleware(
         None => {
             // `tw.timeout(err)` (timeout.go:146) then the deferred post-timeout
             // goroutine (:125-142).
-            let resp = timeout_error();
+            let mut resp = timeout_error();
+            resp.extensions_mut()
+                .insert(crate::secure_serving::http_logging::NoStacktrace);
             detached.finish_in_background();
             resp
         }

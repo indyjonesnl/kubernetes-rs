@@ -36,8 +36,8 @@
 //!   path logs an ID generated inside this filter empty (the api-server's
 //!   `WithAuditInit` sets the extension outside it).
 //! * The `addedInfo` / `addedKeyValuePairs` enrichment and the
-//!   `LogOf`/`Unlogged`/`AddInfof`/`AddKeyValue`/`SetStacktracePredicate`
-//!   helpers are not ported (no filter in this chain consumes them).
+//!   `LogOf`/`Unlogged`/`AddInfof`/`AddKeyValue` helpers are not ported (no
+//!   filter in this chain consumes them).
 //! * `request.ReceivedTimestampFrom` is not plumbed; latency is measured
 //!   from the middleware entry, as upstream does without a receipt timestamp.
 //! * `statusStack` is captured where the logging layer first observes the
@@ -51,7 +51,8 @@
 //!   the rendering are ported); a handler-side capture would need every
 //!   response producer to record its stack.
 //! * `StatusIsNot` is ported as a predicate type but the middleware always
-//!   uses `DefaultStacktracePred`; `SetStacktracePredicate` is not ported.
+//!   uses `DefaultStacktracePred`. The one `SetStacktracePredicate` caller, the
+//!   timeout filter turning stacks off, is the [`NoStacktrace`] response marker.
 
 use axum::extract::{ConnectInfo, Request};
 use axum::http::{header, Method};
@@ -88,6 +89,12 @@ pub fn enabled() -> bool {
 /// must not be wrapped twice.
 #[derive(Clone, Debug)]
 struct LoggingMarker;
+
+/// Response extension for `httplog.SetStacktracePredicate(ctx, func(int) bool {
+/// return false })`, which the timeout filter calls before writing its 504
+/// (server/filters/timeout.go:143-145).
+#[derive(Clone, Copy, Debug)]
+pub struct NoStacktrace;
 
 /// The log line, before it is emitted. Pure and cloneable so the middleware can
 /// attach it to the response as [`HttpLogRecord`] and tests can assert on it
@@ -366,7 +373,9 @@ pub async fn http_logging_middleware(req: Request, next: Next) -> Response {
         }
     }
     let status = resp.status().as_u16();
-    let status_stack = status_stack(status, tracing::enabled!(tracing::Level::TRACE));
+    let trace = tracing::enabled!(tracing::Level::TRACE)
+        && resp.extensions().get::<NoStacktrace>().is_none();
+    let status_stack = status_stack(status, trace);
     let record = info.into_record(status, status_stack);
     emit(&record);
 

@@ -12,4 +12,6 @@ mod events;
 pub mod pod_endpoints;
 pub mod repack;
 pub mod slice_reconciler;
+pub mod topology_cache;
+pub mod trafficdist;
 pub mod trigger_time_tracker;

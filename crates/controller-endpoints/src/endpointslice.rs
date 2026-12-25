@@ -3,13 +3,19 @@ use crate::endpointslice_tracker::EndpointSliceTracker;
 use crate::events::record_warning;
 use crate::pod_endpoints::{find_port, should_pod_be_in_endpoints, should_set_hostname};
 use crate::slice_reconciler::{reconcile_address_type, PortGroup, SlicePlan};
+use crate::topology_cache::{
+    is_node_ready, remove_hints_from_slices, Event, SliceInfo, TopologyCache, HINTS_DISABLED,
+};
+use crate::trafficdist;
 use crate::trigger_time_tracker::{format_rfc3339_nano, TriggerTimeTracker};
 use anyhow::{anyhow, Result};
 use futures::StreamExt;
 use kubernetes_rs_common::resources::endpointslice::{
-    Endpoint, EndpointConditions, EndpointHints, EndpointPort, EndpointReference, ForZone,
+    Endpoint, EndpointConditions, EndpointPort, EndpointReference,
 };
-use kubernetes_rs_common::resources::{EndpointSlice, Node, Pod, Service};
+use kubernetes_rs_common::resources::{
+    EndpointSlice, EventSource, Node, ObjectReference, Pod, Service,
+};
 use kubernetes_rs_controller_support::pod_creation::is_namespace_terminating_rejection;
 use kubernetes_rs_storage::{
     build_key, build_prefix, extract_key, EventRecorder, Storage, WatchEvent, WorkQueue,
@@ -292,6 +298,29 @@ pub fn get_services_to_update(
 /// informer cache (`c.podLister`, `endpointslice_controller.go:137,208-210`).
 type PodSnapshot = HashMap<String, HashMap<String, Pod>>;
 
+/// Node name to readiness and zone label: what `updateNode` compares.
+type NodeTopology = HashMap<String, (bool, Option<String>)>;
+
+fn node_topology(node: &Node) -> (String, (bool, Option<String>)) {
+    let zone = node
+        .metadata
+        .labels
+        .as_ref()
+        .and_then(|l| l.get("topology.kubernetes.io/zone"))
+        .filter(|z| !z.is_empty())
+        .cloned();
+    (node.metadata.name.clone(), (is_node_ready(node), zone))
+}
+
+/// `hintsEnabled` (utils.go:359-368): the deprecated annotation wins.
+fn hints_enabled(service: &Service) -> bool {
+    service.metadata.annotations.as_ref().is_some_and(|a| {
+        a.get("service.kubernetes.io/topology-aware-hints")
+            .or_else(|| a.get("service.kubernetes.io/topology-mode"))
+            .is_some_and(|v| v == "Auto" || v == "auto")
+    })
+}
+
 /// EndpointSliceController builds EndpointSlices directly from Services and Pods,
 /// following the same approach as the K8s endpointslice controller.
 ///
@@ -364,6 +393,10 @@ pub struct EndpointSliceController<S: Storage> {
     pub pod_queue_rx: Arc<tokio::sync::Mutex<tokio::sync::mpsc::UnboundedReceiver<PodQueueItem>>>,
     /// `c.endpointSliceTracker` (`endpointslice_controller.go:154,224`).
     pub slice_tracker: EndpointSliceTracker,
+    /// `c.topologyCache`.
+    topology_cache: TopologyCache,
+    /// The node informer's view, `None` until the first Node LIST.
+    node_cache: std::sync::RwLock<Option<NodeTopology>>,
     /// `c.triggerTimeTracker` (`endpointslice_controller.go:158,238`): computes
     /// the `endpoints.kubernetes.io/last-change-trigger-time` annotation.
     pub trigger_time_tracker: TriggerTimeTracker,
@@ -424,6 +457,8 @@ impl<S: Storage + 'static> EndpointSliceController<S> {
             pod_queue_tx,
             pod_queue_rx: Arc::new(tokio::sync::Mutex::new(pod_queue_rx)),
             slice_tracker: EndpointSliceTracker::new(),
+            topology_cache: TopologyCache::default(),
+            node_cache: std::sync::RwLock::new(None),
             trigger_time_tracker: TriggerTimeTracker::new(),
             options,
         }
@@ -550,6 +585,7 @@ impl<S: Storage + 'static> EndpointSliceController<S> {
             // Unsynced until this connect's LIST lands; workers fall back to
             // their own LIST meanwhile.
             *self.pod_cache.write().unwrap() = None;
+            *self.node_cache.write().unwrap() = None;
 
             let svc_prefix = build_prefix("services", None);
             let pod_prefix = build_prefix("pods", None);
@@ -582,6 +618,16 @@ impl<S: Storage + 'static> EndpointSliceController<S> {
                     continue;
                 }
             };
+            let node_watch = match self.storage.watch(&build_prefix("nodes", None)).await {
+                Ok(w) => w,
+                Err(e) => {
+                    tracing::error!("Failed to establish node watch: {}, retrying", e);
+                    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                    continue;
+                }
+            };
+            // `nodesSynced` comes before the workers, as the pods do.
+            self.check_node_topology_distribution(&queue).await;
             // Informer order: watches are open first, then the LIST, so no
             // pod event falls between them; buffered events replay on top of
             // the snapshot. Only then enqueue (relist -> handlers fire).
@@ -594,6 +640,7 @@ impl<S: Storage + 'static> EndpointSliceController<S> {
             let mut svc_watch = svc_watch;
             let mut pod_watch = pod_watch;
             let mut slice_watch = slice_watch;
+            let mut node_watch = node_watch;
             // The slice informer's indexer: previous labels for update events.
             let mut known_slices: HashMap<String, SliceLabels> = self
                 .storage
@@ -673,6 +720,23 @@ impl<S: Storage + 'static> EndpointSliceController<S> {
                             }
                             None => {
                                 tracing::warn!("EndpointSlice watch stream ended, reconnecting");
+                                watch_broken = true;
+                            }
+                        }
+                    }
+                    event = node_watch.next() => {
+                        match event {
+                            Some(Ok(ev)) => {
+                                if self.apply_node_event(&ev) {
+                                    self.check_node_topology_distribution(&queue).await;
+                                }
+                            }
+                            Some(Err(e)) => {
+                                tracing::warn!("Node watch error: {}, reconnecting", e);
+                                watch_broken = true;
+                            }
+                            None => {
+                                tracing::warn!("Node watch stream ended, reconnecting");
                                 watch_broken = true;
                             }
                         }
@@ -1015,20 +1079,18 @@ impl<S: Storage + 'static> EndpointSliceController<S> {
             all_pods.len()
         );
 
-        // Topology-aware routing. When a Service requests topology hints — via
-        // `trafficDistribution: PreferClose` or the
-        // `service.kubernetes.io/topology-mode: Auto` annotation — the
-        // EndpointSlice controller stamps each endpoint with its node's zone
-        // and a matching `hints.forZones` so kube-proxy can prefer same-zone
-        // endpoints. Mirrors upstream pkg/controller/endpointslice/topologycache
-        // (here simplified to a per-endpoint same-zone hint rather than the full
-        // proportional-allocation heuristic).
-        let topology_enabled = Self::topology_hints_requested(service);
-
         // `r.nodeLister.Get` (reconciler.go:212): each Node is read once a
         // sync; `None` is a Node that does not exist.
         let mut nodes: HashMap<String, Option<Node>> = HashMap::new();
         let mut skipped: Vec<String> = Vec::new();
+
+        // Without the node watch (direct callers) the topology cache is fed here.
+        if hints_enabled(service) && self.node_cache.read().unwrap().is_none() {
+            match self.list_nodes().await {
+                Ok(nodes) => self.topology_cache.set_nodes(&nodes),
+                Err(e) => error!("Error listing Nodes: {e}"),
+            }
+        }
 
         // Slices are built per address type (`Reconciler.Reconcile` ->
         // `reconcileByAddressType`, reconciler.go:105-176), each from the pod
@@ -1063,20 +1125,10 @@ impl<S: Storage + 'static> EndpointSliceController<S> {
                     continue;
                 }
 
-                let mut endpoint = pod_to_endpoint(pod, node, service, address_type);
+                let endpoint = pod_to_endpoint(pod, node, service, address_type);
                 // `if len(endpoint.Addresses) > 0` (reconciler.go:228).
                 if endpoint.addresses.is_empty() {
                     continue;
-                }
-
-                // Same-zone hint when topology routing is requested.
-                if topology_enabled {
-                    if let Some(zone) = endpoint.zone.clone() {
-                        endpoint.hints = Some(EndpointHints {
-                            for_zones: Some(vec![ForZone { name: zone }]),
-                            for_nodes: None,
-                        });
-                    }
                 }
 
                 port_groups.push((endpoint_ports, vec![endpoint]));
@@ -1123,22 +1175,32 @@ impl<S: Storage + 'static> EndpointSliceController<S> {
         // type is reconciled on its own, and one failing does not stop the rest.
         let mut by_type: HashMap<&str, Vec<EndpointSlice>> = HashMap::new();
         let mut unsupported = Vec::new();
+        let service_key = format!("{namespace}/{service_name}");
         for slice in existing_slices {
             match desired.iter().find(|(t, _)| *t == slice.address_type) {
                 Some((t, _)) => by_type.entry(t).or_default().push(slice),
-                None => unsupported.push(slice),
+                None => {
+                    self.topology_cache
+                        .remove_hints(&service_key, &slice.address_type);
+                    unsupported.push(slice)
+                }
             }
         }
         let mut reconciled: Result<()> = Ok(());
         for (address_type, port_groups) in desired {
+            let mut events = Vec::new();
             let plan = reconcile_address_type(
                 service,
                 address_type,
                 by_type.remove(address_type).unwrap_or_default(),
                 port_groups,
                 self.options.max_endpoints_per_slice,
+                |plan| events = self.reconcile_hints(service, address_type, plan),
             );
             let written = self.finalize(service, plan, last_change_trigger_time).await;
+            for event in events {
+                self.record_hint_event(service, event).await;
+            }
             reconciled = reconciled.and(written);
         }
         for slice in unsupported {
@@ -1279,20 +1341,131 @@ impl<S: Storage + 'static> EndpointSliceController<S> {
             .await;
     }
 
-    /// Whether a Service requests topology-aware endpoint hints. Mirrors
-    /// upstream which enables hints for `trafficDistribution: PreferClose` or
-    /// the legacy `service.kubernetes.io/topology-mode: Auto` annotation.
-    fn topology_hints_requested(service: &Service) -> bool {
-        if service.spec.traffic_distribution.as_deref() == Some("PreferClose") {
+    /// The hints step of `reconcileByAddressType` (reconciler.go:293-348): the
+    /// topology annotation wins over `trafficDistribution`.
+    fn reconcile_hints(
+        &self,
+        service: &Service,
+        address_type: &str,
+        plan: &mut SlicePlan,
+    ) -> Vec<Event> {
+        let mut si = SliceInfo {
+            service_key: format!(
+                "{}/{}",
+                service.metadata.namespace.as_deref().unwrap_or("default"),
+                service.metadata.name
+            ),
+            address_type: address_type.to_string(),
+            to_create: std::mem::take(&mut plan.create),
+            to_update: std::mem::take(&mut plan.update),
+            unchanged: std::mem::take(&mut plan.unchanged),
+        };
+        let annotated = hints_enabled(service);
+        // `validTrafficDistribution` (:77-92).
+        let traffic_distribution = service
+            .spec
+            .traffic_distribution
+            .as_deref()
+            .filter(|t| !annotated && trafficdist::is_close(t));
+        let mut events = Vec::new();
+        if annotated {
+            events = self.topology_cache.add_hints(&mut si);
+        } else {
+            if self.topology_cache.has_populated_hints(&si.service_key) {
+                events.push(Event::disabled(HINTS_DISABLED, address_type));
+            }
+            self.topology_cache
+                .remove_hints(&si.service_key, address_type);
+            if traffic_distribution.is_none() {
+                remove_hints_from_slices(&mut si);
+            }
+        }
+        if traffic_distribution.is_some() {
+            trafficdist::reconcile_hints(
+                traffic_distribution,
+                &mut si.to_create,
+                &mut si.to_update,
+                std::mem::take(&mut si.unchanged),
+            );
+        }
+        plan.create = si.to_create;
+        plan.update = si.to_update;
+        events
+    }
+
+    async fn record_hint_event(&self, service: &Service, event: Event) {
+        let involved = ObjectReference {
+            kind: Some("Service".to_string()),
+            namespace: service.metadata.namespace.clone(),
+            name: Some(service.metadata.name.clone()),
+            uid: Some(service.metadata.uid.clone()),
+            api_version: Some("v1".to_string()),
+            resource_version: service.metadata.resource_version.clone(),
+            ..Default::default()
+        };
+        let source = EventSource {
+            component: "endpoint-slice-controller".to_string(),
+            host: None,
+        };
+        if let Err(e) = self
+            .recorder
+            .event(
+                &involved,
+                &source,
+                event.event_type,
+                event.reason,
+                &event.message,
+            )
+            .await
+        {
+            tracing::warn!("failed to record {} event: {e}", event.reason);
+        }
+    }
+
+    async fn list_nodes(&self) -> kubernetes_rs_common::Result<Vec<Node>> {
+        self.storage.list(&build_prefix("nodes", None)).await
+    }
+
+    /// `checkNodeTopologyDistribution` (endpointslice_controller.go:632-649):
+    /// update the topology cache and queue the Services now overloaded.
+    async fn check_node_topology_distribution(&self, queue: &WorkQueue) {
+        // A failed list keeps the topology as it was (:636-640).
+        let nodes = match self.list_nodes().await {
+            Ok(nodes) => nodes,
+            Err(e) => {
+                error!("Error listing Nodes: {e}");
+                return;
+            }
+        };
+        self.topology_cache.set_nodes(&nodes);
+        *self.node_cache.write().unwrap() = Some(nodes.iter().map(node_topology).collect());
+        for key in self.topology_cache.get_overloaded_services() {
+            queue.add(format!("services/{key}")).await;
+        }
+    }
+
+    /// `addNode` / `updateNode` / `deleteNode`
+    /// (endpointslice_controller.go:611-630): whether a Node event changes the
+    /// topology (an update only through readiness or zone).
+    fn apply_node_event(&self, event: &kubernetes_rs_storage::WatchEvent) -> bool {
+        use kubernetes_rs_storage::WatchEvent;
+        let (value, deleted) = match event {
+            WatchEvent::Added(_, v) | WatchEvent::Modified(_, v) => (v, false),
+            WatchEvent::Deleted(_, v) => (v, true),
+        };
+        let Ok(node) = serde_json::from_str::<Node>(value) else {
+            return false;
+        };
+        let mut guard = self.node_cache.write().unwrap();
+        let Some(cache) = guard.as_mut() else {
+            return true;
+        };
+        let (name, topology) = node_topology(&node);
+        if deleted {
+            cache.remove(&name);
             return true;
         }
-        service
-            .metadata
-            .annotations
-            .as_ref()
-            .and_then(|a| a.get("service.kubernetes.io/topology-mode"))
-            .map(|mode| mode == "Auto")
-            .unwrap_or(false)
+        cache.insert(name, topology.clone()) != Some(topology)
     }
 
     /// The Node of this name, or `None` if there is none.

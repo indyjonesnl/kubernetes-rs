@@ -12,4 +12,5 @@ mod pod_endpoints;
 mod pod_to_endpoint;
 mod repack;
 mod slice_reconciler;
+mod topology;
 mod trigger_time_tracker;

@@ -274,6 +274,8 @@ pub async fn list_apiservices(
         &params,
     )
     .await?;
+    // The storage codec defaults every object it decodes (#6087).
+    items.iter_mut().for_each(apiservice::convert_to_internal);
 
     // `?labelSelector=` / `?fieldSelector=` narrow the list, as upstream's
     // `Store.List` does through its predicate.

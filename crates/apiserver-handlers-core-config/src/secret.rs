@@ -271,6 +271,10 @@ pub async fn list(
     let mut secrets: Vec<Secret> =
         kubernetes_rs_apiserver_core::list_options::list_items(&*state.storage, &prefix, &params)
             .await?;
+    // The storage codec defaults every object it decodes (#6087).
+    secrets
+        .iter_mut()
+        .for_each(kubernetes_rs_apiserver_registry_core::secret::convert_to_internal);
 
     // Apply field and label selector filtering
     kubernetes_rs_apiserver_defaults::filtering::apply_selectors(
@@ -337,6 +341,10 @@ pub async fn list_all_secrets(
         &params,
     )
     .await?;
+    // The storage codec defaults every object it decodes (#6087).
+    secrets
+        .iter_mut()
+        .for_each(kubernetes_rs_apiserver_registry_core::secret::convert_to_internal);
 
     // Apply field and label selector filtering
     kubernetes_rs_apiserver_defaults::filtering::apply_selectors(

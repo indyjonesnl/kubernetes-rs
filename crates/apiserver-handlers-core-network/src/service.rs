@@ -354,9 +354,10 @@ pub async fn list(
     .await?;
     // `Store.Decorator` on every listed item (`Store.List` store.go:381-383;
     // `defaultOnReadServiceList` storage.go:243-252).
-    services
-        .iter_mut()
-        .for_each(|svc| service_storage::default_on_read(svc, &primary));
+    services.iter_mut().for_each(|svc| {
+        service_storage::convert_to_internal(svc);
+        service_storage::default_on_read(svc, &primary);
+    });
 
     // Apply field and label selector filtering
     let mut params_map = HashMap::new();
@@ -454,9 +455,10 @@ pub async fn list_all_services(
     .await?;
     // `Store.Decorator` on every listed item (`Store.List` store.go:381-383;
     // `defaultOnReadServiceList` storage.go:243-252).
-    services
-        .iter_mut()
-        .for_each(|svc| service_storage::default_on_read(svc, &primary));
+    services.iter_mut().for_each(|svc| {
+        service_storage::convert_to_internal(svc);
+        service_storage::default_on_read(svc, &primary);
+    });
 
     // Apply field and label selector filtering
     let mut params_map = HashMap::new();

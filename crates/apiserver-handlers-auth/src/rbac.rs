@@ -493,6 +493,10 @@ pub async fn list_rolebindings(
             &params,
         )
         .await?;
+    // The storage codec defaults every object it decodes (#6087).
+    rolebindings
+        .iter_mut()
+        .for_each(rolebinding::convert_to_internal);
 
     // Apply field and label selector filtering
     kubernetes_rs_apiserver_defaults::filtering::apply_selectors(
@@ -565,6 +569,10 @@ pub async fn list_all_rolebindings(
             &params,
         )
         .await?;
+    // The storage codec defaults every object it decodes (#6087).
+    rolebindings
+        .iter_mut()
+        .for_each(rolebinding::convert_to_internal);
 
     // Apply field and label selector filtering
     kubernetes_rs_apiserver_defaults::filtering::apply_selectors(
@@ -960,6 +968,10 @@ pub async fn list_clusterrolebindings(
         _,
     >(&*state.storage, &prefix, &params)
     .await?;
+    // The storage codec defaults every object it decodes (#6087).
+    clusterrolebindings
+        .iter_mut()
+        .for_each(clusterrolebinding::convert_to_internal);
 
     // Apply field and label selector filtering
     kubernetes_rs_apiserver_defaults::filtering::apply_selectors(

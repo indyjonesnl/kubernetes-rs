@@ -279,6 +279,8 @@ pub async fn list(
     let mut nodes: Vec<Node> =
         kubernetes_rs_apiserver_core::list_options::list_items(&*state.storage, &prefix, &params)
             .await?;
+    // The storage codec defaults every object it decodes (#6087).
+    nodes.iter_mut().for_each(node::convert_to_internal);
 
     // Apply field and label selector filtering
     kubernetes_rs_apiserver_defaults::filtering::apply_selectors(

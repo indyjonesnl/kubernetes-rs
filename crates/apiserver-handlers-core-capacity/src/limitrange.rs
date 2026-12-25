@@ -219,6 +219,10 @@ pub async fn list(
         &params,
     )
     .await?;
+    // The storage codec defaults every object it decodes (#6087).
+    limit_ranges
+        .iter_mut()
+        .for_each(limitrange::convert_to_internal);
 
     // Apply field and label selector filtering
     kubernetes_rs_apiserver_defaults::filtering::apply_selectors(
@@ -279,6 +283,10 @@ pub async fn list_all(
         &params,
     )
     .await?;
+    // The storage codec defaults every object it decodes (#6087).
+    limit_ranges
+        .iter_mut()
+        .for_each(limitrange::convert_to_internal);
 
     // Apply field and label selector filtering
     kubernetes_rs_apiserver_defaults::filtering::apply_selectors(

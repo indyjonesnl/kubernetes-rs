@@ -308,6 +308,10 @@ pub async fn list_validating_admission_policies(
         .storage
         .list::<ValidatingAdmissionPolicy>(&prefix)
         .await?;
+    // The storage codec defaults every object it decodes (#6087).
+    policies
+        .iter_mut()
+        .for_each(validatingadmissionpolicy::convert_to_internal);
 
     // Apply field and label selector filtering
     kubernetes_rs_apiserver_defaults::filtering::apply_selectors(
@@ -477,6 +481,10 @@ pub async fn list_validating_admission_policy_bindings(
         .storage
         .list::<ValidatingAdmissionPolicyBinding>(&prefix)
         .await?;
+    // The storage codec defaults every object it decodes (#6087).
+    bindings
+        .iter_mut()
+        .for_each(validatingadmissionpolicybinding::convert_to_internal);
 
     // Apply field and label selector filtering
     kubernetes_rs_apiserver_defaults::filtering::apply_selectors(

@@ -414,6 +414,9 @@ pub async fn list(
         .storage
         .list::<HorizontalPodAutoscaler>(&prefix)
         .await?;
+    // The storage codec defaults every object it decodes (#6087).
+    hpas.iter_mut()
+        .for_each(horizontalpodautoscaler::convert_to_internal);
 
     // Apply field and label selector filtering
     kubernetes_rs_apiserver_defaults::filtering::apply_selectors(
@@ -486,6 +489,9 @@ pub async fn list_all(
         .storage
         .list::<HorizontalPodAutoscaler>(&prefix)
         .await?;
+    // The storage codec defaults every object it decodes (#6087).
+    hpas.iter_mut()
+        .for_each(horizontalpodautoscaler::convert_to_internal);
 
     // Apply field and label selector filtering
     kubernetes_rs_apiserver_defaults::filtering::apply_selectors(

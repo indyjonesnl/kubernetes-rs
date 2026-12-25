@@ -40,5 +40,6 @@ mod plain_zero_scalars;
 mod plain_zero_scalars_models;
 mod plain_zero_scalars_table;
 mod podcertificaterequest_wire;
+mod scalar_decoders;
 mod tokenrequest_roundtrip;
 mod upstream_testdata_present;

@@ -35,8 +35,10 @@ const WIRE_32BIT: u8 = 5;
 // present in JSON, so they stay. Plain strings need no table: the string
 // decoder drops an empty one, except pointer strings (POINTER_STRINGS, #2952).
 pub mod envelope;
+mod go_field_names;
 pub mod plain_zero_scalars;
 mod versioned_schemas;
+use go_field_names::go_field_name;
 use plain_zero_scalars::{ALWAYS_WRITTEN_SCALARS, PLAIN_ZERO_SCALARS, POINTER_STRINGS};
 
 /// Whether `field` of `msg_type` is a Go `*string` (or pointer to a string
@@ -8239,7 +8241,7 @@ impl ProtoRegistry {
             if !wire_type_matches(field_type, wire_type) {
                 return Err(DecodeError::wrong_wire_type(
                     wire_type,
-                    &go_field_name(name),
+                    &go_field_name(bare_message_name(msg_type), name),
                 ));
             }
 
@@ -8582,12 +8584,19 @@ impl ProtoRegistry {
                         }
                     },
                 )?;
+                // `Raw` must be JSON: the conversion to the internal type
+                // `json.Unmarshal`s it unless empty
+                // (`Convert_v1_JSON_To_apiextensions_JSON`,
+                // apiextensions v1 conversion.go), and marshalling a
+                // `RawExtension` validates it.
                 match raw {
-                    // If not valid JSON, return as string
-                    Some(raw) => serde_json::from_slice(raw).unwrap_or_else(|_| {
-                        Value::String(String::from_utf8_lossy(raw).to_string())
-                    }),
-                    None => Value::Null,
+                    Some(raw) if !raw.is_empty() => serde_json::from_slice(raw).map_err(|e| {
+                        DecodeError(
+                            kubernetes_rs_common::patch::gojson::syntax_error(raw)
+                                .unwrap_or_else(|| e.to_string()),
+                        )
+                    })?,
+                    _ => Value::Null,
                 }
             }
         })
@@ -9290,17 +9299,6 @@ fn wire_type_matches(field_type: &FieldType, wire_type: u8) -> bool {
     }
 }
 
-/// Go struct field name for the error text: the JSON name with its first
-/// letter upper-cased (`name` -> `Name`). Approximation: acronym fields
-/// (`uid` -> `UID`) are not reproduced.
-fn go_field_name(json_name: &str) -> String {
-    let mut c = json_name.chars();
-    match c.next() {
-        Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
-        None => String::new(),
-    }
-}
-
 /// A value read by [`walk_known_fields`].
 enum Wire<'a> {
     Varint(u64),
@@ -9510,22 +9508,38 @@ fn decode_map_entry(
     Ok((key, val))
 }
 
-/// Decode a K8s Timestamp protobuf to RFC3339 string (second precision).
+/// Seconds since the Unix epoch of Go's zero `time.Time` (year 1), which
+/// `Time.IsZero` reports and both JSON marshallers write as `null`.
+const GO_ZERO_TIME_SECONDS: i64 = -62_135_596_800;
+
+/// `Time.Unmarshal` (`meta/v1/time_proto.go`): "our JSON only handled
+/// seconds", so `Nanos` is dropped.
 fn decode_timestamp(data: &[u8]) -> Result<Value, DecodeError> {
-    decode_timestamp_inner(data, "%Y-%m-%dT%H:%M:%SZ")
+    let Some((seconds, _)) = unmarshal_timestamp(data)? else {
+        return Ok(Value::Null);
+    };
+    Ok(format_timestamp(seconds, 0, "%Y-%m-%dT%H:%M:%SZ"))
 }
 
-/// Decode a K8s MicroTime protobuf to RFC3339 string with microsecond
-/// precision. Same wire layout as `Time`; differs only in JSON output
-/// granularity (`metav1.MicroTime.MarshalJSON` keeps fractional seconds).
+/// `MicroTime.Unmarshal` (`meta/v1/micro_time_proto.go`): `Nanos` truncated to
+/// microseconds, normalised into the second as `time.Unix` does.
 fn decode_micro_timestamp(data: &[u8]) -> Result<Value, DecodeError> {
-    decode_timestamp_inner(data, "%Y-%m-%dT%H:%M:%S%.6fZ")
+    let Some((seconds, nanos)) = unmarshal_timestamp(data)? else {
+        return Ok(Value::Null);
+    };
+    let nanos = i64::from(nanos / 1000 * 1000);
+    let seconds = seconds.wrapping_add(nanos.div_euclid(1_000_000_000));
+    let nanos = nanos.rem_euclid(1_000_000_000) as u32;
+    Ok(format_timestamp(seconds, nanos, "%Y-%m-%dT%H:%M:%S%.6fZ"))
 }
 
-/// `Time.Unmarshal` / `MicroTime.Unmarshal` (`meta/v1/time_proto.go`,
-/// `micro_time_proto.go`): empty is the zero time, anything else goes through
-/// `Timestamp.Unmarshal` (`Seconds` int64, `Nanos` int32, both varints).
-fn decode_timestamp_inner(data: &[u8], fmt: &str) -> Result<Value, DecodeError> {
+/// `Timestamp.Unmarshal` (`Seconds` int64, `Nanos` int32, both varints). An
+/// empty message is the zero time (`None`); any other, even one that sets
+/// neither field, is a time relative to the epoch.
+fn unmarshal_timestamp(data: &[u8]) -> Result<Option<(i64, i32)>, DecodeError> {
+    if data.is_empty() {
+        return Ok(None);
+    }
     let mut seconds: i64 = 0;
     let mut nanos: i32 = 0;
     walk_known_fields(
@@ -9541,15 +9555,17 @@ fn decode_timestamp_inner(data: &[u8], fmt: &str) -> Result<Value, DecodeError> 
             }
         },
     )?;
-    if seconds == 0 && nanos == 0 {
-        return Ok(Value::Null);
+    Ok(Some((seconds, nanos)))
+}
+
+fn format_timestamp(seconds: i64, nanos: u32, fmt: &str) -> Value {
+    if seconds == GO_ZERO_TIME_SECONDS && nanos == 0 {
+        return Value::Null;
     }
-    // Convert to RFC3339
-    let dt = chrono::DateTime::from_timestamp(seconds, nanos as u32);
-    Ok(match dt {
+    match chrono::DateTime::from_timestamp(seconds, nanos) {
         Some(dt) => Value::String(dt.format(fmt).to_string()),
         None => Value::String(format!("{}s", seconds)),
-    })
+    }
 }
 
 /// Decode K8s IntOrString protobuf message

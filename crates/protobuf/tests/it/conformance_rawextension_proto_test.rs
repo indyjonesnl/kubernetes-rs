@@ -246,12 +246,10 @@ fn raw_extension_inlines_through_nested_jsonschemaprops() {
 
 // -------- Empty / non-JSON payload sanity check --------------------------
 
-/// Defensive: the decoder must not panic when the inner `raw` bytes are
-/// not valid JSON — it must surface the raw text as a string. We do not
-/// rely on this in any production path, but pinning it here documents
-/// the contract for callers that hit malformed wire data.
+/// `Raw` that is not JSON is an error, with Go's `encoding/json` wording
+/// (`Convert_v1_JSON_To_apiextensions_JSON`, apiextensions v1 conversion.go).
 #[test]
-fn raw_extension_falls_back_to_string_on_non_json_bytes() {
+fn raw_extension_rejects_non_json_bytes() {
     let registry = ProtoRegistry::new();
 
     // RawExtension { raw: "not-valid-json" }
@@ -262,16 +260,12 @@ fn raw_extension_falls_back_to_string_on_non_json_bytes() {
     write_varint(&mut wire, raw_ext.len() as u64);
     wire.extend_from_slice(&raw_ext);
 
-    let decoded = registry
-        .decode_message("JSONSchemaProps", &wire)
-        .expect("JSONSchemaProps schema must be registered");
+    let error = registry
+        .decode_message_checked("JSONSchemaProps", &wire)
+        .expect_err("non-JSON Raw must be rejected");
 
-    let default = decoded
-        .get("default")
-        .unwrap_or_else(|| panic!("`default` must be present; got {decoded}"));
     assert_eq!(
-        default,
-        &Value::String("not-valid-json".into()),
-        "non-JSON payload must surface as a string, not panic and not base64; got {decoded}",
+        error.0,
+        "invalid character 'o' in literal null (expecting 'u')"
     );
 }

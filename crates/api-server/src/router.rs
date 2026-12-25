@@ -1220,14 +1220,27 @@ pub fn build_router_with_lifecycle(
     // read is decided by the bootstrap RBAC (`system:public-info-viewer`,
     // `system:discovery`, `system:monitoring`,
     // `system:service-account-issuer-discovery`), not by being unrouted.
+    //
+    // `healthz.InstallPathHandlerWithHealthyFunc` (server/healthz/healthz.go)
+    // and `routes.DefaultMetrics` register with `PathRecorderMux.Handle`, which
+    // never looks at the method: `any`. With --profiling the metrics handler is
+    // `MetricsWithReset` (server/config.go:1114-1123), where DELETE resets
+    // (component-base/metrics/http.go:77-87).
+    let metrics_route = if state.profiling_enabled {
+        get(handlers::health::metrics)
+            .delete(handlers::health::metrics_reset)
+            .fallback(handlers::health::metrics)
+    } else {
+        any(handlers::health::metrics)
+    };
     let public_routes = Router::new()
-        .route("/healthz", get(handlers::health::healthz))
-        .route("/healthz/*name", get(handlers::health::healthz_check))
-        .route("/livez", get(handlers::health::livez))
-        .route("/livez/*name", get(handlers::health::livez_check))
-        .route("/readyz", get(handlers::health::readyz))
-        .route("/readyz/*name", get(handlers::health::readyz_check))
-        .route("/metrics", get(handlers::health::metrics))
+        .route("/healthz", any(handlers::health::healthz))
+        .route("/healthz/*name", any(handlers::health::healthz_check))
+        .route("/livez", any(handlers::health::livez))
+        .route("/livez/*name", any(handlers::health::livez_check))
+        .route("/readyz", any(handlers::health::readyz))
+        .route("/readyz/*name", any(handlers::health::readyz_check))
+        .route("/metrics", metrics_route)
         // OIDC discovery endpoints for service account issuer
         .route(
             "/.well-known/openid-configuration",
@@ -1509,17 +1522,6 @@ pub fn build_router_with_lifecycle(
         state.contention_profiling_enabled,
         std::sync::Arc::new(crate::server_debug::glog_setter),
     );
-
-    // `installAPI` (config.go:1114-1123): with --profiling the metrics handler is
-    // `MetricsWithReset` (adds DELETE, which resets the metrics); otherwise
-    // `DefaultMetrics` (GET only). DELETE sits in protected_routes so it is
-    // authenticated and authorized; GET /metrics stays on its existing route.
-    if state.profiling_enabled {
-        protected_routes = protected_routes.route(
-            "/metrics",
-            axum::routing::delete(handlers::health::metrics_reset),
-        );
-    }
 
     // Authentication
     protected_routes = protected_routes

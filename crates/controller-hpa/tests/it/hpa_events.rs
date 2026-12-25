@@ -339,24 +339,6 @@ async fn a_target_without_a_selector_records_selector_required() {
     );
 }
 
-/// horizontal.go:405-411.
-#[tokio::test]
-async fn an_unparsable_selector_records_invalid_selector() {
-    let mut selector = web_selector();
-    selector.match_labels = Some(HashMap::from([("app".to_string(), "a b".to_string())]));
-    let (conditions, events) = reconcile_selectors(&[("web", "web")], Some(selector)).await;
-    assert_eq!(conditions, refused("InvalidSelector"));
-    assert!(
-        events.iter().any(|(_, reason, message)| {
-            reason == "InvalidSelector"
-                && message.starts_with(
-                    "couldn't convert selector into a corresponding internal selector object: ",
-                )
-        }),
-        "{events:?}"
-    );
-}
-
 /// horizontal.go:421-428: two HPAs whose selectors reach the same pods.
 #[tokio::test]
 async fn overlapping_hpas_record_ambiguous_selector() {
@@ -395,7 +377,7 @@ async fn a_refused_selector_keeps_the_other_conditions() {
         "kind": "HorizontalPodAutoscaler",
         "metadata": {"name": "web", "namespace": "default"},
         "spec": {
-            "scaleTargetRef": {"kind": "Deployment", "name": "web"},
+            "scaleTargetRef": {"apiVersion": "apps/v1", "kind": "Deployment", "name": "web"},
             "maxReplicas": 10
         }
     }))

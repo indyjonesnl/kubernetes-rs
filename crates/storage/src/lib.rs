@@ -31,12 +31,14 @@ mod registry_delete;
 pub mod resource_info;
 #[cfg(any(feature = "sqlite", feature = "redis"))]
 pub mod rhino;
+mod scale;
 pub mod size_estimator;
 pub mod transform;
 pub mod workqueue;
 pub mod workqueue_metrics;
 
 pub use preconditions::Preconditions;
+pub use scale::ScaleResource;
 
 // Re-export MemoryStorage for convenient testing
 pub use memory::MemoryStorage;
@@ -136,17 +138,34 @@ pub trait Storage: Send + Sync {
         self.update(key, value).await
     }
 
-    /// Set the replica count of a scalable resource, as a scale client's
-    /// `Scales(ns).Update` does (pkg/controller/podautoscaler/horizontal.go:903):
-    /// only the `scale` subresource changes, which is all the HPA's role may
-    /// write (`*/scale`, rbac/bootstrappolicy/controller_policy.go).
-    ///
-    /// Direct storage backends have no HTTP subresources, so their default
-    /// behavior sets `spec.replicas` on the object, under its resourceVersion.
-    async fn update_scale(&self, key: &str, replicas: i32) -> Result<()> {
-        let mut current: serde_json::Value = self.get(key).await?;
-        current["spec"]["replicas"] = replicas.into();
-        self.update(key, &current).await.map(drop)
+    /// `mapper.RESTMappings(targetGK)`: the resources serving `group`/`kind`.
+    async fn scale_mappings(&self, group: &str, kind: &str) -> Result<Vec<ScaleResource>> {
+        scale::mappings(self, group, kind).await
+    }
+
+    /// A scale client's `Scales(ns).Get`
+    /// (pkg/controller/podautoscaler/horizontal.go:1397): the
+    /// `autoscaling/v1` Scale of the object.
+    async fn get_scale(
+        &self,
+        resource: &ScaleResource,
+        namespace: &str,
+        name: &str,
+    ) -> Result<serde_json::Value> {
+        scale::get(self, resource, namespace, name).await
+    }
+
+    /// `Scales(ns).Update` (horizontal.go:903): only the `scale` subresource
+    /// changes, which is all the HPA's role may write (`*/scale`,
+    /// rbac/bootstrappolicy/controller_policy.go).
+    async fn update_scale(
+        &self,
+        resource: &ScaleResource,
+        namespace: &str,
+        name: &str,
+        scale: &serde_json::Value,
+    ) -> Result<()> {
+        scale::update(self, resource, namespace, name, scale).await
     }
 
     /// Atomically update ONLY the `.status` subobject of the stored resource,
@@ -1352,8 +1371,29 @@ impl<S: Storage> Storage for std::sync::Arc<S> {
         (**self).update_subresource(key, subresource, value).await
     }
 
-    async fn update_scale(&self, key: &str, replicas: i32) -> Result<()> {
-        (**self).update_scale(key, replicas).await
+    async fn scale_mappings(&self, group: &str, kind: &str) -> Result<Vec<ScaleResource>> {
+        (**self).scale_mappings(group, kind).await
+    }
+
+    async fn get_scale(
+        &self,
+        resource: &ScaleResource,
+        namespace: &str,
+        name: &str,
+    ) -> Result<serde_json::Value> {
+        (**self).get_scale(resource, namespace, name).await
+    }
+
+    async fn update_scale(
+        &self,
+        resource: &ScaleResource,
+        namespace: &str,
+        name: &str,
+        scale: &serde_json::Value,
+    ) -> Result<()> {
+        (**self)
+            .update_scale(resource, namespace, name, scale)
+            .await
     }
 
     // Must forward (not inherit the trait default), or the inner type's
@@ -2195,16 +2235,41 @@ impl Storage for StorageBackend {
         .await
     }
 
-    /// The `Api` variant writes the `scale` subresource; the other backends do
-    /// what the trait default does.
-    async fn update_scale(&self, key: &str, replicas: i32) -> Result<()> {
+    /// The `Api` variant asks the api-server; the other backends do what the
+    /// trait default does.
+    async fn scale_mappings(&self, group: &str, kind: &str) -> Result<Vec<ScaleResource>> {
         #[cfg(feature = "api-client")]
         if let StorageBackend::Api(s) = self {
-            return Storage::update_scale(s, key, replicas).await;
+            return Storage::scale_mappings(s, group, kind).await;
         }
-        let mut current: serde_json::Value = Storage::get(self, key).await?;
-        current["spec"]["replicas"] = replicas.into();
-        Storage::update(self, key, &current).await.map(drop)
+        scale::mappings(self, group, kind).await
+    }
+
+    async fn get_scale(
+        &self,
+        resource: &ScaleResource,
+        namespace: &str,
+        name: &str,
+    ) -> Result<serde_json::Value> {
+        #[cfg(feature = "api-client")]
+        if let StorageBackend::Api(s) = self {
+            return Storage::get_scale(s, resource, namespace, name).await;
+        }
+        scale::get(self, resource, namespace, name).await
+    }
+
+    async fn update_scale(
+        &self,
+        resource: &ScaleResource,
+        namespace: &str,
+        name: &str,
+        scale: &serde_json::Value,
+    ) -> Result<()> {
+        #[cfg(feature = "api-client")]
+        if let StorageBackend::Api(s) = self {
+            return Storage::update_scale(s, resource, namespace, name, scale).await;
+        }
+        scale::update(self, resource, namespace, name, scale).await
     }
 
     /// Status writes must reach the inner backend's `update_status` — for the

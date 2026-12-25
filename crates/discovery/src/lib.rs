@@ -10,7 +10,7 @@ pub mod deferred_restmapper;
 pub mod deleted_kinds;
 pub mod etag;
 pub mod group_priority;
-pub mod kube_version;
+pub use kubernetes_rs_common::kube_version;
 pub mod negotiation;
 pub mod resource_config;
 pub mod restmapper;
@@ -279,25 +279,7 @@ fn sort_aggregated_groups(
     });
 }
 
-/// `IsCRDConditionTrue(crd, Established)` over a stored CRD document.
-/// customresource_discovery_controller.go:105 `sync` skips every CRD that is
-/// not Established, so its group/versions/resources are not in discovery:
-///
-/// ```go
-/// if !apiextensionshelpers.IsCRDConditionTrue(crd, apiextensionsv1.Established) {
-///     continue
-/// }
-/// ```
-pub fn crd_established(crd: &serde_json::Value) -> bool {
-    crd.pointer("/status/conditions")
-        .and_then(|c| c.as_array())
-        .is_some_and(|cs| {
-            cs.iter().any(|c| {
-                c.get("type").and_then(|t| t.as_str()) == Some("Established")
-                    && c.get("status").and_then(|t| t.as_str()) == Some("True")
-            })
-        })
-}
+pub use kubernetes_rs_common::crd_established::crd_established;
 
 /// GET /apis
 /// Returns the list of API groups available

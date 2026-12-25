@@ -19,7 +19,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::fmt;
 
 /// Label selector for filtering resources by labels
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct LabelSelector {
     /// Individual selector requirements, sorted by key (upstream `ByKey`).
     pub requirements: Vec<LabelRequirement>,

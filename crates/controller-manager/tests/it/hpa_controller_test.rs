@@ -72,7 +72,7 @@ impl MetricsClient for SeqCpuMetrics {
         &self,
         _resource: &str,
         _namespace: &str,
-        _selector: &LabelSelector,
+        _selector: &kubernetes_rs_common::label_selector::LabelSelector,
     ) -> anyhow::Result<PodMetricsInfo> {
         // Hold the last value once the sequence is exhausted.
         let mut q = self.utils.lock().unwrap();
@@ -88,7 +88,7 @@ impl MetricsClient for SeqCpuMetrics {
         _: &str,
         _: &str,
         _: &str,
-        _: &LabelSelector,
+        _: &kubernetes_rs_common::label_selector::LabelSelector,
     ) -> anyhow::Result<PodMetricsInfo> {
         anyhow::bail!("not used")
     }
@@ -96,7 +96,7 @@ impl MetricsClient for SeqCpuMetrics {
         &self,
         _: &str,
         _: &str,
-        _: &LabelSelector,
+        _: &kubernetes_rs_common::label_selector::LabelSelector,
         _: &str,
     ) -> anyhow::Result<(PodMetricsInfo, chrono::DateTime<chrono::Utc>)> {
         anyhow::bail!("not used")
@@ -1663,7 +1663,7 @@ async fn test_hpa_unreadable_target_is_an_error_not_an_empty_selector() {
             .expect_err("an unreadable target must be an error");
         assert!(
             err.to_string().contains(&format!(
-                "failed to query scale subresource for {kind}/web-app"
+                "failed to query scale subresource for {kind}/default/web-app"
             )),
             "{kind}: got {err}"
         );

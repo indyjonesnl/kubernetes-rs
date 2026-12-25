@@ -39,7 +39,7 @@
 //!   upstream at the revision (see `watch_inner`); the shared stream tracks
 //!   bookmark revisions and resumes from them.
 
-use crate::{Storage, WatchEvent, WatchStream};
+use crate::{ScaleResource, Storage, WatchEvent, WatchStream};
 use async_trait::async_trait;
 use futures::StreamExt;
 use kubernetes_rs_client::api_status::{
@@ -528,6 +528,16 @@ impl ApiStorage {
     }
 }
 
+/// The `scale` subresource path of one object (client-go `scale/client.go`).
+fn scale_path(r: &ScaleResource, namespace: &str, name: &str) -> String {
+    let root = if r.group.is_empty() {
+        format!("/api/{}", r.version)
+    } else {
+        format!("/apis/{}/{}", r.group, r.version)
+    };
+    format!("{root}/namespaces/{namespace}/{}/{name}/scale", r.resource)
+}
+
 /// Reconstruct the `/registry/...` storage key for a watch-event object.
 pub fn storage_key_for(rt: &str, namespaced: bool, obj: &Value) -> Result<String> {
     let md = obj.get("metadata");
@@ -682,16 +692,90 @@ impl Storage for ApiStorage {
         serde_json::from_value(updated).map_err(Error::Serialization)
     }
 
-    async fn update_scale(&self, key: &str, replicas: i32) -> Result<()> {
-        let path = format!("{}/scale", self.object_path(key).await?);
-        // The scale client's Get is not an informer read.
-        let mut scale: Value = self.client.get(&path).await.map_err(map_get_err)?;
-        scale["spec"]["replicas"] = replicas.into();
-        let _: Value = self
-            .client
-            .put(&path, &scale)
-            .await
-            .map_err(map_write_err)?;
+    /// The `DiscoveryRESTMapper`'s `RESTMappings` (restmapper/discovery.go):
+    /// every version of the group that serves the kind, preferred first.
+    async fn scale_mappings(&self, group: &str, kind: &str) -> Result<Vec<ScaleResource>> {
+        let versions: Vec<String> = if group.is_empty() {
+            vec!["v1".to_string()]
+        } else {
+            let found: Value =
+                self.reader().get(&format!("/apis/{group}")).await.map_err(
+                    |e| match map_get_err(e) {
+                        Error::NotFound(_) => crate::scale::no_kind_match(group, kind),
+                        other => other,
+                    },
+                )?;
+            let preferred = found["preferredVersion"]["version"].as_str();
+            let others = found["versions"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|v| v["version"].as_str())
+                .filter(|v| Some(*v) != preferred);
+            preferred
+                .into_iter()
+                .chain(others)
+                .map(str::to_string)
+                .collect()
+        };
+        let mut mappings = Vec::new();
+        // `GetAPIGroupResources` goes on without a version whose discovery
+        // fails (restmapper/discovery.go).
+        let mut failed = None;
+        for version in versions {
+            let root = if group.is_empty() {
+                format!("/api/{version}")
+            } else {
+                format!("/apis/{group}/{version}")
+            };
+            let list: Value = match self.reader().get(&root).await {
+                Ok(list) => list,
+                Err(e) => {
+                    failed.get_or_insert(map_get_err(e));
+                    continue;
+                }
+            };
+            mappings.extend(
+                list["resources"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|r| r["kind"] == kind)
+                    .filter_map(|r| r["name"].as_str())
+                    .filter(|name| !name.contains('/'))
+                    .map(|resource| ScaleResource {
+                        group: group.to_string(),
+                        version: version.clone(),
+                        resource: resource.to_string(),
+                    }),
+            );
+        }
+        if mappings.is_empty() {
+            return Err(failed.unwrap_or_else(|| crate::scale::no_kind_match(group, kind)));
+        }
+        Ok(mappings)
+    }
+
+    // The scale client's Get is not an informer read.
+    async fn get_scale(
+        &self,
+        resource: &ScaleResource,
+        namespace: &str,
+        name: &str,
+    ) -> Result<Value> {
+        let path = scale_path(resource, namespace, name);
+        self.client.get(&path).await.map_err(map_get_err)
+    }
+
+    async fn update_scale(
+        &self,
+        resource: &ScaleResource,
+        namespace: &str,
+        name: &str,
+        scale: &Value,
+    ) -> Result<()> {
+        let path = scale_path(resource, namespace, name);
+        let _: Value = self.client.put(&path, scale).await.map_err(map_write_err)?;
         Ok(())
     }
 

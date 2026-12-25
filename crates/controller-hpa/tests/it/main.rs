@@ -8,3 +8,4 @@ mod hpa_monitor;
 mod hpa_pod_grouping;
 mod hpa_replica_calculator;
 mod pods;
+mod scale;

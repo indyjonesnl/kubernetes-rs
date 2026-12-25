@@ -518,16 +518,52 @@ pub enum ServiceCommands {
 }
 
 #[derive(Subcommand)]
-pub enum KubercCommands {
-    /// Set kuberc configuration values
-    Set {
-        /// Property path to set
-        property: Option<String>,
-        /// Value to set
-        value: Option<String>,
+pub enum AlphaCommands {
+    /// Manage kuberc configuration files
+    Kuberc {
+        #[command(subcommand)]
+        command: Option<KubercCommands>,
     },
-    /// View the current kuberc configuration
-    View {},
+}
+
+#[derive(Subcommand)]
+pub enum KubercCommands {
+    /// Display the current kuberc configuration
+    View {
+        /// Output format. One of: (json, yaml, name, go-template, go-template-file, template, templatefile, jsonpath, jsonpath-as-json, jsonpath-file)
+        #[arg(short, long)]
+        output: Option<String>,
+        /// If true, keep the managedFields when printing objects in JSON or YAML format
+        #[arg(long)]
+        show_managed_fields: bool,
+    },
+    /// Set values in the kuberc configuration
+    Set(KubercSetArgs),
+}
+
+#[derive(clap::Args)]
+pub struct KubercSetArgs {
+    /// Section to modify: 'defaults' or 'aliases'
+    #[arg(long)]
+    pub section: String,
+    /// Command to configure (e.g., 'get', 'create', 'set env')
+    #[arg(long)]
+    pub command: String,
+    /// Alias name (required for --section=aliases)
+    #[arg(long)]
+    pub name: Option<String>,
+    /// Flag option in the form flag=value (can be specified multiple times)
+    #[arg(long, allow_hyphen_values = true)]
+    pub option: Vec<String>,
+    /// Argument to prepend to the command (can be specified multiple times, for aliases only)
+    #[arg(long, allow_hyphen_values = true)]
+    pub prependarg: Vec<String>,
+    /// Argument to append to the command (can be specified multiple times, for aliases only)
+    #[arg(long, allow_hyphen_values = true)]
+    pub appendarg: Vec<String>,
+    /// Allow overwriting existing entries
+    #[arg(long)]
+    pub overwrite: bool,
 }
 
 #[derive(Subcommand)]

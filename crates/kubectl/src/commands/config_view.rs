@@ -278,8 +278,12 @@ pub fn view(a: &ViewArgs, out: &mut dyn Write) -> Result<()> {
     } else if !a.raw {
         redact(&mut config);
     }
-    let value = to_v1(&config)?;
-    match &format {
+    print_value(&format, &to_v1(&config)?, out)
+}
+
+/// `PrintFlags.ToPrinter().PrintObj` for the configuration files kubectl keeps.
+pub(crate) fn print_value(format: &OutputFormat, value: &Value, out: &mut dyn Write) -> Result<()> {
+    match format {
         OutputFormat::Json => {
             let formatter = serde_json::ser::PrettyFormatter::with_indent(b"    ");
             let mut ser = serde_json::Serializer::with_formatter(&mut *out, formatter);
@@ -287,13 +291,13 @@ pub fn view(a: &ViewArgs, out: &mut dyn Write) -> Result<()> {
             writeln!(out)?;
         }
         OutputFormat::GoTemplate(printer) => {
-            crate::commands::get::write_go_template(&mut *out, printer, &value)?
+            crate::commands::get::write_go_template(&mut *out, printer, value)?
         }
-        OutputFormat::JsonPath(e) => write!(out, "{}", evaluate_jsonpath(&value, e)?)?,
+        OutputFormat::JsonPath(e) => write!(out, "{}", evaluate_jsonpath(value, e)?)?,
         OutputFormat::JsonPathAsJson(e) => {
-            write!(out, "{}", evaluate_jsonpath_with(&value, e, true)?)?
+            write!(out, "{}", evaluate_jsonpath_with(value, e, true)?)?
         }
-        _ => write!(out, "{}", serde_yaml::to_string(&value)?)?,
+        _ => write!(out, "{}", serde_yaml::to_string(value)?)?,
     }
     Ok(())
 }

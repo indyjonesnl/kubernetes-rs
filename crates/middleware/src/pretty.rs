@@ -15,8 +15,8 @@ use axum::http::header;
 use axum::middleware::Next;
 use axum::response::Response;
 
-use crate::accept::{negotiate_serving, Wire};
-use crate::negotiated_error::{is_pretty_print, negotiate_media_type_options};
+use crate::accept::{negotiate_serving, negotiate_unrestricted, Wire};
+use crate::negotiated_error::is_pretty_print;
 
 /// Marks a response a proxy relays from a backend, which upstream never runs
 /// through a serializer.
@@ -57,8 +57,9 @@ fn wants_pretty_json(req: &Request) -> bool {
         negotiate_serving(accept, |wire| wire != Wire::Protobuf)
             .is_some_and(|n| n.wire == Wire::Json && (n.pretty || human()))
     } else {
-        match negotiate_media_type_options(accept) {
-            Some((serializer, option)) => serializer.pretty && (option || human()),
+        match negotiate_unrestricted(accept) {
+            // Only the JSON serializer has a `PrettySerializer`.
+            Some(n) => n.wire == Wire::Json && (n.pretty || human()),
             // Only clauses these restrictions refuse (discovery transforms).
             None => human(),
         }

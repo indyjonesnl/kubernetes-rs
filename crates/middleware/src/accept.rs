@@ -212,12 +212,22 @@ fn has_stream_serializer(wire: Wire) -> bool {
     matches!(wire, Wire::Json | Wire::Protobuf | Wire::Cbor)
 }
 
+/// The `EndpointRestrictions` a negotiation runs under (negotiate.go:119-181).
+#[derive(Debug, Clone, Copy)]
+enum Restrictions {
+    /// `DefaultEndpointRestrictions` (:137-147): no media type transform and
+    /// no server version, as errors are written.
+    Default,
+    /// A `RequestScope` (rest.go:128-157).
+    Scope { table_convertor: bool },
+}
+
 /// `acceptMediaTypeOptions` (negotiate.go:184-247): `Some` when the clause's
 /// parameters are acceptable for the served media type.
 fn accept_media_type_options(
     params: &HashMap<String, String>,
     served: (&str, &str, Wire),
-    table_convertor: bool,
+    restrictions: Restrictions,
 ) -> Option<Option<Convert>> {
     let mut convert: Option<Convert> = None;
     for (k, v) in params {
@@ -231,11 +241,21 @@ fn accept_media_type_options(
                 return None
             }
             // `AllowsServerVersion` is `version == scope.MetaGroupVersion.Version`.
-            "sv" if !v.is_empty() && v != "v1" => return None,
+            "sv" if !v.is_empty() => match restrictions {
+                Restrictions::Scope { .. } if v == "v1" => {}
+                _ => return None,
+            },
             _ => {}
         }
     }
-    if !allows_media_type_transform(served.0, served.1, convert.as_ref(), table_convertor) {
+    let allowed = match restrictions {
+        // `AllowsMediaTypeTransform(.., gvk) == (gvk == nil)`.
+        Restrictions::Default => convert.is_none(),
+        Restrictions::Scope { table_convertor } => {
+            allows_media_type_transform(served.0, served.1, convert.as_ref(), table_convertor)
+        }
+    };
+    if !allowed {
         return None;
     }
     Some(convert)
@@ -260,6 +280,21 @@ pub fn negotiate_endpoint(
     serves: impl Fn(Wire) -> bool,
     table_convertor: bool,
 ) -> Option<Negotiated> {
+    negotiate_media_type_options(header, serves, Restrictions::Scope { table_convertor })
+}
+
+/// Negotiation under `DefaultEndpointRestrictions`: what
+/// `WriteObjectNegotiated` is handed for an error `Status`.
+pub(crate) fn negotiate_unrestricted(header: &str) -> Option<Negotiated> {
+    negotiate_media_type_options(header, |_| true, Restrictions::Default)
+}
+
+/// `NegotiateMediaTypeOptions` (negotiate.go:249-275).
+fn negotiate_media_type_options(
+    header: &str,
+    serves: impl Fn(Wire) -> bool,
+    restrictions: Restrictions,
+) -> Option<Negotiated> {
     if header.is_empty() {
         return Some(Negotiated {
             wire: SERVED[0].2,
@@ -274,7 +309,7 @@ pub fn negotiate_endpoint(
                 || (clause.typ == "*" && clause.sub == "*");
             if matches {
                 if let Some(convert) =
-                    accept_media_type_options(&clause.params, served, table_convertor)
+                    accept_media_type_options(&clause.params, served, restrictions)
                 {
                     return Some(Negotiated {
                         wire: served.2,

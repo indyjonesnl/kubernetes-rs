@@ -172,12 +172,42 @@ vs_install_teardown_trap() {
   trap "vs_teardown '$cluster'" EXIT INT TERM
 }
 
+# vs_collect_component_logs <cluster>
+# Save the component logs to $VS_WORKDIR/component-logs, which the workflow
+# uploads as an artifact (#5785). A no-op unless VS_COLLECT_LOGS=1 (set in CI).
+# Called from the teardown, so every way a run can end leaves its logs behind.
+#
+# /var/log/pods is read from the node, not through the API: the api-server may be
+# what is broken, and the directory also holds the logs of restarted containers.
+# Best-effort and bounded: it must neither change the verdict nor hang teardown.
+vs_collect_component_logs() {
+  local cluster="$1" out node name
+  [ "${VS_COLLECT_LOGS:-0}" = "1" ] && [ -n "${VS_WORKDIR:-}" ] || return 0
+  out="$VS_WORKDIR/component-logs"
+  mkdir -p "$out" || return 0
+  vs_log "collecting component logs into $out"
+  while IFS= read -r node; do
+    [ -n "$node" ] || continue
+    timeout 60 docker exec "$node" sh -c \
+      'cd /var/log/pods && tar -czf - kube-system_*' >"$out/$node-kube-system.tar.gz" 2>/dev/null || true
+    timeout 60 docker exec "$node" journalctl --no-pager -u kubelet \
+      2>/dev/null | gzip >"$out/$node-kubelet.log.gz" || true
+  done < <(kind get nodes --name "$cluster" 2>/dev/null)
+  # The kubelet leg's module and its runtime run beside the kind nodes.
+  while IFS= read -r name; do
+    [ -n "$name" ] || continue
+    timeout 60 docker logs "$name" 2>&1 | gzip >"$out/$name.log.gz" || true
+  done < <(docker ps -a --filter "label=kubernetes-rs-swap-cluster=$cluster" --format '{{.Names}}' 2>/dev/null)
+  return 0
+}
+
 vs_teardown() {
   local cluster="$1"
   if [ "${VS_KEEP:-0}" = "1" ]; then
     vs_log "--keep set; leaving cluster '$cluster' and side-containers up"
     return 0
   fi
+  vs_collect_component_logs "$cluster" || true
   vs_log "tearing down cluster '$cluster'"
   kind delete cluster --name "$cluster" >/dev/null 2>&1 || true
   # Remove any kubernetes-rs side-containers (the kubelet node + its CRI runtime).
@@ -362,6 +392,40 @@ vs_swap_static_pod() {
     # reports "Unmatched ( or \(" and appends nothing).
     docker exec "$node" sed -i -E "\%^[[:space:]]*- (kube-[a-z-]+|/usr/local/bin/.*)\$%a\\    - ${arg}" "$path" || true
   done < <(awk '/^extraArgs:/{f=1;next} f&&/^[[:space:]]*-/{gsub(/^[[:space:]]*-[[:space:]]*"?|"?[[:space:]]*$/,"");print} f&&/^[^[:space:]-]/{f=0}' "$root/$recipe")
+}
+
+# vs_remove_kube_proxy_for_store_swap <kubeconfig> <snapshot>
+# Remove kube-proxy through the OLD api-server, just before the api-server swap
+# drops the object store (#5871). The restore recreates the DaemonSet from the
+# snapshot.
+#
+# The control-plane kubelet is never restarted, so a pod that vanishes with the
+# store never produces a DELETE event for it: the old kube-proxy container keeps
+# running, holds ports 10249/10256 and can still write iptables beside its
+# replacement. Stopping that container afterwards does not help while the
+# kubelet still has the pod in its desired set. Deleting it here lets the kubelet
+# take it down the normal way. Rules already programmed stay in the kernel.
+#
+# Fails when the old kube-proxy cannot be shown to be gone: the swap must not
+# drop the store under it. That includes a snapshot without the DaemonSet, which
+# is left in place because removing it could not be undone.
+vs_remove_kube_proxy_for_store_swap() {
+  local kubeconfig="$1" snapshot="$2"
+  if ! jq -e '[.items[] | select(.kind == "DaemonSet" and .metadata.name == "kube-proxy")] | length == 1' \
+      "$snapshot" >/dev/null 2>&1; then
+    vs_warn "the snapshot has no kube-proxy DaemonSet, so it cannot be removed and restored"
+    return 1
+  fi
+  vs_log "removing kube-proxy before the store swap"
+  # Foreground: the DaemonSet only disappears once its pods are gone, and a pod
+  # is only gone once its kubelet has stopped the containers.
+  KUBECONFIG="$kubeconfig" kubectl -n kube-system delete daemonset kube-proxy \
+    --cascade=foreground --wait=true --timeout=120s >&2 \
+    || { vs_warn "the kube-proxy DaemonSet was not deleted"; return 1; }
+  # No matching pod is success for --for=delete.
+  KUBECONFIG="$kubeconfig" kubectl -n kube-system wait --for=delete pod \
+    -l k8s-app=kube-proxy --timeout=120s >&2 \
+    || { vs_warn "kube-proxy pods are still there"; return 1; }
 }
 
 # vs_swap_daemonset <cluster> <recipe> <image> <kubeconfig>

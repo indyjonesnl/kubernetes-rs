@@ -127,6 +127,8 @@ jobs:
           # scripts/vanilla-swap-run.sh (VS_FOCUS_OVERRIDE).
           VS_FOCUS_OVERRIDE: ${{ inputs.focus }}
           CONTAINER_RUNTIME: docker
+          # Save the component logs before teardown, for the artifact below.
+          VS_COLLECT_LOGS: "1"
         run: |
           set -euo pipefail
           bash scripts/vanilla-swap-run.sh --module "$MODULE" --env ci --k8s-version "$K8S_VERSION"
@@ -201,6 +203,18 @@ jobs:
           name: vanilla-swap-${{ inputs.module }}-result
           path: /tmp/vanilla-swap-${{ inputs.module }}.*/run-result.json
           if-no-files-found: warn
+
+      # Only these paths: the work dir also holds kubeconfigs.
+      - name: Upload component logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: vanilla-swap-${{ inputs.module }}-logs
+          path: |
+            /tmp/vanilla-swap-${{ inputs.module }}.*/component-logs/
+            /tmp/vanilla-swap-${{ inputs.module }}.*/restore-apply.log
+          if-no-files-found: warn
+          retention-days: 14
 
       # Teardown is unconditional inside the harness (trap on EXIT); this belt-and-
       # braces step removes anything left if the runner killed the harness.

@@ -1151,5 +1151,68 @@ vs_swap_daemonset c ci/vanilla-swap/kind/kube-proxy-daemonset.yaml img /dev/null
   && ok "vs_swap_daemonset: --cluster-cidr is the pod subnet" \
   || bad "vs_swap_daemonset rendered cidr '$got' (want '10.244.0.0/16')"
 
+# --- the controller-manager runs with its own credentials (#5928) -----------
+# kubeadm's flags (controlplane/manifests.go getControllerManagerCommand): with
+# admin.conf every write is cluster-admin and proves nothing about RBAC.
+CM_RECIPE="$SCRIPT_DIR/../ci/vanilla-swap/kind/controller-manager-patch.yaml"
+for flag in --kubeconfig=/etc/kubernetes/controller-manager.conf \
+  --use-service-account-credentials=true --root-ca-file=/etc/kubernetes/pki/ca.crt \
+  --service-account-private-key-file=/etc/kubernetes/pki/sa.key; do
+  grep -qF -- "- \"$flag\"" "$CM_RECIPE" \
+    && ok "controller-manager recipe passes $flag" || bad "controller-manager recipe must pass $flag"
+done
+grep -qF 'admin.conf' "$CM_RECIPE" \
+  && bad "controller-manager recipe must not use admin.conf" || ok "controller-manager recipe does not use admin.conf"
+
+# --- kube-proxy is removed before the store swap (#5871) --------------------
+KP_LOG="$TMP/kp.log"
+kp_run() { # <snapshot-json>
+  : >"$KP_LOG"; printf '%s' "$1" >"$TMP/snap.json"
+  ( kubectl() { printf '%s\n' "$*" >>"$KP_LOG"; case "$*" in *" wait "*) return "${KP_WAIT_RC:-0}" ;; esac; return "${KP_RC:-0}"; }
+    vs_remove_kube_proxy_for_store_swap /dev/null "$TMP/snap.json" ) >/dev/null 2>&1
+}
+KP_SNAP='{"items":[{"kind":"DaemonSet","metadata":{"name":"kindnet"}},{"kind":"DaemonSet","metadata":{"name":"kube-proxy"}}]}'
+kp_run "$KP_SNAP"
+grep -q 'delete daemonset kube-proxy --cascade=foreground --wait=true' "$KP_LOG" \
+  && ok "kube-proxy is deleted in the foreground, so its containers stop first" \
+  || bad "kube-proxy delete was: $(cat "$KP_LOG")"
+grep -q 'wait --for=delete pod -l k8s-app=kube-proxy' "$KP_LOG" \
+  && ok "the kube-proxy pods are waited for" || bad "must wait for the kube-proxy pods: $(cat "$KP_LOG")"
+KP_RC=1 kp_run "$KP_SNAP" \
+  && bad "a failed kube-proxy delete must stop the swap" || ok "a failed kube-proxy delete stops the swap"
+KP_WAIT_RC=1 kp_run "$KP_SNAP" \
+  && bad "a remaining kube-proxy pod must stop the swap" || ok "a remaining kube-proxy pod stops the swap"
+kp_run '{"items":[{"kind":"DaemonSet","metadata":{"name":"kindnet"}}]}' \
+  && bad "a snapshot without kube-proxy must stop the swap" || ok "a snapshot without kube-proxy stops the swap"
+[ ! -s "$KP_LOG" ] \
+  && ok "kube-proxy stays when the snapshot cannot restore it" || bad "kube-proxy must stay when the snapshot lacks it"
+RUN_SWAP_SH="$SCRIPT_DIR/vanilla-swap-run.sh"
+rm_line="$(grep -n '^  if ! vs_remove_kube_proxy_for_store_swap' "$RUN_SWAP_SH" | cut -d: -f1)"
+snap_line="$(grep -n 'snapshot captured' "$RUN_SWAP_SH" | cut -d: -f1)"
+swap_line="$(grep -n '^vs_apply_swap' "$RUN_SWAP_SH" | cut -d: -f1)"
+[ -n "$rm_line" ] && [ "$snap_line" -lt "$rm_line" ] && [ "$rm_line" -lt "$swap_line" ] \
+  && ok "kube-proxy is removed after the snapshot and before the swap" \
+  || bad "order must be snapshot ($snap_line), removal ($rm_line), swap ($swap_line)"
+
+# --- component logs are saved before teardown (#5785) -----------------------
+CL_LOG="$TMP/cl.log"
+cl_run() { # <VS_COLLECT_LOGS>
+  : >"$CL_LOG"; rm -rf "$TMP/cl-work"; mkdir -p "$TMP/cl-work"
+  ( kind() { printf 'kind %s\n' "$*" >>"$CL_LOG"; [ "$1 $2" = "get nodes" ] && echo c1-control-plane; return 0; }
+    docker() { printf 'docker %s\n' "$*" >>"$CL_LOG"; }
+    timeout() { shift; "$@"; }
+    VS_KEEP=0 VS_COLLECT_LOGS="$1" VS_WORKDIR="$TMP/cl-work" vs_teardown c1 ) >/dev/null 2>&1
+}
+cl_run 1
+[ -f "$TMP/cl-work/component-logs/c1-control-plane-kube-system.tar.gz" ] \
+  && ok "teardown saves the kube-system pod logs of each node" || bad "teardown must save the kube-system pod logs"
+log_line="$(grep -n '/var/log/pods' "$CL_LOG" | head -1 | cut -d: -f1)"
+del_line="$(grep -n '^kind delete cluster' "$CL_LOG" | head -1 | cut -d: -f1)"
+[ -n "$log_line" ] && [ -n "$del_line" ] && [ "$log_line" -lt "$del_line" ] \
+  && ok "logs are read before the cluster is deleted" || bad "logs must be read before the cluster is deleted"
+cl_run 0
+[ ! -d "$TMP/cl-work/component-logs" ] \
+  && ok "a local run collects no logs" || bad "a local run must not collect logs"
+
 echo "---"
 [ "$fails" -eq 0 ] && { echo "PASS: all registry-parser tests"; exit 0; } || { echo "FAIL: $fails test(s)"; exit 1; }

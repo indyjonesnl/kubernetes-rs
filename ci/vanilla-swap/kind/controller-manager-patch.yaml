@@ -7,16 +7,19 @@
 # controller-manager. Everything else in the control plane stays vanilla.
 #
 # The kubernetes-rs controller-manager runs in API mode (every controller's
-# Storage calls proxy to the api-server via ApiStorage). Two live-validation
-# findings shaped the flags below:
-#   1. The CM resolves the api-server URL from --api-server-url (NOT from the
-#      kubeconfig), whose default is the compose name; a hostNetwork static pod
-#      reaches the local apiserver at https://127.0.0.1:6443.
-#   2. Unlike the single-identity kubernetes-rs CM, kubeadm's CM fans out to
-#      per-controller ServiceAccounts (--use-service-account-credentials), so
-#      system:kube-controller-manager (controller-manager.conf) cannot create
-#      ReplicaSets/Pods. Use the on-node admin kubeconfig (cluster-admin) so the
-#      one kubernetes-rs CM identity can drive every controller.
+# Storage calls proxy to the api-server via ApiStorage). It resolves the
+# api-server URL from --api-server-url, NOT from the kubeconfig; a hostNetwork
+# static pod reaches the local apiserver at https://127.0.0.1:6443.
+#
+# Credentials and flags are kubeadm's (getControllerManagerCommand,
+# cmd/kubeadm/app/phases/controlplane/manifests.go:321-368): controller-manager.conf
+# is system:kube-controller-manager, and with --use-service-account-credentials
+# each controller acts as its own kube-system ServiceAccount. So the leg runs the
+# controllers against upstream's own bootstrap RBAC policy. The controllers
+# kube-controller-manager does not have (StorageClass, PriorityClass, Service
+# ClusterIP, APIService availability) have no role on a vanilla api-server; their
+# writes are refused, which is expected here.
+# The CIDRs are kind's defaults (base-cluster.yaml sets no networking).
 # API mode does no leader election, so readiness is "a canary Deployment gets
 # Pods created" (deployment -> replicaset -> pod chain), not a held lease.
 manifest: kube-controller-manager.yaml
@@ -39,16 +42,37 @@ template: |
         image: ${VS_IMAGE}
         command: ["/app/controller-manager"]
         args:
-          - "--kubeconfig=/etc/kubernetes/admin.conf"
+          - "--kubeconfig=/etc/kubernetes/controller-manager.conf"
+          - "--authentication-kubeconfig=/etc/kubernetes/controller-manager.conf"
+          - "--authorization-kubeconfig=/etc/kubernetes/controller-manager.conf"
+          - "--bind-address=127.0.0.1"
+          - "--client-ca-file=/etc/kubernetes/pki/ca.crt"
+          - "--requestheader-client-ca-file=/etc/kubernetes/pki/front-proxy-ca.crt"
+          - "--root-ca-file=/etc/kubernetes/pki/ca.crt"
+          - "--service-account-private-key-file=/etc/kubernetes/pki/sa.key"
+          - "--cluster-signing-cert-file=/etc/kubernetes/pki/ca.crt"
+          - "--cluster-signing-key-file=/etc/kubernetes/pki/ca.key"
+          - "--use-service-account-credentials=true"
+          - "--controllers=*,bootstrapsigner,tokencleaner"
+          - "--allocate-node-cidrs=true"
+          - "--cluster-cidr=10.244.0.0/16"
+          - "--service-cluster-ip-range=10.96.0.0/16"
           - "--api-server-url=https://127.0.0.1:6443"
           - "--insecure-skip-tls-verify"
           - "--sync-interval=2"
         volumeMounts:
           - name: kubeconfig
-            mountPath: /etc/kubernetes/admin.conf
+            mountPath: /etc/kubernetes/controller-manager.conf
+            readOnly: true
+          - name: pki
+            mountPath: /etc/kubernetes/pki
             readOnly: true
     volumes:
+      - name: pki
+        hostPath:
+          path: /etc/kubernetes/pki
+          type: Directory
       - name: kubeconfig
         hostPath:
-          path: /etc/kubernetes/admin.conf
+          path: /etc/kubernetes/controller-manager.conf
           type: FileOrCreate

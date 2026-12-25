@@ -759,21 +759,99 @@ fn build_sandbox_config(
     }
 }
 
+/// `cpuCFSQuota` and `cpuCFSQuotaPeriod` of `kubeGenericRuntimeManager`.
+/// The period is only other than 100ms under `CustomCPUCFSQuotaPeriod`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CpuCfs {
+    pub quota: bool,
+    pub period_us: i64,
+}
+
+impl Default for CpuCfs {
+    /// `SetDefaults_KubeletConfiguration` (v1beta1/defaults.go:205-210).
+    fn default() -> Self {
+        Self {
+            quota: true,
+            period_us: QUOTA_PERIOD,
+        }
+    }
+}
+
 /// `calculateSandboxResources` (kuberuntime_sandbox_linux.go:48-68): the pod's
 /// requests and limits without its overhead.
 fn sandbox_resources(pod: &Pod) -> v1::LinuxContainerResources {
-    let mut bare = pod.clone();
-    if let Some(spec) = bare.spec.as_mut() {
-        spec.overhead = None;
-    }
+    let bare = without_overhead(pod);
     let requests = kubernetes_rs_common::quota::pod_requests(&bare);
     let limits = kubernetes_rs_common::quota::pod_limits(&bare);
-    let cpu_limit = limits.get("cpu").map_or(0, |q| q.milli_value() as i64);
+    let cpu_limit = sandbox_cpu_limit(&bare);
     calculate_pod_linux_resources(
         requests.get("cpu").map(|q| q.milli_value() as i64),
         cpu_limit,
         limits.get("memory").map_or(0, |q| q.value() as i64),
     )
+}
+
+fn without_overhead(pod: &Pod) -> Pod {
+    let mut bare = pod.clone();
+    if let Some(spec) = bare.spec.as_mut() {
+        spec.overhead = None;
+    }
+    bare
+}
+
+/// The milliCPU limit of the sandbox, `0` without one.
+fn sandbox_cpu_limit(bare: &Pod) -> i64 {
+    kubernetes_rs_common::quota::pod_limits(bare)
+        .get("cpu")
+        .map_or(0, |q| q.milli_value() as i64)
+}
+
+fn overhead_cpu(pod: &Pod) -> i64 {
+    pod.spec
+        .as_ref()
+        .and_then(|s| s.overhead.as_ref())
+        .and_then(|o| o.get("cpu"))
+        .and_then(|q| parse_cpu_millicores(q))
+        .unwrap_or(0)
+}
+
+/// The `cpuCFSQuota` branch of `calculateLinuxResources`
+/// (kuberuntime_container_linux.go:296-310): the period and quota, or neither.
+/// A period is set even without a limit (quota 0).
+fn set_cpu_cfs(r: &mut v1::LinuxContainerResources, cpu_limit: i64, cfs: CpuCfs) {
+    (r.cpu_period, r.cpu_quota) = if cfs.quota {
+        (cfs.period_us, milli_cpu_to_quota(cpu_limit, cfs.period_us))
+    } else {
+        (0, 0)
+    };
+}
+
+/// [`set_cpu_cfs`] on a container's resources.
+pub fn apply_container_cpu_cfs(
+    r: &mut v1::LinuxContainerResources,
+    pod: &Pod,
+    container: &Container,
+    cfs: CpuCfs,
+) {
+    set_cpu_cfs(r, container_cpu_limit(pod, container).unwrap_or(0), cfs);
+}
+
+/// [`set_cpu_cfs`] on the sandbox and its overhead.
+pub fn apply_sandbox_cpu_cfs(config: &mut v1::PodSandboxConfig, pod: &Pod, cfs: CpuCfs) {
+    let Some(linux) = config.linux.as_mut() else {
+        return;
+    };
+    if let Some(r) = linux.resources.as_mut() {
+        set_cpu_cfs(r, sandbox_cpu_limit(&without_overhead(pod)), cfs);
+    }
+    // An absent overhead stays empty (`convertOverheadToLinuxResources`).
+    if let Some(r) = linux
+        .overhead
+        .as_mut()
+        .filter(|r| **r != Default::default())
+    {
+        set_cpu_cfs(r, overhead_cpu(pod), cfs);
+    }
 }
 
 /// `convertOverheadToLinuxResources` (kuberuntime_sandbox_linux.go:33-46):
@@ -782,10 +860,7 @@ fn overhead_resources(pod: &Pod) -> v1::LinuxContainerResources {
     let Some(overhead) = pod.spec.as_ref().and_then(|s| s.overhead.as_ref()) else {
         return Default::default();
     };
-    let cpu = overhead
-        .get("cpu")
-        .and_then(|q| parse_cpu_millicores(q))
-        .unwrap_or(0);
+    let cpu = overhead_cpu(pod);
     let memory = overhead
         .get("memory")
         .and_then(|q| parse_memory_bytes(q))
@@ -794,19 +869,19 @@ fn overhead_resources(pod: &Pod) -> v1::LinuxContainerResources {
 }
 
 /// `calculateLinuxResources` (kuberuntime_container_linux.go:274-312) for the
-/// sandbox and its overhead. The CFS period is set even with no CPU limit.
+/// sandbox and its overhead, with the default [`CpuCfs`].
 fn calculate_pod_linux_resources(
     cpu_request: Option<i64>,
     cpu_limit: i64,
     memory_limit: i64,
 ) -> v1::LinuxContainerResources {
-    v1::LinuxContainerResources {
+    let mut r = v1::LinuxContainerResources {
         cpu_shares: milli_cpu_to_shares(cpu_request.unwrap_or(cpu_limit)),
-        cpu_period: QUOTA_PERIOD,
-        cpu_quota: milli_cpu_to_quota(cpu_limit, QUOTA_PERIOD),
         memory_limit_in_bytes: memory_limit,
         ..Default::default()
-    }
+    };
+    set_cpu_cfs(&mut r, cpu_limit, CpuCfs::default());
+    r
 }
 
 /// Attach the user namespace config to the sandbox's `NamespaceOption`:
@@ -1623,34 +1698,45 @@ pub fn generate_linux_container_resources(
     resources
 }
 
+/// `getCPULimit`: a container without a limit takes the pod-level one.
+fn container_cpu_limit(pod: &Pod, container: &Container) -> Option<i64> {
+    container
+        .resources
+        .as_ref()
+        .and_then(|r| r.limits.as_ref())
+        .and_then(|m| m.get("cpu"))
+        .and_then(|q| parse_cpu_millicores(q))
+        .filter(|limit| *limit != 0)
+        .or_else(|| {
+            pod_level_limits(pod)
+                .and_then(|m| m.get("cpu"))
+                .and_then(|q| parse_cpu_millicores(q))
+        })
+}
+
 /// Port of upstream `calculateLinuxResources`
 /// (`pkg/kubelet/kuberuntime/kuberuntime_container_linux.go`).
 ///
 /// `cpu_shares` is **always** set — from the CPU request, else the CPU limit
 /// (the api-server defaults request→limit, but controller-created pods written
-/// straight to storage may lack it), else `MinShares`. A CPU limit additionally
-/// sets the CFS quota/period; a memory limit sets `memory_limit_in_bytes`.
+/// straight to storage may lack it), else `MinShares`. The CFS quota/period are
+/// those of the default [`CpuCfs`]; a memory limit sets
+/// `memory_limit_in_bytes`.
 /// Part of [`generate_linux_container_resources`], so a resize sends
 /// byte-identical cgroup values to what the container was created with. A
 /// hand-rolled second copy of this math skipped the `MinQuotaPeriod` floor and
 /// had the kernel reject sub-10m CPU limits.
 pub fn linux_resources(pod: &Pod, container: &Container) -> Option<v1::LinuxContainerResources> {
     let req = container.resources.as_ref();
-    let cpu_of = |which: fn(
-        &kubernetes_rs_common::types::ResourceRequirements,
-    ) -> &Option<HashMap<String, String>>| {
-        req.and_then(|r| which(r).as_ref())
-            .and_then(|m| m.get("cpu"))
-            .and_then(|q| parse_cpu_millicores(q))
-    };
-    let cpu_request = cpu_of(|r| &r.requests);
+    let cpu_request = req
+        .and_then(|r| r.requests.as_ref())
+        .and_then(|m| m.get("cpu"))
+        .and_then(|q| parse_cpu_millicores(q));
     // `getCPULimit` / `getMemoryLimit`: a container without a limit takes the
     // pod-level one.
     let pod_limits = pod_level_limits(pod);
     let pod_limit = |name: &str| pod_limits.and_then(|m| m.get(name));
-    let cpu_limit = cpu_of(|r| &r.limits)
-        .filter(|limit| *limit != 0)
-        .or_else(|| pod_limit("cpu").and_then(|q| parse_cpu_millicores(q)));
+    let cpu_limit = container_cpu_limit(pod, container);
     let mem_limit = req
         .and_then(|r| r.limits.as_ref())
         .and_then(|m| m.get("memory"))
@@ -1663,10 +1749,7 @@ pub fn linux_resources(pod: &Pod, container: &Container) -> Option<v1::LinuxCont
         cpu_shares: milli_cpu_to_shares(cpu_request.or(cpu_limit).unwrap_or(0)),
         ..Default::default()
     };
-    if let Some(limit) = cpu_limit {
-        r.cpu_period = QUOTA_PERIOD;
-        r.cpu_quota = milli_cpu_to_quota(limit, QUOTA_PERIOD);
-    }
+    set_cpu_cfs(&mut r, cpu_limit.unwrap_or(0), CpuCfs::default());
     if let Some(mem) = mem_limit {
         r.memory_limit_in_bytes = mem;
     }

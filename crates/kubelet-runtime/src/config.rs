@@ -1,3 +1,4 @@
+use crate::cri_runtime::translate::CpuCfs;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -425,6 +426,14 @@ pub struct KubeletConfiguration {
     /// `nodeshutdown::new_manager`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shutdown_grace_period_by_pod_priority: Option<Vec<ShutdownGracePeriodByPodPriority>>,
+
+    /// `cpuCFSQuota` (`*bool`, upstream default true): enforce CPU limits.
+    #[serde(
+        default,
+        rename = "cpuCFSQuota",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub cpu_cfs_quota: Option<bool>,
 
     /// `cpuCFSQuotaPeriod` (`*metav1.Duration`, upstream default 100ms).
     #[serde(
@@ -1445,6 +1454,7 @@ impl Default for KubeletConfiguration {
             shutdown_grace_period: None,
             shutdown_grace_period_critical_pods: None,
             shutdown_grace_period_by_pod_priority: None,
+            cpu_cfs_quota: None,
             cpu_cfs_quota_period: None,
             authentication: None,
             authorization: None,
@@ -1867,6 +1877,22 @@ impl KubeletConfiguration {
             .unwrap_or(std::time::Duration::from_millis(100))
     }
 
+    /// What the CRI resources are computed with: the period is only honoured
+    /// under `CustomCPUCFSQuotaPeriod`
+    /// (kuberuntime_container_linux.go:296-305).
+    pub fn effective_cpu_cfs(&self) -> CpuCfs {
+        let mut cfs = CpuCfs {
+            quota: self.cpu_cfs_quota.unwrap_or(true),
+            ..Default::default()
+        };
+        if kubernetes_rs_common::feature_gates::gate_enabled("CustomCPUCFSQuotaPeriod")
+            == Some(true)
+        {
+            cfs.period_us = self.effective_cpu_cfs_quota_period().as_micros() as i64;
+        }
+        cfs
+    }
+
     /// `syncFrequency` in whole seconds, rounded up; `None` when unset or zero
     /// (zero is defaulted upstream, so it must not override the CLI/default).
     pub fn sync_frequency_secs(&self) -> Option<u64> {
@@ -2032,6 +2058,30 @@ impl KubeletConfiguration {
                     "invalid configuration: healthzPort (--healthz-port) {port} must be between 1 and 65535, inclusive"
                 ));
             }
+        }
+        // validation.go:81-86.
+        let period = self
+            .cpu_cfs_quota_period
+            .unwrap_or(std::time::Duration::from_millis(100));
+        let printed = || {
+            kubernetes_rs_common::go_duration::format_go_duration(
+                i64::try_from(period.as_nanos()).unwrap_or(i64::MAX),
+            )
+        };
+        if !local_gates.enabled_by_name("CustomCPUCFSQuotaPeriod") {
+            if period != std::time::Duration::from_millis(100) {
+                errs.push(format!(
+                    "invalid configuration: cpuCFSQuotaPeriod (--cpu-cfs-quota-period) {{{}}} requires feature gate CustomCPUCFSQuotaPeriod",
+                    printed()
+                ));
+            }
+        } else if !(std::time::Duration::from_millis(1)..=std::time::Duration::from_secs(1))
+            .contains(&period)
+        {
+            errs.push(format!(
+                "invalid configuration: cpuCFSQuotaPeriod (--cpu-cfs-quota-period) {{{}}} must be between 1ms and 1sec, inclusive",
+                printed()
+            ));
         }
         // validation.go:120-129.
         if let Some(n) = self.max_open_files.filter(|n| *n < 0) {

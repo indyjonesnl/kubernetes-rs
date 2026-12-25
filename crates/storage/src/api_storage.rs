@@ -29,7 +29,9 @@
 //! - **GVR resolution.** Built-in types resolve through a static table
 //!   ([`static_resource_info`]) with no network. Types not in the table (CRDs,
 //!   aggregated APIs, and the arbitrary types the garbage collector traverses)
-//!   are resolved by loading the api-server's discovery once and caching it. A
+//!   are resolved through the api-server's discovery, reloaded every
+//!   [`DISCOVERY_RESET_PERIOD`]. A custom resource's segment is
+//!   `<group with . as _>_<plural>`; its REST path has the plural. A
 //!   plural that is neither built-in nor present in discovery (e.g. a CRD whose
 //!   controller runs but whose CRD is not registered) errors via [`unmapped`].
 //! - **`current_revision`/`is_revision_compacted`** are answered by the
@@ -56,7 +58,9 @@ use serde::{de::DeserializeOwned, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::sync::{broadcast, Mutex, RwLock};
+use tokio::time::Instant;
 
 /// Per-resource-type buffer for the shared watch broadcast. A subscriber that
 /// falls more than this many events behind is told to relist (see `watch`).
@@ -90,20 +94,31 @@ async fn watch_backoff(backoffs: &WatchBackoffs, path: &str) {
     tokio::time::sleep(delay).await;
 }
 
-/// Discovery cache: `plural -> (api_root, namespaced)`, shared between
-/// per-controller views (see [`ApiStorage::with_client`]).
-type DynamicTypes = Arc<RwLock<Option<HashMap<String, (String, bool)>>>>;
+/// `resource segment -> (api_root, namespaced)`.
+type ResourceMap = HashMap<String, (String, bool)>;
+
+/// Discovery cache and when it was loaded, shared between per-controller views
+/// (see [`ApiStorage::with_client`]).
+type DynamicTypes = Arc<RwLock<Option<(Instant, ResourceMap)>>>;
+
+/// How long a discovery answer is used: kube-controller-manager resets its
+/// deferred REST mapper every 30s
+/// (`cmd/kube-controller-manager/app/controllermanager.go:517-519`).
+const DISCOVERY_RESET_PERIOD: Duration = Duration::from_secs(30);
 
 /// A [`Storage`] implementation that proxies to the api-server over REST.
 pub struct ApiStorage {
     client: Arc<ApiClient>,
     /// Who reads, when not `client` ([`Self::with_informer_client`]).
     informers: Option<Arc<ApiClient>>,
-    /// Discovery-resolved `plural -> (api_root, namespaced)` for types not in
-    /// the built-in [`static_resource_info`] table (CRDs, aggregated APIs, and
-    /// the arbitrary types the garbage collector traverses). `None` until the
-    /// first miss triggers a one-shot discovery load; `Some` thereafter.
+    /// Discovery-resolved types not in the built-in [`static_resource_info`]
+    /// table (CRDs, aggregated APIs, and the arbitrary types the garbage
+    /// collector traverses). `None` until the first miss.
     dynamic: DynamicTypes,
+    /// Held while discovery is loaded, so concurrent misses share one load
+    /// (`DeferredDiscoveryRESTMapper.initMu`,
+    /// `client-go/restmapper/discovery.go`). Shared as `dynamic` is.
+    discovery_load: Arc<Mutex<()>>,
     /// One shared upstream `?watch=true` stream per resolved collection path,
     /// fanned out to every controller watching that type via a broadcast — so
     /// the ~50 controller watch() calls collapse to ~one HTTP connection per
@@ -118,6 +133,7 @@ impl ApiStorage {
             client,
             informers: None,
             dynamic: Arc::new(RwLock::new(None)),
+            discovery_load: Arc::default(),
             shared_watches: Arc::new(Mutex::new(HashMap::new())),
             watch_backoffs: Arc::default(),
         }
@@ -134,6 +150,7 @@ impl ApiStorage {
             client,
             informers: self.informers.clone(),
             dynamic: Arc::clone(&self.dynamic),
+            discovery_load: Arc::clone(&self.discovery_load),
             shared_watches: Arc::clone(&self.shared_watches),
             watch_backoffs: Arc::clone(&self.watch_backoffs),
         }
@@ -289,23 +306,45 @@ impl ApiStorage {
             })
     }
 
-    /// Resolve a plural to `(api_root, namespaced)`. Built-in types hit the
-    /// static table with no network; on a miss, the api-server's discovery is
-    /// loaded once and cached, then retried, so CRD/aggregated types map too.
+    /// Resolve a resource segment to `(api_root, namespaced)`. Built-in types
+    /// hit the static table with no network; others are looked up in the
+    /// api-server's discovery, loaded when there is none younger than
+    /// [`DISCOVERY_RESET_PERIOD`].
     async fn resolve(&self, rt: &str) -> Result<(String, bool)> {
         if let Some((root, namespaced)) = static_resource_info(rt) {
             return Ok((root.to_string(), namespaced));
         }
-        // Fast path: already-loaded discovery cache.
-        if let Some(map) = self.dynamic.read().await.as_ref() {
-            return map.get(rt).cloned().ok_or_else(|| unmapped(rt));
+        // Fast path: a fresh discovery cache.
+        if let Some(found) = self.cached(rt).await {
+            return found;
         }
-        // Slow path: load discovery once, cache it, then look up. A concurrent
-        // miss may load too — idempotent, last write wins.
-        let map = self.load_discovery().await;
+        let _load = self.discovery_load.lock().await;
+        // Another caller may have loaded it while this one waited.
+        if let Some(found) = self.cached(rt).await {
+            return found;
+        }
+        let (mut map, complete) = self.load_discovery().await;
+        let mut cache = self.dynamic.write().await;
+        // A failed read must not unmap what is served: an unmapped type lists
+        // as empty.
+        if !complete {
+            if let Some((_, old)) = cache.take() {
+                for (rt, info) in old {
+                    map.entry(rt).or_insert(info);
+                }
+            }
+        }
         let found = map.get(rt).cloned();
-        *self.dynamic.write().await = Some(map);
+        *cache = Some((Instant::now(), map));
         found.ok_or_else(|| unmapped(rt))
+    }
+
+    /// `rt` as the discovery cache has it, `None` when the cache is due.
+    async fn cached(&self, rt: &str) -> Option<Result<(String, bool)>> {
+        let cache = self.dynamic.read().await;
+        let (loaded, map) = cache.as_ref()?;
+        (loaded.elapsed() < DISCOVERY_RESET_PERIOD)
+            .then(|| map.get(rt).cloned().ok_or_else(|| unmapped(rt)))
     }
 
     /// Like [`Self::resolve`] but yields `None` for a type the api-server does
@@ -316,35 +355,65 @@ impl ApiStorage {
         self.resolve(rt).await.ok()
     }
 
-    /// Build `plural -> (api_root, namespaced)` from the api-server's discovery
-    /// documents: core `/api/v1`, then every group's preferred version. Best
-    /// effort — discovery failures yield an empty map (callers then error with
-    /// `unmapped`), never a panic.
-    async fn load_discovery(&self) -> HashMap<String, (String, bool)> {
-        let mut map = HashMap::new();
+    /// The api-server's discovery as a [`ResourceMap`]: core `/api/v1`, then
+    /// every version of every group. A resource is taken from the group's
+    /// preferred version when that serves it (`ServerPreferredResources`,
+    /// `client-go/discovery/discovery_client.go:557-587`). Each named group's
+    /// resource is also mapped by the segment custom resources are stored
+    /// under. The flag is false when a document could not be read.
+    async fn load_discovery(&self) -> (ResourceMap, bool) {
+        let mut map = ResourceMap::new();
+        let mut complete = true;
         // Core group.
-        if let Ok(list) = self.reader().get::<Value>("/api/v1").await {
-            ingest_resource_list(&mut map, "/api/v1", &list);
+        match self.reader().get::<Value>("/api/v1").await {
+            Ok(list) => ingest_resource_list(&mut map, "/api/v1", &list),
+            Err(_) => complete = false,
         }
-        // Named groups: /apis -> APIGroupList, then each preferred groupVersion.
-        if let Ok(groups) = self.reader().get::<Value>("/apis").await {
-            if let Some(arr) = groups.get("groups").and_then(|g| g.as_array()) {
-                for g in arr {
-                    let gv = g
-                        .get("preferredVersion")
-                        .and_then(|pv| pv.get("groupVersion"))
-                        .and_then(|v| v.as_str());
-                    if let Some(gv) = gv {
-                        let root = format!("/apis/{gv}");
-                        if let Ok(list) = self.reader().get::<Value>(&root).await {
-                            ingest_resource_list(&mut map, &root, &list);
-                        }
-                    }
+        let Ok(groups) = self.reader().get::<Value>("/apis").await else {
+            return (map, false);
+        };
+        let groups = groups["groups"].as_array().cloned().unwrap_or_default();
+        // (group, groupVersion), every preferred version first.
+        let mut preferred = Vec::new();
+        let mut others = Vec::new();
+        for g in &groups {
+            let Some(name) = g["name"].as_str() else {
+                continue;
+            };
+            let first = g["preferredVersion"]["groupVersion"].as_str();
+            if let Some(gv) = first {
+                preferred.push((name, gv));
+            }
+            for version in g["versions"].as_array().into_iter().flatten() {
+                match version["groupVersion"].as_str() {
+                    Some(gv) if Some(gv) != first => others.push((name, gv)),
+                    _ => {}
                 }
             }
         }
-        map
+        for (group, gv) in preferred.into_iter().chain(others) {
+            let root = format!("/apis/{gv}");
+            let Ok(list) = self.reader().get::<Value>(&root).await else {
+                complete = false;
+                continue;
+            };
+            let mut served = ResourceMap::new();
+            ingest_resource_list(&mut served, &root, &list);
+            let prefix = group.replace('.', "_");
+            for (plural, info) in served {
+                map.entry(format!("{prefix}_{plural}"))
+                    .or_insert_with(|| info.clone());
+                map.entry(plural).or_insert(info);
+            }
+        }
+        (map, complete)
     }
+}
+
+/// The plural in a REST path of the storage segment `rt`: a custom resource is
+/// stored under `<group with . as _>_<plural>`, and no plural holds a `_`.
+fn path_resource(rt: &str) -> &str {
+    rt.rsplit_once('_').map_or(rt, |(_, plural)| plural)
 }
 
 /// `Error` for a plural that is neither built-in nor present in discovery.
@@ -439,16 +508,17 @@ pub fn build_object_path(
     rt: &str,
     rest: &[String],
 ) -> Result<String> {
+    let plural = path_resource(rt);
     if namespaced {
         match rest {
-            [ns, name] => Ok(format!("{root}/namespaces/{ns}/{rt}/{name}")),
+            [ns, name] => Ok(format!("{root}/namespaces/{ns}/{plural}/{name}")),
             _ => Err(Error::Internal(format!(
                 "ApiStorage: expected namespaced object key /registry/{rt}/<ns>/<name>"
             ))),
         }
     } else {
         match rest {
-            [name] => Ok(format!("{root}/{rt}/{name}")),
+            [name] => Ok(format!("{root}/{plural}/{name}")),
             _ => Err(Error::Internal(format!(
                 "ApiStorage: expected cluster object key /registry/{rt}/<name>"
             ))),
@@ -463,15 +533,16 @@ pub fn build_collection_for_object(
     rt: &str,
     rest: &[String],
 ) -> Result<String> {
+    let plural = path_resource(rt);
     if namespaced {
         match rest {
-            [ns, _name] => Ok(format!("{root}/namespaces/{ns}/{rt}")),
+            [ns, _name] => Ok(format!("{root}/namespaces/{ns}/{plural}")),
             _ => Err(Error::Internal(format!(
                 "ApiStorage: expected namespaced object key for create of {rt}"
             ))),
         }
     } else {
-        Ok(format!("{root}/{rt}"))
+        Ok(format!("{root}/{plural}"))
     }
 }
 
@@ -482,16 +553,17 @@ pub fn build_collection_for_prefix(
     rt: &str,
     rest: &[String],
 ) -> Result<String> {
+    let plural = path_resource(rt);
     if namespaced {
         match rest {
-            [] => Ok(format!("{root}/{rt}")),
-            [ns] => Ok(format!("{root}/namespaces/{ns}/{rt}")),
+            [] => Ok(format!("{root}/{plural}")),
+            [ns] => Ok(format!("{root}/namespaces/{ns}/{plural}")),
             _ => Err(Error::Internal(format!(
                 "ApiStorage: unexpected list prefix for {rt}"
             ))),
         }
     } else {
-        Ok(format!("{root}/{rt}"))
+        Ok(format!("{root}/{plural}"))
     }
 }
 
@@ -1250,6 +1322,15 @@ impl ApiStorage {
     async fn watch_inner(&self, prefix: &str, rv: Option<String>) -> Result<WatchStream> {
         let (rt, rest) = parse_key(prefix)?;
         let Some((root, namespaced)) = self.try_resolve(&rt).await else {
+            // A custom resource may be served once discovery is reloaded:
+            // end then, so the consumer watches again.
+            if path_resource(&rt) != rt {
+                return Ok(
+                    futures::stream::once(tokio::time::sleep(DISCOVERY_RESET_PERIOD))
+                        .filter_map(|()| async { None })
+                        .boxed(),
+                );
+            }
             // Type not served — a stream that never yields, mirroring a watch on
             // an empty storage prefix (the controller idles; any periodic
             // relist also returns empty).

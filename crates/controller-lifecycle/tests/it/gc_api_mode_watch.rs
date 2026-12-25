@@ -11,8 +11,12 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 
-/// An api-server that reports every request line, answers lists with no items
-/// and leaves watches open.
+/// One CustomResourceDefinition, `widgets.example.com`.
+const WIDGET_CRDS: &str = r#"{"items":[{"apiVersion":"apiextensions.k8s.io/v1","kind":"CustomResourceDefinition","metadata":{"name":"widgets.example.com"},"spec":{"group":"example.com","names":{"plural":"widgets","kind":"Widget"},"scope":"Namespaced","versions":[{"name":"v1","served":true,"storage":true}]},"status":{"conditions":[{"type":"Established","status":"True"}]}}]}"#;
+
+/// An api-server that serves the custom resource `widgets.example.com`, reports
+/// every request line, answers other lists with no items and leaves watches
+/// open.
 async fn spawn_server() -> (String, mpsc::UnboundedReceiver<String>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
@@ -26,12 +30,25 @@ async fn spawn_server() -> (String, mpsc::UnboundedReceiver<String>) {
                 let request = String::from_utf8_lossy(&buf[..n]).into_owned();
                 let line = request.lines().next().unwrap_or("").to_string();
                 let watch = line.contains("watch=true");
-                let _ = tx.send(line);
+                let _ = tx.send(line.clone());
                 if watch {
                     tokio::time::sleep(Duration::from_secs(60)).await;
                     return;
                 }
-                let body = r#"{"items":[]}"#;
+                let body = match line.split_whitespace().nth(1).unwrap_or("") {
+                    path if path
+                        .starts_with("/apis/apiextensions.k8s.io/v1/customresourcedefinitions") =>
+                    {
+                        WIDGET_CRDS
+                    }
+                    "/apis" => {
+                        r#"{"groups":[{"name":"example.com","versions":[{"groupVersion":"example.com/v1","version":"v1"}],"preferredVersion":{"groupVersion":"example.com/v1","version":"v1"}}]}"#
+                    }
+                    "/apis/example.com/v1" => {
+                        r#"{"resources":[{"name":"widgets","namespaced":true}]}"#
+                    }
+                    _ => r#"{"items":[]}"#,
+                };
                 let response = format!(
                     "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                     body.len()
@@ -55,6 +72,8 @@ async fn api_mode_watches_each_collected_resource() {
         "/apis/apps/v1/deployments?",
         "/apis/apps/v1/replicasets?",
         "/apis/batch/v1/jobs?",
+        // A custom resource, stored as `example_com_widgets`.
+        "/apis/example.com/v1/widgets?",
     ];
     let seen = tokio::time::timeout(Duration::from_secs(20), async {
         while !wanted.is_empty() {

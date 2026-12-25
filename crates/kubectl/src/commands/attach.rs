@@ -8,6 +8,7 @@ use crate::websocket;
 use anyhow::Result;
 use kubernetes_rs_client::http::ApiClient;
 use serde_json::Value;
+use std::io::IsTerminal;
 
 /// `defaultPodAttachTimeout`.
 pub const DEFAULT_POD_ATTACH_TIMEOUT: &str = "1m0s";
@@ -37,11 +38,41 @@ pub async fn execute(
         .and_then(Value::as_str)
         .unwrap_or(target.namespace);
 
+    // attach.go AttachOptions.Run: the request follows the container's TTY.
+    let container_tty = ["containers", "initContainers", "ephemeralContainers"]
+        .iter()
+        .filter_map(|list| pod["spec"][list].as_array())
+        .flatten()
+        .any(|c| c["name"] == container_name.as_str() && c["tty"] == true);
+    let mut tty = tty;
+    if tty && !container_tty {
+        tty = false;
+        if !quiet {
+            eprintln!(
+                "error: Unable to use a TTY - container {container_name} did not allocate one"
+            );
+        }
+    } else if !tty && container_tty {
+        tty = true;
+    }
+    // SetupTTY (cmd/exec/exec.go): a TTY needs stdin, and a terminal behind it.
+    if !stdin {
+        tty = false;
+    } else if tty && !std::io::stdin().is_terminal() {
+        tty = false;
+        if !quiet {
+            eprintln!("Unable to use a TTY - input is not a terminal or the right kind of file");
+        }
+    }
+
     // Build the attach URL path
     let mut url_path = format!("/api/v1/namespaces/{pod_ns}/pods/{pod_name}/attach");
     let mut query_params = vec![format!("container={container_name}")];
     query_params.push("stdout=true".to_string());
-    query_params.push("stderr=true".to_string());
+    // A raw TTY merges stderr into stdout (`DisableStderr`).
+    if !tty {
+        query_params.push("stderr=true".to_string());
+    }
     if stdin {
         query_params.push("stdin=true".to_string());
     }
@@ -50,6 +81,11 @@ pub async fn execute(
     }
     url_path.push('?');
     url_path.push_str(&query_params.join("&"));
+
+    if !quiet {
+        eprintln!("All commands and output from this session will be recorded in container logs, including credentials and sensitive information passed through the command prompt.");
+        eprintln!("If you don't see a command prompt, try pressing enter.");
+    }
 
     // Execute with WebSocket streaming, through the client's own connection
     // settings (CA, client certificate, Authorization header).

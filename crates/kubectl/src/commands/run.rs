@@ -1,3 +1,4 @@
+use crate::commands::run_attach::{self, RunOptions};
 use anyhow::{Context, Result};
 use kubernetes_rs_client::http::ApiClient;
 use kubernetes_rs_common::quantity::Quantity;
@@ -200,11 +201,23 @@ pub fn generate_pod(p: &RunPodParams) -> Result<Value> {
     Ok(json!({"apiVersion": "v1", "kind": "Pod", "metadata": metadata, "spec": spec}))
 }
 
+/// `reference.ReferenceRegexp` (vendor/github.com/distribution/reference/regexp.go).
+const REFERENCE_PATTERN: &str = concat!(
+    r"^(?:(?:(?:(?:[a-zA-Z0-9]|[a-zA-Z0-9][a-zA-Z0-9-]*[a-zA-Z0-9])",
+    r"(?:\.(?:[a-zA-Z0-9]|[a-zA-Z0-9][a-zA-Z0-9-]*[a-zA-Z0-9]))*|\[(?:[a-fA-F0-9:]+)\])(?::[0-9]+)?/)?",
+    r"[a-z0-9]+(?:(?:[._]|__|[-]+)[a-z0-9]+)*(?:/[a-z0-9]+(?:(?:[._]|__|[-]+)[a-z0-9]+)*)*)",
+    r"(?::[0-9A-Za-z_][0-9A-Za-z_.-]{0,127})?",
+    r"(?:@[A-Za-z][A-Za-z0-9]*(?:[-_+.][A-Za-z][A-Za-z0-9]*)*:[0-9a-fA-F]{32,})?$",
+);
+
 /// `RunOptions.Run` validations that precede generation
 /// (`pkg/cmd/run/run.go:244`), minus attach/expose.
 pub fn validate_run(p: &RunPodParams) -> Result<String> {
     if p.image.is_empty() {
         anyhow::bail!("--image is required");
+    }
+    if !regex::Regex::new(REFERENCE_PATTERN)?.is_match(&p.image) {
+        anyhow::bail!("Invalid image name {:?}: invalid reference format", p.image);
     }
     if p.tty && !p.stdin {
         anyhow::bail!("-i/--stdin is required for containers with -t/--tty=true");
@@ -271,9 +284,12 @@ pub async fn execute(
     enforce_namespace: bool,
     mut params: RunPodParams,
     dry_run: Option<&str>,
+    options: RunOptions,
 ) -> Result<()> {
     let restart = validate_run(&params)?;
     params.restart = restart;
+    let dry = matches!(dry_run, Some("client" | "server"));
+    run_attach::validate(&params, &options, dry)?;
     let name = params.name.clone();
     let generated = generate_pod(&params)?;
     // createGeneratedObject: overrides are applied to the generated object.
@@ -281,6 +297,16 @@ pub async fn execute(
 
     // run.go:624: after the overrides, before a dry run prints the object.
     params.recorder.record(&mut pod);
+
+    // `--expose` (run.go:322-329): generated after the pod, recorded like it.
+    let mut service = match params.port.filter(|_| options.expose) {
+        Some(port) => {
+            let mut service = run_attach::generate_service(&params, port)?;
+            params.recorder.record(&mut service);
+            Some(service)
+        }
+        None => None,
+    };
 
     // Handle dry-run
     if let Some(dr) = dry_run {
@@ -291,6 +317,16 @@ pub async fn execute(
             // (`Helper.Create(o.Namespace, false, obj)`).
             if enforce_namespace {
                 pod["metadata"]["namespace"] = json!(namespace);
+            }
+            // Service first, as upstream: `createGeneratedObject` prints
+            // nothing, `generateService` prints the service itself
+            // (run.go:580, then `---`), and the pod is printed only at the end
+            // of `Run` (run.go:405-406).
+            if let Some(service) = service.as_mut() {
+                if enforce_namespace {
+                    service["metadata"]["namespace"] = json!(namespace);
+                }
+                println!("{}---", serde_yaml::to_string(service)?);
             }
             // Just print the resource
             let yaml = serde_yaml::to_string(&pod)?;
@@ -310,11 +346,41 @@ pub async fn execute(
         path
     };
 
+    // The printer's suffix for a server dry run.
+    let suffix = if dry { " (server dry run)" } else { "" };
     let _result: serde_json::Value = client
         .post(&query, &pod)
         .await
         .context("Failed to create pod")?;
 
-    println!("pod/{} created", name);
-    Ok(())
+    // The service is printed as soon as it exists, attached or not, and ahead
+    // of the pod: `generateService` calls `o.PrintObj` itself (run.go:580),
+    // while the pod is printed at the end of `Run` (run.go:405-406). Its error
+    // does not stop the attach (run.go:322-329, 418).
+    let mut exposed = Ok(());
+    if let Some(service) = &service {
+        let mut path = format!("/api/v1/namespaces/{namespace}/services");
+        if dry {
+            path.push_str("?dryRun=All");
+        }
+        match client.post::<_, Value>(&path, service).await {
+            Ok(_) => println!("service/{name} created{suffix}"),
+            Err(e) => exposed = Err(e.context("Failed to create service")),
+        }
+    }
+
+    if options.attach {
+        let result = run_attach::attach(client, namespace, &params, &options).await;
+        // `defer o.removeCreatedObjects` (run.go:343): also after a failure,
+        // and its error is discarded, never replacing the attach result.
+        if options.remove {
+            let created_service = service.is_some() && exposed.is_ok();
+            let _ =
+                run_attach::remove(client, namespace, &name, created_service, options.quiet).await;
+        }
+        return result;
+    }
+
+    println!("pod/{name} created{suffix}");
+    exposed
 }

@@ -83,6 +83,7 @@ mod rollout_builder;
 mod rollout_controller_revision;
 mod rollout_status_flags;
 mod rollout_status_tests;
+mod run_expose;
 mod scale_patch_label_tests;
 mod scale_wiring;
 mod set_env_builder;

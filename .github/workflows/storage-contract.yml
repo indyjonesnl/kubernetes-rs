@@ -122,7 +122,7 @@ jobs:
           install -m 0755 "$tmp/lib/ld-musl-x86_64.so.1" "$dir/ld-musl-x86_64.so.1"
 
           rm -rf "$tmp"
-          "$dir/etcd" --version | head -1
+          "$dir/etcd" --version | sed -n 1p
 
       - name: Cache cargo registry + target
         # Same policy as test.yml: PRs restore the cache main wrote on the

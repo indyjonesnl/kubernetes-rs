@@ -45,6 +45,11 @@ fn pod(rv: &str, labels: Value) -> Value {
 
 async fn serve(State(s): State<Arc<Server>>, uri: Uri) -> Response {
     let path = uri.path();
+    // A server with the `WatchList` gate off (ValidateListOptions): the
+    // informers fall back to list + watch.
+    if uri.query().is_some_and(|q| q.contains("sendInitialEvents")) {
+        return axum::http::StatusCode::UNPROCESSABLE_ENTITY.into_response();
+    }
     if uri.query().is_some_and(|q| q.contains("watch=")) {
         let first = (path == "/api/v1/pods")
             .then(|| s.pod_event.clone())

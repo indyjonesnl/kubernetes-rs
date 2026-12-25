@@ -443,7 +443,7 @@ enum Commands {
         name: String,
 
         /// Container image to run
-        #[arg(long)]
+        #[arg(long, default_value = "")]
         image: String,
 
         /// Container port to expose
@@ -458,8 +458,9 @@ enum Commands {
         #[arg(short = 'l', long)]
         labels: Option<String>,
 
-        /// Restart policy (Always, OnFailure, Never)
-        #[arg(long, default_value = "Always")]
+        /// Restart policy (Always, OnFailure, Never). Defaults to OnFailure
+        /// with -i/--stdin, else Always.
+        #[arg(long, default_value = "")]
         restart: String,
 
         /// Namespace
@@ -498,6 +499,38 @@ enum Commands {
         /// (deprecated).
         #[arg(long, hide = true, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
         record: Option<bool>,
+
+        /// Keep stdin open on the container in the pod, even if nothing is attached.
+        #[arg(short = 'i', long)]
+        stdin: bool,
+
+        /// Allocate a TTY for the container in the pod.
+        #[arg(short = 't', long)]
+        tty: bool,
+
+        /// If true, wait for the Pod to start running, and then attach to the Pod. Default false, unless -i/--stdin is set.
+        #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
+        attach: Option<bool>,
+
+        /// If the pod is started in interactive mode or with stdin, leave stdin open after the first attach completes.
+        #[arg(long)]
+        leave_stdin_open: bool,
+
+        /// If true, delete the pod after it exits. Only valid when attaching to the container.
+        #[arg(long)]
+        rm: bool,
+
+        /// If true, create a ClusterIP service associated with the pod. Requires --port.
+        #[arg(long)]
+        expose: bool,
+
+        /// If true, suppress prompt messages.
+        #[arg(short = 'q', long)]
+        quiet: bool,
+
+        /// The length of time to wait until at least one pod is running.
+        #[arg(long = "pod-running-timeout", default_value = "1m0s")]
+        pod_running_timeout: String,
 
         /// Extra arguments (command or args for the container)
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
@@ -1861,6 +1894,11 @@ fn remote_command_exit(err: anyhow::Error) -> anyhow::Error {
         eprintln!("{exit}");
         std::process::exit(exit.0);
     }
+    // `CheckErr` prints a `utilexec.ExitError` as is and exits with its code.
+    if let Some(exit) = err.downcast_ref::<kubernetes_rs_kubectl::commands::run_attach::PodExit>() {
+        eprintln!("{}", exit.message.trim_end());
+        std::process::exit(exit.code);
+    }
     err
 }
 
@@ -2387,7 +2425,23 @@ async fn main() -> Result<()> {
             override_type,
             extra_args,
             record,
+            stdin,
+            tty,
+            attach,
+            leave_stdin_open,
+            rm,
+            expose,
+            quiet,
+            pod_running_timeout,
         } => {
+            // run.go:222-224: -i attaches unless --attach says otherwise.
+            let options = commands::run_attach::RunOptions {
+                attach: attach.unwrap_or(stdin),
+                expose,
+                remove: rm,
+                quiet,
+                timeout: commands::exec::pod_running_timeout(&pod_running_timeout)?,
+            };
             // `DirectClientConfig.Namespace()` (client_config.go:399-406): enforce
             // only for a non-empty `-n` override.
             let enforce_namespace = namespace.as_deref().is_some_and(|ns| !ns.is_empty())
@@ -2415,11 +2469,16 @@ async fn main() -> Result<()> {
                     command,
                     args: extra_args,
                     recorder: recorder(record),
+                    stdin,
+                    tty,
+                    leave_stdin_open,
                     ..Default::default()
                 },
                 dry_run.as_deref(),
+                options,
             )
-            .await?;
+            .await
+            .map_err(remote_command_exit)?;
         }
         Commands::Describe {
             resources,

@@ -48,6 +48,7 @@ pub mod rollout_deployment;
 pub mod rollout_resources;
 pub mod rollout_revisions;
 pub mod run;
+pub mod run_attach;
 pub mod scale;
 pub mod set;
 pub mod set_env;

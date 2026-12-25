@@ -33,6 +33,16 @@ struct Cli {
     #[arg(long, global = true)]
     match_server_version: bool,
 
+    /// number for the log level verbosity
+    #[arg(
+        short = 'v',
+        long = "v",
+        global = true,
+        default_value_t = 0,
+        value_name = "Level"
+    )]
+    verbosity: i32,
+
     /// If true, ignore any errors in templates when a field or map key is
     /// missing in the template. Only applies to golang and jsonpath output
     /// formats.
@@ -1995,7 +2005,9 @@ async fn main() -> Result<()> {
         // `rest.SetKubernetesDefaults`: the component's default User-Agent.
         .with_default_user_agent(
             kubernetes_rs_common::compatibility::default_kubernetes_user_agent(),
-        );
+        )
+        // klog's `-v`, which kubectl adds to its root flags (cmd.go).
+        .with_debugging(cli.verbosity, Box::new(std::io::stderr()))?;
 
     // `addCmdHeaderHooks`; `proxy` is incompatible with these headers.
     let client = match command {

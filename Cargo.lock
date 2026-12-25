@@ -3476,6 +3476,7 @@ dependencies = [
  "kubernetes-rs-common",
  "kubernetes-rs-protobuf",
  "kubernetes-rs-test-support",
+ "kubernetes-rs-validation-base",
  "pem",
  "percent-encoding",
  "pkcs1 0.7.5",

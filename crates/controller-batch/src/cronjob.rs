@@ -239,6 +239,8 @@ impl<S: Storage> CronJobController<S> {
 
 impl<S: Storage + 'static> CronJobController<S> {
     pub fn new(storage: Arc<S>) -> Self {
+        // `metrics.Register()` (cronjob_controllerv2.go:128).
+        std::sync::LazyLock::force(&crate::cronjob_metrics::JOB_CREATION_SKEW_SECONDS);
         let recorder = EventRecorder::new(Arc::clone(&storage));
         Self {
             workers: CONCURRENT_CRONJOB_SYNCS,
@@ -1142,6 +1144,12 @@ impl<S: Storage + 'static> CronJobController<S> {
             }
         };
 
+        // `metrics.CronJobCreationSkew` (cronjob_controllerv2.go:647).
+        if let Some(at) = created.metadata.creation_timestamp {
+            let skew = at - scheduled_time;
+            crate::cronjob_metrics::JOB_CREATION_SKEW_SECONDS
+                .observe(skew.num_milliseconds() as f64 / 1000.0);
+        }
         info!("Created Job {} from CronJob {}", job_name, cronjob_name);
         self.record_normal(
             cronjob,

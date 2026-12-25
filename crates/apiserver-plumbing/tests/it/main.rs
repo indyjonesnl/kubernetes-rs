@@ -3,6 +3,7 @@ mod authentication_config_validation_test;
 mod authentication_reload_test;
 mod bootstrap_token_authn_test;
 mod bootstrap_token_wiring;
+mod kmsv2_config;
 mod kmsv2_grpc;
 mod negotiated_error_layer_test;
 mod negotiated_error_test;

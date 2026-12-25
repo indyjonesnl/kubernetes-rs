@@ -6,8 +6,9 @@
 //! - [`grpc_service`] -> `grpc_service.go`
 //! - [`metrics`]      -> `envelope/metrics/metrics.go` (the KMS v2 half)
 //!
-//! `--encryption-provider-config` does not build these yet: the `kms` provider
-//! is still refused by [`crate::encryption_config`].
+//! [`crate::encryption_config`] builds these for a `kms` provider of
+//! `--encryption-provider-config`; the `Status` poll that publishes the write
+//! state is [`crate::encryption_kms`].
 //!
 //! The service is synchronous like the value transformers that call it. Where
 //! upstream blocks a goroutine for an RPC, [`grpc_service::GrpcService`] blocks

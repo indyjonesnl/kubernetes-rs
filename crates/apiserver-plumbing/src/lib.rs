@@ -18,6 +18,7 @@ pub mod crdregistration;
 pub mod debug_socket;
 pub mod encryption_config;
 pub mod encryption_config_metrics;
+pub mod encryption_kms;
 pub mod encryption_reload;
 pub mod flow_control_filter;
 pub mod flow_control_object_count;

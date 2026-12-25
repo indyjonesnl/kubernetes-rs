@@ -105,6 +105,10 @@ pub fn health_checks(state: &Arc<ApiServerState>, endpoint: HealthEndpoint) -> V
             checks.push(storage_check(state, name, Some(i), true));
         }
     }
+    // `addHealthChecksWithoutLivez` (server/options/etcd.go).
+    if endpoint != HealthEndpoint::Livez {
+        checks.extend(kms_providers_check());
+    }
     if matches!(endpoint, HealthEndpoint::Readyz) {
         // `addReadyzShutdownCheck` (genericapiserver.go:459-462):
         // `healthz.NewShutdownHealthz(ShutdownInitiated.Signaled())`.
@@ -134,6 +138,27 @@ pub fn health_checks(state: &Arc<ApiServerState>, endpoint: HealthEndpoint) -> V
         checks.push(HealthChecker::ready(name, result));
     }
     checks
+}
+
+/// The `kms-providers` check, when `--encryption-provider-config` installed
+/// one (`kmsHealthChecker`, encryptionconfig/config.go).
+fn kms_providers_check() -> Option<HealthChecker> {
+    use kubernetes_rs_apiserver_plumbing::encryption_kms::{
+        check_providers, health_check, KMS_PROVIDERS_CHECK,
+    };
+    health_check()?;
+    Some(HealthChecker::new(KMS_PROVIDERS_CHECK, || {
+        Box::pin(async {
+            // The `Status` calls block. A reload replaces the providers, so
+            // they are read here.
+            tokio::task::spawn_blocking(|| match health_check() {
+                Some(probes) => check_providers(&probes),
+                None => Ok(()),
+            })
+            .await
+            .unwrap_or_else(|e| Err(e.to_string()))
+        })
+    }))
 }
 
 /// An `etcd` or `etcd-readiness` grouped check, of the default servers or of

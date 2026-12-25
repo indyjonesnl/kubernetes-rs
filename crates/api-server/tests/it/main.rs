@@ -183,6 +183,7 @@ mod job_labels_alias_http_test;
 mod job_status_monotonic_counters_test;
 mod json_watch_event_objects_carry_gvk_test;
 mod json_watch_selectors_test;
+mod kms_health_test;
 mod kube_proxy_daemonset_privileged_test;
 mod kubelet_serving_ca_test;
 mod lease_candidate_test;

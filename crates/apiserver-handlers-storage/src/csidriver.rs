@@ -119,6 +119,8 @@ pub async fn list_csidrivers(
         &params,
     )
     .await?;
+    // The storage codec defaults every object it decodes (#6087).
+    drivers.iter_mut().for_each(csidriver::convert_to_internal);
 
     // Apply field and label selector filtering
     kubernetes_rs_apiserver_defaults::filtering::apply_selectors(

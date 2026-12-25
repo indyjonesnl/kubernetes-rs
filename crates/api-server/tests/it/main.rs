@@ -416,6 +416,7 @@ mod connect_mutating_admission_test;
 mod custom_resource_root_meta_unknown_test;
 mod custom_resource_stored_meta_test;
 mod custom_resource_strict_pruner_paths_test;
+mod list_decode_defaulting_test;
 mod list_exact_all_handlers_test;
 mod list_options_all_routes_test;
 mod list_resource_version_match_exact_test;

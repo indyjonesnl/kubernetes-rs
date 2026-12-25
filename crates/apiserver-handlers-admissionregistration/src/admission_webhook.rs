@@ -273,6 +273,8 @@ pub async fn list_validating_webhooks(
         .storage
         .list::<ValidatingWebhookConfiguration>(&prefix)
         .await?;
+    // The storage codec defaults every object it decodes (#6087).
+    configs.iter_mut().for_each(validating::convert_to_internal);
 
     // Apply field and label selector filtering
     kubernetes_rs_apiserver_defaults::filtering::apply_selectors(
@@ -385,6 +387,8 @@ pub async fn list_mutating_webhooks(
         .storage
         .list::<MutatingWebhookConfiguration>(&prefix)
         .await?;
+    // The storage codec defaults every object it decodes (#6087).
+    configs.iter_mut().for_each(mutating::convert_to_internal);
 
     // Apply field and label selector filtering
     kubernetes_rs_apiserver_defaults::filtering::apply_selectors(

@@ -188,6 +188,8 @@ pub async fn list_storageclasses(
         &params,
     )
     .await?;
+    // The storage codec defaults every object it decodes (#6087).
+    scs.iter_mut().for_each(storageclass::convert_to_internal);
 
     // Apply field and label selector filtering
     kubernetes_rs_apiserver_defaults::filtering::apply_selectors(

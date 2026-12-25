@@ -294,6 +294,10 @@ pub async fn list(
         &params,
     )
     .await?;
+    // The storage codec defaults every object it decodes (#6087).
+    namespaces
+        .iter_mut()
+        .for_each(namespace::convert_to_internal);
 
     // Apply field and label selector filtering
     kubernetes_rs_apiserver_defaults::filtering::apply_selectors(

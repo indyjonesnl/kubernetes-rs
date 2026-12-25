@@ -199,6 +199,10 @@ pub async fn list_ingressclasses(
     let mut ingress_classes: Vec<IngressClass> =
         kubernetes_rs_apiserver_core::list_options::list_items(&*state.storage, &prefix, &params)
             .await?;
+    // The storage codec defaults every object it decodes (#6087).
+    ingress_classes
+        .iter_mut()
+        .for_each(kubernetes_rs_apiserver_registry::networking::ingressclass::convert_to_internal);
     kubernetes_rs_apiserver_defaults::filtering::apply_selectors(
         &mut ingress_classes,
         &params,

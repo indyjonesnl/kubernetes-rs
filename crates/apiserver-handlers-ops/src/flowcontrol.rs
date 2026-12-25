@@ -220,6 +220,10 @@ pub async fn list_priority_level_configurations(
         .storage
         .list::<PriorityLevelConfiguration>(&prefix)
         .await?;
+    // The storage codec defaults every object it decodes (#6087).
+    items
+        .iter_mut()
+        .for_each(prioritylevelconfiguration::convert_to_internal);
 
     // Apply field and label selector filtering
     kubernetes_rs_apiserver_defaults::filtering::apply_selectors(
@@ -484,6 +488,8 @@ pub async fn list_flow_schemas(
         &params,
     )
     .await?;
+    // The storage codec defaults every object it decodes (#6087).
+    items.iter_mut().for_each(flowschema::convert_to_internal);
 
     // Apply field and label selector filtering
     kubernetes_rs_apiserver_defaults::filtering::apply_selectors(

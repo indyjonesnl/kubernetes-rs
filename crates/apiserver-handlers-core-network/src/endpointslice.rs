@@ -218,6 +218,10 @@ pub async fn list_endpointslices(
         _,
     >(&*state.storage, &prefix, &list_options)
     .await?;
+    // The storage codec defaults every object it decodes (#6087).
+    endpointslices
+        .iter_mut()
+        .for_each(endpointslice::convert_to_internal);
 
     // Apply field and label selector filtering
     let mut params_map = HashMap::new();
@@ -291,6 +295,10 @@ pub async fn list_all_endpointslices(
         _,
     >(&*state.storage, &prefix, &list_options)
     .await?;
+    // The storage codec defaults every object it decodes (#6087).
+    endpointslices
+        .iter_mut()
+        .for_each(endpointslice::convert_to_internal);
 
     // Apply field and label selector filtering
     let mut params_map = HashMap::new();

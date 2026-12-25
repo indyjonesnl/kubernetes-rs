@@ -209,6 +209,10 @@ pub async fn list(
     let mut network_policies: Vec<NetworkPolicy> =
         kubernetes_rs_apiserver_core::list_options::list_items(&*state.storage, &prefix, &params)
             .await?;
+    // The storage codec defaults every object it decodes (#6087).
+    network_policies
+        .iter_mut()
+        .for_each(kubernetes_rs_apiserver_registry::networking::networkpolicy::convert_to_internal);
 
     // Apply field and label selector filtering
     kubernetes_rs_apiserver_defaults::filtering::apply_selectors(
@@ -282,6 +286,10 @@ pub async fn list_all_networkpolicies(
         _,
     >(&*state.storage, &prefix, &params)
     .await?;
+    // The storage codec defaults every object it decodes (#6087).
+    network_policies
+        .iter_mut()
+        .for_each(kubernetes_rs_apiserver_registry::networking::networkpolicy::convert_to_internal);
 
     // Apply field and label selector filtering
     kubernetes_rs_apiserver_defaults::filtering::apply_selectors(

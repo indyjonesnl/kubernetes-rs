@@ -145,6 +145,10 @@ pub async fn list_resourceclaimtemplates(
     let mut templates: Vec<ResourceClaimTemplate> =
         kubernetes_rs_apiserver_core::list_options::list_items(&*state.storage, &prefix, &params)
             .await?;
+    // The storage codec defaults every object it decodes (#6087).
+    templates
+        .iter_mut()
+        .for_each(kubernetes_rs_common::defaults::default_resource_claim_template);
 
     kubernetes_rs_apiserver_defaults::filtering::apply_selectors(
         &mut templates,
@@ -210,6 +214,10 @@ pub async fn list_all_resourceclaimtemplates(
     let mut templates: Vec<ResourceClaimTemplate> =
         kubernetes_rs_apiserver_core::list_options::list_items(&*state.storage, &prefix, &params)
             .await?;
+    // The storage codec defaults every object it decodes (#6087).
+    templates
+        .iter_mut()
+        .for_each(kubernetes_rs_common::defaults::default_resource_claim_template);
 
     kubernetes_rs_apiserver_defaults::filtering::apply_selectors(
         &mut templates,

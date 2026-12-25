@@ -267,16 +267,16 @@ pub struct KubeletConfiguration {
     #[serde(rename = "imageMinimumGCAge")]
     pub image_minimum_gc_age: Option<std::time::Duration>,
 
-    /// `imageMaximumGCAge` (`metav1.Duration`, Go duration string): an unused
+    /// `imageMaximumGCAge` (`metav1.Duration`, signed nanoseconds): an unused
     /// image older than this is garbage collected regardless of disk usage;
     /// zero (the default) disables it.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        with = "kubernetes_rs_common::go_duration::option_serde"
+        with = "kubernetes_rs_common::go_duration::signed_option_serde"
     )]
     #[serde(rename = "imageMaximumGCAge")]
-    pub image_maximum_gc_age: Option<std::time::Duration>,
+    pub image_maximum_gc_age: Option<i64>,
 
     /// `imageGCHighThresholdPercent`: image-filesystem usage above which image
     /// GC always runs (default 85, `v1beta1/defaults.go:156-158`).
@@ -405,21 +405,22 @@ pub struct KubeletConfiguration {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub container_log_max_workers: Option<i32>,
 
-    /// `shutdownGracePeriod` (`metav1.Duration`, Go duration string).
+    /// `shutdownGracePeriod` (`metav1.Duration`, signed nanoseconds).
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        with = "kubernetes_rs_common::go_duration::option_serde"
+        with = "kubernetes_rs_common::go_duration::signed_option_serde"
     )]
-    pub shutdown_grace_period: Option<std::time::Duration>,
+    pub shutdown_grace_period: Option<i64>,
 
-    /// `shutdownGracePeriodCriticalPods` (`metav1.Duration`, Go duration string).
+    /// `shutdownGracePeriodCriticalPods` (`metav1.Duration`, signed
+    /// nanoseconds).
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        with = "kubernetes_rs_common::go_duration::option_serde"
+        with = "kubernetes_rs_common::go_duration::signed_option_serde"
     )]
-    pub shutdown_grace_period_critical_pods: Option<std::time::Duration>,
+    pub shutdown_grace_period_critical_pods: Option<i64>,
 
     /// `shutdownGracePeriodByPodPriority` (`[]ShutdownGracePeriodByPodPriority`,
     /// pkg/kubelet/apis/config/types.go:798-804). Consumed by
@@ -1300,6 +1301,11 @@ fn clean_path(path: &Path) -> PathBuf {
     cleaned
 }
 
+/// Signed `metav1.Duration` nanoseconds as a `Duration`, negative as zero.
+fn non_negative(nanos: Option<i64>) -> Option<std::time::Duration> {
+    nanos.map(|ns| std::time::Duration::from_nanos(u64::try_from(ns).unwrap_or(0)))
+}
+
 fn nonzero_or(v: Option<std::time::Duration>, default_secs: u64) -> std::time::Duration {
     v.filter(|d| !d.is_zero())
         .unwrap_or(std::time::Duration::from_secs(default_secs))
@@ -1676,7 +1682,17 @@ impl KubeletConfiguration {
 
     /// `imageMaximumGCAge` (default 0 = disabled; `v1beta1/defaults.go` leaves it unset).
     pub fn effective_image_maximum_gc_age(&self) -> std::time::Duration {
-        self.image_maximum_gc_age.unwrap_or_default()
+        non_negative(self.image_maximum_gc_age).unwrap_or_default()
+    }
+
+    /// `shutdownGracePeriod`; validation rejects a negative value.
+    pub fn effective_shutdown_grace_period(&self) -> Option<std::time::Duration> {
+        non_negative(self.shutdown_grace_period)
+    }
+
+    /// `shutdownGracePeriodCriticalPods`; validation rejects a negative value.
+    pub fn effective_shutdown_grace_period_critical_pods(&self) -> Option<std::time::Duration> {
+        non_negative(self.shutdown_grace_period_critical_pods)
     }
 
     /// `imageGCHighThresholdPercent` with the upstream default applied (85).
@@ -2041,6 +2057,62 @@ impl KubeletConfiguration {
         }
     }
 
+    /// The graceful node shutdown rules of `ValidateKubeletConfiguration`
+    /// (validation.go:181-206). `%v` of a `metav1.Duration` prints `{30s}`.
+    fn shutdown_errors(
+        &self,
+        gates: &kubernetes_rs_common::feature_gates::LocalGates,
+    ) -> Vec<String> {
+        use kubernetes_rs_common::feature_gates::Feature;
+        const SECOND: i64 = 1_000_000_000;
+        let format = |ns| {
+            format!(
+                "{{{}}}",
+                kubernetes_rs_common::go_duration::format_go_duration(ns)
+            )
+        };
+        let period = self.shutdown_grace_period.unwrap_or(0);
+        let critical = self.shutdown_grace_period_critical_pods.unwrap_or(0);
+        let enabled = gates.enabled(Feature::GracefulNodeShutdown);
+        let mut errs = Vec::new();
+        if enabled {
+            if critical > period {
+                errs.push(format!(
+                    "invalid configuration: shutdownGracePeriodCriticalPods {} must be <= shutdownGracePeriod {}",
+                    format(critical),
+                    format(period)
+                ));
+            }
+            for (field, value) in [
+                ("shutdownGracePeriod", period),
+                ("shutdownGracePeriodCriticalPods", critical),
+            ] {
+                if value < 0 || (value > 0 && value < SECOND) {
+                    errs.push(format!(
+                        "invalid configuration: {field} {} must be either zero or otherwise >= 1 sec",
+                        format(value)
+                    ));
+                }
+            }
+        }
+        let set = period > 0 || critical > 0;
+        if set && !enabled {
+            errs.push("invalid configuration: specifying shutdownGracePeriod or shutdownGracePeriodCriticalPods requires feature gate GracefulNodeShutdown".to_string());
+        }
+        let by_priority = self
+            .shutdown_grace_period_by_pod_priority
+            .as_ref()
+            .is_some_and(|p| !p.is_empty());
+        if gates.enabled(Feature::GracefulNodeShutdownBasedOnPodPriority) {
+            if by_priority && set {
+                errs.push("invalid configuration: Cannot specify both shutdownGracePeriodByPodPriority and shutdownGracePeriod at the same time".to_string());
+            }
+        } else if by_priority {
+            errs.push("invalid configuration: Specifying shutdownGracePeriodByPodPriority requires feature gate GracefulNodeShutdownBasedOnPodPriority".to_string());
+        }
+        errs
+    }
+
     /// Every validation failure, accumulated like upstream's
     /// `ValidateKubeletConfiguration` (`allErrors`), in upstream order.
     pub fn validation_errors(&self) -> Vec<String> {
@@ -2183,6 +2255,13 @@ impl KubeletConfiguration {
                 "invalid configuration: imageGCLowThresholdPercent (--image-gc-low-threshold) {low} must be less than imageGCHighThresholdPercent (--image-gc-high-threshold) {high}"
             ));
         }
+        let max_age_ns = self.image_maximum_gc_age.unwrap_or(0);
+        if max_age_ns < 0 {
+            errs.push(format!(
+                "invalid configuration: imageMaximumGCAge {} must not be negative",
+                kubernetes_rs_common::go_duration::format_go_duration(max_age_ns)
+            ));
+        }
         let max_age = self.effective_image_maximum_gc_age();
         if !max_age.is_zero() && max_age <= self.effective_image_minimum_gc_age() {
             errs.push(format!(
@@ -2211,6 +2290,8 @@ impl KubeletConfiguration {
                 other
             )),
         }
+
+        errs.extend(self.shutdown_errors(&local_gates));
 
         // validation.go:219-228. KubeletCrashLoopBackOffMax is Beta/default-on in
         // 1.35 (kube_features.go:1429-1432); the nil case is the defaulted 300s

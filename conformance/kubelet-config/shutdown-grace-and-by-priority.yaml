@@ -1,0 +1,6 @@
+apiVersion: kubelet.config.k8s.io/v1beta1
+kind: KubeletConfiguration
+shutdownGracePeriod: 30s
+shutdownGracePeriodByPodPriority:
+  - priority: 0
+    shutdownGracePeriodSeconds: 10

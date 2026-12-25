@@ -1585,10 +1585,12 @@ pub async fn run_cli() -> Result<()> {
             config_file.as_ref(),
         ))
         .with_shutdown_grace_periods(
-            config_file.as_ref().and_then(|c| c.shutdown_grace_period),
             config_file
                 .as_ref()
-                .and_then(|c| c.shutdown_grace_period_critical_pods),
+                .and_then(|c| c.effective_shutdown_grace_period()),
+            config_file
+                .as_ref()
+                .and_then(|c| c.effective_shutdown_grace_period_critical_pods()),
             config_file
                 .as_ref()
                 .and_then(|c| c.shutdown_grace_period_by_pod_priority.clone()),

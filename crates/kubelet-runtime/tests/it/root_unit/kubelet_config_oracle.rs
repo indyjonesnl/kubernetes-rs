@@ -7,14 +7,6 @@ use kubernetes_rs_kubelet_runtime::config::KubeletConfiguration;
 use serde_json::{json, Value};
 use std::path::PathBuf;
 
-/// Fixtures whose YAML the Rust config cannot represent yet. Each must still
-/// fail to deserialize: when one starts working, remove it from this list so
-/// the oracle comparison covers it.
-const KNOWN_DECODE_GAPS: &[(&str, &str)] = &[(
-    "image-maximum-gc-age-negative",
-    "durations are std::time::Duration (unsigned); upstream metav1.Duration is signed",
-)];
-
 /// Fields with no upstream default: the Go-encoded value is exactly the input,
 /// so Rust's serialization must match it, including omitempty on empty values.
 const ENCODED_FIELDS: &[&str] = &[
@@ -50,7 +42,7 @@ fn actual_defaults(c: &KubeletConfiguration) -> Value {
         "imageGCHighThresholdPercent": c.effective_image_gc_high_threshold_percent(),
         "imageGCLowThresholdPercent": c.effective_image_gc_low_threshold_percent(),
         "imageMinimumGCAgeNs": c.effective_image_minimum_gc_age().as_nanos() as i64,
-        "imageMaximumGCAgeNs": c.effective_image_maximum_gc_age().as_nanos() as i64,
+        "imageMaximumGCAgeNs": c.image_maximum_gc_age.unwrap_or(0),
         "containerLogMaxWorkers": log.max_workers,
         "containerLogMonitorIntervalNs": log.monitor_interval.as_nanos() as i64,
         "containerLogMaxFiles": log.max_files,
@@ -100,22 +92,8 @@ fn kubelet_config_matches_upstream_oracle() {
             }
             continue;
         }
-        let config: KubeletConfiguration = match serde_yaml::from_str(&yaml) {
-            Ok(c) => {
-                assert!(
-                    KNOWN_DECODE_GAPS.iter().all(|(n, _)| n != name),
-                    "{name} now decodes: remove it from KNOWN_DECODE_GAPS"
-                );
-                c
-            }
-            Err(e) => {
-                assert!(
-                    KNOWN_DECODE_GAPS.iter().any(|(n, _)| n == name),
-                    "{name}: unexpected decode error {e}"
-                );
-                continue;
-            }
-        };
+        let config: KubeletConfiguration =
+            serde_yaml::from_str(&yaml).unwrap_or_else(|e| panic!("{name}: decode error {e}"));
         let errs = config.validation_errors();
         // Serialization follows Go's omitempty: compare the fields that have no
         // defaulting (so the encoded Go value is exactly the input) key by key.
@@ -203,9 +181,7 @@ fn kubelet_config_fixtures_roundtrip_semantically() {
             continue;
         }
         let yaml = std::fs::read_to_string(&p).unwrap();
-        let Ok(first) = serde_yaml::from_str::<KubeletConfiguration>(&yaml) else {
-            continue; // KNOWN_DECODE_GAPS, asserted in the oracle test
-        };
+        let first: KubeletConfiguration = serde_yaml::from_str(&yaml).unwrap();
         let again: KubeletConfiguration =
             serde_yaml::from_str(&serde_yaml::to_string(&first).unwrap()).unwrap();
         assert_eq!(

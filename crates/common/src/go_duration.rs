@@ -249,6 +249,26 @@ fn frac(v: u64, prec: u32) -> String {
     format!("{int}.{ds}")
 }
 
+/// serde adapter for a `metav1.Duration` that keeps its sign, as nanoseconds
+/// in an `Option<i64>`: for fields whose negative values validation reports.
+pub mod signed_option_serde {
+    use super::*;
+    use serde::{de, Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(v: &Option<i64>, s: S) -> Result<S::Ok, S::Error> {
+        match v {
+            Some(ns) => s.serialize_str(&format_go_duration(*ns)),
+            None => s.serialize_none(),
+        }
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<i64>, D::Error> {
+        Option::<String>::deserialize(d)?
+            .map(|s| parse_go_duration(&s).map_err(de::Error::custom))
+            .transpose()
+    }
+}
+
 /// serde adapter for `Option<std::time::Duration>` matching
 /// `metav1.Duration` (use with `#[serde(default, with = "...")]`).
 pub mod option_serde {

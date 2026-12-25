@@ -523,6 +523,15 @@ mod tests {
             assert!(line.starts_with(want), "watch_from_revision({key}): {line}");
             assert!(line.contains("resourceVersion=7"), "{line}");
         }
+        // Through `StorageBackend` too, which would otherwise watch the
+        // collection and filter it.
+        let backend = kubernetes_rs_storage::StorageBackend::Api(storage);
+        let _one = backend
+            .watch_object_from_revision("/registry/nodes/n1", 7)
+            .await
+            .unwrap();
+        let line = lines.recv().await.unwrap();
+        assert!(line.starts_with(cases[0].1), "{line}");
     }
 
     #[tokio::test]

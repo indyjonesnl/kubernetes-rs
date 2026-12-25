@@ -751,6 +751,20 @@ pub trait Storage: Send + Sync {
     /// Watch for changes starting from a specific revision
     async fn watch_from_revision(&self, prefix: &str, revision: i64) -> Result<WatchStream>;
 
+    /// Watch the one object at `key` from `revision`: upstream's non-recursive
+    /// `storage.Interface.Watch` (`ListOptions.Recursive` false). The watches
+    /// above take a collection, so by default this watches the object's
+    /// collection and drops the events of the others.
+    async fn watch_object_from_revision(&self, key: &str, revision: i64) -> Result<WatchStream> {
+        let (collection, name) = key
+            .rsplit_once('/')
+            .ok_or_else(|| Error::Storage(format!("invalid key: {key:?}")))?;
+        let stream = self
+            .watch_from_revision(&format!("{collection}/"), revision)
+            .await?;
+        Ok(only_object(stream, name.to_string()))
+    }
+
     /// Get the current storage revision (etcd mod_revision)
     async fn current_revision(&self) -> Result<i64>;
 
@@ -1570,6 +1584,10 @@ impl<S: Storage> Storage for std::sync::Arc<S> {
         (**self).watch_from_revision(prefix, revision).await
     }
 
+    async fn watch_object_from_revision(&self, key: &str, revision: i64) -> Result<WatchStream> {
+        (**self).watch_object_from_revision(key, revision).await
+    }
+
     async fn current_revision(&self) -> Result<i64> {
         (**self).current_revision().await
     }
@@ -1593,6 +1611,24 @@ impl<S: Storage> Storage for std::sync::Arc<S> {
     async fn stats(&self, prefix: &str) -> Result<ResourceStats> {
         (**self).stats(prefix).await
     }
+}
+
+/// The events of the object called `name` in a collection watch; errors pass.
+fn only_object(stream: WatchStream, name: String) -> WatchStream {
+    use futures::StreamExt;
+    stream
+        .filter(move |event| {
+            let keep = match event {
+                Ok(
+                    WatchEvent::Added(key, _)
+                    | WatchEvent::Modified(key, _)
+                    | WatchEvent::Deleted(key, _),
+                ) => key.rsplit('/').next() == Some(name.as_str()),
+                Err(_) => true,
+            };
+            futures::future::ready(keep)
+        })
+        .boxed()
 }
 
 /// The default [`Storage::readiness_check`]: one `get` of `/registry/health`,
@@ -2778,6 +2814,22 @@ impl Storage for StorageBackend {
             }
         })
         .await
+    }
+
+    /// The api-server names one object with a `metadata.name` selector
+    /// (`ApiStorage`); a store's watches are filtered as the default does.
+    async fn watch_object_from_revision(&self, key: &str, revision: i64) -> Result<WatchStream> {
+        #[cfg(feature = "api-client")]
+        if let StorageBackend::Api(s) = self {
+            return s.watch_object_from_revision(key, revision).await;
+        }
+        let (collection, name) = key
+            .rsplit_once('/')
+            .ok_or_else(|| Error::Storage(format!("invalid key: {key:?}")))?;
+        let stream = self
+            .watch_from_revision(&format!("{collection}/"), revision)
+            .await?;
+        Ok(only_object(stream, name.to_string()))
     }
 
     /// A backend that reaches storage through the api-server probes the

@@ -1281,6 +1281,12 @@ impl Storage for ApiStorage {
         self.watch_inner(prefix, Some(revision.to_string())).await
     }
 
+    /// `build_watch_path` turns a single object's key into a `metadata.name`
+    /// field selector.
+    async fn watch_object_from_revision(&self, key: &str, revision: i64) -> Result<WatchStream> {
+        self.watch_from_revision(key, revision).await
+    }
+
     /// The api-server's current revision, read the way a client-go reflector
     /// reads it: `resourceVersion = listMetaInterface.GetResourceVersion()` of
     /// a LIST response (`client-go/tools/cache/reflector.go:677`, release-1.35).

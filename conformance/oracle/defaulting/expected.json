@@ -4615,6 +4615,34 @@
    }
   },
   "ok": true,
+  "pointerScalars": [
+   "metadata.deletionGracePeriodSeconds",
+   "spec.containers.0.restartPolicy",
+   "spec.terminationGracePeriodSeconds",
+   "spec.activeDeadlineSeconds",
+   "spec.automountServiceAccountToken",
+   "spec.shareProcessNamespace",
+   "spec.securityContext.runAsUser",
+   "spec.securityContext.runAsGroup",
+   "spec.securityContext.runAsNonRoot",
+   "spec.securityContext.supplementalGroupsPolicy",
+   "spec.securityContext.fsGroup",
+   "spec.securityContext.fsGroupChangePolicy",
+   "spec.securityContext.seLinuxChangePolicy",
+   "spec.priority",
+   "spec.runtimeClassName",
+   "spec.enableServiceLinks",
+   "spec.preemptionPolicy",
+   "spec.setHostnameAsFQDN",
+   "spec.hostUsers",
+   "spec.hostnameOverride",
+   "status.initContainerStatuses.0.started",
+   "status.initContainerStatuses.0.stopSignal",
+   "status.containerStatuses.0.started",
+   "status.containerStatuses.0.stopSignal",
+   "status.ephemeralContainerStatuses.0.started",
+   "status.ephemeralContainerStatuses.0.stopSignal"
+  ],
   "valueStructs": [
    "metadata",
    "spec",
@@ -4683,6 +4711,32 @@
    "status": {}
   },
   "ok": true,
+  "pointerScalars": [
+   "metadata.deletionGracePeriodSeconds",
+   "spec.volumes.0.ephemeral.volumeClaimTemplate.metadata.deletionGracePeriodSeconds",
+   "spec.volumes.0.ephemeral.volumeClaimTemplate.spec.storageClassName",
+   "spec.volumes.0.ephemeral.volumeClaimTemplate.spec.volumeMode",
+   "spec.volumes.0.ephemeral.volumeClaimTemplate.spec.volumeAttributesClassName",
+   "spec.containers.0.restartPolicy",
+   "spec.terminationGracePeriodSeconds",
+   "spec.activeDeadlineSeconds",
+   "spec.automountServiceAccountToken",
+   "spec.shareProcessNamespace",
+   "spec.securityContext.runAsUser",
+   "spec.securityContext.runAsGroup",
+   "spec.securityContext.runAsNonRoot",
+   "spec.securityContext.supplementalGroupsPolicy",
+   "spec.securityContext.fsGroup",
+   "spec.securityContext.fsGroupChangePolicy",
+   "spec.securityContext.seLinuxChangePolicy",
+   "spec.priority",
+   "spec.runtimeClassName",
+   "spec.enableServiceLinks",
+   "spec.preemptionPolicy",
+   "spec.setHostnameAsFQDN",
+   "spec.hostUsers",
+   "spec.hostnameOverride"
+  ],
   "valueStructs": [
    "metadata",
    "spec",
@@ -4782,6 +4836,38 @@
    }
   },
   "ok": true,
+  "pointerScalars": [
+   "metadata.deletionGracePeriodSeconds",
+   "spec.replicas",
+   "spec.template.metadata.deletionGracePeriodSeconds",
+   "spec.template.spec.containers.0.restartPolicy",
+   "spec.template.spec.terminationGracePeriodSeconds",
+   "spec.template.spec.activeDeadlineSeconds",
+   "spec.template.spec.automountServiceAccountToken",
+   "spec.template.spec.shareProcessNamespace",
+   "spec.template.spec.securityContext.runAsUser",
+   "spec.template.spec.securityContext.runAsGroup",
+   "spec.template.spec.securityContext.runAsNonRoot",
+   "spec.template.spec.securityContext.supplementalGroupsPolicy",
+   "spec.template.spec.securityContext.fsGroup",
+   "spec.template.spec.securityContext.fsGroupChangePolicy",
+   "spec.template.spec.securityContext.seLinuxChangePolicy",
+   "spec.template.spec.priority",
+   "spec.template.spec.runtimeClassName",
+   "spec.template.spec.enableServiceLinks",
+   "spec.template.spec.preemptionPolicy",
+   "spec.template.spec.setHostnameAsFQDN",
+   "spec.template.spec.hostUsers",
+   "spec.template.spec.hostnameOverride",
+   "spec.volumeClaimTemplates.0.metadata.deletionGracePeriodSeconds",
+   "spec.volumeClaimTemplates.0.spec.storageClassName",
+   "spec.volumeClaimTemplates.0.spec.volumeMode",
+   "spec.volumeClaimTemplates.0.spec.volumeAttributesClassName",
+   "spec.volumeClaimTemplates.0.status.currentVolumeAttributesClassName",
+   "spec.updateStrategy.rollingUpdate.partition",
+   "spec.revisionHistoryLimit",
+   "status.collisionCount"
+  ],
   "valueStructs": [
    "metadata",
    "spec",
@@ -4796,6 +4882,474 @@
    "spec.volumeClaimTemplates.0.spec.resources",
    "spec.volumeClaimTemplates.0.status",
    "spec.updateStrategy",
+   "status"
+  ]
+ },
+ {
+  "id": "resourcequota/round-neg-sub-milli",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "ResourceQuota",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "hard": {
+     "cpu": "-1m"
+    }
+   },
+   "status": {}
+  },
+  "ok": true,
+  "pointerScalars": [
+   "metadata.deletionGracePeriodSeconds"
+  ],
+  "valueStructs": [
+   "metadata",
+   "spec",
+   "status"
+  ]
+ },
+ {
+  "id": "resourcequota/round-neg-milli",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "ResourceQuota",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "hard": {
+     "cpu": "-1m"
+    }
+   },
+   "status": {}
+  },
+  "ok": true,
+  "pointerScalars": [
+   "metadata.deletionGracePeriodSeconds"
+  ],
+  "valueStructs": [
+   "metadata",
+   "spec",
+   "status"
+  ]
+ },
+ {
+  "id": "resourcequota/round-neg-over-milli",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "ResourceQuota",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "hard": {
+     "cpu": "-1001m"
+    }
+   },
+   "status": {}
+  },
+  "ok": true,
+  "pointerScalars": [
+   "metadata.deletionGracePeriodSeconds"
+  ],
+  "valueStructs": [
+   "metadata",
+   "spec",
+   "status"
+  ]
+ },
+ {
+  "id": "resourcequota/round-zero",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "ResourceQuota",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "hard": {
+     "cpu": "0"
+    }
+   },
+   "status": {}
+  },
+  "ok": true,
+  "pointerScalars": [
+   "metadata.deletionGracePeriodSeconds"
+  ],
+  "valueStructs": [
+   "metadata",
+   "spec",
+   "status"
+  ]
+ },
+ {
+  "id": "resourcequota/round-zero-decimal",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "ResourceQuota",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "hard": {
+     "cpu": "0"
+    }
+   },
+   "status": {}
+  },
+  "ok": true,
+  "pointerScalars": [
+   "metadata.deletionGracePeriodSeconds"
+  ],
+  "valueStructs": [
+   "metadata",
+   "spec",
+   "status"
+  ]
+ },
+ {
+  "id": "resourcequota/round-zero-milli",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "ResourceQuota",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "hard": {
+     "cpu": "0"
+    }
+   },
+   "status": {}
+  },
+  "ok": true,
+  "pointerScalars": [
+   "metadata.deletionGracePeriodSeconds"
+  ],
+  "valueStructs": [
+   "metadata",
+   "spec",
+   "status"
+  ]
+ },
+ {
+  "id": "resourcequota/round-zero-binary",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "ResourceQuota",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "hard": {
+     "cpu": "0"
+    }
+   },
+   "status": {}
+  },
+  "ok": true,
+  "pointerScalars": [
+   "metadata.deletionGracePeriodSeconds"
+  ],
+  "valueStructs": [
+   "metadata",
+   "spec",
+   "status"
+  ]
+ },
+ {
+  "id": "resourcequota/round-milli",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "ResourceQuota",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "hard": {
+     "cpu": "1m"
+    }
+   },
+   "status": {}
+  },
+  "ok": true,
+  "pointerScalars": [
+   "metadata.deletionGracePeriodSeconds"
+  ],
+  "valueStructs": [
+   "metadata",
+   "spec",
+   "status"
+  ]
+ },
+ {
+  "id": "resourcequota/round-milli-trailing-zero",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "ResourceQuota",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "hard": {
+     "cpu": "1m"
+    }
+   },
+   "status": {}
+  },
+  "ok": true,
+  "pointerScalars": [
+   "metadata.deletionGracePeriodSeconds"
+  ],
+  "valueStructs": [
+   "metadata",
+   "spec",
+   "status"
+  ]
+ },
+ {
+  "id": "resourcequota/round-over-milli",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "ResourceQuota",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "hard": {
+     "cpu": "2m"
+    }
+   },
+   "status": {}
+  },
+  "ok": true,
+  "pointerScalars": [
+   "metadata.deletionGracePeriodSeconds"
+  ],
+  "valueStructs": [
+   "metadata",
+   "spec",
+   "status"
+  ]
+ },
+ {
+  "id": "resourcequota/round-nano",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "ResourceQuota",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "hard": {
+     "cpu": "1m"
+    }
+   },
+   "status": {}
+  },
+  "ok": true,
+  "pointerScalars": [
+   "metadata.deletionGracePeriodSeconds"
+  ],
+  "valueStructs": [
+   "metadata",
+   "spec",
+   "status"
+  ]
+ },
+ {
+  "id": "resourcequota/round-micro",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "ResourceQuota",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "hard": {
+     "cpu": "1m"
+    }
+   },
+   "status": {}
+  },
+  "ok": true,
+  "pointerScalars": [
+   "metadata.deletionGracePeriodSeconds"
+  ],
+  "valueStructs": [
+   "metadata",
+   "spec",
+   "status"
+  ]
+ },
+ {
+  "id": "resourcequota/round-huge-exp",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "ResourceQuota",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "hard": {
+     "cpu": "1e30"
+    }
+   },
+   "status": {}
+  },
+  "ok": true,
+  "pointerScalars": [
+   "metadata.deletionGracePeriodSeconds"
+  ],
+  "valueStructs": [
+   "metadata",
+   "spec",
+   "status"
+  ]
+ },
+ {
+  "id": "resourcequota/round-huge-digits",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "ResourceQuota",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "hard": {
+     "cpu": "9999999999999999999"
+    }
+   },
+   "status": {}
+  },
+  "ok": true,
+  "pointerScalars": [
+   "metadata.deletionGracePeriodSeconds"
+  ],
+  "valueStructs": [
+   "metadata",
+   "spec",
+   "status"
+  ]
+ },
+ {
+  "id": "resourcequota/round-huge-fraction",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "ResourceQuota",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "hard": {
+     "cpu": "9999999999999999999001m"
+    }
+   },
+   "status": {}
+  },
+  "ok": true,
+  "pointerScalars": [
+   "metadata.deletionGracePeriodSeconds"
+  ],
+  "valueStructs": [
+   "metadata",
+   "spec",
+   "status"
+  ]
+ },
+ {
+  "id": "resourcequota/round-binary",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "ResourceQuota",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "hard": {
+     "cpu": "1536Mi"
+    }
+   },
+   "status": {}
+  },
+  "ok": true,
+  "pointerScalars": [
+   "metadata.deletionGracePeriodSeconds"
+  ],
+  "valueStructs": [
+   "metadata",
+   "spec",
+   "status"
+  ]
+ },
+ {
+  "id": "resourcequota/round-binary-small",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "ResourceQuota",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "hard": {
+     "cpu": "103m"
+    }
+   },
+   "status": {}
+  },
+  "ok": true,
+  "pointerScalars": [
+   "metadata.deletionGracePeriodSeconds"
+  ],
+  "valueStructs": [
+   "metadata",
+   "spec",
+   "status"
+  ]
+ },
+ {
+  "id": "resourcequota/round-binary-large",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "ResourceQuota",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "hard": {
+     "cpu": "9223372036854775807"
+    }
+   },
+   "status": {}
+  },
+  "ok": true,
+  "pointerScalars": [
+   "metadata.deletionGracePeriodSeconds"
+  ],
+  "valueStructs": [
+   "metadata",
+   "spec",
    "status"
   ]
  },

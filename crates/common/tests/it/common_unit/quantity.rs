@@ -35,6 +35,30 @@ mod tests {
         // A non-zero quantity smaller than the target scale rounds up away
         // from zero rather than dividing to 0.
         assert_eq!(parse("1e-400").value(), 1);
+        // `ParseQuantity` caps BinarySI at MaxInt64 and rounds to Nano
+        // (quantity.go:362-381).
+        assert_eq!(parse("8Ei").value(), i128::from(i64::MAX));
+        assert_eq!(parse("-8Ei").value(), -i128::from(i64::MAX));
+        // A product wider than i128 is still only capped.
+        let wide = "17014118346046923173168730371588410572.7Ki";
+        assert_eq!(parse(wide).value(), i128::from(i64::MAX));
+        assert_eq!(parse(&format!("-{wide}")).value(), -i128::from(i64::MAX));
+        // And a wide product below the cap is kept, rounded up to Nano.
+        assert_eq!(
+            parse("1.0000000000000000000000000000000000001Ei").value(),
+            (1i128 << 60) + 1
+        );
+        assert_eq!(parse("0.1n").canonical_string(), "1n");
+        // A BinarySI amount between zero and one becomes DecimalSI
+        // (quantity.go:383-386); zero is neither rounded nor converted.
+        for s in ["0.0001Ki", "-0.0001Ki"] {
+            assert_eq!(parse(s).format(), Format::DecimalSI);
+        }
+        assert_eq!(parse("0.0001Ki").canonical_string(), "102400u");
+        assert_eq!(parse("1Ki").format(), Format::BinarySI);
+        let zero = parse("0.0000000000Ki");
+        assert_eq!((zero.mantissa, zero.scale), (0, -10));
+        assert_eq!(zero.format(), Format::BinarySI);
         assert_eq!(parse("-1e-400").value(), -1);
         assert_eq!(parse("1e-400").milli_value(), 1);
         // Zero stays zero at any scale.

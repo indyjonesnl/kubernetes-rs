@@ -1865,4 +1865,34 @@ mod tests {
         );
         assert!(adopted.data.is_some(), "adoption must not drop data");
     }
+
+    /// `CreatePodTemplate` (daemon/util/daemonset_util.go:104-123) adds only
+    /// the generation and hash labels to the template's.
+    #[tokio::test]
+    async fn a_pod_has_the_template_labels_and_no_invented_ones() {
+        let storage = Arc::new(MemoryStorage::new());
+        let controller = DaemonSetController::new(storage.clone());
+        let node = make_test_node("test-node-1");
+        storage
+            .create("/registry/nodes/test-node-1", &node)
+            .await
+            .unwrap();
+        let mut ds = make_test_daemonset("web", "default");
+        ds.metadata.name = "node-web".to_string();
+        storage
+            .create("/registry/daemonsets/default/node-web", &ds)
+            .await
+            .unwrap();
+
+        controller.reconcile(&mut ds).await.unwrap();
+
+        let pods: Vec<Pod> = storage.list("/registry/pods/default/").await.unwrap();
+        assert_eq!(pods.len(), 1);
+        let labels = pods[0].metadata.labels.clone().unwrap();
+        assert_eq!(labels["app"], "web");
+        let mut keys: Vec<&str> = labels.keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        // No template generation annotation, so no generation label.
+        assert_eq!(keys, ["app", "controller-revision-hash"]);
+    }
 }

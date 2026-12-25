@@ -1042,14 +1042,14 @@ impl<S: Storage + 'static> CronJobController<S> {
         let cronjob_name = &cronjob.metadata.name;
         let job_name = job_name_for(cronjob_name, scheduled_time);
 
-        let mut labels = cronjob
+        // `copyLabels` (utils.go:233-239): the job template's labels only.
+        let labels = cronjob
             .spec
             .job_template
             .metadata
             .as_ref()
             .and_then(|m| m.labels.clone())
             .unwrap_or_default();
-        labels.insert("cronjob-name".to_string(), cronjob_name.clone());
 
         let mut annotations = cronjob
             .spec
@@ -1085,7 +1085,7 @@ impl<S: Storage + 'static> CronJobController<S> {
                 generation: None,
                 managed_fields: None,
                 namespace: Some(namespace.to_string()),
-                labels: Some(labels),
+                labels: (!labels.is_empty()).then_some(labels),
                 annotations,
                 uid: uuid::Uuid::new_v4().to_string(),
                 creation_timestamp: Some(chrono::Utc::now()),

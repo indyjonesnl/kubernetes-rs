@@ -1560,8 +1560,6 @@ impl<S: Storage + 'static> DaemonSetController<S> {
             .as_ref()
             .and_then(|m| m.labels.clone())
             .unwrap_or_default();
-        labels.insert("app".to_string(), daemonset_name.clone());
-        labels.insert("controller-uid".to_string(), daemonset.metadata.uid.clone());
         // Add controller-revision-hash label (computed from template)
         let template_hash = { Self::compute_template_hash(&daemonset.spec.template) };
         labels.insert("controller-revision-hash".to_string(), template_hash);

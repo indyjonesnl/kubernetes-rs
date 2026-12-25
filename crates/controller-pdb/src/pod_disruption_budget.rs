@@ -31,13 +31,14 @@ use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use futures::StreamExt;
 use kubernetes_rs_common::resources::service_account::ObjectReference;
 use kubernetes_rs_common::resources::{
-    CustomResource, CustomResourceDefinition, EventSource, EventType, IntOrString, Pod,
-    PodDisruptionBudget, PodDisruptionBudgetCondition, PodDisruptionBudgetStatus,
+    CustomResourceDefinition, EventSource, EventType, IntOrString, Pod, PodDisruptionBudget,
+    PodDisruptionBudgetCondition, PodDisruptionBudgetStatus,
 };
 use kubernetes_rs_common::types::{LabelSelector, OwnerReference, Phase, Selector};
 use kubernetes_rs_common::Error;
 use kubernetes_rs_storage::{
-    build_key, build_prefix, extract_key, EventRecorder, Storage, WatchEvent, WorkQueue,
+    build_key, build_prefix, extract_key, EventRecorder, ScaleResource, Storage, WatchEvent,
+    WorkQueue,
 };
 use kubernetes_rs_validation_base::metav1::{is_qualified_name, is_valid_label_value};
 use std::collections::HashMap;
@@ -630,18 +631,11 @@ impl<S: Storage + 'static> PodDisruptionBudgetController<S> {
         }))
     }
 
-    /// `getScaleController` (`disruption.go:337-380`): for any other owner kind,
-    /// ask its scale subresource. Upstream resolves the kind through a
-    /// `RESTMapper`, `Get`s `<resource>/scale` through the scale client and, on
-    /// NotFound, uses discovery (`implementsScale`) to tell "object gone" (nil)
-    /// from "kind has no scale subresource" (error).
-    ///
-    /// The equivalents here: the RESTMapper is the CRD list (plus the four
-    /// built-in scalable kinds); the scale client is a read of the object whose
-    /// replica count is the CRD's `subresources.scale.specReplicasPath`
-    /// (apiextensions `scaleFromCustomResource`,
-    /// `customresource/etcd.go:251-296`: an absent value reads as 0); and
-    /// `implementsScale` is "does that CRD version declare `subresources.scale`".
+    /// `getScaleController` (`disruption.go:371-421`): for any other owner
+    /// kind, map it with the RESTMapper and `Get` its scale subresource; on
+    /// NotFound, `implementsScale` tells "object gone" (nil) from "kind has no
+    /// scale subresource" (error). `scale_mappings` / `get_scale` are the
+    /// mapper and the scale client.
     async fn get_scale_controller(
         &self,
         controller_ref: &OwnerReference,
@@ -649,104 +643,73 @@ impl<S: Storage + 'static> PodDisruptionBudgetController<S> {
     ) -> kubernetes_rs_common::Result<Option<ControllerAndScale>> {
         let (group, version) = parse_group_version(&controller_ref.api_version)?;
 
-        // Built-in kinds that implement /scale (a pod owned directly by one).
-        let builtin = match (group.as_str(), controller_ref.kind.as_str()) {
-            ("apps", "Deployment") => Some("deployments"),
-            ("apps", "ReplicaSet") => Some("replicasets"),
-            ("apps", "StatefulSet") => Some("statefulsets"),
-            ("", "ReplicationController") => Some("replicationcontrollers"),
-            _ => None,
-        };
-        if let Some(resource) = builtin {
-            let Some(obj) = self
-                .get_workload(resource, namespace, &controller_ref.name)
-                .await
-            else {
-                return Ok(None);
-            };
-            if json_uid(&obj) != controller_ref.uid {
-                return Ok(None);
-            }
-            return Ok(Some(ControllerAndScale {
-                uid: controller_ref.uid.clone(),
-                scale: json_replicas(&obj),
-            }));
-        }
-
-        // `mapper.RESTMapping(gk, version)`: no CRD means no mapping.
-        let crds: Vec<CustomResourceDefinition> = self
+        // `mapper.RESTMapping(gk, version)`.
+        let resource = self
             .storage
-            .list(&build_prefix("customresourcedefinitions", None))
-            .await?;
-        let no_match = || {
-            Error::InvalidResource(format!(
-                "no matches for kind {:?} in version {:?}",
-                controller_ref.kind, controller_ref.api_version
-            ))
-        };
-        let crd = crds
+            .scale_mappings(&group, &controller_ref.kind)
+            .await?
             .into_iter()
-            .find(|c| c.spec.group == group && c.spec.names.kind == controller_ref.kind)
-            .ok_or_else(no_match)?;
-        let crd_version = crd
-            .spec
-            .versions
-            .iter()
-            .find(|v| v.name == version)
-            .ok_or_else(no_match)?;
-        let gr = format!("{}.{}", crd.spec.names.plural, group);
-        // Without a scale subresource the scale `Get` is NotFound and
-        // `implementsScale` is false.
-        let Some(scale) = crd_version
-            .subresources
-            .as_ref()
-            .and_then(|s| s.scale.as_ref())
-        else {
-            return Err(Error::InvalidResource(format!(
-                "{gr} does not implement the scale subresource"
-            )));
-        };
+            .find(|m| m.version == version)
+            .ok_or_else(|| {
+                Error::InvalidResource(format!(
+                    "no matches for kind {:?} in version {:?}",
+                    controller_ref.kind, controller_ref.api_version
+                ))
+            })?;
 
-        let resource_type = format!("{}_{}", group.replace('.', "_"), crd.spec.names.plural);
-        let cr: CustomResource = match self
+        let scale = match self
             .storage
-            .get(&build_key(
-                &resource_type,
-                Some(namespace),
-                &controller_ref.name,
-            ))
+            .get_scale(&resource, namespace, &controller_ref.name)
             .await
         {
-            Ok(cr) => cr,
-            // NotFound on a kind that does implement scale: the object is gone.
-            Err(Error::NotFound(_)) => return Ok(None),
+            Ok(scale) => scale,
+            Err(Error::NotFound(_)) => {
+                if self.implements_scale(&resource).await? {
+                    return Ok(None);
+                }
+                let gr = if resource.group.is_empty() {
+                    resource.resource
+                } else {
+                    format!("{}.{}", resource.resource, resource.group)
+                };
+                return Err(Error::InvalidResource(format!(
+                    "{gr} does not implement the scale subresource"
+                )));
+            }
             Err(e) => return Err(e),
         };
-        if cr.metadata.uid != controller_ref.uid {
+        if scale["metadata"]["uid"].as_str() != Some(controller_ref.uid.as_str()) {
             return Ok(None);
         }
-
-        let mut doc = serde_json::Map::new();
-        if let Some(s) = cr.spec {
-            doc.insert("spec".to_string(), s);
-        }
-        if let Some(s) = cr.status {
-            doc.insert("status".to_string(), s);
-        }
-        let doc = serde_json::Value::Object(doc);
-        let replicas = match resolve_json_path(&doc, &scale.spec_replicas_path) {
-            None => 0,
-            Some(v) => v.as_i64().ok_or_else(|| {
-                Error::InvalidResource(format!(
-                    "{} accessor error: {v} is of the type {}, expected int64",
-                    scale.spec_replicas_path,
-                    json_type_name(v)
-                ))
-            })? as i32,
-        };
         Ok(Some(ControllerAndScale {
             uid: controller_ref.uid.clone(),
-            scale: replicas,
+            scale: scale["spec"]["replicas"].as_i64().unwrap_or(0) as i32,
+        }))
+    }
+
+    /// `implementsScale` (`disruption.go:423-441`). The built-in kinds with a
+    /// scale serve it; a custom resource does if its CRD version declares
+    /// `subresources.scale`.
+    async fn implements_scale(
+        &self,
+        resource: &ScaleResource,
+    ) -> kubernetes_rs_common::Result<bool> {
+        if matches!(
+            (resource.group.as_str(), resource.resource.as_str()),
+            ("", "replicationcontrollers")
+                | ("apps", "deployments" | "replicasets" | "statefulsets")
+        ) {
+            return Ok(true);
+        }
+        let name = format!("{}.{}", resource.resource, resource.group);
+        let key = build_key("customresourcedefinitions", None, &name);
+        let crd: CustomResourceDefinition = match self.storage.get(&key).await {
+            Ok(crd) => crd,
+            Err(Error::NotFound(_)) => return Ok(false),
+            Err(e) => return Err(e),
+        };
+        Ok(crd.spec.versions.iter().any(|v| {
+            v.name == resource.version && v.subresources.as_ref().is_some_and(|s| s.scale.is_some())
         }))
     }
 
@@ -1196,34 +1159,6 @@ fn json_replicas(obj: &serde_json::Value) -> i32 {
         .and_then(|r| r.as_i64())
         .map(|r| r as i32)
         .unwrap_or(1)
-}
-
-fn json_type_name(v: &serde_json::Value) -> &'static str {
-    match v {
-        serde_json::Value::Null => "nil",
-        serde_json::Value::Bool(_) => "bool",
-        serde_json::Value::Number(_) => "float64",
-        serde_json::Value::String(_) => "string",
-        serde_json::Value::Array(_) => "[]interface {}",
-        serde_json::Value::Object(_) => "map[string]interface {}",
-    }
-}
-
-/// Resolve a dot-prefixed JSONPath (e.g. `.spec.replicas`) against a JSON
-/// object: the dotted-field subset CRD `specReplicasPath` is allowed to use.
-pub fn resolve_json_path<'a>(
-    doc: &'a serde_json::Value,
-    path: &str,
-) -> Option<&'a serde_json::Value> {
-    let trimmed = path.strip_prefix('.').unwrap_or(path);
-    let mut cur = doc;
-    for segment in trimmed.split('.') {
-        if segment.is_empty() {
-            return None;
-        }
-        cur = cur.get(segment)?;
-    }
-    Some(cur)
 }
 
 /// `nonTerminatingPodHasStaleDisruptionCondition` (`disruption.go:1046-1062`):

@@ -471,6 +471,7 @@ mod tests {
 
     /// `MountDevice`'s option list (`attacher.go:124-130`).
     #[test]
+    #[serial_test::serial]
     fn device_mount_options_add_selinux_context() {
         use kubernetes_rs_kubelet_volume::volume_plugins::iscsi::attacher::device_mount_options;
         assert!(device_mount_options(false, "").is_empty());

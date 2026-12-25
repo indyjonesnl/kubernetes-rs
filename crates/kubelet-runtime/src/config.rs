@@ -847,6 +847,11 @@ pub struct KubeletConfiguration {
     )]
     pub provider_id: Option<String>,
 
+    /// `podCIDR` (types.go:383): the pod IP range of a standalone node. In a
+    /// cluster the Node's `spec.podCIDRs` replace it.
+    #[serde(default, rename = "podCIDR", skip_serializing_if = "Option::is_none")]
+    pub pod_cidr: Option<String>,
+
     /// `containerRuntimeEndpoint` (v1beta1/types.go:908): the CRI socket of
     /// the runtime.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1523,6 +1528,7 @@ impl Default for KubeletConfiguration {
             register_with_taints: None,
             register_node: None,
             provider_id: None,
+            pod_cidr: None,
             container_runtime_endpoint: None,
         }
     }
@@ -2790,6 +2796,14 @@ pub fn resolve_provider_id(
 ) -> Option<String> {
     flag.or_else(|| file.and_then(|c| c.provider_id.as_deref()))
         .filter(|id| !id.is_empty())
+        .map(str::to_string)
+}
+
+/// `--pod-cidr` over `podCIDR` in the config file (options.go:461); empty is
+/// unset.
+pub fn resolve_pod_cidr(flag: Option<&str>, file: Option<&KubeletConfiguration>) -> Option<String> {
+    flag.or_else(|| file.and_then(|c| c.pod_cidr.as_deref()))
+        .filter(|cidr| !cidr.is_empty())
         .map(str::to_string)
 }
 

@@ -844,6 +844,30 @@ mod healthz_server_flag_tests {
         }
     }
 
+    /// `--pod-cidr` over `podCIDR` (options.go:461, types.go:383); empty is
+    /// unset.
+    #[test]
+    fn the_pod_cidr_comes_from_the_flag_then_the_file() {
+        let file = config("podCIDR: 10.1.0.0/24\n");
+        for (flags, file, want) in [
+            (&[][..], None, None),
+            (&[], Some(&file), Some("10.1.0.0/24")),
+            (
+                &["--pod-cidr=10.2.0.0/24"],
+                Some(&file),
+                Some("10.2.0.0/24"),
+            ),
+            (&["--pod-cidr="], Some(&file), None),
+        ] {
+            let args = parse(flags);
+            assert_eq!(
+                config::resolve_pod_cidr(args.pod_cidr.as_deref(), file).as_deref(),
+                want,
+                "{flags:?}"
+            );
+        }
+    }
+
     /// `ValidateKubeletConfiguration` (validation.go:78-80).
     #[test]
     fn an_out_of_range_port_is_invalid() {

@@ -345,6 +345,10 @@ pub struct Args {
     #[arg(long)]
     pub cloud_provider: Option<String>,
 
+    /// Cloud-shared, service-controller and content-type flags.
+    #[command(flatten)]
+    pub cloud_shared_flags: crate::flags_cloud_shared::CloudSharedFlags,
+
     /// Cluster name (`--cluster-name`).
     #[arg(long, default_value = "kubernetes-rs")]
     pub cluster_name: String,
@@ -757,6 +761,7 @@ impl Args {
             .map(|(_, n)| n)
             .collect();
         out.extend(self.sync_period_volume_flags.given());
+        out.extend(self.cloud_shared_flags.given());
         out
     }
 }
@@ -1297,6 +1302,11 @@ pub async fn run_cli() -> Result<()> {
                 "cloud provider {name:?} was specified, but built-in cloud providers are disabled. Please set --cloud-provider=external and migrate to an external cloud provider"
             );
         }
+    }
+    // options.go `Validate()`: the CIDR allocator.
+    let cloud_shared_errs = args.cloud_shared_flags.validate();
+    if !cloud_shared_errs.is_empty() {
+        anyhow::bail!("invalid flags: {}", cloud_shared_errs.join("; "));
     }
     // options.go `Validate()`: endpoint-family bounds.
     let endpoint_flags_errs = args.endpoint_flags.validate();

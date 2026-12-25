@@ -360,6 +360,22 @@ enum Commands {
         #[arg(long = "force-conflicts")]
         force_conflicts: bool,
 
+        /// Selector (label query) to filter on.
+        #[arg(short = 'l', long)]
+        selector: Option<String>,
+
+        /// Select all resources in the namespace of the specified resource types.
+        #[arg(long)]
+        all: bool,
+
+        /// Delete resource objects that do not appear in the configs and are created by apply or create --save-config. Should be used with either -l or --all.
+        #[arg(long)]
+        prune: bool,
+
+        /// Overwrite the default allowlist with <group/version/kind> for --prune
+        #[arg(long, value_delimiter = ',')]
+        prune_allowlist: Vec<String>,
+
         /// Process the directory used in -f recursively
         #[arg(short = 'R', long)]
         recursive: bool,
@@ -2459,6 +2475,10 @@ async fn main() -> Result<()> {
             server_side,
             force,
             force_conflicts,
+            selector,
+            all,
+            prune,
+            prune_allowlist,
             recursive,
             field_manager,
             subresource,
@@ -2520,6 +2540,10 @@ async fn main() -> Result<()> {
                     // `cmdutil.GetValidationDirective`: `--validate` defaults to strict.
                     validate: validate.clone().or_else(|| Some("strict".to_string())),
                     recorder: recorder(record),
+                    selector,
+                    all,
+                    prune,
+                    prune_allowlist,
                 };
                 commands::apply::execute_with_options(&client, &options).await?;
             } else {

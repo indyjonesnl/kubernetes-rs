@@ -690,6 +690,7 @@ mod tests {
             output: Some("json".to_string()),
             validate: Some("strict".to_string()),
             recorder: Default::default(),
+            ..Default::default()
         };
         assert_eq!(opts.files.len(), 1);
         assert_eq!(opts.namespace, Some("prod".to_string()));

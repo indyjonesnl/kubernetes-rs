@@ -2,6 +2,7 @@ pub mod annotate;
 pub mod api_resources;
 pub mod api_versions;
 pub mod apply;
+pub mod apply_prune;
 pub mod attach;
 pub mod auth;
 pub mod autoscale;

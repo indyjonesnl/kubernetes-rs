@@ -3449,6 +3449,7 @@ dependencies = [
  "num-bigint",
  "prometheus",
  "regex",
+ "regex-syntax",
  "serde_json",
  "serial_test",
  "tokio",

@@ -33,6 +33,7 @@ mod tests {
     use kubernetes_rs_common::resources::PodSpec;
     use kubernetes_rs_common::types::{LabelSelector, OwnerReference, TypeMeta};
     use kubernetes_rs_controller_apps::replicaset::*;
+    use kubernetes_rs_controller_apps::replicaset_metrics;
     use kubernetes_rs_storage::memory::MemoryStorage;
     use kubernetes_rs_storage::Storage;
     use std::collections::HashMap;
@@ -1438,6 +1439,64 @@ mod tests {
                 case.name
             );
         }
+    }
+
+    /// `reportSortingDeletionAgeRatioMetric` (replica_set.go:885-903): each
+    /// Ready pod chosen for deletion is observed as its age over the age of
+    /// the youngest Ready pod, in whole numbers.
+    #[test]
+    fn sorting_deletion_age_ratio_is_observed_for_ready_pods() {
+        let rs = make_replicaset("foo", make_labels(&[("name", "foo")]), 1);
+        let now = chrono::Utc::now();
+        let ready = |name: &str, seconds: i64| {
+            let at = now - chrono::Duration::seconds(seconds);
+            let mut pod = ranked_pod(name, &rs, "node", Phase::Running, Some(at));
+            pod.metadata.creation_timestamp = Some(at);
+            pod
+        };
+        let old = ready("old", 1000);
+        let young = ready("young", 300);
+        let mut unready = ranked_pod("unready", &rs, "node", Phase::Running, None);
+        unready.metadata.creation_timestamp = Some(now - chrono::Duration::seconds(1));
+
+        // The unready pod is neither the youngest nor observed; 1000s/300s
+        // is 3.
+        assert_eq!(
+            sorting_deletion_age_ratios(&[&unready, &old, &young], 2, now),
+            vec![3.0]
+        );
+        assert_eq!(
+            sorting_deletion_age_ratios(&[&young, &old], 1, now),
+            vec![1.0]
+        );
+    }
+
+    /// The histogram is observed only when pods had to be ranked
+    /// (`getPodsToDelete`, replica_set.go:874-883).
+    #[test]
+    #[serial_test::serial]
+    fn ranked_scale_down_observes_the_age_ratio() {
+        let rs = make_replicaset("foo", make_labels(&[("name", "foo")]), 1);
+        let at = chrono::Utc::now() - chrono::Duration::seconds(300);
+        let pod = |name: &str| {
+            let mut pod = ranked_pod(name, &rs, "node", Phase::Running, Some(at));
+            pod.metadata.creation_timestamp = Some(at);
+            pod
+        };
+        let (a, b) = (pod("a"), pod("b"));
+        let observed = || {
+            replicaset_metrics::families()
+                .iter()
+                .find(|f| f.name() == "replicaset_controller_sorting_deletion_age_ratio")
+                .map(|f| f.get_metric()[0].get_histogram().get_sample_count())
+                .expect("family")
+        };
+
+        let before = observed();
+        get_pods_to_delete(&[&a, &b], &[&a, &b], 2);
+        assert_eq!(observed(), before, "all pods go: nothing was ranked");
+        get_pods_to_delete(&[&a, &b], &[&a, &b], 1);
+        assert_eq!(observed(), before + 1);
     }
 
     /// `TestRelatedPodsLookup` (replica_set_test.go:552-625).

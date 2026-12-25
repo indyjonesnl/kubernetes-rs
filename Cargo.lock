@@ -3577,6 +3577,7 @@ dependencies = [
  "kubernetes-rs-controller-core",
  "kubernetes-rs-controller-support",
  "kubernetes-rs-storage",
+ "prometheus",
  "rand 0.9.4",
  "serde",
  "serde_json",

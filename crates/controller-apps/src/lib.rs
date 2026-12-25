@@ -15,6 +15,7 @@ mod deployment_sync;
 pub mod deployment_util;
 pub mod pod_control;
 pub mod replicaset;
+pub mod replicaset_metrics;
 pub mod replicationcontroller;
 pub mod stateful_set_utils;
 pub mod statefulset;

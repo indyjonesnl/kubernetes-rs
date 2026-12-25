@@ -15,6 +15,7 @@ async-trait = { workspace = true }
 chrono.workspace = true
 fnv = "1.0"
 futures.workspace = true
+prometheus.workspace = true
 kubernetes-rs-common = { path = "../common", features = ["axum-support", "clap-support"] }
 kubernetes-rs-storage = { path = "../storage", features = ["api-client"] }
 rand = "0.9"

@@ -41,7 +41,7 @@
 //!   upstream at the revision (see `watch_inner`); the shared stream tracks
 //!   bookmark revisions and resumes from them.
 
-use crate::{ScaleResource, Storage, WatchEvent, WatchStream};
+use crate::{ScaleResource, ServerResource, ServerResources, Storage, WatchEvent, WatchStream};
 use async_trait::async_trait;
 use futures::StreamExt;
 use kubernetes_rs_client::api_status::{
@@ -770,6 +770,72 @@ impl Storage for ApiStorage {
         let body = serde_json::to_value(value).map_err(Error::Serialization)?;
         let updated: Value = self.client.put(&path, &body).await.map_err(map_write_err)?;
         serde_json::from_value(updated).map_err(Error::Serialization)
+    }
+
+    /// `ServerPreferredResources` (client-go/discovery/discovery_client.go):
+    /// every resource once per group, at the group's preferred version when
+    /// that serves it. A group/version that cannot be read is reported, not
+    /// dropped silently; without the group list there is no answer.
+    async fn server_preferred_resources(&self) -> Result<Option<ServerResources>> {
+        let groups: Value = self.reader().get("/apis").await.map_err(map_get_err)?;
+        // (group, preferred version, versions)
+        let mut wanted = vec![(String::new(), "v1".to_string(), vec!["v1".to_string()])];
+        for group in groups["groups"].as_array().into_iter().flatten() {
+            let Some(name) = group["name"].as_str() else {
+                continue;
+            };
+            let preferred = group["preferredVersion"]["version"]
+                .as_str()
+                .unwrap_or_default();
+            let versions = group["versions"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|v| v["version"].as_str().map(str::to_string))
+                .collect();
+            wanted.push((name.to_string(), preferred.to_string(), versions));
+        }
+        let mut found = ServerResources::default();
+        for (group, preferred, versions) in wanted {
+            let mut selected = std::collections::BTreeMap::new();
+            for version in versions {
+                let root = if group.is_empty() {
+                    format!("/api/{version}")
+                } else {
+                    format!("/apis/{group}/{version}")
+                };
+                let Ok(list) = self.reader().get::<Value>(&root).await else {
+                    found.failed_group_versions.push((group.clone(), version));
+                    continue;
+                };
+                for resource in list["resources"].as_array().into_iter().flatten() {
+                    let Some(name) = resource["name"].as_str().filter(|n| !n.contains('/')) else {
+                        continue;
+                    };
+                    if selected.contains_key(name) && version != preferred {
+                        continue;
+                    }
+                    let verbs = resource["verbs"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|v| v.as_str().map(str::to_string))
+                        .collect();
+                    selected.insert(
+                        name.to_string(),
+                        ServerResource {
+                            group: group.clone(),
+                            version: version.clone(),
+                            name: name.to_string(),
+                            namespaced: resource["namespaced"] == true,
+                            verbs,
+                        },
+                    );
+                }
+            }
+            found.resources.extend(selected.into_values());
+        }
+        Ok(Some(found))
     }
 
     /// The `DiscoveryRESTMapper`'s `RESTMappings` (restmapper/discovery.go):

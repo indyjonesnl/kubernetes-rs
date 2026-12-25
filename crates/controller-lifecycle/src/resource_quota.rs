@@ -1,3 +1,8 @@
+use crate::gc_monitors::GroupResource;
+use crate::resource_quota_monitor::{
+    builtin_resources, matches_resource, monitored_resources, storage_segment, MonitoredResource,
+    MONITOR_SYNC_PERIOD,
+};
 use anyhow::Result;
 use chrono::Utc;
 use kubernetes_rs_common::feature_gates::{enabled, Feature};
@@ -9,6 +14,7 @@ use kubernetes_rs_controller_core::worker_pool::spawn_workers;
 use kubernetes_rs_storage::{build_key, build_prefix, extract_key, Storage, WorkQueue};
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Duration;
 use tracing::{debug, error, info};
 
 /// Compute keys the pod evaluator tracks, each defaulted to zero before the
@@ -32,67 +38,65 @@ const QUOTA_COMPUTE_KEYS: &[&str] = &[
     "limits.ephemeral-storage",
 ];
 
-/// Poll one *auxiliary* watch stream, retiring it when it ends or errors.
+/// One monitor's events, tagged with its resource index and ending in a `None`
+/// marker.
 ///
-/// `WatchStream` is built on `futures::stream::unfold`, which **panics** when
-/// polled after it has returned `Poll::Ready(None)`:
-///
-/// ```text
-/// thread 'tokio-rt-worker' panicked at futures-util/src/stream/unfold.rs:108:21:
-/// Unfold must not be polled after it returned `Poll::Ready(None)`
-/// ```
-///
-/// The usage-driving watches (pods, services, configmaps, secrets, PVCs) live in
-/// the same `select!` as the ResourceQuota watch. Matching only `Some(Ok(ev))`
-/// and ignoring `None` left the arm enabled, so the next loop iteration polled an
-/// exhausted stream and panicked — killing the whole controller task, because
-/// `tokio::spawn` swallows panics. Quota `status.used` then stopped being
-/// published until the controller-manager was restarted (#1775; the panic was
-/// observed live twice, each time in the burst of "Watch stream ended,
-/// reconnecting" that follows an api-server disconnect).
-///
-/// Taking the stream out of the `Option` on termination is what makes the arm's
-/// `if aux.is_some()` guard disable it — the same "resync/reconnect rather than
-/// re-poll a dead stream" property upstream gets from a reflector's
-/// ListAndWatch loop (`k8s.io/client-go/tools/cache/reflector.go`).
-///
-/// Returns `Some(event)` while the stream is alive, `None` once it has been
-/// retired (the caller should reconnect).
-pub async fn next_aux_event(
-    aux: &mut Option<kubernetes_rs_storage::WatchStream>,
-    what: &str,
-) -> Option<kubernetes_rs_storage::WatchEvent> {
+/// A `WatchStream` is a `futures::stream::unfold`, which panics when polled
+/// after it returned `Poll::Ready(None)` (#1775: that killed the controller and
+/// froze every `status.used`). `chain` drops an exhausted stream instead of
+/// polling it again.
+pub fn monitor_events(
+    index: usize,
+    watch: kubernetes_rs_storage::WatchStream,
+) -> futures::stream::BoxStream<
+    'static,
+    (
+        usize,
+        Option<kubernetes_rs_common::Result<kubernetes_rs_storage::WatchEvent>>,
+    ),
+> {
     use futures::StreamExt;
 
-    let stream = aux.as_mut()?;
-    match stream.next().await {
-        Some(Ok(ev)) => Some(ev),
-        Some(Err(e)) => {
-            tracing::warn!(
-                "{} watch error: {} — retiring the stream, will reconnect",
-                what,
-                e
-            );
-            *aux = None;
-            None
-        }
-        None => {
-            tracing::warn!(
-                "{} watch stream ended — retiring the stream, will reconnect",
-                what
-            );
-            *aux = None;
-            None
-        }
-    }
+    watch
+        .map(move |ev| (index, Some(ev)))
+        .chain(futures::stream::once(async move { (index, None) }))
+        .boxed()
+}
+
+/// The resources of each container status and init container status, by name.
+type StatusResources = [HashMap<String, serde_json::Value>; 2];
+
+fn status_resources(pod: &Pod) -> StatusResources {
+    let Some(status) = pod.status.as_ref() else {
+        return Default::default();
+    };
+    [&status.container_statuses, &status.init_container_statuses].map(|statuses| {
+        statuses
+            .iter()
+            .flatten()
+            .map(|c| {
+                let resources = serde_json::to_value(&c.resources).unwrap_or_default();
+                (c.name.clone(), resources)
+            })
+            .collect()
+    })
+}
+
+/// `hasResourcesChanged` (pkg/quota/v1/install/update_filter.go:63-77): a
+/// container present in both has other resources.
+fn resources_changed(old: &StatusResources, new: &StatusResources) -> bool {
+    old.iter().zip(new).any(|(old, new)| {
+        old.iter()
+            .any(|(name, r)| new.get(name).is_some_and(|n| n != r))
+    })
 }
 
 /// What the quota monitor remembers about an object between watch events, in
 /// place of the informer's `oldObj`.
 #[derive(Default)]
 pub struct ReplenishFilter {
-    /// pod key -> (still charged, quota-terminating, container resources signature)
-    pods: HashMap<String, (bool, bool, String)>,
+    /// pod key -> (still charged, quota-terminating, status resources)
+    pods: HashMap<String, (bool, bool, StatusResources)>,
     /// service key -> quota service type ("", "NodePort", "LoadBalancer")
     services: HashMap<String, &'static str>,
 }
@@ -111,12 +115,15 @@ impl ReplenishFilter {
     /// the hard limit (#2812: 3 pods under `pods=2`).
     ///
     /// Updates are only replenishing events when:
-    /// * pods: the quota scope changed (`IsTerminating`), a container's
-    ///   resources changed, or the pod stopped being charged
+    /// * pods: the quota scope changed (`IsTerminating`), a container status's
+    ///   resources changed (`InPlacePodVerticalScaling`), or the pod stopped
+    ///   being charged
     ///   (`QuotaV1Pod(old) && !QuotaV1Pod(new)`);
     /// * services: `GetQuotaServiceType` changed;
-    /// * PVCs: always (upstream's `RequiresQuotaReplenish` fields are not
-    ///   modelled, so this stays conservative);
+    /// * PVCs: always. `RequiresQuotaReplenish`
+    ///   (core/persistent_volume_claims.go:276-290) compares the pointers
+    ///   `AllocatedResources.Storage()` returns, which always differ, and its
+    ///   gate `RecoverVolumeExpansionFailure` is locked on since 1.34;
     /// * configmaps, secrets and the rest: never (the filter returns false).
     ///
     /// An update for an object never seen before (no `oldObj`) enqueues.
@@ -138,18 +145,7 @@ impl ReplenishFilter {
                 let new = (
                     quota::is_quota_charged(&pod, Utc::now()),
                     quota::is_terminating(&pod),
-                    pod.spec
-                        .as_ref()
-                        .and_then(|s| {
-                            serde_json::to_string(
-                                &s.containers
-                                    .iter()
-                                    .map(|c| &c.resources)
-                                    .collect::<Vec<_>>(),
-                            )
-                            .ok()
-                        })
-                        .unwrap_or_default(),
+                    status_resources(&pod),
                 );
                 let old = self.pods.insert(key, new.clone());
                 if is_add {
@@ -157,7 +153,12 @@ impl ReplenishFilter {
                 }
                 match old {
                     None => true,
-                    Some(o) => o.1 != new.1 || o.2 != new.2 || (o.0 && !new.0),
+                    Some(o) => {
+                        (enabled(Feature::InPlacePodVerticalScaling)
+                            && resources_changed(&o.2, &new.2))
+                            || o.1 != new.1
+                            || (o.0 && !new.0)
+                    }
                 }
             }
             ("services", WatchEvent::Added(_, v) | WatchEvent::Modified(_, v)) => {
@@ -185,6 +186,33 @@ impl ReplenishFilter {
 /// pkg/controller/resourcequota/config/v1alpha1/defaults.go:37-38, launched at cmd/kube-controller-manager/app/core.go:621.
 const CONCURRENT_RESOURCE_QUOTA_SYNCS: usize = 5;
 
+/// Upstream `--resource-quota-sync-period` default,
+/// pkg/controller/resourcequota/config/v1alpha1/defaults.go:31-33.
+const RESOURCE_QUOTA_SYNC_PERIOD: Duration = Duration::from_secs(5 * 60);
+
+/// The monitors' events, merged: the index of the monitored resource and its
+/// event, `None` once that watch ended. As upstream's `resourceChanges` queue
+/// (resource_quota_monitor.go:146-172), but over watches.
+type MonitorEvents = futures::stream::SelectAll<
+    futures::stream::BoxStream<
+        'static,
+        (
+            usize,
+            Option<kubernetes_rs_common::Result<kubernetes_rs_storage::WatchEvent>>,
+        ),
+    >,
+>;
+
+/// The next tick of an optional timer; pending forever without one.
+async fn next_tick(timer: &mut Option<tokio::time::Interval>) {
+    match timer {
+        Some(timer) => {
+            timer.tick().await;
+        }
+        None => std::future::pending().await,
+    }
+}
+
 /// ResourceQuotaController tracks resource usage per namespace and enforces quota limits.
 /// It:
 /// 1. Watches ResourceQuotas across all namespaces
@@ -194,12 +222,23 @@ pub struct ResourceQuotaController<S: Storage> {
     storage: Arc<S>,
     /// Workers draining the queue (`--concurrent-*-syncs`).
     workers: usize,
+    /// How often every quota is recalculated (`--resource-quota-sync-period`);
+    /// `None` disables it.
+    resync_period: Option<Duration>,
 }
 
 impl<S: Storage> ResourceQuotaController<S> {
     /// Set the worker count of `run`.
     pub fn with_workers(mut self, workers: usize) -> Self {
         self.workers = workers;
+        self
+    }
+
+    /// Set the full recalculation period; `None` disables it, as a
+    /// non-positive `--resource-quota-sync-period` does upstream
+    /// (resource_quota_controller.go:328-332).
+    pub fn with_resync_period(mut self, period: Option<Duration>) -> Self {
+        self.resync_period = period;
         self
     }
 }
@@ -209,6 +248,7 @@ impl<S: Storage + 'static> ResourceQuotaController<S> {
         Self {
             storage,
             workers: CONCURRENT_RESOURCE_QUOTA_SYNCS,
+            resync_period: Some(RESOURCE_QUOTA_SYNC_PERIOD),
         }
     }
 
@@ -229,57 +269,41 @@ impl<S: Storage + 'static> ResourceQuotaController<S> {
             }
         });
 
-        loop {
-            self.enqueue_all(&queue).await;
+        // What is monitored, kept across reconnects and failed discoveries.
+        let mut resources = builtin_resources();
 
+        loop {
             let prefix = build_prefix("resourcequotas", None);
             let watch_result = self.storage.watch(&prefix).await;
             let mut watch = match watch_result {
                 Ok(w) => w,
                 Err(e) => {
                     error!("Failed to establish watch: {}, retrying", e);
-                    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                    tokio::time::sleep(Duration::from_secs(5)).await;
                     continue;
                 }
             };
 
-            // Also watch resources whose lifecycle drives quota usage. When a
-            // pod (or other tracked resource) is created/updated/deleted we
-            // re-enqueue every quota in the affected namespace so status.used
-            // reflects the change quickly — without this, usage only refreshes
-            // on the 30s resync, which is what conformance tests probing the
-            // ResourceQuota lifecycle (pod create/delete → used updated) hit.
-            let mut pod_watch = self.storage.watch(&build_prefix("pods", None)).await.ok();
-            let mut svc_watch = self
-                .storage
-                .watch(&build_prefix("services", None))
-                .await
-                .ok();
-            let mut cm_watch = self
-                .storage
-                .watch(&build_prefix("configmaps", None))
-                .await
-                .ok();
-            let mut secret_watch = self
-                .storage
-                .watch(&build_prefix("secrets", None))
-                .await
-                .ok();
-            let mut pvc_watch = self
-                .storage
-                .watch(&build_prefix("persistentvolumeclaims", None))
-                .await
-                .ok();
+            // A monitor per quotable resource: a deletion (or a charge-changing
+            // update) re-enqueues the namespace's quotas that track it.
+            if let Ok(discovered) = monitored_resources(self.storage.as_ref(), &resources).await {
+                resources = discovered;
+            }
+            let (mut monitors, started) = self.start_monitors(&resources).await;
 
-            let mut claim_watch = self
-                .storage
-                .watch(&build_prefix("resourceclaims", None))
-                .await
-                .ok();
+            // List after watching, so no change falls between the two.
+            self.enqueue_all(&queue).await;
 
             let mut filter = ReplenishFilter::default();
-            let mut resync = tokio::time::interval(std::time::Duration::from_secs(30));
-            resync.tick().await;
+            // `wait.UntilWithContext(ctx, rq.enqueueAll, rq.resyncPeriod())`,
+            // the immediate run being the one above.
+            let mut resync = self.resync_period.map(|period| {
+                tokio::time::interval_at(tokio::time::Instant::now() + period, period)
+            });
+            let mut sync = tokio::time::interval_at(
+                tokio::time::Instant::now() + MONITOR_SYNC_PERIOD,
+                MONITOR_SYNC_PERIOD,
+            );
 
             let mut watch_broken = false;
             while !watch_broken {
@@ -300,109 +324,128 @@ impl<S: Storage + 'static> ResourceQuotaController<S> {
                             }
                         }
                     }
-                    event = next_aux_event(&mut pod_watch, "Pod"), if pod_watch.is_some() => {
+                    Some((index, event)) = monitors.next() => {
                         match event {
-                            Some(ev) => {
+                            Some(Ok(ev)) => {
                                 if filter.should_replenish(&ev) {
-                                    self.enqueue_quotas_for_event(&queue, &ev).await;
+                                    let resource = &resources[index].group_resource;
+                                    self.replenish_quota(&queue, resource, &extract_key(&ev))
+                                        .await;
                                 }
                             }
-                            // Stream retired inside next_aux_event; reconnect all
-                            // watches rather than run on with a dead one.
-                            None => watch_broken = true,
-                        }
-                    }
-                    event = next_aux_event(&mut svc_watch, "Service"), if svc_watch.is_some() => {
-                        match event {
-                            Some(ev) => {
-                                if filter.should_replenish(&ev) {
-                                    self.enqueue_quotas_for_event(&queue, &ev).await;
-                                }
+                            // Reconnect all watches rather than run on with
+                            // one missing.
+                            Some(Err(e)) => {
+                                let segment = &resources[index].segment;
+                                tracing::warn!("{segment} watch error: {e}, reconnecting");
+                                watch_broken = true;
                             }
-                            // Stream retired inside next_aux_event; reconnect all
-                            // watches rather than run on with a dead one.
-                            None => watch_broken = true,
-                        }
-                    }
-                    event = next_aux_event(&mut cm_watch, "ConfigMap"), if cm_watch.is_some() => {
-                        match event {
-                            Some(ev) => {
-                                if filter.should_replenish(&ev) {
-                                    self.enqueue_quotas_for_event(&queue, &ev).await;
-                                }
+                            None => {
+                                let segment = &resources[index].segment;
+                                tracing::warn!("{segment} watch ended, reconnecting");
+                                watch_broken = true;
                             }
-                            // Stream retired inside next_aux_event; reconnect all
-                            // watches rather than run on with a dead one.
-                            None => watch_broken = true,
                         }
                     }
-                    event = next_aux_event(&mut secret_watch, "Secret"), if secret_watch.is_some() => {
-                        match event {
-                            Some(ev) => {
-                                if filter.should_replenish(&ev) {
-                                    self.enqueue_quotas_for_event(&queue, &ev).await;
-                                }
-                            }
-                            // Stream retired inside next_aux_event; reconnect all
-                            // watches rather than run on with a dead one.
-                            None => watch_broken = true,
-                        }
-                    }
-                    event = next_aux_event(&mut pvc_watch, "PersistentVolumeClaim"), if pvc_watch.is_some() => {
-                        match event {
-                            Some(ev) => {
-                                if filter.should_replenish(&ev) {
-                                    self.enqueue_quotas_for_event(&queue, &ev).await;
-                                }
-                            }
-                            // Stream retired inside next_aux_event; reconnect all
-                            // watches rather than run on with a dead one.
-                            None => watch_broken = true,
-                        }
-                    }
-                    event = next_aux_event(&mut claim_watch, "ResourceClaim"), if claim_watch.is_some() => {
-                        match event {
-                            Some(ev) => {
-                                if filter.should_replenish(&ev) {
-                                    self.enqueue_quotas_for_event(&queue, &ev).await;
-                                }
-                            }
-                            None => watch_broken = true,
-                        }
-                    }
-                    _ = resync.tick() => {
+                    _ = next_tick(&mut resync) => {
                         self.enqueue_all(&queue).await;
+                    }
+                    // `rq.Sync`: follow the resources discovery reports.
+                    _ = sync.tick() => {
+                        watch_broken = started < resources.len()
+                            || monitored_resources(self.storage.as_ref(), &resources)
+                                .await
+                                .is_ok_and(|discovered| discovered != resources);
                     }
                 }
             }
         }
     }
 
-    /// Extract the namespace from a watched resource's storage key and
-    /// enqueue every ResourceQuota in that namespace for reconciliation.
+    /// `QuotaMonitor.SyncMonitors` + `StartMonitors`: the merged watches, and
+    /// how many of the resources are watched.
+    async fn start_monitors(&self, resources: &[MonitoredResource]) -> (MonitorEvents, usize) {
+        let mut monitors = MonitorEvents::new();
+        for (index, resource) in resources.iter().enumerate() {
+            match self
+                .storage
+                .watch(&build_prefix(&resource.segment, None))
+                .await
+            {
+                Ok(watch) => monitors.push(monitor_events(index, watch)),
+                Err(e) => error!("couldn't start monitor for {}: {e}", resource.segment),
+            }
+        }
+        let started = monitors.len();
+        (monitors, started)
+    }
+
+    /// The monitors' replenishment function for a watch event, resolving the
+    /// resource from its storage key.
     pub async fn enqueue_quotas_for_event(
         &self,
         queue: &WorkQueue,
         event: &kubernetes_rs_storage::WatchEvent,
     ) {
         let key = extract_key(event);
+        let segment = key.split('/').next().unwrap_or("");
+        let builtins = builtin_resources();
+        let resources = monitored_resources(self.storage.as_ref(), &builtins)
+            .await
+            .unwrap_or(builtins);
+        if let Some(resource) = resources.iter().find(|r| r.segment == segment) {
+            self.replenish_quota(queue, &resource.group_resource, &key)
+                .await;
+        }
+    }
+
+    /// `replenishQuota` (resource_quota_controller.go:418-449): enqueue the
+    /// quotas of the object's namespace that track its resource.
+    async fn replenish_quota(&self, queue: &WorkQueue, resource: &GroupResource, key: &str) {
         // Key format: "{resource_type}/{namespace}/{name}"
-        let parts: Vec<&str> = key.splitn(3, '/').collect();
-        let ns = match parts.get(1) {
-            Some(ns) => *ns,
-            None => return,
+        let Some(ns) = key.split('/').nth(1) else {
+            return;
         };
-        if let Ok(quotas) = self
+        let Ok(quotas) = self
             .storage
             .list::<ResourceQuota>(&build_prefix("resourcequotas", Some(ns)))
             .await
-        {
-            for q in &quotas {
+        else {
+            return;
+        };
+        for q in &quotas {
+            if self.tracks(q, resource).await {
                 queue
                     .add(format!("resourcequotas/{}/{}", ns, q.metadata.name))
                     .await;
             }
         }
+    }
+
+    /// Whether the evaluator of `resource` matches any of `status.hard`.
+    async fn tracks(&self, quota: &ResourceQuota, resource: &GroupResource) -> bool {
+        let hard_keys: Vec<String> = quota
+            .status
+            .as_ref()
+            .and_then(|s| s.hard.as_ref())
+            .map(|h| h.keys().cloned().collect())
+            .unwrap_or_default();
+        if hard_keys
+            .iter()
+            .any(|k| matches_resource(&resource.group, &resource.resource, k))
+        {
+            return true;
+        }
+        // `claimEvaluator.MatchingResources` also matches the extended
+        // resources its DeviceClass mapping knows.
+        if resource.group != "resource.k8s.io" || resource.resource != "resourceclaims" {
+            return false;
+        }
+        self.extended_resource_mapping(&hard_keys)
+            .await
+            .ok()
+            .flatten()
+            .is_some_and(|m| hard_keys.iter().any(|k| m.matches_resource_name(k)))
     }
 
     /// Main reconciliation loop - syncs all resource quotas
@@ -864,7 +907,7 @@ impl<S: Storage + 'static> ResourceQuotaController<S> {
             if usage.contains_key(key) {
                 continue;
             }
-            let n = self.count_objects(namespace, name).await;
+            let n = self.count_objects(namespace, name).await?;
             usage.insert(key.clone(), n.to_string());
         }
 
@@ -903,24 +946,14 @@ impl<S: Storage + 'static> ResourceQuotaController<S> {
         quota::verified_pod_usage(claim, &pod, Utc::now())
     }
 
-    /// The number of `<resource>[.<group>]` objects in `namespace`. A
-    /// built-in resource is stored under its resource name, a custom
-    /// resource under `<group with _>_<plural>`
-    /// (`crates/api-server/src/handlers/custom_resource.rs`); only one of
-    /// the two prefixes holds anything.
-    async fn count_objects(&self, namespace: &str, name: &str) -> usize {
+    /// The number of `<resource>[.<group>]` objects in `namespace`, under the
+    /// one segment the resource is stored under. A second prefix would count
+    /// an object twice over the api-server, which serves it under both. A list
+    /// that fails leaves `status.used` as it was.
+    async fn count_objects(&self, namespace: &str, name: &str) -> Result<usize> {
         let (resource, group) = name.split_once('.').unwrap_or((name, ""));
-        let mut prefixes = vec![build_prefix(resource, Some(namespace))];
-        if !group.is_empty() {
-            let custom = format!("{}_{}", group.replace('.', "_"), resource);
-            prefixes.push(build_prefix(&custom, Some(namespace)));
-        }
-        let mut n = 0;
-        for prefix in prefixes {
-            let items: Vec<serde_json::Value> =
-                self.storage.list(&prefix).await.unwrap_or_default();
-            n += items.len();
-        }
-        n
+        let prefix = build_prefix(&storage_segment(group, resource), Some(namespace));
+        let items: Vec<serde_json::Value> = self.storage.list(&prefix).await?;
+        Ok(items.len())
     }
 }

@@ -39,6 +39,8 @@ pub mod workqueue_metrics;
 
 pub use preconditions::Preconditions;
 pub use scale::ScaleResource;
+pub mod server_resources;
+pub use server_resources::{ServerResource, ServerResources};
 
 // Re-export MemoryStorage for convenient testing
 pub use memory::MemoryStorage;
@@ -136,6 +138,13 @@ pub trait Storage: Send + Sync {
         T: Serialize + DeserializeOwned + Send + Sync,
     {
         self.update(key, value).await
+    }
+
+    /// `ServerPreferredResources` of the api-server this storage reaches,
+    /// aggregated APIs included. `None` for the backends that have no
+    /// discovery.
+    async fn server_preferred_resources(&self) -> Result<Option<ServerResources>> {
+        Ok(None)
     }
 
     /// `mapper.RESTMappings(targetGK)`: the resources serving `group`/`kind`.
@@ -1385,6 +1394,10 @@ impl<S: Storage> Storage for std::sync::Arc<S> {
         (**self).update_subresource(key, subresource, value).await
     }
 
+    async fn server_preferred_resources(&self) -> Result<Option<ServerResources>> {
+        (**self).server_preferred_resources().await
+    }
+
     async fn scale_mappings(&self, group: &str, kind: &str) -> Result<Vec<ScaleResource>> {
         (**self).scale_mappings(group, kind).await
     }
@@ -2269,6 +2282,15 @@ impl Storage for StorageBackend {
             }
         })
         .await
+    }
+
+    /// Only the `Api` variant has a discovery to ask.
+    async fn server_preferred_resources(&self) -> Result<Option<ServerResources>> {
+        #[cfg(feature = "api-client")]
+        if let StorageBackend::Api(s) = self {
+            return Storage::server_preferred_resources(s).await;
+        }
+        Ok(None)
     }
 
     /// The `Api` variant asks the api-server; the other backends do what the

@@ -1351,6 +1351,19 @@ pub fn deletable_resources(crds: &[serde_json::Value]) -> Vec<DiscoveredResource
     })
 }
 
+/// What the resource quota controller monitors: `GetQuotableResources`
+/// (`pkg/controller/resourcequota/resource_quota_controller.go:556-571`),
+/// every preferred namespaced resource that supports `create`, `list`, `watch`
+/// and `delete`.
+pub fn quotable_resources(crds: &[serde_json::Value]) -> Vec<DiscoveredResource> {
+    preferred_resources(crds, |r| {
+        r.namespaced
+            && ["create", "list", "watch", "delete"]
+                .iter()
+                .all(|verb| r.verbs.iter().any(|v| v == verb))
+    })
+}
+
 /// `ServerPreferredResources` filtered by `keep`.
 fn preferred_resources(
     crds: &[serde_json::Value],

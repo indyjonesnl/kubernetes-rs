@@ -2209,9 +2209,11 @@ pub async fn run_cli() -> Result<()> {
 
     // Start ResourceQuota controller
     let resource_quota_controller = Arc::new(
-        ResourceQuotaController::new(storage.clone()).with_workers(workers(
-            args.concurrent_syncs_flags.concurrent_resource_quota_syncs,
-        )),
+        ResourceQuotaController::new(storage.clone())
+            .with_workers(workers(
+                args.concurrent_syncs_flags.concurrent_resource_quota_syncs,
+            ))
+            .with_resync_period(args.sync_period_volume_flags.resource_quota_resync_period()),
     );
     spawn_controller!("ResourceQuota controller", leader_elector, {
         let controller = resource_quota_controller.clone();

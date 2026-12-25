@@ -9,6 +9,7 @@ pub mod gc_monitors;
 pub mod gc_workers;
 pub mod namespace;
 pub mod resource_quota;
+mod resource_quota_monitor;
 pub mod storage_version_migrator;
 pub mod storage_version_migrator_rv;
 pub mod storage_version_migrator_svm;

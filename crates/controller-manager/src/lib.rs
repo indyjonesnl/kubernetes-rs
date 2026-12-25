@@ -788,8 +788,13 @@ where
     if let Some(s) = client("ResourceQuota", "ResourceQuota controller") {
         let resource_quota_workers =
             workers(config.concurrent_syncs.concurrent_resource_quota_syncs);
+        let resource_quota_resync = config.sync_periods.resource_quota_resync_period();
         handles.push(tokio::spawn(async move {
-            let c = Arc::new(ResourceQuotaController::new(s).with_workers(resource_quota_workers));
+            let c = Arc::new(
+                ResourceQuotaController::new(s)
+                    .with_workers(resource_quota_workers)
+                    .with_resync_period(resource_quota_resync),
+            );
             if let Err(e) = c.run().await {
                 error!("ResourceQuota controller error: {}", e);
             }

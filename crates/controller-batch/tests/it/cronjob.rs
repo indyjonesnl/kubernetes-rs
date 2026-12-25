@@ -367,6 +367,30 @@ mod tests {
         );
     }
 
+    /// `cronjob_controller_job_creation_skew_duration_seconds` is observed
+    /// for a Job the controller creates, not for one that already exists
+    /// (cronjob_controllerv2.go:643-648).
+    #[tokio::test]
+    async fn creating_a_job_observes_the_creation_skew() {
+        use std::sync::Arc;
+        let storage = Arc::new(kubernetes_rs_storage::memory::MemoryStorage::new());
+        let ctrl = kubernetes_rs_controller_batch::cronjob::CronJobController::new(storage);
+        let scheduled = chrono::Utc::now() - chrono::Duration::seconds(100);
+        let cj = cj_fixture(serde_json::json!({}));
+        ctrl.create_job(&cj, "default", scheduled).await.unwrap();
+        ctrl.create_job(&cj, "default", scheduled).await.unwrap();
+
+        let families = prometheus::gather();
+        let family = families
+            .iter()
+            .find(|f| f.name() == "cronjob_controller_job_creation_skew_duration_seconds")
+            .expect("metric registered");
+        let histogram = family.get_metric()[0].get_histogram();
+        assert_eq!(histogram.get_sample_count(), 1);
+        let sum = histogram.get_sample_sum();
+        assert!((99.0..160.0).contains(&sum), "skew {sum}");
+    }
+
     /// cronjob_controllerv2.go:628-631: on AlreadyExists, a Job not
     /// controlled by this CronJob means another actor owns it and updates the
     /// status; we must NOT update the status (`return nil, updateStatus, nil`).

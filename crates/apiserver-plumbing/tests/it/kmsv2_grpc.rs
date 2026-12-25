@@ -53,12 +53,12 @@ impl KeyManagementService for Plugin {
     }
 }
 
-fn socket_name() -> String {
+pub(crate) fn socket_name() -> String {
     format!("{}.sock", uuid::Uuid::new_v4())
 }
 
 /// Serves the fake plugin on its own thread, after `delay`.
-fn serve(name: String, delay: Duration) {
+pub(crate) fn serve(name: String, delay: Duration) {
     std::thread::spawn(move || {
         std::thread::sleep(delay);
         let runtime = tokio::runtime::Builder::new_current_thread()

@@ -12,21 +12,24 @@
 //! A poll of `EncryptionConfigFileChangePollDuration` (1m) drives a one-key
 //! rate limiting workqueue; the controller is started by a post-start hook.
 //!
-//! KMS plugins are not supported yet, so the parts of upstream that exist for
-//! them (`validateNewTransformersHealth`, closing the old transformers, the
-//! single-healthcheck rule) have no counterpart: a reload swaps the
-//! transformer set in the [`TransformerHandle`] atomically
-//! (`DynamicTransformers.Set`).
+//! A new configuration is used only once its KMS plugins are healthy
+//! (`validateNewTransformersHealth`); it then swaps the transformer set in the
+//! [`TransformerHandle`] and the providers of the `kms-providers` health check
+//! (`DynamicTransformers.Set`). The replaced transformers close themselves when
+//! their last request is done.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant as StdInstant};
 
-use kubernetes_rs_storage::transform::{StaticTransformers, TransformerHandle};
+use kubernetes_rs_storage::transform::TransformerHandle;
 use tokio::time::Instant;
 use tracing::{error, info};
 
-use crate::encryption_config::{get_encryption_config_hash, load_encryption_config_with_hash};
+use crate::encryption_config::{
+    get_encryption_config_hash, load_encryption_config, LoadedEncryptionConfiguration,
+};
 use crate::encryption_config_metrics::{self as metrics, Metrics};
+use crate::encryption_kms::{check_providers, install_health_check};
 use crate::post_start_hooks::{spawn_starting_hook_with, PostStartHooks};
 use crate::registry::workqueue::ControllerRateLimiter;
 
@@ -35,9 +38,11 @@ pub const FILE_CHANGE_POLL_DURATION: Duration = Duration::from_secs(60);
 
 /// `workqueueKey` (controller.go:39).
 const WORKQUEUE_KEY: &str = "key";
+/// `minKMSPluginCloseGracePeriod`.
+const MIN_KMS_PLUGIN_CLOSE_GRACE_PERIOD: Duration = Duration::from_secs(10);
 
 type HashFn = dyn Fn(&str) -> Result<String, String> + Send + Sync;
-type LoadFn = dyn Fn(&str) -> Result<(StaticTransformers, String), String> + Send + Sync;
+type LoadFn = dyn Fn(&str) -> Result<LoadedEncryptionConfiguration, String> + Send + Sync;
 
 /// `DynamicEncryptionConfigContent`.
 pub struct DynamicEncryptionConfigContent {
@@ -53,6 +58,7 @@ pub struct DynamicEncryptionConfigContent {
     /// `getEncryptionConfigHash` / `loadEncryptionConfig`, swappable in tests.
     get_encryption_config_hash: Box<HashFn>,
     load_encryption_config: Box<LoadFn>,
+    min_close_grace_period: Duration,
 }
 
 impl DynamicEncryptionConfigContent {
@@ -73,7 +79,11 @@ impl DynamicEncryptionConfigContent {
             api_server_id: api_server_id.to_string(),
             metrics: metrics::global(),
             get_encryption_config_hash: Box::new(get_encryption_config_hash),
-            load_encryption_config: Box::new(load_encryption_config_with_hash),
+            load_encryption_config: {
+                let api_server_id = api_server_id.to_string();
+                Box::new(move |path| load_encryption_config(path, true, &api_server_id))
+            },
+            min_close_grace_period: MIN_KMS_PLUGIN_CLOSE_GRACE_PERIOD,
         }
     }
 
@@ -83,9 +93,9 @@ impl DynamicEncryptionConfigContent {
         self
     }
 
-    /// `processEncryptionConfig`: `Some(new transformers, hash)` when the file
-    /// content differs from the last loaded one.
-    fn process_encryption_config(&self) -> Result<Option<(StaticTransformers, String)>, String> {
+    /// `processEncryptionConfig`: the new configuration when the file content
+    /// differs from the last loaded one.
+    fn process_encryption_config(&self) -> Result<Option<LoadedEncryptionConfiguration>, String> {
         let content_hash = (self.get_encryption_config_hash)(&self.file_path)?;
 
         // Do nothing if the content is the same.
@@ -93,20 +103,49 @@ impl DynamicEncryptionConfigContent {
             return Ok(None);
         }
 
-        let (set, loaded_hash) = (self.load_encryption_config)(&self.file_path)?;
+        let loaded = (self.load_encryption_config)(&self.file_path)?;
 
         // Check again to avoid TOCTOU.
-        if loaded_hash == self.last_loaded_encryption_config_hash {
+        if loaded.content_hash == self.last_loaded_encryption_config_hash {
             return Ok(None);
         }
-        Ok(Some((set, loaded_hash)))
+        Ok(Some(loaded))
+    }
+
+    /// `validateNewTransformersHealth`: poll the new KMS plugins until they are
+    /// healthy, for at most the close grace period.
+    fn validate_new_transformers_health(
+        &self,
+        loaded: &LoadedEncryptionConfiguration,
+    ) -> Result<(), String> {
+        let timeout = loaded
+            .kms_close_grace_period
+            .max(self.min_close_grace_period);
+        let start = StdInstant::now();
+        loop {
+            let Err(e) = check_providers(&loaded.kms_probes) else {
+                return Ok(());
+            };
+            if start.elapsed() >= timeout {
+                return Err(format!(
+                    "health check for new transformers failed, polling error context deadline exceeded: {e}"
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
     }
 
     /// `processWorkItem`. `Ok(true)` when the transformers were replaced; an
     /// `Err` keeps the previous transformers and is the "rate limited re-add"
-    /// case upstream.
+    /// case upstream. Blocks while KMS plugins are called.
     pub fn process_work_item(&mut self) -> Result<bool, String> {
-        let result = self.process_encryption_config();
+        let result = self.process_encryption_config().and_then(|loaded| {
+            let Some(loaded) = loaded else {
+                return Ok(None);
+            };
+            self.validate_new_transformers_health(&loaded)?;
+            Ok(Some(loaded))
+        });
         match result {
             Err(e) => {
                 self.metrics.record_failure(&self.api_server_id);
@@ -117,12 +156,14 @@ impl DynamicEncryptionConfigContent {
                 Err(e)
             }
             Ok(None) => Ok(false),
-            Ok(Some((set, hash))) => {
+            Ok(Some(loaded)) => {
                 // `dynamicTransformers.Set`.
-                self.dynamic_transformers.set(Arc::new(set));
-                self.last_loaded_encryption_config_hash = hash.clone();
+                self.dynamic_transformers.set(Arc::new(loaded.transformers));
+                install_health_check(loaded.kms_probes);
+                self.last_loaded_encryption_config_hash = loaded.content_hash.clone();
                 info!("Loaded new encryption config content ({})", self.name);
-                self.metrics.record_success(&self.api_server_id, &hash);
+                self.metrics
+                    .record_success(&self.api_server_id, &loaded.content_hash);
                 Ok(true)
             }
         }
@@ -154,7 +195,21 @@ impl DynamicEncryptionConfigContent {
                     if retry_at.is_some() => retry_at = None,
                 _ = ticker.tick() => {}
             }
-            if self.process_work_item().is_err() {
+            // KMS calls and the health poll block.
+            let processed = tokio::task::spawn_blocking(move || {
+                let failed = self.process_work_item().is_err();
+                (self, failed)
+            })
+            .await;
+            let failed;
+            (self, failed) = match processed {
+                Ok(processed) => processed,
+                Err(e) => {
+                    error!("encryption config reload controller stopped: {e}");
+                    return;
+                }
+            };
+            if failed {
                 let now = Instant::now();
                 let at = now + rate_limiter.when_at(WORKQUEUE_KEY, now);
                 retry_at = Some(retry_at.map_or(at, |pending| pending.min(at)));
@@ -166,18 +221,25 @@ impl DynamicEncryptionConfigContent {
 
 /// `maybeApplyResourceTransformers` (etcd.go:292-335): the transformers of
 /// `--encryption-provider-config` and, with automatic reload, the controller
-/// that swaps them (start it with [`register_post_start_hook`]). A bad file
-/// stops startup.
+/// that swaps them (start it with [`register_post_start_hook`]). Installs the
+/// `kms-providers` health check when KMS plugins or automatic reload are
+/// configured. A bad file stops startup.
 pub fn load_transformers(
     path: &str,
     automatic_reload: bool,
 ) -> anyhow::Result<(TransformerHandle, Option<DynamicEncryptionConfigContent>)> {
-    let (set, hash) = load_encryption_config_with_hash(path)
+    let api_server_id = std::env::var("HOSTNAME").unwrap_or_default();
+    let loaded = load_encryption_config(path, automatic_reload, &api_server_id)
         .map_err(|e| anyhow::anyhow!("--encryption-provider-config: {e}"))?;
     info!("Encryption at rest configured from {path}");
-    let handle = TransformerHandle::new(Arc::new(set));
+    let handle = TransformerHandle::new(Arc::new(loaded.transformers));
+    // With reload the check is there even without a plugin: a later
+    // configuration may add one.
+    if automatic_reload || !loaded.kms_probes.is_empty() {
+        install_health_check(loaded.kms_probes);
+    }
+    let hash = loaded.content_hash;
     let controller = automatic_reload.then(|| {
-        let api_server_id = std::env::var("HOSTNAME").unwrap_or_default();
         metrics::record_encryption_config_last_config_info(&api_server_id, &hash);
         DynamicEncryptionConfigContent::new(
             "encryption-provider-config-automatic-reload-controller",
@@ -229,8 +291,9 @@ mod tests {
         Arc<Metrics>,
     ) {
         let path = f.path().to_str().unwrap().to_string();
-        let (set, hash) = load_encryption_config_with_hash(&path).unwrap();
-        let handle = TransformerHandle::new(Arc::new(set));
+        let loaded = load_encryption_config(&path, true, "id-1").unwrap();
+        let hash = loaded.content_hash;
+        let handle = TransformerHandle::new(Arc::new(loaded.transformers));
         let m = Arc::new(Metrics::new());
         let c = DynamicEncryptionConfigContent::new("test", &path, handle.clone(), &hash, "id-1")
             .with_metrics(m.clone());
@@ -279,6 +342,24 @@ mod tests {
         assert_eq!(m.reloads("success", "id-1"), 1);
         // The new content is now the baseline: the next pass is a no-op.
         assert_eq!(c.process_work_item(), Ok(false));
+    }
+
+    /// `validateNewTransformersHealth`: a plugin that stays down keeps the old
+    /// transformers.
+    #[test]
+    fn a_new_config_with_an_unhealthy_kms_plugin_is_not_applied() {
+        let mut f = tempfile::NamedTempFile::new().unwrap();
+        f.write_all(CONFIG_A.as_bytes()).unwrap();
+        let (mut c, handle, m) = controller(&f);
+        c.min_close_grace_period = Duration::from_millis(200);
+        write(&f, "apiVersion: apiserver.config.k8s.io/v1\nkind: EncryptionConfiguration\nresources:\n- resources: [secrets]\n  providers:\n  - kms:\n      apiVersion: v2\n      name: down\n      endpoint: unix:///@kubernetes-rs-no-such-plugin\n      timeout: 50ms\n");
+        let error = c.process_work_item().unwrap_err();
+        assert!(
+            error.starts_with("health check for new transformers failed, polling error context deadline exceeded: kms-provider-0: "),
+            "{error}"
+        );
+        assert!(stored_prefix(&handle).starts_with(b"k8s:enc:aescbc:v1:key1:"));
+        assert_eq!(m.reloads("failure", "id-1"), 1);
     }
 
     #[tokio::test]

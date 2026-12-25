@@ -16,7 +16,7 @@ on:
         required: false
         default: "v1.35.0"
       image-tag:
-        description: "GHCR image tag to pull (default: the immutable sha-<this commit> tag; 'local' = build from source)"
+        description: "GHCR image tag to pull (default: the immutable sha-<this commit> tag; pr-<number>-<head sha> = the images of a PR; 'local' = build from source)"
         required: false
         default: ""
 
@@ -120,6 +120,7 @@ jobs:
         if: >-
           always() &&
           github.ref == 'refs/heads/main' &&
+          !startsWith(github.event.inputs.image-tag, 'pr-') &&
           (github.event.inputs.focus == '' ||
            github.event.inputs.focus == '\[NodeConformance\]')
         continue-on-error: true

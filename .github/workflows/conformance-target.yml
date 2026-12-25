@@ -32,7 +32,7 @@ on:
         type: string
         default: ''
       image-tag:
-        description: "GHCR image tag to test; empty = the immutable sha-<this commit> tag; 'local' = build this ref from source. Moving tags (main) are discouraged."
+        description: "GHCR image tag to test; empty = the immutable sha-<this commit> tag; pr-<number>-<head sha> = the images of a PR (pr-images.yml); 'local' = build this ref from source. Moving tags (main) are discouraged."
         required: false
         type: string
         default: ""
@@ -78,7 +78,7 @@ on:
         type: string
         default: ''
       image-tag:
-        description: "GHCR image tag to test; empty = the immutable sha-<this commit> tag; 'local' = build this ref from source. Moving tags (main) are discouraged."
+        description: "GHCR image tag to test; empty = the immutable sha-<this commit> tag; pr-<number>-<head sha> = the images of a PR (pr-images.yml); 'local' = build this ref from source. Moving tags (main) are discouraged."
         required: false
         type: string
         default: ""
@@ -223,7 +223,7 @@ jobs:
         # 33417910655 on fix/1831-put-should-delete-during-update pushed 93/95
         # over the sig-api-machinery badge (#1835). A branch run still produces
         # counts and artifacts — it just may not publish.
-        if: ${{ always() && steps.run.outcome == 'success' && inputs.publish-badge && inputs.focus == '' && inputs.cluster == 'kubernetes-rs' && inputs.compose-file == 'compose.sqlite.yml' && github.ref == 'refs/heads/main' }}
+        if: ${{ always() && steps.run.outcome == 'success' && inputs.publish-badge && inputs.focus == '' && !startsWith(inputs.image-tag, 'pr-') && inputs.cluster == 'kubernetes-rs' && inputs.compose-file == 'compose.sqlite.yml' && github.ref == 'refs/heads/main' }}
         continue-on-error: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

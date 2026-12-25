@@ -408,6 +408,20 @@ impl ApiServerLifecycle {
         let fut = async move { seq.run(stop, hooks).await };
         (stop_http, fut)
     }
+
+    /// [`ApiServerLifecycle::graceful_termination`] of a server that never
+    /// listened: the pre-shutdown hooks undo what the startup already did.
+    pub async fn terminate_before_serving(
+        &self,
+        cfg: &ShutdownConfig,
+        stop: LifecycleSignal,
+    ) -> Result<(), String> {
+        let listener_stopped = LifecycleSignal::new("ListenerStopped");
+        listener_stopped.signal();
+        self.graceful_termination(cfg, stop, listener_stopped)
+            .1
+            .await
+    }
 }
 
 /// The end of `RunWithContext` (genericapiserver.go:705-735): the HTTP server
@@ -429,12 +443,34 @@ pub async fn run_to_termination<E>(
     tokio::try_join!(server, termination).map(|_| ())
 }
 
-/// Run `fut` until `signal` fires; `None` when the signal ended it.
+/// Run the part of a server's startup that precedes its listener. `None` when
+/// `stop` ended it: the caller has nothing to drain and ends with
+/// [`ApiServerLifecycle::terminate_before_serving`].
+///
+/// Upstream binds before it starts the post-start hooks and `Run` never waits
+/// for them (genericapiserver.go:757-773, hooks.go:167-169), so bootstrap work
+/// does not hold up a stop. Here it is awaited before the listener binds. With
+/// a `--shutdown-delay-duration` the server has to serve during the delay, so
+/// the startup is finished.
+pub async fn start_unless_stopped<F: std::future::Future>(
+    cfg: &ShutdownConfig,
+    stop: LifecycleSignal,
+    startup: F,
+) -> Option<F::Output> {
+    if !cfg.delay_duration.is_zero() {
+        return Some(startup.await);
+    }
+    until_signaled(stop, startup).await
+}
+
+/// Run `fut` until `signal` fires; `None` when the signal ended it, without
+/// polling `fut` again.
 pub async fn until_signaled<F: std::future::Future>(
     signal: LifecycleSignal,
     fut: F,
 ) -> Option<F::Output> {
     tokio::select! {
+        biased;
         _ = signal.signaled() => None,
         out = fut => Some(out),
     }
@@ -511,6 +547,35 @@ mod tests {
     use axum::Router;
     use kubernetes_rs_middleware::ratelimited_waitgroup::watch_drain_limiter_factory;
     use tower::ServiceExt;
+
+    /// A stop during startup abandons it and still runs the pre-shutdown
+    /// hooks; with a delay duration the startup is finished instead.
+    #[tokio::test]
+    async fn a_stop_during_startup_abandons_it_and_runs_the_pre_shutdown_hooks() {
+        let l = ApiServerLifecycle::new();
+        let (ran_tx, ran_rx) = tokio::sync::oneshot::channel();
+        l.pre_shutdown_hooks.add_or_die("undo", move || async move {
+            ran_tx.send(()).map_err(|()| "no receiver".to_string())
+        });
+        let stop = LifecycleSignal::new("Stop");
+        stop.signal();
+
+        let mut cfg = ShutdownConfig::default();
+        let started = start_unless_stopped(&cfg, stop.clone(), async {
+            panic!("the startup must not go on")
+        })
+        .await;
+        assert_eq!(started, None::<()>);
+
+        cfg.delay_duration = Duration::from_millis(1);
+        let started = start_unless_stopped(&cfg, stop.clone(), async { 1 }).await;
+        assert_eq!(started, Some(1));
+
+        let end = l.terminate_before_serving(&cfg, stop);
+        let end = tokio::time::timeout(Duration::from_secs(5), end).await;
+        assert_eq!(end.expect("nothing to drain"), Ok(()));
+        ran_rx.await.expect("the pre-shutdown hook ran");
+    }
 
     /// The three filters in `DefaultBuildHandlerChain` order over a private
     /// lifecycle (the process-wide one must not be signaled by a test).

@@ -37,6 +37,20 @@ pub async fn register_post_start_hooks(
     authn: ClusterAuthnInputs<'_>,
     spawn_crd_resync: impl FnOnce(Arc<StorageBackend>),
 ) {
+    // Keep the kubernetes endpoint tracking the live api-server IP across
+    // container recreates / IP changes (upstream EndpointReconciler, #1188).
+    // Its pre-shutdown hook is registered before anything writes the endpoint
+    // (instance.go:364-367), so that a startup abandoned at any point still
+    // removes it.
+    let pre_shutdown_hooks = &crate::lifecycle::lifecycle().pre_shutdown_hooks;
+    bootstrap::spawn_endpoint_reconciler(
+        pre_shutdown_hooks,
+        storage.clone(),
+        api_port,
+        service_ip,
+        advertise,
+    );
+
     if let Err(e) =
         bootstrap::bootstrap_kubernetes_service(storage.clone(), api_port, service_ip, advertise)
             .await
@@ -78,17 +92,6 @@ pub async fn register_post_start_hooks(
     // storage-readiness PostStartHook (server.go:315-317), behind
     // WatchCacheInitializationPostStartHook (off by default).
     storage_readiness_hook::spawn_for_backend(storage.clone());
-    // Keep the kubernetes endpoint tracking the live api-server IP across
-    // container recreates / IP changes (upstream EndpointReconciler, #1188).
-    let pre_shutdown_hooks = &crate::lifecycle::lifecycle().pre_shutdown_hooks;
-    bootstrap::spawn_endpoint_reconciler(
-        pre_shutdown_hooks,
-        storage.clone(),
-        api_port,
-        service_ip,
-        advertise,
-    );
-
     // Aggregation layer: probe aggregated APIService backends and set their
     // Available condition (upstream kube-aggregator availability controller,
     // which lives in the apiserver — not KCM).

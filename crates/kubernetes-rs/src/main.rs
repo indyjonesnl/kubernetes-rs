@@ -939,8 +939,14 @@ async fn async_main() -> Result<()> {
             .inspect_err(|e| error!("API server error: {}", e))
     });
 
-    // Give API server a moment to bind before starting clients
-    tokio::time::sleep(tokio::time::Duration::from_secs(1)).await;
+    // Give API server a moment to bind before starting clients. After a stop
+    // signal there is nothing to start them for.
+    tokio::select! {
+        _ = tokio::time::sleep(tokio::time::Duration::from_secs(1)) => {}
+        _ = shutdown_ctx.cancelled() => {
+            return serve_until_shutdown(api_handle, shutdown_ctx.cancelled(), api_stop).await;
+        }
+    }
 
     // Embedded clients (scheduler, controller-manager, DNS) reach the
     // api-server over loopback, matching the trust boundary the compose path

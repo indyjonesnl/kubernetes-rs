@@ -123,6 +123,16 @@ impl AllInOne {
         }
     }
 
+    /// The storage is opened early in the startup, before the api-server.
+    async fn wait_for_database(&self) {
+        let db = self.dir.path().join("db");
+        let started = Instant::now();
+        while !db.exists() {
+            assert!(started.elapsed() < Duration::from_secs(180), "no database");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
     /// The `default` ServiceAccount exists once the embedded
     /// controller-manager's informers are watching the api-server.
     async fn wait_for_components(&mut self) {
@@ -175,14 +185,24 @@ impl AllInOne {
 #[tokio::test(flavor = "multi_thread")]
 async fn sigterm_during_startup_exits_cleanly() {
     let mut server = AllInOne::spawn(&[]);
-    let db = server.dir.path().join("db");
-    let started = Instant::now();
-    while !db.exists() {
-        assert!(started.elapsed() < Duration::from_secs(180), "no database");
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
+    server.wait_for_database().await;
     server.terminate();
     server.assert_exits_cleanly_within(SHUTDOWN_LIMIT).await;
+}
+
+/// The rest of the startup is not run out first: upstream binds before its
+/// post-start hooks and `Run` never waits for them (genericapiserver.go:757-773,
+/// hooks.go:167-169). The port is taken here, so a startup that went on to the
+/// listener would fail on it.
+#[tokio::test(flavor = "multi_thread")]
+async fn sigterm_during_startup_abandons_the_startup() {
+    let mut server = AllInOne::spawn(&[]);
+    let _taken = std::net::TcpListener::bind(("127.0.0.1", server.port)).unwrap();
+    server.wait_for_database().await;
+    server.terminate();
+    server
+        .assert_exits_cleanly_within(Duration::from_secs(60))
+        .await;
 }
 
 /// The embedded components stop on the signal as their upstream processes do

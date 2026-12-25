@@ -35,9 +35,13 @@
 //! shared `CsiTranslator`; the in-tree StorageClass translation behind
 //! `--supports-migration-from-in-tree-plugin` (#3142) is ported: the
 //! in-tree StorageClass translation in `prepareProvision` and
-//! `getSecretsFromSC`, and `AdditionalProvisionerNames`. NOT ported: the
-//! `markAsMigrated` gRPC additional-info (:2092) and `TranslateCSIPVToInTree`
-//! (:1024).
+//! `getSecretsFromSC`, `AdditionalProvisionerNames`, and the
+//! `TranslateCSIPVToInTree` of a migrated volume's PV (:1022-:1035, #3178).
+//! NOT ported: `markAsMigrated` (:2092). Its `connection.AdditionalInfo` is a
+//! context value, not sent to the driver: only csi-lib-utils'
+//! `RecordMetricsClientInterceptor` reads it, for the `migrated` label of
+//! `csi_sidecar_operations_seconds`, and there are no sidecar operation
+//! metrics here yet (#4877).
 
 use crate::csi_snapshot_finalizer;
 use crate::csi_topology::{
@@ -785,6 +789,8 @@ impl OwnerRateLimiter {
 
 /// What `prepareProvision` returns.
 struct Prepared {
+    /// `migratedVolume`: the class named the migrated in-tree plugin.
+    migrated_volume: bool,
     fs_type: String,
     req: CreateVolumeRequest,
     /// `csiPVSource`: the secret refs `Provision` copies onto the PV.
@@ -927,9 +933,7 @@ impl<S: Storage + 'static> CsiProvisioner<S> {
         sc: &'a StorageClass,
         translated: &'a mut Option<StorageClass>,
     ) -> std::result::Result<&'a StorageClass, String> {
-        if !self.supports_migration_from_in_tree_plugin.is_empty()
-            && sc.provisioner == self.supports_migration_from_in_tree_plugin
-        {
+        if self.is_migrating_class(sc) {
             debug!(
                 "translating storage class for in-tree plugin {} to CSI",
                 sc.provisioner
@@ -944,6 +948,13 @@ impl<S: Storage + 'static> CsiProvisioner<S> {
             return Ok(translated.insert(t));
         }
         Ok(sc)
+    }
+
+    /// `supportsMigrationFromInTreePluginName != "" && sc.Provisioner ==
+    /// supportsMigrationFromInTreePluginName` (controller.go:591-596).
+    fn is_migrating_class(&self, sc: &StorageClass) -> bool {
+        !self.supports_migration_from_in_tree_plugin.is_empty()
+            && sc.provisioner == self.supports_migration_from_in_tree_plugin
     }
 
     /// `--node-deployment`: run as the per-node instance of a distributed
@@ -2187,8 +2198,8 @@ impl<S: Storage + 'static> CsiProvisioner<S> {
             }
         }
         // controller.go:590-606: translate an in-tree class when this driver
-        // replaces its plugin. (`markAsMigrated`'s gRPC additional-info and
-        // `TranslateCSIPVToInTree` on the result are not ported.)
+        // replaces its plugin.
+        let migrated_volume = self.is_migrating_class(sc);
         let mut translated_sc = None;
         let sc = self
             .translate_class_if_migrating(sc, &mut translated_sc)
@@ -2423,6 +2434,7 @@ impl<S: Storage + 'static> CsiProvisioner<S> {
             req.accessibility_requirements = requirements;
         }
         Ok(Prepared {
+            migrated_volume,
             fs_type,
             req,
             controller_publish_secret_ref,
@@ -2875,6 +2887,7 @@ impl<S: Storage + 'static> CsiProvisioner<S> {
         // prepareProvision returns ProvisioningNoChange alongside its
         // non-final failures; a `?` keeps the state it chose.
         let Prepared {
+            migrated_volume,
             fs_type,
             req,
             controller_publish_secret_ref,
@@ -3059,6 +3072,23 @@ impl<S: Storage + 'static> CsiProvisioner<S> {
             "successfully created PV {} for PVC {} and csi volume name {}",
             pv.metadata.name, claim.metadata.name, vol.volume_id
         );
+
+        // `if result.migratedVolume { pv, err =
+        // p.translator.TranslateCSIPVToInTree(pv) }` (:1022-:1035). On failure
+        // upstream calls `p.Delete(ctx, pv)` with the nil PV the translator
+        // returned; that fails with "invalid CSI PV", so the outcome is always
+        // ProvisioningInBackground with the translation error.
+        let pv = if migrated_volume {
+            match self.translator.translate_csi_pv_to_in_tree(&pv) {
+                Ok(in_tree) => in_tree,
+                Err(e) => {
+                    warn!("failed to translate CSI PV to in-tree due to: {e}");
+                    return Err((ProvisioningState::InBackground, Failure::Error(anyhow!(e))));
+                }
+            }
+        } else {
+            pv
+        };
 
         // "Remove entry from the in memory cache" (:1039-:1041).
         if supports_topology {

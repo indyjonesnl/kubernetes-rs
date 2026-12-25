@@ -38,10 +38,10 @@ async fn rewind_and_step(storage: &Arc<MemoryStorage>, namespace: &str, name: &s
         .into_iter()
         .filter(|j| {
             j.metadata
-                .labels
-                .as_ref()
-                .and_then(|l| l.get("cronjob-name"))
-                .is_some_and(|n| n == name)
+                .owner_references
+                .iter()
+                .flatten()
+                .any(|r| r.kind == "CronJob" && r.name == name)
         })
         .collect();
     let minute = |j: &Job| -> i64 {

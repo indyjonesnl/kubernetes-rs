@@ -330,6 +330,27 @@ mod tests {
     /// getJobFromTemplate2 (utils.go:254) sets
     /// batch.kubernetes.io/cronjob-scheduled-timestamp = scheduledTime.In(tz)
     /// formatted RFC3339 (`Z` for a zero offset).
+    /// `getJobFromTemplate2` (utils.go:244-246): the Job's labels are the
+    /// job template's.
+    #[tokio::test]
+    async fn job_has_only_the_job_template_labels() {
+        let storage = std::sync::Arc::new(Mem::new());
+        let cj = cj_fixture(serde_json::json!({
+            "jobTemplate": {"metadata": {"labels": {"team": "a"}},
+                "spec": {"template": {"spec": {
+                    "containers": [{"name": "c", "image": "busybox"}]}}}},
+        }));
+        let job = kubernetes_rs_controller_batch::cronjob::CronJobController::new(storage)
+            .create_job(&cj, "default", chrono::Utc::now())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            job.metadata.labels,
+            Some([("team".to_string(), "a".to_string())].into())
+        );
+    }
+
     #[tokio::test]
     async fn job_gets_scheduled_timestamp_annotation() {
         use kubernetes_rs_common::resources::Job;

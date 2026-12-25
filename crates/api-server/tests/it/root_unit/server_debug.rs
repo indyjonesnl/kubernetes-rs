@@ -87,7 +87,7 @@ mod tests {
         // `pprof.Cmdline`: NUL-joined os.Args.
         assert!(b.contains('\0'));
         let (s, _, b) = call(&app, "GET", "/debug/pprof/symbol", "").await;
-        assert_eq!((s, b.as_str()), (StatusCode::OK, "num_symbols: 0\n"));
+        assert_eq!((s, b.as_str()), (StatusCode::OK, "num_symbols: 1\n"));
         let (s, _, b) = call(&app, "GET", "/debug/pprof/nope", "").await;
         assert_eq!(
             (s, b.as_str()),
@@ -98,7 +98,7 @@ mod tests {
         // Any method reaches the handler (UnlistedHandleFunc dispatches on path
         // only); pprof.Symbol takes its addresses from a POST body.
         let (s, _, b) = call(&app, "POST", "/debug/pprof/symbol", "0x1+0x2").await;
-        assert_eq!((s, b.as_str()), (StatusCode::OK, "num_symbols: 0\n"));
+        assert_eq!((s, b.as_str()), (StatusCode::OK, "num_symbols: 1\n"));
         let (s, _, _) = call(&app, "POST", "/debug/pprof/cmdline", "").await;
         assert_eq!(s, StatusCode::OK);
     }

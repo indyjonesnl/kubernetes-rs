@@ -16,170 +16,19 @@
 //! it over `net/http`; the Rust equivalent is a `tokio::net::UnixListener` and
 //! an `axum` router served per accepted stream.
 //!
-//! The routes duplicate (rather than share) the `/debug/pprof` and
-//! `/debug/flags` logic of `server_debug.rs` (PR #4761, merged); upstream shares
-//! one implementation. Deduplication is tracked in issue #5348, together with
-//! the Go-runtime pprof profiles (#5306), which `server_debug.rs` also lacks.
+//! The routes are `kubernetes_rs_common::debug_routes`, shared with the main
+//! router, as upstream shares `routes.Profiling` / `routes.DebugFlags`.
 
 use anyhow::{Context, Result};
-use axum::body::Bytes;
-use axum::http::{header, HeaderValue, Method, StatusCode, Uri};
-use axum::response::{IntoResponse, Response};
-use axum::routing::any;
 use axum::Router;
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use hyper_util::server::conn::auto;
 use hyper_util::service::TowerToHyperService;
+use kubernetes_rs_common::debug_routes::install_debug_handlers;
+pub use kubernetes_rs_common::debug_routes::{
+    glog_setter, parse_uint32, StringFlagSetter, DEBUG_FLAG_PATH, PPROF_BASE_PATH,
+};
 use kubernetes_rs_middleware::lifecycle::LifecycleSignal;
-use kubernetes_rs_validation_base::field::go_quote_bytes;
-use std::sync::Arc;
-
-/// `pprofBasePath` (routes/profiling.go:26).
-pub const PPROF_BASE_PATH: &str = "/debug/pprof/";
-/// `debugFlagPath` (routes/flags.go:33, `path.Join("/debug/flags", flag)`).
-pub const DEBUG_FLAG_PATH: &str = "/debug/flags/v";
-
-/// `StringFlagSetterFunc` (routes/flags.go:114): Ok(response) or Err(message).
-pub type StringFlagSetter = Arc<dyn Fn(&[u8]) -> Result<String, String> + Send + Sync>;
-
-/// `writePlainText` (routes/flags.go:137-142).
-fn write_plain_text(status: StatusCode, text: &str) -> Response {
-    let mut resp = (status, format!("{text}\n")).into_response();
-    let h = resp.headers_mut();
-    h.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/plain"));
-    h.insert(
-        header::X_CONTENT_TYPE_OPTIONS,
-        HeaderValue::from_static("nosniff"),
-    );
-    resp
-}
-
-/// `logs.GlogSetter` (`component-base/logs/logs.go:189-208`): parse the body
-/// with `strconv.ParseUint(val, 10, 32)`, apply it, report it.
-pub fn glog_setter<V: AsRef<[u8]> + ?Sized>(val: &V) -> Result<String, String> {
-    let v = parse_uint32(val)?;
-    kubernetes_rs_common::tracing::set_verbosity(v).map_err(|e| e.to_string())?;
-    Ok(format!(
-        "successfully set klog.logging.verbosity to {}",
-        String::from_utf8_lossy(val.as_ref())
-    ))
-}
-
-/// `strconv.ParseUint(val, 10, 32)` including its error strings. Go's
-/// `ParseUint` takes no sign (`$GOROOT/src/strconv/atoi.go:70-72`: "A sign
-/// prefix is not permitted."), so `+4` is `invalid syntax`, exactly as here.
-pub fn parse_uint32<V: AsRef<[u8]> + ?Sized>(val: &V) -> Result<u32, String> {
-    let val = val.as_ref();
-    let syntax = || {
-        format!(
-            "strconv.ParseUint: parsing {}: invalid syntax",
-            go_quote_bytes(val)
-        )
-    };
-    if val.is_empty() || !val.iter().all(u8::is_ascii_digit) {
-        return Err(syntax());
-    }
-    // All ASCII digits, so the conversion cannot fail.
-    let digits = std::str::from_utf8(val).map_err(|_| syntax())?;
-    digits.parse::<u32>().map_err(|_| {
-        format!(
-            "strconv.ParseUint: parsing {}: value out of range",
-            go_quote_bytes(val)
-        )
-    })
-}
-
-/// `StringFlagPutHandler` (routes/flags.go:112-134).
-async fn string_flag_put(setter: StringFlagSetter, method: Method, body: Bytes) -> Response {
-    if method != Method::PUT {
-        return write_plain_text(StatusCode::NOT_ACCEPTABLE, "unsupported http method");
-    }
-    // `string(body)` keeps the raw bytes (flags.go:120).
-    match setter(&body) {
-        Ok(response) => write_plain_text(StatusCode::OK, &response),
-        Err(e) => write_plain_text(StatusCode::BAD_REQUEST, &e),
-    }
-}
-
-/// `DebugFlags.Index` (routes/flags.go:43-67): an HTML page listing the
-/// registered flags, escaped per flag. Only the `v` flag exists here. The
-/// upstream literals are multi-line raw strings, i.e. real newlines
-/// (`indexTmpl`, flags.go:67-93), which is what this const holds.
-const FLAGS_INDEX: &str = "<html>\n<head>\n<title>/debug/flags/</title>\n</head>\n<body>\n/debug/flags/<br>\n<br>\nflags:<br>\n<table>\n<tr>v<br>\n</table>\n<br>\nfull flags configurable<br>\n</body>\n</html>\n";
-
-async fn flags_index() -> Response {
-    let mut resp = (
-        [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
-        FLAGS_INDEX,
-    )
-        .into_response();
-    resp.headers_mut().insert(
-        header::X_CONTENT_TYPE_OPTIONS,
-        HeaderValue::from_static("nosniff"),
-    );
-    resp
-}
-
-const PPROF_INDEX: &str = "<html>\n<head>\n<title>/debug/pprof/</title>\n</head>\n<body>\n\
-/debug/pprof/<br>\n<br>\nTypes of profiles available:\n<table>\n\
-<tr><td><a href=\"cmdline\">cmdline</a></td></tr>\n\
-<tr><td><a href=\"symbol\">symbol</a></td></tr>\n\
-</table>\n</body>\n</html>\n";
-
-fn nosniff(mut resp: Response) -> Response {
-    resp.headers_mut().insert(
-        header::X_CONTENT_TYPE_OPTIONS,
-        HeaderValue::from_static("nosniff"),
-    );
-    resp
-}
-
-/// `handlePprofEndpoint` (server.go:712-726): dispatch on the path under
-/// `PPROF_BASE_PATH`; anything else falls through to the index.
-async fn handle_pprof_endpoint(uri: Uri) -> Response {
-    // No method gate: upstream mounts `pprof.Index/Cmdline/Profile/Symbol/
-    // Trace` with `http.HandlerFunc` on a ServeMux (debugsocket.go /
-    // profiling.go), which dispatches every method; `Symbol` explicitly serves
-    // GET (PCs in the query) and POST (PCs in the body).
-    let name = uri.path().strip_prefix(PPROF_BASE_PATH).unwrap_or("");
-    match name {
-        // pprof.Cmdline: NUL-joined os.Args.
-        "cmdline" => nosniff(
-            (
-                [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
-                std::env::args().collect::<Vec<_>>().join("\0"),
-            )
-                .into_response(),
-        ),
-        // pprof.Symbol: `num_symbols: 0` -- no symbol table is exposed.
-        "symbol" => nosniff(
-            (
-                [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
-                "num_symbols: 0\n",
-            )
-                .into_response(),
-        ),
-        "profile" | "trace" => (
-            StatusCode::NOT_IMPLEMENTED,
-            format!("{name} profiling is not available in this build\n"),
-        )
-            .into_response(),
-        // pprof.Index: the listing, or `Unknown profile` for any other name.
-        "" => nosniff(
-            (
-                [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
-                PPROF_INDEX,
-            )
-                .into_response(),
-        ),
-        _ => nosniff((StatusCode::NOT_FOUND, "Unknown profile\n").into_response()),
-    }
-}
-
-/// `redirectTo` (routes/profiling.go:42-46): 302 to the trailing-slash form.
-async fn redirect_to_slash() -> Response {
-    (StatusCode::FOUND, [(header::LOCATION, PPROF_BASE_PATH)]).into_response()
-}
 
 /// The router served on the socket: the same `/debug/pprof` and `/debug/flags`
 /// routes as the main router, installed unconditionally -- the socket ignores
@@ -210,22 +59,7 @@ pub fn install_routes(
             "enableContentionProfiling is set but block/mutex profiling is not available in this build"
         );
     }
-    let subtree = format!("{PPROF_BASE_PATH}*subpath");
-    let router = router
-        .route("/debug/pprof", any(redirect_to_slash))
-        .route(PPROF_BASE_PATH, any(handle_pprof_endpoint))
-        .route(&subtree, any(handle_pprof_endpoint));
-    router
-        .route("/debug/flags", any(flags_index))
-        .route("/debug/flags/", any(flags_index))
-        // `c.UnlistedHandlePrefix("/debug/flags/", f.Index)` (flags.go:43-44):
-        // every path below `/debug/flags/` that is not a registered flag
-        // (`/debug/flags/v`, matched first) serves the index.
-        .route("/debug/flags/*rest", any(flags_index))
-        .route(
-            DEBUG_FLAG_PATH,
-            any(move |method: Method, body: Bytes| string_flag_put(setter.clone(), method, body)),
-        )
+    install_debug_handlers(router, setter)
 }
 
 /// Go's `os.Remove` (`/usr/local/go/src/os/file_unix.go` `Remove`): `unlink`,

@@ -5,6 +5,8 @@
 //! `flags.go:43-98`), installed by a component when profiling is enabled:
 //! `serveMetrics` (`cmd/kube-proxy/app/server.go:475-479`) and
 //! `NewBaseHandler` (`staging/src/k8s.io/controller-manager/app/serve.go`),
+//! the kube-apiserver's `installAPI` and `DebugSocket`
+//! (`staging/src/k8s.io/apiserver/pkg/server/routes/debugsocket.go:46-68`),
 //! `newEndpointsHandler` (`cmd/kube-scheduler/app/server.go:380-385`).
 //! All routes are `UnlistedHandle`/`UnlistedHandlePrefix`, so they never appear
 //! in the statusz `Paths` line.
@@ -167,7 +169,10 @@ async fn handle_pprof_endpoint(uri: Uri) -> Response {
 /// `routes.Profiling{}.Install` + `routes.DebugFlags{}.Install(mux, "v", ...)`.
 /// Callers install them only when `enableProfiling` is true; when
 /// false, all `/debug/*` paths answer 404 like upstream.
-pub fn install_debug_handlers(router: Router, setter: StringFlagSetter) -> Router {
+pub fn install_debug_handlers<S>(router: Router<S>, setter: StringFlagSetter) -> Router<S>
+where
+    S: Clone + Send + Sync + 'static,
+{
     let sub_tree = format!("{PPROF_BASE_PATH}*subpath");
     router
         // profiling.go:30: 302 redirect "/debug/pprof" -> "/debug/pprof/".

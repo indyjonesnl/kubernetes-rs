@@ -1435,6 +1435,9 @@ pub async fn run_cli() -> Result<()> {
         .with_single_process_oom_kill(config_file.as_ref().and_then(|c| c.single_process_oom_kill))
         .with_cpu_cfs(cpu_cfs_settings)
         .with_pod_logs_dir(config_file.as_ref().and_then(|c| c.pod_logs_dir.as_deref()))?
+        .with_container_logs_dir(
+            kubernetes_rs_kubelet_runtime::legacy_logs::DEFAULT_CONTAINER_LOGS_DIR,
+        )?
         .with_pod_manifest_path(pod_manifest_path)
         .with_event_storage(event_storage.clone())
         .with_heartbeat_storage(heartbeat_storage.clone())

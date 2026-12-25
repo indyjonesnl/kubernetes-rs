@@ -19,7 +19,7 @@
 use crate::eviction::ContainerDiskUsage;
 use crate::lifecycle::set_termination_grace_period;
 use crate::server_metrics_endpoints::{observe_probe, ProbeResult, ProbeType};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use chrono::Utc;
@@ -599,10 +599,45 @@ fn calc_restart_count_by_log_dir(dir: &Path) -> u32 {
 
 /// `removeContainer` (kuberuntime_container.go:1364-1380): the logs go first,
 /// so a container whose logs could not be removed is retried later.
-async fn remove_container_and_logs(cri: &mut CriClient, id: &str) -> anyhow::Result<()> {
+async fn remove_container_and_logs(
+    cri: &mut CriClient,
+    id: &str,
+    container_logs_dir: Option<&Path>,
+) -> anyhow::Result<()> {
     crate::container_log_manager::remove_container_logs(cri, id).await?;
+    if let Some(dir) = container_logs_dir {
+        remove_legacy_log_symlink(cri, id, dir).await?;
+    }
     cri.remove_container(id).await?;
     Ok(())
+}
+
+/// The rest of `removeContainerLog` (kuberuntime_container.go:1392-1408): the
+/// symlink is named from the labels of the container's status.
+async fn remove_legacy_log_symlink(
+    cri: &mut CriClient,
+    id: &str,
+    dir: &Path,
+) -> anyhow::Result<()> {
+    let status = cri
+        .container_status(id, false)
+        .await?
+        .status
+        .ok_or_else(|| anyhow::anyhow!("container status is nil for {id:?}"))?;
+    let label = |key| status.labels.get(key).map_or("", String::as_str);
+    let symlink = crate::legacy_logs::legacy_log_symlink(
+        dir,
+        id,
+        label(translate::labels::CONTAINER_NAME),
+        label(translate::labels::POD_NAME),
+        label(translate::labels::POD_NAMESPACE),
+    );
+    match std::fs::remove_file(&symlink) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(anyhow::anyhow!(
+            "failed to remove container {id:?} log legacy symbolic link {symlink:?}: {e}"
+        )),
+        _ => Ok(()),
+    }
 }
 
 /// The status this container reported on the previous sync, across both the
@@ -847,6 +882,9 @@ pub struct CriContainerRuntime {
     /// Runtime class passed to `RunPodSandbox` (e.g. `crun`); empty = default.
     /// Root under which per-pod log directories are created.
     pub log_root: String,
+    /// `kubelet.ContainerLogsDir`, where the legacy log symlinks go. `None`
+    /// creates none.
+    container_logs_dir: Option<PathBuf>,
     /// Provisions host-side pod volumes. `None` keeps `start_pod` volume-less
     /// (used by socket-only smoke tests); the kubelet always wires one in.
     pub volumes: Option<crate::volumes::VolumeManager>,
@@ -1051,6 +1089,7 @@ impl CriContainerRuntime {
             cri,
             static_pods: None,
             log_root: log_root.into(),
+            container_logs_dir: None,
             volumes: None,
             probe_states: Arc::new(Mutex::new(std::collections::HashMap::new())),
             node_keyring: Arc::new(crate::credentialprovider::NodeKeyring::default()),
@@ -1324,6 +1363,59 @@ impl CriContainerRuntime {
             .map_err(|e| anyhow::anyhow!("error creating pod logs root directory {dir:?}: {e}"))?;
         self.log_root = dir.to_string();
         Ok(self)
+    }
+
+    /// Create the legacy container log directory (`initializeModules`,
+    /// kubelet.go:1693-1698) and symlink every started container's log there.
+    pub fn with_container_logs_dir(mut self, dir: &str) -> anyhow::Result<Self> {
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o755)
+            .create(dir)
+            .map_err(|e| anyhow::anyhow!("failed to create directory {dir:?}: {e}"))?;
+        self.container_logs_dir = Some(PathBuf::from(dir));
+        Ok(self)
+    }
+
+    /// `startContainer`'s legacy symlink (kuberuntime_container.go:302-317).
+    /// Only for a log that is there: a dangling link would just be swept.
+    fn create_legacy_log_symlink(
+        &self,
+        container_id: &str,
+        container_name: &str,
+        sandbox_cfg: &v1::PodSandboxConfig,
+        container_log: &Path,
+    ) {
+        let (Some(dir), Some(sandbox)) = (&self.container_logs_dir, &sandbox_cfg.metadata) else {
+            return;
+        };
+        if matches!(std::fs::metadata(container_log), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+        {
+            return;
+        }
+        let symlink = crate::legacy_logs::legacy_log_symlink(
+            dir,
+            container_id,
+            container_name,
+            &sandbox.name,
+            &sandbox.namespace,
+        );
+        if let Err(e) = std::os::unix::fs::symlink(container_log, &symlink) {
+            warn!(
+                "Failed to create legacy symbolic link {symlink:?} to {container_log:?} \
+                 of container {container_id}: {e}"
+            );
+        }
+    }
+
+    /// The dead-symlink half of `evictPodLogsDirectories`
+    /// (kuberuntime_gc.go:354-397). Unlike the directory half it does not wait
+    /// for all pod sources.
+    pub async fn remove_dead_container_log_symlinks(&self) {
+        if let Some(dir) = &self.container_logs_dir {
+            crate::legacy_logs::remove_dead_log_symlinks(&mut self.cri.clone(), dir).await;
+        }
     }
 
     /// `--seccomp-default` / `seccompDefault`.
@@ -2427,7 +2519,10 @@ impl CriContainerRuntime {
                     || c.state == v1::ContainerState::ContainerUnknown as i32
             });
             for c in dead.skip(1) {
-                if let Err(e) = remove_container_and_logs(&mut cri, &c.id).await {
+                if let Err(e) =
+                    remove_container_and_logs(&mut cri, &c.id, self.container_logs_dir.as_deref())
+                        .await
+                {
                     warn!("failed to remove pod init container {}: {e}", init.name);
                 }
             }
@@ -2924,6 +3019,7 @@ impl CriContainerRuntime {
         // dance (which also defends against symlink races) is not ported here.
         create_sub_path_dirs(&container.name, host_paths, &cfg);
 
+        let container_log = Path::new(&sandbox_cfg.log_directory).join(&cfg.log_path);
         let container_id = Box::pin(cri.create_container(sandbox_id, cfg, sandbox_cfg.clone()))
             .await
             .map_err(|e| {
@@ -2961,6 +3057,7 @@ impl CriContainerRuntime {
             &format!("Started container {}", container.name),
         )
         .await;
+        self.create_legacy_log_symlink(&container_id, &container.name, sandbox_cfg, &container_log);
 
         // postStart lifecycle hook: runs immediately after the container starts
         // (upstream kuberuntime `startContainer`, Step 4). A *successful* hook
@@ -4987,9 +5084,8 @@ impl CriContainerRuntime {
     /// `containerGC.evictPodLogsDirectories` (kuberuntime_gc.go:328-348): remove
     /// the log directory of every pod whose content should be removed
     /// (`podStateProvider.ShouldPodContentBeRemoved`, by UID). The caller runs
-    /// it only when all pod sources are ready. The dead legacy
-    /// symlink sweep (:350-397) has nothing to act on: this kubelet creates no
-    /// `/var/log/containers` symlinks.
+    /// it only when all pod sources are ready; the dead symlinks are swept by
+    /// [`Self::remove_dead_container_log_symlinks`].
     pub fn evict_pod_logs_directories(
         &self,
         directories: &[std::ffi::OsString],
@@ -5030,6 +5126,7 @@ impl CriContainerRuntime {
         should_remove_content: &impl Fn(&str) -> bool,
     ) -> Result<usize> {
         use std::collections::HashMap;
+        let logs_dir = self.container_logs_dir.as_deref();
         // evictableContainers (:192-227): every container that is not running
         // and was created more than `MinAge` ago (so CREATED, EXITED and UNKNOWN
         // ones), grouped by (pod UID, container name).
@@ -5076,7 +5173,8 @@ impl CriContainerRuntime {
             for key in deleted {
                 if let Some(unit) = units.remove(&key) {
                     let n = unit.len();
-                    removed += Self::remove_oldest_n(cri, unit, n).await.1; // Remove all.
+                    removed += Self::remove_oldest_n(cri, unit, n, logs_dir).await.1;
+                    // Remove all.
                 }
             }
         }
@@ -5087,6 +5185,7 @@ impl CriContainerRuntime {
                 cri,
                 &mut units,
                 policy.max_per_pod_container as usize,
+                logs_dir,
             )
             .await;
         }
@@ -5099,13 +5198,17 @@ impl CriContainerRuntime {
             let max = policy.max_containers as usize;
             // Leave an equal number of containers per evict unit (min: 1).
             let per_unit = (max / units.len()).max(1);
-            removed += Self::enforce_max_containers_per_evict_unit(cri, &mut units, per_unit).await;
+            removed +=
+                Self::enforce_max_containers_per_evict_unit(cri, &mut units, per_unit, logs_dir)
+                    .await;
 
             // If we still need to evict, evict oldest first.
             let total = num_containers(&units);
             if total > max {
                 let flattened: Vec<ContainerGcInfo> = units.into_values().flatten().collect();
-                removed += Self::remove_oldest_n(cri, flattened, total - max).await.1;
+                removed += Self::remove_oldest_n(cri, flattened, total - max, logs_dir)
+                    .await
+                    .1;
             }
         }
         Ok(removed)
@@ -5116,12 +5219,14 @@ impl CriContainerRuntime {
         cri: &mut CriClient,
         units: &mut std::collections::HashMap<(String, String), Vec<ContainerGcInfo>>,
         max_containers: usize,
+        logs_dir: Option<&Path>,
     ) -> usize {
         let mut removed = 0;
         for unit in units.values_mut() {
             if unit.len() > max_containers {
                 let to_remove = unit.len() - max_containers;
-                let (kept, n) = Self::remove_oldest_n(cri, std::mem::take(unit), to_remove).await;
+                let (kept, n) =
+                    Self::remove_oldest_n(cri, std::mem::take(unit), to_remove, logs_dir).await;
                 *unit = kept;
                 removed += n;
             }
@@ -5138,6 +5243,7 @@ impl CriContainerRuntime {
         cri: &mut CriClient,
         mut containers: Vec<ContainerGcInfo>,
         to_remove: usize,
+        logs_dir: Option<&Path>,
     ) -> (Vec<ContainerGcInfo>, usize) {
         // Remove from oldest to newest (last to first).
         let num_to_keep = containers.len().saturating_sub(to_remove);
@@ -5159,7 +5265,7 @@ impl CriContainerRuntime {
                     continue;
                 }
             }
-            match remove_container_and_logs(cri, &c.id).await {
+            match remove_container_and_logs(cri, &c.id, logs_dir).await {
                 Ok(()) => removed += 1,
                 Err(e) => {
                     tracing::warn!(id = %c.id, "container GC: failed to remove container: {e}")

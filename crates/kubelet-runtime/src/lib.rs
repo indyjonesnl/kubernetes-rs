@@ -22,6 +22,7 @@ pub mod hugepages;
 pub mod image_gc;
 pub mod image_manager;
 pub mod labels;
+pub mod legacy_logs;
 pub mod lifecycle;
 pub mod lifecycle_predicate;
 pub mod managed_hosts;

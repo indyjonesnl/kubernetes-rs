@@ -138,6 +138,9 @@ pub fn new_score_plugin(name: &str, args: &FilterPluginArgs<'_>) -> Option<Arc<d
         names::NODE_RESOURCES_BALANCED_ALLOCATION => {
             Some(Arc::new(ResourceScore::balanced(args.balanced_scorer)))
         }
+        names::DYNAMIC_RESOURCES => Some(Arc::new(DynamicResources::new(
+            args.dynamic_resources.as_ref(),
+        ))),
         names::IMAGE_LOCALITY => Some(Arc::new(ImageLocality)),
         names::INTER_POD_AFFINITY => Some(Arc::new(InterPodAffinityScore {
             args: args.inter_pod_affinity,
@@ -2294,6 +2297,81 @@ impl FilterPlugin for DynamicResources {
             return remember_unavailable(s, unavailable);
         }
         Status::success()
+    }
+}
+
+/// `resourceapi.FirstAvailableDeviceRequestMaxSize`.
+const FIRST_AVAILABLE_DEVICE_REQUEST_MAX_SIZE: i64 = 8;
+
+/// `computeScore` (dynamicresources.go:857-905): every allocated subrequest of
+/// a prioritized list adds more the earlier it is in the list. `unallocated`
+/// are this cycle's allocations for the claims without one, in claim order.
+fn compute_score(
+    claims: &[kubernetes_rs_common::resources::ResourceClaim],
+    unallocated: &[kubernetes_rs_common::resources::dra::AllocationResult],
+) -> Result<i64, String> {
+    let mut score = 0;
+    let mut unallocated_iter = unallocated.iter();
+    for claim in claims {
+        let allocation = match claim_allocation(claim) {
+            Some(allocation) => allocation,
+            None => unallocated_iter.next().ok_or_else(|| {
+                format!(
+                    "number of allocations {} is smaller than number of claims needing allocation",
+                    unallocated.len()
+                )
+            })?,
+        };
+        let allocated: std::collections::HashSet<&str> = allocation
+            .devices
+            .results
+            .iter()
+            .map(|r| r.request.as_str())
+            .filter(|r| crate::dra_claim::is_sub_request_ref(r))
+            .collect();
+        for request in &claim.spec.devices.requests {
+            if request.exactly.is_some() {
+                continue;
+            }
+            for (i, sub) in (0i64..).zip(&request.first_available) {
+                let sub_request =
+                    crate::dra_claim::create_sub_request_ref(&request.name, &sub.name);
+                if allocated.contains(sub_request.as_str()) {
+                    score += FIRST_AVAILABLE_DEVICE_REQUEST_MAX_SIZE - i;
+                }
+            }
+        }
+    }
+    Ok(score)
+}
+
+/// `Score` / `NormalizeScore` (dynamicresources.go:832-918).
+impl ScorePlugin for DynamicResources {
+    fn score(&self, state: &CycleState, _pod: &Pod, node_info: &NodeInfo<'_>) -> (i64, Status) {
+        if !crate::dra_setup::allocator_features().prioritized_list {
+            return (0, Status::success());
+        }
+        let Some(s) = state.read::<DynamicResourcesState>(DYNAMIC_RESOURCES_STATE_KEY) else {
+            return (0, missing_state(DYNAMIC_RESOURCES_STATE_KEY));
+        };
+        let allocations = s.node_allocations.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(allocations) = allocations.get(&node_info.node().metadata.name) else {
+            return (0, Status::success());
+        };
+        match compute_score(&s.claims, allocations) {
+            Ok(score) => (score, Status::success()),
+            Err(e) => (0, Status::from_error(e)),
+        }
+    }
+
+    fn normalize_score(
+        &self,
+        _state: &CycleState,
+        _pod: &Pod,
+        scores: &mut [NodeScore],
+    ) -> Option<Status> {
+        normalize(scores, false);
+        Some(Status::success())
     }
 }
 

@@ -20,3 +20,21 @@ impl Handle for EmptyListers {
         Ok(Vec::new())
     }
 }
+
+/// A cycle runs PreFilter before any scoring; DynamicResources' Score reads
+/// the state its PreFilter wrote (dynamicresources.go:839-842).
+pub async fn pre_filter_dynamic_resources(
+    state: &mut kubernetes_rs_scheduler::fwk::CycleState,
+    pod: &kubernetes_rs_common::resources::Pod,
+) {
+    use kubernetes_rs_scheduler::fwk::PreFilterPlugin;
+    kubernetes_rs_scheduler::in_tree::DynamicResources::default()
+        .pre_filter(
+            state,
+            pod,
+            &[],
+            &[],
+            &kubernetes_rs_scheduler::fwk::NoHandle,
+        )
+        .await;
+}

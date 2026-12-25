@@ -36,6 +36,7 @@ async fn run(p: &Pod, nodes: &[Node], existing: &[Pod]) -> (Code, Option<Vec<i64
     let fw = Profile::named("default-scheduler").framework;
     let refs: Vec<&Node> = nodes.iter().collect();
     let mut state = CycleState::new();
+    super::listers::pre_filter_dynamic_resources(&mut state, p).await;
     let s = fw
         .run_pre_score_plugins(&mut state, p, &refs, existing, nodes, &EmptyListers)
         .await;

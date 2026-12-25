@@ -7,6 +7,7 @@ use kubernetes_rs_scheduler::fwk::{
     Code, CycleState, FilterPlugin, Handle, NoHandle, NodeInfo, PreFilterPlugin,
 };
 use kubernetes_rs_scheduler::in_tree::DynamicResources;
+use kubernetes_rs_scheduler::profile::Profile;
 use serde_json::{json, Value};
 
 #[derive(Default)]
@@ -481,4 +482,109 @@ async fn post_filter_leaves_a_claim_reserved_for_another_pod() {
     let s = dr.post_filter(&state, &p, &h).await;
     assert_eq!(s.reasons(), ["still not schedulable"]);
     assert!(h.written.lock().unwrap().is_empty());
+}
+
+/// A claim with a prioritized list: two "gpu" devices if a node has them,
+/// else one.
+fn prioritized_claim(name: &str) -> ResourceClaim {
+    serde_json::from_value(json!({
+        "metadata": {"name": name, "namespace": "default", "uid": format!("u-{name}")},
+        "spec": {"devices": {"requests": [{"name": "r", "firstAvailable": [
+            {"name": "two", "deviceClassName": "gpu", "count": 2},
+            {"name": "one", "deviceClassName": "gpu", "count": 1}
+        ]}]}}
+    }))
+    .unwrap()
+}
+
+/// The DynamicResources scores of the default profile's framework over
+/// `nodes`, after PreFilter and Filter.
+async fn dra_scores_for(h: &Dra, p: &Pod, nodes: &[Node]) -> Vec<i64> {
+    let fw = Profile::named("default-scheduler").framework;
+    let mut state = CycleState::new();
+    let (_, s) = DynamicResources::default()
+        .pre_filter(&mut state, p, &[], &[], h)
+        .await;
+    assert!(s.is_success(), "{s:?}");
+    let pods: Vec<Pod> = vec![];
+    for n in nodes {
+        let s = DynamicResources::default()
+            .filter(&state, p, &NodeInfo::new(n, &pods))
+            .await;
+        assert!(s.is_success(), "{s:?}");
+    }
+    let refs: Vec<&Node> = nodes.iter().collect();
+    let s = fw
+        .run_pre_score_plugins(
+            &mut state,
+            p,
+            &refs,
+            &[],
+            nodes,
+            &super::listers::EmptyListers,
+        )
+        .await;
+    assert!(s.is_success(), "{s:?}");
+    fw.run_score_plugins(&state, p, &refs, &[], nodes)
+        .unwrap()
+        .into_iter()
+        .find(|s| s.name == "DynamicResources")
+        .map(|s| s.scores)
+        .expect("DynamicResources scores")
+}
+
+fn slice_with(node: &str, devices: &[&str]) -> ResourceSlice {
+    let mut s = serde_json::to_value(slice(node)).unwrap();
+    s["spec"]["devices"] = devices.iter().map(|d| json!({"name": d})).collect();
+    serde_json::from_value(s).unwrap()
+}
+
+/// `Score` / `computeScore` and `NormalizeScore`
+/// (dynamicresources.go:832-918): the node which satisfies the earlier
+/// subrequest scores higher (8 and 7, normalised to 100 and 87).
+#[tokio::test]
+#[serial_test::serial]
+async fn score_prefers_the_earlier_subrequest_of_a_prioritized_list() {
+    let h = Dra {
+        claims: vec![prioritized_claim("c")],
+        slices: vec![slice_with("big", &["dev0", "dev1"]), slice("small")],
+        classes: vec![gpu_class()],
+        ..Default::default()
+    };
+    let scores = dra_scores_for(&h, &pod(Some("c")), &[node("big", "a"), node("small", "a")]).await;
+    assert_eq!(scores, [100, 87]);
+}
+
+/// A claim allocated in an earlier cycle counts with the allocation in its
+/// status, next to the claims allocated per node in this one: 7 + 8 and 7 + 7.
+#[tokio::test]
+#[serial_test::serial]
+async fn score_counts_the_subrequest_of_an_allocated_claim() {
+    let mut allocated = serde_json::to_value(prioritized_claim("done")).unwrap();
+    allocated["status"] = json!({"allocation": {"devices": {"results": [
+        {"request": "r/one", "driver": "d", "pool": "pool", "device": "dev9"}
+    ]}}});
+    let h = Dra {
+        claims: vec![
+            serde_json::from_value(allocated).unwrap(),
+            prioritized_claim("c"),
+        ],
+        // Both nodes also list dev9, which "done" holds.
+        slices: vec![
+            slice_with("big", &["dev0", "dev1", "dev9"]),
+            slice_with("small", &["dev0", "dev9"]),
+        ],
+        classes: vec![gpu_class()],
+        ..Default::default()
+    };
+    let p: Pod = serde_json::from_value(json!({
+        "metadata": {"name": "p", "namespace": "default"},
+        "spec": {"containers": [{"name": "c"}], "resourceClaims": [
+            {"name": "a", "resourceClaimName": "done"},
+            {"name": "b", "resourceClaimName": "c"}
+        ]}
+    }))
+    .unwrap();
+    let scores = dra_scores_for(&h, &p, &[node("big", "a"), node("small", "a")]).await;
+    assert_eq!(scores, [100, 93]);
 }

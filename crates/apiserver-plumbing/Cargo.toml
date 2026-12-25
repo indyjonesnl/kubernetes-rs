@@ -16,6 +16,8 @@ kubernetes-rs-validation-base = { path = "../validation-base" }
 kubernetes-rs-apiserver-core = { path = "../apiserver-core" }
 kubernetes-rs-apiserver-registry = { path = "../apiserver-registry" }
 pem.workspace = true
+x509-parser.workspace = true
+num-bigint = "0.4"
 rand = "0.9"
 async-trait.workspace = true
 kubernetes-rs-common = { path = "../common", features = ["axum-support", "clap-support"] }

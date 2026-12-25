@@ -10,6 +10,7 @@ use crate::authentication_config_metrics as metrics;
 use crate::oidc_authenticator::{
     egress_dialer, OidcAuthenticator, OidcOptions, UnionTokenAuthenticator,
 };
+use crate::oidc_metrics;
 use async_trait::async_trait;
 use kubernetes_rs_apiserver_core::authorization_reload::watch_until;
 use kubernetes_rs_apiserver_core::egress_selector::EgressSelector;
@@ -25,6 +26,10 @@ const UPDATE_TIMEOUT: Duration = Duration::from_secs(60);
 const HEALTH_INTERVAL: Duration = Duration::from_secs(10);
 /// `filesystem.WatchUntil`'s poll interval (authentication.go:768).
 const RELOAD_INTERVAL: Duration = Duration::from_secs(60);
+/// How long replaced authenticators keep serving in-flight requests, and the
+/// wait before their metrics go (config.go:345, :354).
+const RETIRE_AFTER: Duration = Duration::from_secs(60);
+const DELETE_AFTER: Duration = Duration::from_secs(30);
 
 /// `jwtAuthenticatorWithCancel`: the authenticators of one configuration.
 struct JwtAuthenticators {
@@ -37,11 +42,13 @@ impl JwtAuthenticators {
     fn new(
         config: &AuthenticationConfiguration,
         egress_selector: Option<&EgressSelector>,
+        api_server_id: &str,
     ) -> Result<Self, String> {
         let mut members = vec![];
         for jwt in &config.jwt {
             let dialer = egress_dialer(&jwt.issuer.egress_selector_type, egress_selector)?;
-            let options = OidcOptions::from_jwt_authenticator(jwt)?;
+            let mut options = OidcOptions::from_jwt_authenticator(jwt)?;
+            options.api_server_id = api_server_id.to_string();
             members.push(Arc::new(OidcAuthenticator::from_options_with_dialer(
                 options, dialer,
             )?));
@@ -53,6 +60,10 @@ impl JwtAuthenticators {
                 .collect(),
         );
         Ok(Self { members, union })
+    }
+
+    fn retire(&self) {
+        self.members.iter().for_each(|m| m.retire());
     }
 
     async fn health_check(&self) -> Result<(), String> {
@@ -100,6 +111,8 @@ pub struct AuthenticationConfigReloader {
     authenticator: Arc<ReloadableJwtAuthenticator>,
     update_timeout: Duration,
     health_interval: Duration,
+    retire_after: Duration,
+    delete_after: Duration,
 }
 
 impl AuthenticationConfigReloader {
@@ -113,7 +126,7 @@ impl AuthenticationConfigReloader {
         service_account_issuers: Vec<String>,
         egress_selector: Option<Arc<EgressSelector>>,
     ) -> Result<Self, String> {
-        let initial = JwtAuthenticators::new(config, egress_selector.as_deref())?;
+        let initial = JwtAuthenticators::new(config, egress_selector.as_deref(), &api_server_id)?;
         Ok(Self {
             file,
             api_server_id,
@@ -124,6 +137,8 @@ impl AuthenticationConfigReloader {
             authenticator: Arc::new(ReloadableJwtAuthenticator(RwLock::new(Arc::new(initial)))),
             update_timeout: UPDATE_TIMEOUT,
             health_interval: HEALTH_INTERVAL,
+            retire_after: RETIRE_AFTER,
+            delete_after: DELETE_AFTER,
         })
     }
 
@@ -131,6 +146,13 @@ impl AuthenticationConfigReloader {
     pub fn with_update_timeout(mut self, timeout: Duration, interval: Duration) -> Self {
         self.update_timeout = timeout;
         self.health_interval = interval;
+        self
+    }
+
+    /// Shorten the grace periods of replaced authenticators.
+    pub fn with_retirement_delays(mut self, retire: Duration, delete: Duration) -> Self {
+        self.retire_after = retire;
+        self.delete_after = delete;
         self
     }
 
@@ -219,7 +241,8 @@ impl AuthenticationConfigReloader {
     /// `updateAuthenticationConfig` (config.go:314-340): the new
     /// authenticators replace the old ones once all are healthy.
     async fn update(&self, config: &AuthenticationConfiguration) -> Result<(), String> {
-        let next = JwtAuthenticators::new(config, self.egress_selector.as_deref())?;
+        let next =
+            JwtAuthenticators::new(config, self.egress_selector.as_deref(), &self.api_server_id)?;
         let deadline = Instant::now() + self.update_timeout;
         let mut last = String::new();
         loop {
@@ -230,11 +253,36 @@ impl AuthenticationConfigReloader {
             }
             let now = Instant::now();
             if now >= deadline {
+                next.retire();
                 return Err(format!("[{last}, context deadline exceeded]"));
             }
             tokio::time::sleep_until(deadline.min(now + self.health_interval)).await;
         }
-        *self.authenticator.0.write().unwrap() = Arc::new(next);
+        let old = std::mem::replace(&mut *self.authenticator.0.write().unwrap(), Arc::new(next));
+        self.retire_later(old, config);
         Ok(())
+    }
+
+    /// config.go:344-364: after a grace period stop the replaced
+    /// authenticators recording, then delete the series of removed issuers.
+    fn retire_later(&self, old: Arc<JwtAuthenticators>, config: &AuthenticationConfiguration) {
+        let removed: Vec<String> = old
+            .members
+            .iter()
+            .map(|m| m.issuer_url())
+            .filter(|url| config.jwt.iter().all(|j| j.issuer.url != *url))
+            .map(str::to_string)
+            .collect();
+        let (retire_after, delete_after) = (self.retire_after, self.delete_after);
+        let api_server_id = self.api_server_id.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(retire_after).await;
+            old.retire();
+            // for fetches that passed the check before the retirement
+            tokio::time::sleep(delete_after).await;
+            for issuer in removed {
+                oidc_metrics::delete_jwks_fetch_metrics(&issuer, &api_server_id);
+            }
+        });
     }
 }

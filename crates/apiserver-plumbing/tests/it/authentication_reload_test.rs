@@ -182,3 +182,49 @@ async fn the_reload_stops_with_the_server() {
         .expect("the reload kept running")
         .unwrap();
 }
+
+/// The `jwks_fetch_*` series of the apiserver `id`.
+fn jwks_series(id: &str) -> usize {
+    use sha2::Digest;
+    let label = format!(
+        "apiserver_id_hash=\"sha256:{:x}\"",
+        sha2::Sha256::digest(id.as_bytes())
+    );
+    prometheus::TextEncoder::new()
+        .encode_to_string(&prometheus::default_registry().gather())
+        .unwrap()
+        .lines()
+        .filter(|l| l.starts_with("apiserver_authentication_jwt_authenticator_jwks_fetch_"))
+        .filter(|l| l.contains(&label))
+        .count()
+}
+
+/// The metrics of an issuer a reload removed are deleted once the replaced
+/// authenticator has been retired (config.go:344-364).
+#[tokio::test]
+async fn a_removed_issuer_loses_its_jwks_metrics() {
+    let (url, ca) = issuer().await;
+    let ca = ca.replace('\n', "\n      ");
+    let config = with_issuer(&url).replace(
+        "    audiences",
+        &format!("    certificateAuthority: |\n      {ca}\n    audiences"),
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let mut r = reloader(&dir, &config, "removed")
+        .with_retirement_delays(Duration::from_millis(10), Duration::from_millis(10));
+    r.authenticator()
+        .authenticate_token(&token_of(&url))
+        .await
+        .unwrap();
+    assert_eq!(jwks_series("removed"), 2);
+
+    std::fs::write(dir.path().join("authn.yaml"), HEADER).unwrap();
+    r.check_file().await;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while jwks_series("removed") != 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+}

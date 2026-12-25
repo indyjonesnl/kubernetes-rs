@@ -2082,7 +2082,7 @@ pub async fn normalize_content_type_middleware(
             // describe a single event object (`asPartialObjectMetadataList`
             // returns NotAcceptable and `doEncode` keeps the object, which the
             // meta.k8s.io codecs then cannot encode: `WatchServer.HandleHTTP`
-            // ends the stream).
+            // ends the stream, on every wire format).
             let list_target = neg.target == AsTarget::PartialObjectMetadataList;
             let transform: Box<dyn FnMut(serde_json::Value) -> serde_json::Value + Send> =
                 match neg.target {
@@ -2097,11 +2097,7 @@ pub async fn normalize_content_type_middleware(
                             .get::<table_include_object::WatchTableConvertor>()
                             .cloned(),
                     )),
-                    // JSON is still passed through untransformed.
-                    AsTarget::PartialObjectMetadataList => match neg.wire {
-                        AsWire::Protobuf | AsWire::Cbor => Box::new(|v| v),
-                        _ => return Ok(response),
-                    },
+                    AsTarget::PartialObjectMetadataList => Box::new(|v| v),
                 };
             let (mut parts, body) = response.into_parts();
             parts.headers.remove(axum::http::header::CONTENT_LENGTH);
@@ -2110,15 +2106,15 @@ pub async fn normalize_content_type_middleware(
             // (`AllowsMediaTypeTransform`, endpoints/handlers/rest.go).
             if matches!(neg.wire, AsWire::Protobuf) {
                 events = events.with_protobuf();
-                if list_target {
-                    events = events.with_unencodable_objects();
-                }
                 parts.headers.insert(
                     axum::http::header::CONTENT_TYPE,
                     axum::http::HeaderValue::from_static(
                         "application/vnd.kubernetes.protobuf;stream=watch",
                     ),
                 );
+            }
+            if list_target {
+                events = events.with_unencodable_objects();
             }
             if matches!(neg.wire, AsWire::Cbor) {
                 events = events.with_cbor();
@@ -2552,7 +2548,7 @@ impl WatchEventTransformBody {
         }
     }
 
-    /// The first event carrying anything but a `Status` ends the protobuf
+    /// The first event carrying anything but a `Status` ends the
     /// stream without being written: `watchEncoder.Encode` fails and
     /// `WatchServer.HandleHTTP` returns (endpoints/handlers/watch.go).
     pub fn with_unencodable_objects(mut self) -> Self {
@@ -2581,6 +2577,10 @@ impl WatchEventTransformBody {
         let mut object = event.get_mut("object")?.take();
         // `doTransformObject`: a Status is never transformed.
         if object["kind"] != "Status" {
+            if self.unencodable_objects {
+                self.inner_done = true;
+                return None;
+            }
             object = (self.transform)(object);
         }
         cbor::encode_watch_event(event["type"].as_str()?, &object)
@@ -2623,18 +2623,26 @@ impl WatchEventTransformBody {
         if self.cbor {
             return self.cbor_item(line).unwrap_or_default();
         }
-        let rewritten = serde_json::from_slice::<serde_json::Value>(line)
-            .ok()
-            .and_then(|mut event| {
-                let object = event.get_mut("object")?;
-                // `doTransformObject`: a Status is never transformed.
-                if object.get("kind").and_then(|k| k.as_str()) == Some("Status") {
-                    return None;
-                }
-                let original = object.take();
-                *object = (self.transform)(original);
-                serde_json::to_vec(&event).ok()
-            });
+        let event = serde_json::from_slice::<serde_json::Value>(line).ok();
+        if self.unencodable_objects
+            && event
+                .as_ref()
+                .and_then(|event| event.get("object"))
+                .is_some_and(|object| object["kind"] != "Status")
+        {
+            self.inner_done = true;
+            return bytes::Bytes::new();
+        }
+        let rewritten = event.and_then(|mut event| {
+            let object = event.get_mut("object")?;
+            // `doTransformObject`: a Status is never transformed.
+            if object.get("kind").and_then(|k| k.as_str()) == Some("Status") {
+                return None;
+            }
+            let original = object.take();
+            *object = (self.transform)(original);
+            serde_json::to_vec(&event).ok()
+        });
         let mut out = rewritten.unwrap_or_else(|| line.to_vec());
         out.push(b'\n');
         bytes::Bytes::from(out)
@@ -2684,7 +2692,9 @@ impl http_body::Body for WatchEventTransformBody {
                     if !self.partial.iter().all(|b| b.is_ascii_whitespace()) {
                         let rest = std::mem::take(&mut self.partial);
                         let out = self.transform_line(&rest);
-                        self.ready.push_back(out);
+                        if !out.is_empty() {
+                            self.ready.push_back(out);
+                        }
                     }
                 }
                 Poll::Ready(Some(Err(e))) => return Poll::Ready(Some(Err(e))),

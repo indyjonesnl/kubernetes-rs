@@ -668,6 +668,80 @@ mod tests {
         assert_eq!(body.as_ref(), frame.as_slice());
     }
 
+    /// The JSON stream ends the same way: no object can be written for
+    /// `as=PartialObjectMetadataList`, only a `Status`
+    /// (`asPartialObjectMetadataList`, `WatchServer.HandleHTTP`).
+    #[tokio::test]
+    async fn json_list_metadata_watch_ends_at_the_first_object() {
+        const STATUS: &str =
+            r#"{"type":"ERROR","object":{"kind":"Status","apiVersion":"v1","code":410}}"#;
+        let app = axum::Router::new()
+            .route(
+                "/api/v1/pods",
+                axum::routing::get(|| async {
+                    let added = r#"{"type":"ADDED","object":{"kind":"Pod","apiVersion":"v1","metadata":{"name":"a"}}}"#;
+                    (
+                        [("content-type", "application/json")],
+                        format!("{STATUS}\n{added}\n{STATUS}\n"),
+                    )
+                }),
+            )
+            .layer(axum::middleware::from_fn(
+                kubernetes_rs_middleware::normalize_content_type_middleware,
+            ));
+        let request = Request::builder()
+            .uri("/api/v1/pods?watch=true")
+            .header(
+                "accept",
+                "application/json;as=PartialObjectMetadataList;v=v1;g=meta.k8s.io",
+            )
+            .body(Body::empty())
+            .unwrap();
+        let response = tower::ServiceExt::oneshot(app, request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert_eq!(body.as_ref(), format!("{STATUS}\n").as_bytes());
+    }
+
+    /// CBOR is the other wire the objects cannot be written on: the stream
+    /// ends before the first object here too.
+    #[tokio::test]
+    async fn cbor_list_metadata_watch_ends_at_the_first_object() {
+        kubernetes_rs_common::feature_gates::set_from_map(&[(
+            "CBORServingAndStorage".to_string(),
+            true,
+        )])
+        .unwrap();
+        let app = axum::Router::new()
+            .route(
+                "/api/v1/pods",
+                axum::routing::get(|| async {
+                    let added = r#"{"type":"ADDED","object":{"kind":"Pod","apiVersion":"v1","metadata":{"name":"a"}}}"#;
+                    ([("content-type", "application/json")], format!("{added}\n"))
+                }),
+            )
+            .layer(axum::middleware::from_fn(
+                kubernetes_rs_middleware::normalize_content_type_middleware,
+            ));
+        let request = Request::builder()
+            .uri("/api/v1/pods?watch=true")
+            .header(
+                "accept",
+                "application/cbor;as=PartialObjectMetadataList;v=v1;g=meta.k8s.io",
+            )
+            .body(Body::empty())
+            .unwrap();
+        let response = tower::ServiceExt::oneshot(app, request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()["content-type"], "application/cbor-seq");
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert!(body.is_empty(), "{body:?}");
+    }
+
     #[test]
     fn test_is_watch_request_detection() {
         // Watch requests should be detected via query param watch=true, watch=1, or /watch/ in path.

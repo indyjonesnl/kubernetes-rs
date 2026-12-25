@@ -90,7 +90,7 @@ pub struct EndpointPort {
     /// `IsValidPortNum` (`pkg/apis/core/validation/validation.go:8343-8345`) —
     /// the check was already ported, the field just could not reach it.
     #[serde(default)]
-    pub port: u16,
+    pub port: i32,
 
     /// The IP protocol for this port. Must be UDP, TCP, or SCTP.
     #[serde(default = "default_protocol")]

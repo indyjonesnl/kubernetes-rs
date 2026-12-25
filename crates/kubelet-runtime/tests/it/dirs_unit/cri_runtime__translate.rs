@@ -270,7 +270,7 @@ mod tests {
             spec: ServiceSpec {
                 ports: vec![ServicePort {
                     name: None,
-                    port,
+                    port: i32::from(port),
                     target_port: None,
                     protocol: proto.to_string(),
                     node_port: None,

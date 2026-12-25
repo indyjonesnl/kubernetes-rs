@@ -125,7 +125,7 @@ pub fn endpoint_slice_ports(ports: &[CoreEndpointPort]) -> Vec<EndpointPort> {
         .iter()
         .map(|p| EndpointPort {
             name: Some(p.name.clone().unwrap_or_default()),
-            port: Some(i32::from(p.port)),
+            port: Some(p.port),
             protocol: p.protocol.clone(),
             app_protocol: p.app_protocol.clone(),
         })

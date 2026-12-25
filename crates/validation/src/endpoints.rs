@@ -67,10 +67,10 @@ fn validate_port(port: &EndpointPort, require_name: bool, fld_path: &Path) -> Er
             }
         }
     }
-    if !(1..=65535).contains(&(port.port as i32)) {
+    if !(1..=65535).contains(&port.port) {
         errs.push(Error::invalid(
             &fld_path.child("port"),
-            port.port as i32,
+            port.port,
             "must be between 1 and 65535, inclusive",
         ));
     }

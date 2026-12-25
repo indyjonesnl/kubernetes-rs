@@ -319,7 +319,7 @@ impl LoadBalancer for Cloud {
             .ports
             .iter()
             .map(|p| PortStatus {
-                port: i32::from(p.port),
+                port: p.port,
                 protocol: p.protocol.clone(),
                 error: None,
             })

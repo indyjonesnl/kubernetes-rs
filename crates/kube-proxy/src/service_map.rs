@@ -244,9 +244,9 @@ fn new_base_service_info(
 
     Some(BaseServicePortInfo {
         cluster_ip,
-        port: i32::from(port.port),
+        port: port.port,
         protocol: port.protocol.clone(),
-        node_port: i32::from(port.node_port.unwrap_or(0)),
+        node_port: port.node_port.unwrap_or(0),
         load_balancer_vips,
         session_affinity_type: svc.spec.session_affinity.clone().unwrap_or_default(),
         sticky_max_age_seconds,

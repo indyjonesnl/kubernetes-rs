@@ -59,8 +59,10 @@ fn should_allocate_node_ports(service: &Service) -> bool {
     }
 }
 
-pub fn node_port(p: Option<u16>) -> usize {
-    p.map(usize::from).unwrap_or(0)
+pub fn node_port(p: Option<i32>) -> usize {
+    // A negative request wraps far outside the range, so the allocator rejects
+    // it like any other out-of-range port; `as i64` restores it in the error.
+    p.map_or(0, |p| p as usize)
 }
 
 /// `findRequestedNodePort` (alloc.go:963-971).
@@ -69,7 +71,7 @@ fn find_requested_node_port(port: i32, service: &Service) -> usize {
         .spec
         .ports
         .iter()
-        .find(|p| p.port as i32 == port && node_port(p.node_port) != 0)
+        .find(|p| p.port == port && node_port(p.node_port) != 0)
         .map(|p| node_port(p.node_port))
         .unwrap_or(0)
 }
@@ -99,7 +101,7 @@ fn invalid_node_port(service: &Service, i: usize, value: usize, err: &PortError)
 }
 
 fn set_node_port(service: &mut Service, i: usize, port: usize) {
-    service.spec.ports[i].node_port = Some(port as u16);
+    service.spec.ports[i].node_port = Some(port as i32);
 }
 
 /// `txnAllocNodePorts` (alloc.go:481-515).
@@ -132,7 +134,7 @@ async fn init_node_ports(service: &mut Service, op: &mut PortAllocationOperation
     let mut svc_port_to_node_port: std::collections::HashMap<i32, usize> =
         std::collections::HashMap::new();
     for i in 0..service.spec.ports.len() {
-        let port = service.spec.ports[i].port as i32;
+        let port = service.spec.ports[i].port;
         let requested = node_port(service.spec.ports[i].node_port);
         if requested == 0 && !should_allocate_node_ports(service) {
             // Don't allocate new ports, but do respect specific requests.

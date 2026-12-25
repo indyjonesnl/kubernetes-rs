@@ -724,7 +724,7 @@ fn desired_subsets(ip: &str, port: u16) -> Vec<kubernetes_rs_common::resources::
         not_ready_addresses: None,
         ports: Some(vec![EndpointPort {
             name: Some("https".to_string()),
-            port,
+            port: port.into(),
             protocol: "TCP".to_string(),
             app_protocol: None,
         }]),

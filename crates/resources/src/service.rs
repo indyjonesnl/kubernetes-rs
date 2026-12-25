@@ -136,8 +136,10 @@ pub struct ServicePort {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
 
+    /// `int32` upstream (staging/src/k8s.io/api/core/v1/types.go, `ServicePort`):
+    /// an out-of-range number decodes and `validateServicePort` answers 422.
     #[serde(default)]
-    pub port: u16,
+    pub port: i32,
 
     /// Number or name of the port to access on the pods targeted by the service.
     /// Can be a port number (e.g., 8080) or a named port (e.g., "http").
@@ -148,7 +150,7 @@ pub struct ServicePort {
     pub protocol: String,
 
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub node_port: Option<u16>,
+    pub node_port: Option<i32>,
 
     /// Application protocol for the port (e.g., "http", "https")
     #[serde(skip_serializing_if = "Option::is_none")]

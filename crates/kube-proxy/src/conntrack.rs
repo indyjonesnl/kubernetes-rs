@@ -947,13 +947,18 @@ pub fn service_conntrack_infos(
                     }
                 }
             }
+            // Validation bounds `port` to 1-65535; anything else cannot have
+            // a conntrack entry.
+            let Ok(service_port) = u16::try_from(port.port) else {
+                continue;
+            };
             out.push(ServiceConntrackInfo {
                 protocol: port.protocol.clone(),
-                port: port.port,
+                port: service_port,
                 cluster_ip,
                 load_balancer_ips: load_balancer_ips.clone(),
                 external_ips: external_ips.clone(),
-                node_port: port.node_port.unwrap_or(0),
+                node_port: u16::try_from(port.node_port.unwrap_or(0)).unwrap_or(0),
                 endpoints,
             });
         }

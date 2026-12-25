@@ -139,7 +139,7 @@ fn service_to_pod_port(namespace: &str, name: &str, svc_port: u16, target_port: 
             selector: Some(HashMap::new()),
             ports: vec![ServicePort {
                 name: Some("http".to_string()),
-                port: svc_port,
+                port: svc_port.into(),
                 target_port: Some(IntOrString::Int(target_port as i32)),
                 protocol: "TCP".to_string(),
                 node_port: None,

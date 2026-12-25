@@ -27040,6 +27040,56 @@
   "warnings": []
  },
  {
+  "id": "Endpoints/create/port-high",
+  "ok": false,
+  "status": {
+   "apiVersion": "v1",
+   "code": 422,
+   "details": {
+    "causes": [
+     {
+      "field": "subsets[0].ports[0].port",
+      "message": "Invalid value: 70000: must be between 1 and 65535, inclusive",
+      "reason": "FieldValueInvalid"
+     }
+    ],
+    "kind": "Endpoints",
+    "name": "x"
+   },
+   "kind": "Status",
+   "message": "Endpoints \"x\" is invalid: subsets[0].ports[0].port: Invalid value: 70000: must be between 1 and 65535, inclusive",
+   "metadata": {},
+   "reason": "Invalid",
+   "status": "Failure"
+  },
+  "warnings": []
+ },
+ {
+  "id": "Endpoints/create/port-negative",
+  "ok": false,
+  "status": {
+   "apiVersion": "v1",
+   "code": 422,
+   "details": {
+    "causes": [
+     {
+      "field": "subsets[0].ports[0].port",
+      "message": "Invalid value: -1: must be between 1 and 65535, inclusive",
+      "reason": "FieldValueInvalid"
+     }
+    ],
+    "kind": "Endpoints",
+    "name": "x"
+   },
+   "kind": "Status",
+   "message": "Endpoints \"x\" is invalid: subsets[0].ports[0].port: Invalid value: -1: must be between 1 and 65535, inclusive",
+   "metadata": {},
+   "reason": "Invalid",
+   "status": "Failure"
+  },
+  "warnings": []
+ },
+ {
   "id": "Endpoints/create/port-name-bad",
   "ok": false,
   "status": {
@@ -27230,7 +27280,7 @@
   "warnings": []
  },
  {
-  "id": "Endpoints/create/combo-1:port-zero+ip-loopback",
+  "id": "Endpoints/create/combo-1:port-negative+ip-loopback",
   "ok": false,
   "status": {
    "apiVersion": "v1",
@@ -27244,7 +27294,7 @@
      },
      {
       "field": "subsets[0].ports[0].port",
-      "message": "Invalid value: 0: must be between 1 and 65535, inclusive",
+      "message": "Invalid value: -1: must be between 1 and 65535, inclusive",
       "reason": "FieldValueInvalid"
      }
     ],
@@ -27252,7 +27302,7 @@
     "name": "x"
    },
    "kind": "Status",
-   "message": "Endpoints \"x\" is invalid: [subsets[0].addresses[0].ip: Invalid value: \"127.0.0.1\": may not be in the loopback range (127.0.0.0/8, ::1/128), subsets[0].ports[0].port: Invalid value: 0: must be between 1 and 65535, inclusive]",
+   "message": "Endpoints \"x\" is invalid: [subsets[0].addresses[0].ip: Invalid value: \"127.0.0.1\": may not be in the loopback range (127.0.0.0/8, ::1/128), subsets[0].ports[0].port: Invalid value: -1: must be between 1 and 65535, inclusive]",
    "metadata": {},
    "reason": "Invalid",
    "status": "Failure"
@@ -27260,7 +27310,7 @@
   "warnings": []
  },
  {
-  "id": "Endpoints/create/combo-2:port-multi-noname+port-name-bad",
+  "id": "Endpoints/create/combo-2:port-high+port-multi-noname",
   "ok": false,
   "status": {
    "apiVersion": "v1",
@@ -27290,7 +27340,7 @@
   "warnings": []
  },
  {
-  "id": "Endpoints/create/combo-3:ip-unspecified+port-multi-noname",
+  "id": "Endpoints/create/combo-3:ip-unspecified+port-high",
   "ok": false,
   "status": {
    "apiVersion": "v1",
@@ -27303,21 +27353,16 @@
       "reason": "FieldValueInvalid"
      },
      {
-      "field": "subsets[0].ports[0].name",
-      "message": "Invalid value: \"Bad_Name\": a lowercase RFC 1123 label must consist of lower case alphanumeric characters or '-', and must start and end with an alphanumeric character (e.g. 'my-name',  or '123-abc', regex used for validation is '[a-z0-9]([-a-z0-9]*[a-z0-9])?')",
+      "field": "subsets[0].ports[0].port",
+      "message": "Invalid value: 70000: must be between 1 and 65535, inclusive",
       "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "subsets[0].ports[1].name",
-      "message": "Required value",
-      "reason": "FieldValueRequired"
      }
     ],
     "kind": "Endpoints",
     "name": "x"
    },
    "kind": "Status",
-   "message": "Endpoints \"x\" is invalid: [subsets[0].addresses[0].ip: Invalid value: \"0.0.0.0\": may not be unspecified (0.0.0.0), subsets[0].ports[0].name: Invalid value: \"Bad_Name\": a lowercase RFC 1123 label must consist of lower case alphanumeric characters or '-', and must start and end with an alphanumeric character (e.g. 'my-name',  or '123-abc', regex used for validation is '[a-z0-9]([-a-z0-9]*[a-z0-9])?'), subsets[0].ports[1].name: Required value]",
+   "message": "Endpoints \"x\" is invalid: [subsets[0].addresses[0].ip: Invalid value: \"0.0.0.0\": may not be unspecified (0.0.0.0), subsets[0].ports[0].port: Invalid value: 70000: must be between 1 and 65535, inclusive]",
    "metadata": {},
    "reason": "Invalid",
    "status": "Failure"
@@ -27325,7 +27370,7 @@
   "warnings": []
  },
  {
-  "id": "Endpoints/create/combo-4:ip-unspecified+ip-linklocal",
+  "id": "Endpoints/create/combo-4:ip-unspecified+port-proto-bad",
   "ok": false,
   "status": {
    "apiVersion": "v1",
@@ -27334,15 +27379,20 @@
     "causes": [
      {
       "field": "subsets[0].addresses[0].ip",
-      "message": "Invalid value: \"169.254.1.1\": may not be in the link-local range (169.254.0.0/16, fe80::/10)",
+      "message": "Invalid value: \"0.0.0.0\": may not be unspecified (0.0.0.0)",
       "reason": "FieldValueInvalid"
+     },
+     {
+      "field": "subsets[0].ports[0].protocol",
+      "message": "Unsupported value: \"ICMP\": supported values: \"SCTP\", \"TCP\", \"UDP\"",
+      "reason": "FieldValueNotSupported"
      }
     ],
     "kind": "Endpoints",
     "name": "x"
    },
    "kind": "Status",
-   "message": "Endpoints \"x\" is invalid: subsets[0].addresses[0].ip: Invalid value: \"169.254.1.1\": may not be in the link-local range (169.254.0.0/16, fe80::/10)",
+   "message": "Endpoints \"x\" is invalid: [subsets[0].addresses[0].ip: Invalid value: \"0.0.0.0\": may not be unspecified (0.0.0.0), subsets[0].ports[0].protocol: Unsupported value: \"ICMP\": supported values: \"SCTP\", \"TCP\", \"UDP\"]",
    "metadata": {},
    "reason": "Invalid",
    "status": "Failure"
@@ -27350,7 +27400,7 @@
   "warnings": []
  },
  {
-  "id": "Endpoints/create/combo-5:port-zero+port-proto-bad+port-multi-noname",
+  "id": "Endpoints/create/combo-5:port-negative+port-proto-bad+port-name-bad",
   "ok": false,
   "status": {
    "apiVersion": "v1",
@@ -27363,16 +27413,21 @@
       "reason": "FieldValueInvalid"
      },
      {
-      "field": "subsets[0].ports[1].name",
-      "message": "Required value",
-      "reason": "FieldValueRequired"
+      "field": "subsets[0].ports[0].port",
+      "message": "Invalid value: -1: must be between 1 and 65535, inclusive",
+      "reason": "FieldValueInvalid"
+     },
+     {
+      "field": "subsets[0].ports[0].protocol",
+      "message": "Unsupported value: \"ICMP\": supported values: \"SCTP\", \"TCP\", \"UDP\"",
+      "reason": "FieldValueNotSupported"
      }
     ],
     "kind": "Endpoints",
     "name": "x"
    },
    "kind": "Status",
-   "message": "Endpoints \"x\" is invalid: [subsets[0].ports[0].name: Invalid value: \"Bad_Name\": a lowercase RFC 1123 label must consist of lower case alphanumeric characters or '-', and must start and end with an alphanumeric character (e.g. 'my-name',  or '123-abc', regex used for validation is '[a-z0-9]([-a-z0-9]*[a-z0-9])?'), subsets[0].ports[1].name: Required value]",
+   "message": "Endpoints \"x\" is invalid: [subsets[0].ports[0].name: Invalid value: \"Bad_Name\": a lowercase RFC 1123 label must consist of lower case alphanumeric characters or '-', and must start and end with an alphanumeric character (e.g. 'my-name',  or '123-abc', regex used for validation is '[a-z0-9]([-a-z0-9]*[a-z0-9])?'), subsets[0].ports[0].port: Invalid value: -1: must be between 1 and 65535, inclusive, subsets[0].ports[0].protocol: Unsupported value: \"ICMP\": supported values: \"SCTP\", \"TCP\", \"UDP\"]",
    "metadata": {},
    "reason": "Invalid",
    "status": "Failure"
@@ -27445,7 +27500,7 @@
   "warnings": []
  },
  {
-  "id": "Endpoints/create/combo-8:port-name-bad+port-proto-bad",
+  "id": "Endpoints/create/combo-8:port-multi-noname+port-name-bad",
   "ok": false,
   "status": {
    "apiVersion": "v1",
@@ -27458,16 +27513,16 @@
       "reason": "FieldValueInvalid"
      },
      {
-      "field": "subsets[0].ports[0].protocol",
-      "message": "Unsupported value: \"ICMP\": supported values: \"SCTP\", \"TCP\", \"UDP\"",
-      "reason": "FieldValueNotSupported"
+      "field": "subsets[0].ports[1].name",
+      "message": "Required value",
+      "reason": "FieldValueRequired"
      }
     ],
     "kind": "Endpoints",
     "name": "x"
    },
    "kind": "Status",
-   "message": "Endpoints \"x\" is invalid: [subsets[0].ports[0].name: Invalid value: \"Bad_Name\": a lowercase RFC 1123 label must consist of lower case alphanumeric characters or '-', and must start and end with an alphanumeric character (e.g. 'my-name',  or '123-abc', regex used for validation is '[a-z0-9]([-a-z0-9]*[a-z0-9])?'), subsets[0].ports[0].protocol: Unsupported value: \"ICMP\": supported values: \"SCTP\", \"TCP\", \"UDP\"]",
+   "message": "Endpoints \"x\" is invalid: [subsets[0].ports[0].name: Invalid value: \"Bad_Name\": a lowercase RFC 1123 label must consist of lower case alphanumeric characters or '-', and must start and end with an alphanumeric character (e.g. 'my-name',  or '123-abc', regex used for validation is '[a-z0-9]([-a-z0-9]*[a-z0-9])?'), subsets[0].ports[1].name: Required value]",
    "metadata": {},
    "reason": "Invalid",
    "status": "Failure"
@@ -27475,7 +27530,7 @@
   "warnings": []
  },
  {
-  "id": "Endpoints/create/combo-9:ip-unspecified+port-multi-noname+port-name-bad",
+  "id": "Endpoints/create/combo-9:ip-unspecified+port-high+port-multi-noname",
   "ok": false,
   "status": {
    "apiVersion": "v1",
@@ -27510,7 +27565,7 @@
   "warnings": []
  },
  {
-  "id": "Endpoints/create/combo-10:hostname-bad+port-multi-noname+name-upper",
+  "id": "Endpoints/create/combo-10:hostname-bad+port-high+name-upper",
   "ok": false,
   "status": {
    "apiVersion": "v1",
@@ -27528,21 +27583,16 @@
       "reason": "FieldValueInvalid"
      },
      {
-      "field": "subsets[0].ports[0].name",
-      "message": "Invalid value: \"Bad_Name\": a lowercase RFC 1123 label must consist of lower case alphanumeric characters or '-', and must start and end with an alphanumeric character (e.g. 'my-name',  or '123-abc', regex used for validation is '[a-z0-9]([-a-z0-9]*[a-z0-9])?')",
+      "field": "subsets[0].ports[0].port",
+      "message": "Invalid value: 70000: must be between 1 and 65535, inclusive",
       "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "subsets[0].ports[1].name",
-      "message": "Required value",
-      "reason": "FieldValueRequired"
      }
     ],
     "kind": "Endpoints",
     "name": "Bad_Name"
    },
    "kind": "Status",
-   "message": "Endpoints \"Bad_Name\" is invalid: [metadata.name: Invalid value: \"Bad_Name\": a lowercase RFC 1123 subdomain must consist of lower case alphanumeric characters, '-' or '.', and must start and end with an alphanumeric character (e.g. 'example.com', regex used for validation is '[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*'), subsets[0].addresses[0].hostname: Invalid value: \"Bad_H\": a lowercase RFC 1123 label must consist of lower case alphanumeric characters or '-', and must start and end with an alphanumeric character (e.g. 'my-name',  or '123-abc', regex used for validation is '[a-z0-9]([-a-z0-9]*[a-z0-9])?'), subsets[0].ports[0].name: Invalid value: \"Bad_Name\": a lowercase RFC 1123 label must consist of lower case alphanumeric characters or '-', and must start and end with an alphanumeric character (e.g. 'my-name',  or '123-abc', regex used for validation is '[a-z0-9]([-a-z0-9]*[a-z0-9])?'), subsets[0].ports[1].name: Required value]",
+   "message": "Endpoints \"Bad_Name\" is invalid: [metadata.name: Invalid value: \"Bad_Name\": a lowercase RFC 1123 subdomain must consist of lower case alphanumeric characters, '-' or '.', and must start and end with an alphanumeric character (e.g. 'example.com', regex used for validation is '[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*'), subsets[0].addresses[0].hostname: Invalid value: \"Bad_H\": a lowercase RFC 1123 label must consist of lower case alphanumeric characters or '-', and must start and end with an alphanumeric character (e.g. 'my-name',  or '123-abc', regex used for validation is '[a-z0-9]([-a-z0-9]*[a-z0-9])?'), subsets[0].ports[0].port: Invalid value: 70000: must be between 1 and 65535, inclusive]",
    "metadata": {},
    "reason": "Invalid",
    "status": "Failure"
@@ -27550,7 +27600,7 @@
   "warnings": []
  },
  {
-  "id": "Endpoints/create/combo-11:port-zero+port-name-bad+ip-loopback",
+  "id": "Endpoints/create/combo-11:port-negative+port-multi-noname+ip-loopback",
   "ok": false,
   "status": {
    "apiVersion": "v1",
@@ -27568,16 +27618,16 @@
       "reason": "FieldValueInvalid"
      },
      {
-      "field": "subsets[0].ports[0].port",
-      "message": "Invalid value: 0: must be between 1 and 65535, inclusive",
-      "reason": "FieldValueInvalid"
+      "field": "subsets[0].ports[1].name",
+      "message": "Required value",
+      "reason": "FieldValueRequired"
      }
     ],
     "kind": "Endpoints",
     "name": "x"
    },
    "kind": "Status",
-   "message": "Endpoints \"x\" is invalid: [subsets[0].addresses[0].ip: Invalid value: \"127.0.0.1\": may not be in the loopback range (127.0.0.0/8, ::1/128), subsets[0].ports[0].name: Invalid value: \"Bad_Name\": a lowercase RFC 1123 label must consist of lower case alphanumeric characters or '-', and must start and end with an alphanumeric character (e.g. 'my-name',  or '123-abc', regex used for validation is '[a-z0-9]([-a-z0-9]*[a-z0-9])?'), subsets[0].ports[0].port: Invalid value: 0: must be between 1 and 65535, inclusive]",
+   "message": "Endpoints \"x\" is invalid: [subsets[0].addresses[0].ip: Invalid value: \"127.0.0.1\": may not be in the loopback range (127.0.0.0/8, ::1/128), subsets[0].ports[0].name: Invalid value: \"Bad_Name\": a lowercase RFC 1123 label must consist of lower case alphanumeric characters or '-', and must start and end with an alphanumeric character (e.g. 'my-name',  or '123-abc', regex used for validation is '[a-z0-9]([-a-z0-9]*[a-z0-9])?'), subsets[0].ports[1].name: Required value]",
    "metadata": {},
    "reason": "Invalid",
    "status": "Failure"
@@ -27956,7 +28006,7 @@
   "warnings": []
  },
  {
-  "id": "Endpoints/update/combo-1:name-upper+port-proto-bad",
+  "id": "Endpoints/update/combo-1:name-upper+port-negative",
   "ok": false,
   "status": {
    "apiVersion": "v1",
@@ -27979,16 +28029,16 @@
       "reason": "FieldValueInvalid"
      },
      {
-      "field": "subsets[0].ports[0].protocol",
-      "message": "Unsupported value: \"ICMP\": supported values: \"SCTP\", \"TCP\", \"UDP\"",
-      "reason": "FieldValueNotSupported"
+      "field": "subsets[0].ports[0].port",
+      "message": "Invalid value: -1: must be between 1 and 65535, inclusive",
+      "reason": "FieldValueInvalid"
      }
     ],
     "kind": "Endpoints",
     "name": "Bad_Name"
    },
    "kind": "Status",
-   "message": "Endpoints \"Bad_Name\" is invalid: [metadata.name: Invalid value: \"Bad_Name\": field is immutable, metadata.name: Invalid value: \"Bad_Name\": a lowercase RFC 1123 subdomain must consist of lower case alphanumeric characters, '-' or '.', and must start and end with an alphanumeric character (e.g. 'example.com', regex used for validation is '[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*'), subsets[0].ports[0].protocol: Unsupported value: \"ICMP\": supported values: \"SCTP\", \"TCP\", \"UDP\"]",
+   "message": "Endpoints \"Bad_Name\" is invalid: [metadata.name: Invalid value: \"Bad_Name\": field is immutable, metadata.name: Invalid value: \"Bad_Name\": a lowercase RFC 1123 subdomain must consist of lower case alphanumeric characters, '-' or '.', and must start and end with an alphanumeric character (e.g. 'example.com', regex used for validation is '[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*'), subsets[0].ports[0].port: Invalid value: -1: must be between 1 and 65535, inclusive]",
    "metadata": {},
    "reason": "Invalid",
    "status": "Failure"
@@ -27996,7 +28046,7 @@
   "warnings": []
  },
  {
-  "id": "Endpoints/update/combo-2:port-zero+nodename-bad",
+  "id": "Endpoints/update/combo-2:port-negative+nodename-bad",
   "ok": false,
   "status": {
    "apiVersion": "v1",
@@ -28010,7 +28060,7 @@
      },
      {
       "field": "subsets[0].ports[0].port",
-      "message": "Invalid value: 0: must be between 1 and 65535, inclusive",
+      "message": "Invalid value: -1: must be between 1 and 65535, inclusive",
       "reason": "FieldValueInvalid"
      }
     ],
@@ -28018,7 +28068,7 @@
     "name": "x"
    },
    "kind": "Status",
-   "message": "Endpoints \"x\" is invalid: [subsets[0].addresses[0].nodeName: Invalid value: \"Bad_N\": a lowercase RFC 1123 subdomain must consist of lower case alphanumeric characters, '-' or '.', and must start and end with an alphanumeric character (e.g. 'example.com', regex used for validation is '[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*'), subsets[0].ports[0].port: Invalid value: 0: must be between 1 and 65535, inclusive]",
+   "message": "Endpoints \"x\" is invalid: [subsets[0].addresses[0].nodeName: Invalid value: \"Bad_N\": a lowercase RFC 1123 subdomain must consist of lower case alphanumeric characters, '-' or '.', and must start and end with an alphanumeric character (e.g. 'example.com', regex used for validation is '[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*'), subsets[0].ports[0].port: Invalid value: -1: must be between 1 and 65535, inclusive]",
    "metadata": {},
    "reason": "Invalid",
    "status": "Failure"
@@ -28026,7 +28076,7 @@
   "warnings": []
  },
  {
-  "id": "Endpoints/update/combo-3:port-zero+nodename-bad",
+  "id": "Endpoints/update/combo-3:port-negative+nodename-bad",
   "ok": false,
   "status": {
    "apiVersion": "v1",
@@ -28040,7 +28090,7 @@
      },
      {
       "field": "subsets[0].ports[0].port",
-      "message": "Invalid value: 0: must be between 1 and 65535, inclusive",
+      "message": "Invalid value: -1: must be between 1 and 65535, inclusive",
       "reason": "FieldValueInvalid"
      }
     ],
@@ -28048,7 +28098,7 @@
     "name": "x"
    },
    "kind": "Status",
-   "message": "Endpoints \"x\" is invalid: [subsets[0].addresses[0].nodeName: Invalid value: \"Bad_N\": a lowercase RFC 1123 subdomain must consist of lower case alphanumeric characters, '-' or '.', and must start and end with an alphanumeric character (e.g. 'example.com', regex used for validation is '[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*'), subsets[0].ports[0].port: Invalid value: 0: must be between 1 and 65535, inclusive]",
+   "message": "Endpoints \"x\" is invalid: [subsets[0].addresses[0].nodeName: Invalid value: \"Bad_N\": a lowercase RFC 1123 subdomain must consist of lower case alphanumeric characters, '-' or '.', and must start and end with an alphanumeric character (e.g. 'example.com', regex used for validation is '[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*'), subsets[0].ports[0].port: Invalid value: -1: must be between 1 and 65535, inclusive]",
    "metadata": {},
    "reason": "Invalid",
    "status": "Failure"
@@ -28096,7 +28146,7 @@
   "warnings": []
  },
  {
-  "id": "Endpoints/update/combo-5:name-upper+port-name-bad",
+  "id": "Endpoints/update/combo-5:name-upper+port-multi-noname",
   "ok": false,
   "status": {
    "apiVersion": "v1",
@@ -28122,13 +28172,18 @@
       "field": "subsets[0].ports[0].name",
       "message": "Invalid value: \"Bad_Name\": a lowercase RFC 1123 label must consist of lower case alphanumeric characters or '-', and must start and end with an alphanumeric character (e.g. 'my-name',  or '123-abc', regex used for validation is '[a-z0-9]([-a-z0-9]*[a-z0-9])?')",
       "reason": "FieldValueInvalid"
+     },
+     {
+      "field": "subsets[0].ports[1].name",
+      "message": "Required value",
+      "reason": "FieldValueRequired"
      }
     ],
     "kind": "Endpoints",
     "name": "Bad_Name"
    },
    "kind": "Status",
-   "message": "Endpoints \"Bad_Name\" is invalid: [metadata.name: Invalid value: \"Bad_Name\": field is immutable, metadata.name: Invalid value: \"Bad_Name\": a lowercase RFC 1123 subdomain must consist of lower case alphanumeric characters, '-' or '.', and must start and end with an alphanumeric character (e.g. 'example.com', regex used for validation is '[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*'), subsets[0].ports[0].name: Invalid value: \"Bad_Name\": a lowercase RFC 1123 label must consist of lower case alphanumeric characters or '-', and must start and end with an alphanumeric character (e.g. 'my-name',  or '123-abc', regex used for validation is '[a-z0-9]([-a-z0-9]*[a-z0-9])?')]",
+   "message": "Endpoints \"Bad_Name\" is invalid: [metadata.name: Invalid value: \"Bad_Name\": field is immutable, metadata.name: Invalid value: \"Bad_Name\": a lowercase RFC 1123 subdomain must consist of lower case alphanumeric characters, '-' or '.', and must start and end with an alphanumeric character (e.g. 'example.com', regex used for validation is '[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*'), subsets[0].ports[0].name: Invalid value: \"Bad_Name\": a lowercase RFC 1123 label must consist of lower case alphanumeric characters or '-', and must start and end with an alphanumeric character (e.g. 'my-name',  or '123-abc', regex used for validation is '[a-z0-9]([-a-z0-9]*[a-z0-9])?'), subsets[0].ports[1].name: Required value]",
    "metadata": {},
    "reason": "Invalid",
    "status": "Failure"
@@ -28136,7 +28191,7 @@
   "warnings": []
  },
  {
-  "id": "Endpoints/update/combo-6:port-multi-noname+hostname-bad",
+  "id": "Endpoints/update/combo-6:port-high+hostname-bad",
   "ok": false,
   "status": {
    "apiVersion": "v1",
@@ -28149,21 +28204,16 @@
       "reason": "FieldValueInvalid"
      },
      {
-      "field": "subsets[0].ports[0].name",
-      "message": "Invalid value: \"Bad_Name\": a lowercase RFC 1123 label must consist of lower case alphanumeric characters or '-', and must start and end with an alphanumeric character (e.g. 'my-name',  or '123-abc', regex used for validation is '[a-z0-9]([-a-z0-9]*[a-z0-9])?')",
+      "field": "subsets[0].ports[0].port",
+      "message": "Invalid value: 70000: must be between 1 and 65535, inclusive",
       "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "subsets[0].ports[1].name",
-      "message": "Required value",
-      "reason": "FieldValueRequired"
      }
     ],
     "kind": "Endpoints",
     "name": "x"
    },
    "kind": "Status",
-   "message": "Endpoints \"x\" is invalid: [subsets[0].addresses[0].hostname: Invalid value: \"Bad_H\": a lowercase RFC 1123 label must consist of lower case alphanumeric characters or '-', and must start and end with an alphanumeric character (e.g. 'my-name',  or '123-abc', regex used for validation is '[a-z0-9]([-a-z0-9]*[a-z0-9])?'), subsets[0].ports[0].name: Invalid value: \"Bad_Name\": a lowercase RFC 1123 label must consist of lower case alphanumeric characters or '-', and must start and end with an alphanumeric character (e.g. 'my-name',  or '123-abc', regex used for validation is '[a-z0-9]([-a-z0-9]*[a-z0-9])?'), subsets[0].ports[1].name: Required value]",
+   "message": "Endpoints \"x\" is invalid: [subsets[0].addresses[0].hostname: Invalid value: \"Bad_H\": a lowercase RFC 1123 label must consist of lower case alphanumeric characters or '-', and must start and end with an alphanumeric character (e.g. 'my-name',  or '123-abc', regex used for validation is '[a-z0-9]([-a-z0-9]*[a-z0-9])?'), subsets[0].ports[0].port: Invalid value: 70000: must be between 1 and 65535, inclusive]",
    "metadata": {},
    "reason": "Invalid",
    "status": "Failure"
@@ -28171,7 +28221,7 @@
   "warnings": []
  },
  {
-  "id": "Endpoints/update/combo-7:nodename-bad+port-proto-bad",
+  "id": "Endpoints/update/combo-7:nodename-bad+port-name-bad",
   "ok": false,
   "status": {
    "apiVersion": "v1",
@@ -28184,16 +28234,16 @@
       "reason": "FieldValueInvalid"
      },
      {
-      "field": "subsets[0].ports[0].protocol",
-      "message": "Unsupported value: \"ICMP\": supported values: \"SCTP\", \"TCP\", \"UDP\"",
-      "reason": "FieldValueNotSupported"
+      "field": "subsets[0].ports[0].name",
+      "message": "Invalid value: \"Bad_Name\": a lowercase RFC 1123 label must consist of lower case alphanumeric characters or '-', and must start and end with an alphanumeric character (e.g. 'my-name',  or '123-abc', regex used for validation is '[a-z0-9]([-a-z0-9]*[a-z0-9])?')",
+      "reason": "FieldValueInvalid"
      }
     ],
     "kind": "Endpoints",
     "name": "x"
    },
    "kind": "Status",
-   "message": "Endpoints \"x\" is invalid: [subsets[0].addresses[0].nodeName: Invalid value: \"Bad_N\": a lowercase RFC 1123 subdomain must consist of lower case alphanumeric characters, '-' or '.', and must start and end with an alphanumeric character (e.g. 'example.com', regex used for validation is '[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*'), subsets[0].ports[0].protocol: Unsupported value: \"ICMP\": supported values: \"SCTP\", \"TCP\", \"UDP\"]",
+   "message": "Endpoints \"x\" is invalid: [subsets[0].addresses[0].nodeName: Invalid value: \"Bad_N\": a lowercase RFC 1123 subdomain must consist of lower case alphanumeric characters, '-' or '.', and must start and end with an alphanumeric character (e.g. 'example.com', regex used for validation is '[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*'), subsets[0].ports[0].name: Invalid value: \"Bad_Name\": a lowercase RFC 1123 label must consist of lower case alphanumeric characters or '-', and must start and end with an alphanumeric character (e.g. 'my-name',  or '123-abc', regex used for validation is '[a-z0-9]([-a-z0-9]*[a-z0-9])?')]",
    "metadata": {},
    "reason": "Invalid",
    "status": "Failure"
@@ -78202,6 +78252,132 @@
   "warnings": []
  },
  {
+  "id": "Service/create/port-high",
+  "ok": false,
+  "status": {
+   "apiVersion": "v1",
+   "code": 422,
+   "details": {
+    "causes": [
+     {
+      "field": "spec.ports[0].port",
+      "message": "Invalid value: 70000: must be between 1 and 65535, inclusive",
+      "reason": "FieldValueInvalid"
+     },
+     {
+      "field": "spec.ports[0].targetPort",
+      "message": "Invalid value: 70000: must be between 1 and 65535, inclusive",
+      "reason": "FieldValueInvalid"
+     }
+    ],
+    "kind": "Service",
+    "name": "x"
+   },
+   "kind": "Status",
+   "message": "Service \"x\" is invalid: [spec.ports[0].port: Invalid value: 70000: must be between 1 and 65535, inclusive, spec.ports[0].targetPort: Invalid value: 70000: must be between 1 and 65535, inclusive]",
+   "metadata": {},
+   "reason": "Invalid",
+   "status": "Failure"
+  },
+  "warnings": []
+ },
+ {
+  "id": "Service/create/port-negative",
+  "ok": false,
+  "status": {
+   "apiVersion": "v1",
+   "code": 422,
+   "details": {
+    "causes": [
+     {
+      "field": "spec.ports[0].port",
+      "message": "Invalid value: -1: must be between 1 and 65535, inclusive",
+      "reason": "FieldValueInvalid"
+     },
+     {
+      "field": "spec.ports[0].targetPort",
+      "message": "Invalid value: -1: must be between 1 and 65535, inclusive",
+      "reason": "FieldValueInvalid"
+     }
+    ],
+    "kind": "Service",
+    "name": "x"
+   },
+   "kind": "Status",
+   "message": "Service \"x\" is invalid: [spec.ports[0].port: Invalid value: -1: must be between 1 and 65535, inclusive, spec.ports[0].targetPort: Invalid value: -1: must be between 1 and 65535, inclusive]",
+   "metadata": {},
+   "reason": "Invalid",
+   "status": "Failure"
+  },
+  "warnings": []
+ },
+ {
+  "id": "Service/create/nodeport-high",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "Service",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "externalTrafficPolicy": "Cluster",
+    "internalTrafficPolicy": "Cluster",
+    "ports": [
+     {
+      "nodePort": 70000,
+      "port": 80,
+      "protocol": "TCP",
+      "targetPort": 80
+     }
+    ],
+    "selector": {
+     "a": "b"
+    },
+    "sessionAffinity": "None",
+    "type": "NodePort"
+   },
+   "status": {
+    "loadBalancer": {}
+   }
+  },
+  "ok": true,
+  "warnings": []
+ },
+ {
+  "id": "Service/create/nodeport-negative",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "Service",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "externalTrafficPolicy": "Cluster",
+    "internalTrafficPolicy": "Cluster",
+    "ports": [
+     {
+      "nodePort": -1,
+      "port": 80,
+      "protocol": "TCP",
+      "targetPort": 80
+     }
+    ],
+    "selector": {
+     "a": "b"
+    },
+    "sessionAffinity": "None",
+    "type": "NodePort"
+   },
+   "status": {
+    "loadBalancer": {}
+   }
+  },
+  "ok": true,
+  "warnings": []
+ },
+ {
   "id": "Service/create/protocol-bad",
   "ok": false,
   "status": {
@@ -79705,7 +79881,7 @@
   "warnings": []
  },
  {
-  "id": "Service/create/combo-0:clusterips-mismatch+two-ports-dup-name+clusterip-bad",
+  "id": "Service/create/combo-0:externalip-loopback+etp-bad+port-high",
   "ok": false,
   "status": {
    "apiVersion": "v1",
@@ -79713,92 +79889,22 @@
    "details": {
     "causes": [
      {
-      "field": "spec.ports[1].name",
-      "message": "Duplicate value: \"a\"",
-      "reason": "FieldValueDuplicate"
-     },
-     {
-      "field": "spec.clusterIPs",
-      "message": "Invalid value: [\"10.0.0.2\"]: first value must match `clusterIP`",
+      "field": "spec.ports[0].port",
+      "message": "Invalid value: 70000: must be between 1 and 65535, inclusive",
       "reason": "FieldValueInvalid"
-     }
-    ],
-    "kind": "Service",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "Service \"x\" is invalid: [spec.ports[1].name: Duplicate value: \"a\", spec.clusterIPs: Invalid value: [\"10.0.0.2\"]: first value must match `clusterIP`]",
-   "metadata": {},
-   "reason": "Invalid",
-   "status": "Failure"
-  },
-  "warnings": []
- },
- {
-  "id": "Service/create/combo-1:nodeport-dup+clusterip-leading-zeros",
-  "ok": false,
-  "status": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.clusterIPs",
-      "message": "Required value",
-      "reason": "FieldValueRequired"
      },
      {
-      "field": "spec.ports[1].nodePort",
-      "message": "Duplicate value: 30000",
-      "reason": "FieldValueDuplicate"
-     }
-    ],
-    "kind": "Service",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "Service \"x\" is invalid: [spec.clusterIPs: Required value, spec.ports[1].nodePort: Duplicate value: 30000]",
-   "metadata": {},
-   "reason": "Invalid",
-   "status": "Failure"
-  },
-  "warnings": []
- },
- {
-  "id": "Service/create/combo-2:type-nodeport+externalname-empty",
-  "ok": false,
-  "status": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
+      "field": "spec.ports[0].targetPort",
+      "message": "Invalid value: 70000: must be between 1 and 65535, inclusive",
+      "reason": "FieldValueInvalid"
+     },
      {
-      "field": "spec.externalName",
-      "message": "Required value",
-      "reason": "FieldValueRequired"
-     }
-    ],
-    "kind": "Service",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "Service \"x\" is invalid: spec.externalName: Required value",
-   "metadata": {},
-   "reason": "Invalid",
-   "status": "Failure"
-  },
-  "warnings": []
- },
- {
-  "id": "Service/create/combo-3:itp-bad+externalname-clusterip",
-  "ok": false,
-  "status": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
+      "field": "spec.externalIPs[0]",
+      "message": "Invalid value: \"127.0.0.1\": may not be in the loopback range (127.0.0.0/8, ::1/128)",
+      "reason": "FieldValueInvalid"
+     },
      {
-      "field": "spec.internalTrafficPolicy",
+      "field": "spec.externalTrafficPolicy",
       "message": "Unsupported value: \"Bogus\": supported values: \"Cluster\", \"Local\"",
       "reason": "FieldValueNotSupported"
      }
@@ -79807,7 +79913,7 @@
     "name": "x"
    },
    "kind": "Status",
-   "message": "Service \"x\" is invalid: spec.internalTrafficPolicy: Unsupported value: \"Bogus\": supported values: \"Cluster\", \"Local\"",
+   "message": "Service \"x\" is invalid: [spec.ports[0].port: Invalid value: 70000: must be between 1 and 65535, inclusive, spec.ports[0].targetPort: Invalid value: 70000: must be between 1 and 65535, inclusive, spec.externalIPs[0]: Invalid value: \"127.0.0.1\": may not be in the loopback range (127.0.0.0/8, ::1/128), spec.externalTrafficPolicy: Unsupported value: \"Bogus\": supported values: \"Cluster\", \"Local\"]",
    "metadata": {},
    "reason": "Invalid",
    "status": "Failure"
@@ -79815,7 +79921,7 @@
   "warnings": []
  },
  {
-  "id": "Service/create/combo-4:allocate-nodeports-on-clusterip+ipfamily-mismatch",
+  "id": "Service/create/combo-1:externalip-headless+selector-bad",
   "ok": false,
   "status": {
    "apiVersion": "v1",
@@ -79823,21 +79929,21 @@
    "details": {
     "causes": [
      {
+      "field": "spec.selector",
+      "message": "Invalid value: \"bad key!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]')",
+      "reason": "FieldValueInvalid"
+     },
+     {
       "field": "spec.clusterIPs",
       "message": "Required value",
       "reason": "FieldValueRequired"
-     },
-     {
-      "field": "spec.allocateLoadBalancerNodePorts",
-      "message": "Forbidden: may only be used when `type` is 'LoadBalancer'",
-      "reason": "FieldValueForbidden"
      }
     ],
     "kind": "Service",
     "name": "x"
    },
    "kind": "Status",
-   "message": "Service \"x\" is invalid: [spec.clusterIPs: Required value, spec.allocateLoadBalancerNodePorts: Forbidden: may only be used when `type` is 'LoadBalancer']",
+   "message": "Service \"x\" is invalid: [spec.selector: Invalid value: \"bad key!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]'), spec.clusterIPs: Required value]",
    "metadata": {},
    "reason": "Invalid",
    "status": "Failure"
@@ -79845,7 +79951,182 @@
   "warnings": []
  },
  {
-  "id": "Service/create/combo-5:clusterip-bad+type-lb",
+  "id": "Service/create/combo-2:ports-none+trafficdist-bad",
+  "ok": false,
+  "status": {
+   "apiVersion": "v1",
+   "code": 422,
+   "details": {
+    "causes": [
+     {
+      "field": "spec.ports",
+      "message": "Required value",
+      "reason": "FieldValueRequired"
+     },
+     {
+      "field": "spec.trafficDistribution",
+      "message": "Unsupported value: \"Bogus\": supported values: \"PreferClose\", \"PreferSameZone\", \"PreferSameNode\"",
+      "reason": "FieldValueNotSupported"
+     }
+    ],
+    "kind": "Service",
+    "name": "x"
+   },
+   "kind": "Status",
+   "message": "Service \"x\" is invalid: [spec.ports: Required value, spec.trafficDistribution: Unsupported value: \"Bogus\": supported values: \"PreferClose\", \"PreferSameZone\", \"PreferSameNode\"]",
+   "metadata": {},
+   "reason": "Invalid",
+   "status": "Failure"
+  },
+  "warnings": []
+ },
+ {
+  "id": "Service/create/combo-3:type-bad+port-negative",
+  "ok": false,
+  "status": {
+   "apiVersion": "v1",
+   "code": 422,
+   "details": {
+    "causes": [
+     {
+      "field": "spec.ports[0].port",
+      "message": "Invalid value: -1: must be between 1 and 65535, inclusive",
+      "reason": "FieldValueInvalid"
+     },
+     {
+      "field": "spec.ports[0].targetPort",
+      "message": "Invalid value: -1: must be between 1 and 65535, inclusive",
+      "reason": "FieldValueInvalid"
+     },
+     {
+      "field": "spec.type",
+      "message": "Unsupported value: \"Bogus\": supported values: \"ClusterIP\", \"ExternalName\", \"LoadBalancer\", \"NodePort\"",
+      "reason": "FieldValueNotSupported"
+     }
+    ],
+    "kind": "Service",
+    "name": "x"
+   },
+   "kind": "Status",
+   "message": "Service \"x\" is invalid: [spec.ports[0].port: Invalid value: -1: must be between 1 and 65535, inclusive, spec.ports[0].targetPort: Invalid value: -1: must be between 1 and 65535, inclusive, spec.type: Unsupported value: \"Bogus\": supported values: \"ClusterIP\", \"ExternalName\", \"LoadBalancer\", \"NodePort\"]",
+   "metadata": {},
+   "reason": "Invalid",
+   "status": "Failure"
+  },
+  "warnings": []
+ },
+ {
+  "id": "Service/create/combo-4:clusterips-none-second+trafficdist-bad",
+  "ok": false,
+  "status": {
+   "apiVersion": "v1",
+   "code": 422,
+   "details": {
+    "causes": [
+     {
+      "field": "spec.clusterIPs[1]",
+      "message": "Invalid value: \"None\": must be a valid IP address, (e.g. 10.9.8.7 or 2001:db8::ffff)",
+      "reason": "FieldValueInvalid"
+     },
+     {
+      "field": "spec.trafficDistribution",
+      "message": "Unsupported value: \"Bogus\": supported values: \"PreferClose\", \"PreferSameZone\", \"PreferSameNode\"",
+      "reason": "FieldValueNotSupported"
+     }
+    ],
+    "kind": "Service",
+    "name": "x"
+   },
+   "kind": "Status",
+   "message": "Service \"x\" is invalid: [spec.clusterIPs[1]: Invalid value: \"None\": must be a valid IP address, (e.g. 10.9.8.7 or 2001:db8::ffff), spec.trafficDistribution: Unsupported value: \"Bogus\": supported values: \"PreferClose\", \"PreferSameZone\", \"PreferSameNode\"]",
+   "metadata": {},
+   "reason": "Invalid",
+   "status": "Failure"
+  },
+  "warnings": []
+ },
+ {
+  "id": "Service/create/combo-5:etp-on-clusterip+etp-bad",
+  "ok": false,
+  "status": {
+   "apiVersion": "v1",
+   "code": 422,
+   "details": {
+    "causes": [
+     {
+      "field": "spec.externalTrafficPolicy",
+      "message": "Unsupported value: \"Bogus\": supported values: \"Cluster\", \"Local\"",
+      "reason": "FieldValueNotSupported"
+     }
+    ],
+    "kind": "Service",
+    "name": "x"
+   },
+   "kind": "Status",
+   "message": "Service \"x\" is invalid: spec.externalTrafficPolicy: Unsupported value: \"Bogus\": supported values: \"Cluster\", \"Local\"",
+   "metadata": {},
+   "reason": "Invalid",
+   "status": "Failure"
+  },
+  "warnings": []
+ },
+ {
+  "id": "Service/create/combo-6:clusterips-none-second+portname-bad",
+  "ok": false,
+  "status": {
+   "apiVersion": "v1",
+   "code": 422,
+   "details": {
+    "causes": [
+     {
+      "field": "spec.ports[0].name",
+      "message": "Invalid value: \"Bad_Name\": a lowercase RFC 1123 label must consist of lower case alphanumeric characters or '-', and must start and end with an alphanumeric character (e.g. 'my-name',  or '123-abc', regex used for validation is '[a-z0-9]([-a-z0-9]*[a-z0-9])?')",
+      "reason": "FieldValueInvalid"
+     },
+     {
+      "field": "spec.clusterIPs[1]",
+      "message": "Invalid value: \"None\": must be a valid IP address, (e.g. 10.9.8.7 or 2001:db8::ffff)",
+      "reason": "FieldValueInvalid"
+     }
+    ],
+    "kind": "Service",
+    "name": "x"
+   },
+   "kind": "Status",
+   "message": "Service \"x\" is invalid: [spec.ports[0].name: Invalid value: \"Bad_Name\": a lowercase RFC 1123 label must consist of lower case alphanumeric characters or '-', and must start and end with an alphanumeric character (e.g. 'my-name',  or '123-abc', regex used for validation is '[a-z0-9]([-a-z0-9]*[a-z0-9])?'), spec.clusterIPs[1]: Invalid value: \"None\": must be a valid IP address, (e.g. 10.9.8.7 or 2001:db8::ffff)]",
+   "metadata": {},
+   "reason": "Invalid",
+   "status": "Failure"
+  },
+  "warnings": []
+ },
+ {
+  "id": "Service/create/combo-7:port-zero+two-ports-dup",
+  "ok": false,
+  "status": {
+   "apiVersion": "v1",
+   "code": 422,
+   "details": {
+    "causes": [
+     {
+      "field": "spec.ports[1]",
+      "message": "Duplicate value: {\"Name\":\"\",\"Protocol\":\"TCP\",\"AppProtocol\":null,\"Port\":80,\"TargetPort\":0,\"NodePort\":0}",
+      "reason": "FieldValueDuplicate"
+     }
+    ],
+    "kind": "Service",
+    "name": "x"
+   },
+   "kind": "Status",
+   "message": "Service \"x\" is invalid: spec.ports[1]: Duplicate value: {\"Name\":\"\",\"Protocol\":\"TCP\",\"AppProtocol\":null,\"Port\":80,\"TargetPort\":0,\"NodePort\":0}",
+   "metadata": {},
+   "reason": "Invalid",
+   "status": "Failure"
+  },
+  "warnings": []
+ },
+ {
+  "id": "Service/create/combo-8:type-lb-headless+lbclass-on-clusterip",
   "ok": false,
   "status": {
    "apiVersion": "v1",
@@ -79870,7 +80151,7 @@
   "warnings": []
  },
  {
-  "id": "Service/create/combo-6:allocate-nodeports-on-clusterip+externalname-empty",
+  "id": "Service/create/combo-9:lb-port-kubelet+port-zero",
   "ok": false,
   "status": {
    "apiVersion": "v1",
@@ -79878,63 +80159,43 @@
    "details": {
     "causes": [
      {
-      "field": "spec.externalName",
+      "field": "spec.ports[0].port",
+      "message": "Invalid value: 0: must be between 1 and 65535, inclusive",
+      "reason": "FieldValueInvalid"
+     },
+     {
+      "field": "spec.ports[0].targetPort",
+      "message": "Invalid value: 0: must be between 1 and 65535, inclusive",
+      "reason": "FieldValueInvalid"
+     }
+    ],
+    "kind": "Service",
+    "name": "x"
+   },
+   "kind": "Status",
+   "message": "Service \"x\" is invalid: [spec.ports[0].port: Invalid value: 0: must be between 1 and 65535, inclusive, spec.ports[0].targetPort: Invalid value: 0: must be between 1 and 65535, inclusive]",
+   "metadata": {},
+   "reason": "Invalid",
+   "status": "Failure"
+  },
+  "warnings": []
+ },
+ {
+  "id": "Service/create/combo-10:clusterips-mismatch+headless-no-ports",
+  "ok": false,
+  "status": {
+   "apiVersion": "v1",
+   "code": 422,
+   "details": {
+    "causes": [
+     {
+      "field": "spec.ports",
       "message": "Required value",
       "reason": "FieldValueRequired"
      },
      {
-      "field": "spec.allocateLoadBalancerNodePorts",
-      "message": "Forbidden: may only be used when `type` is 'LoadBalancer'",
-      "reason": "FieldValueForbidden"
-     }
-    ],
-    "kind": "Service",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "Service \"x\" is invalid: [spec.externalName: Required value, spec.allocateLoadBalancerNodePorts: Forbidden: may only be used when `type` is 'LoadBalancer']",
-   "metadata": {},
-   "reason": "Invalid",
-   "status": "Failure"
-  },
-  "warnings": []
- },
- {
-  "id": "Service/create/combo-7:externalname-clusterip+ipfamilypolicy-bad",
-  "ok": false,
-  "status": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.ipFamilyPolicy",
-      "message": "Forbidden: may not be set for ExternalName services",
-      "reason": "FieldValueForbidden"
-     }
-    ],
-    "kind": "Service",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "Service \"x\" is invalid: spec.ipFamilyPolicy: Forbidden: may not be set for ExternalName services",
-   "metadata": {},
-   "reason": "Invalid",
-   "status": "Failure"
-  },
-  "warnings": []
- },
- {
-  "id": "Service/create/combo-8:lb-port-kubelet+externalip-unspecified",
-  "ok": false,
-  "status": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.externalIPs[0]",
-      "message": "Invalid value: \"0.0.0.0\": may not be unspecified (0.0.0.0)",
+      "field": "spec.clusterIPs",
+      "message": "Invalid value: [\"10.0.0.2\"]: first value must match `clusterIP`",
       "reason": "FieldValueInvalid"
      }
     ],
@@ -79942,7 +80203,7 @@
     "name": "x"
    },
    "kind": "Status",
-   "message": "Service \"x\" is invalid: spec.externalIPs[0]: Invalid value: \"0.0.0.0\": may not be unspecified (0.0.0.0)",
+   "message": "Service \"x\" is invalid: [spec.ports: Required value, spec.clusterIPs: Invalid value: [\"10.0.0.2\"]: first value must match `clusterIP`]",
    "metadata": {},
    "reason": "Invalid",
    "status": "Failure"
@@ -79950,44 +80211,7 @@
   "warnings": []
  },
  {
-  "id": "Service/create/combo-9:externalip-headless+externalname-clusterip",
-  "object": {
-   "apiVersion": "v1",
-   "kind": "Service",
-   "metadata": {
-    "name": "x",
-    "namespace": "default"
-   },
-   "spec": {
-    "clusterIP": "10.0.0.1",
-    "externalIPs": [
-     "1.2.3.4"
-    ],
-    "externalName": "example.com",
-    "ports": [
-     {
-      "port": 80,
-      "protocol": "TCP",
-      "targetPort": 80
-     }
-    ],
-    "selector": {
-     "a": "b"
-    },
-    "sessionAffinity": "None",
-    "type": "ExternalName"
-   },
-   "status": {
-    "loadBalancer": {}
-   }
-  },
-  "ok": true,
-  "warnings": [
-   "spec.externalIPs is ignored when spec.type is \"ExternalName\""
-  ]
- },
- {
-  "id": "Service/create/combo-10:allocate-nodeports-on-clusterip+etp-bad",
+  "id": "Service/create/combo-11:lbclass-bad+clusterip-leading-zeros",
   "ok": false,
   "status": {
    "apiVersion": "v1",
@@ -79995,51 +80219,21 @@
    "details": {
     "causes": [
      {
-      "field": "spec.allocateLoadBalancerNodePorts",
-      "message": "Forbidden: may only be used when `type` is 'LoadBalancer'",
-      "reason": "FieldValueForbidden"
+      "field": "spec.clusterIPs",
+      "message": "Required value",
+      "reason": "FieldValueRequired"
      },
      {
-      "field": "spec.externalTrafficPolicy",
-      "message": "Unsupported value: \"Bogus\": supported values: \"Cluster\", \"Local\"",
-      "reason": "FieldValueNotSupported"
-     }
-    ],
-    "kind": "Service",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "Service \"x\" is invalid: [spec.allocateLoadBalancerNodePorts: Forbidden: may only be used when `type` is 'LoadBalancer', spec.externalTrafficPolicy: Unsupported value: \"Bogus\": supported values: \"Cluster\", \"Local\"]",
-   "metadata": {},
-   "reason": "Invalid",
-   "status": "Failure"
-  },
-  "warnings": []
- },
- {
-  "id": "Service/create/combo-11:portname-bad+trafficdist-bad",
-  "ok": false,
-  "status": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.ports[0].name",
-      "message": "Invalid value: \"Bad_Name\": a lowercase RFC 1123 label must consist of lower case alphanumeric characters or '-', and must start and end with an alphanumeric character (e.g. 'my-name',  or '123-abc', regex used for validation is '[a-z0-9]([-a-z0-9]*[a-z0-9])?')",
+      "field": "spec.loadBalancerClass",
+      "message": "Invalid value: \"Bad Class\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]')",
       "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "spec.trafficDistribution",
-      "message": "Unsupported value: \"Bogus\": supported values: \"PreferClose\", \"PreferSameZone\", \"PreferSameNode\"",
-      "reason": "FieldValueNotSupported"
      }
     ],
     "kind": "Service",
     "name": "x"
    },
    "kind": "Status",
-   "message": "Service \"x\" is invalid: [spec.ports[0].name: Invalid value: \"Bad_Name\": a lowercase RFC 1123 label must consist of lower case alphanumeric characters or '-', and must start and end with an alphanumeric character (e.g. 'my-name',  or '123-abc', regex used for validation is '[a-z0-9]([-a-z0-9]*[a-z0-9])?'), spec.trafficDistribution: Unsupported value: \"Bogus\": supported values: \"PreferClose\", \"PreferSameZone\", \"PreferSameNode\"]",
+   "message": "Service \"x\" is invalid: [spec.clusterIPs: Required value, spec.loadBalancerClass: Invalid value: \"Bad Class\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]')]",
    "metadata": {},
    "reason": "Invalid",
    "status": "Failure"
@@ -80574,7 +80768,67 @@
   "warnings": []
  },
  {
-  "id": "Service/update/combo-0:affinity-clientip+externalname-clusterip",
+  "id": "Service/update/combo-0:affinity-timeout-bad+port-zero",
+  "ok": false,
+  "status": {
+   "apiVersion": "v1",
+   "code": 422,
+   "details": {
+    "causes": [
+     {
+      "field": "spec.ports[0].port",
+      "message": "Invalid value: 0: must be between 1 and 65535, inclusive",
+      "reason": "FieldValueInvalid"
+     },
+     {
+      "field": "spec.ports[0].targetPort",
+      "message": "Invalid value: 0: must be between 1 and 65535, inclusive",
+      "reason": "FieldValueInvalid"
+     },
+     {
+      "field": "spec.sessionAffinityConfig.clientIP.timeoutSeconds",
+      "message": "Invalid value: 90000: must be greater than 0 and less than 86400",
+      "reason": "FieldValueInvalid"
+     }
+    ],
+    "kind": "Service",
+    "name": "x"
+   },
+   "kind": "Status",
+   "message": "Service \"x\" is invalid: [spec.ports[0].port: Invalid value: 0: must be between 1 and 65535, inclusive, spec.ports[0].targetPort: Invalid value: 0: must be between 1 and 65535, inclusive, spec.sessionAffinityConfig.clientIP.timeoutSeconds: Invalid value: 90000: must be greater than 0 and less than 86400]",
+   "metadata": {},
+   "reason": "Invalid",
+   "status": "Failure"
+  },
+  "warnings": []
+ },
+ {
+  "id": "Service/update/combo-1:portname-bad+lb-port-kubelet",
+  "ok": false,
+  "status": {
+   "apiVersion": "v1",
+   "code": 422,
+   "details": {
+    "causes": [
+     {
+      "field": "spec.ports[0].name",
+      "message": "Invalid value: \"Bad_Name\": a lowercase RFC 1123 label must consist of lower case alphanumeric characters or '-', and must start and end with an alphanumeric character (e.g. 'my-name',  or '123-abc', regex used for validation is '[a-z0-9]([-a-z0-9]*[a-z0-9])?')",
+      "reason": "FieldValueInvalid"
+     }
+    ],
+    "kind": "Service",
+    "name": "x"
+   },
+   "kind": "Status",
+   "message": "Service \"x\" is invalid: spec.ports[0].name: Invalid value: \"Bad_Name\": a lowercase RFC 1123 label must consist of lower case alphanumeric characters or '-', and must start and end with an alphanumeric character (e.g. 'my-name',  or '123-abc', regex used for validation is '[a-z0-9]([-a-z0-9]*[a-z0-9])?')",
+   "metadata": {},
+   "reason": "Invalid",
+   "status": "Failure"
+  },
+  "warnings": []
+ },
+ {
+  "id": "Service/update/combo-2:single-stack-two-families+nodeport-high",
   "object": {
    "apiVersion": "v1",
    "kind": "Service",
@@ -80584,194 +80838,16 @@
     "resourceVersion": "1"
    },
    "spec": {
-    "clusterIP": "10.0.0.1",
-    "externalName": "example.com",
-    "ports": [
-     {
-      "port": 80,
-      "protocol": "TCP",
-      "targetPort": 80
-     }
-    ],
-    "selector": {
-     "a": "b"
-    },
-    "sessionAffinity": "ClientIP",
-    "sessionAffinityConfig": {
-     "clientIP": {
-      "timeoutSeconds": 10800
-     }
-    },
-    "type": "ExternalName"
-   },
-   "status": {
-    "loadBalancer": {}
-   }
-  },
-  "ok": true,
-  "warnings": []
- },
- {
-  "id": "Service/update/combo-1:lb-ranges-leading-zeros+externalname-empty",
-  "ok": false,
-  "status": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.externalName",
-      "message": "Required value",
-      "reason": "FieldValueRequired"
-     },
-     {
-      "field": "spec.LoadBalancerSourceRanges",
-      "message": "Forbidden: may only be used when `type` is 'LoadBalancer'",
-      "reason": "FieldValueForbidden"
-     }
-    ],
-    "kind": "Service",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "Service \"x\" is invalid: [spec.externalName: Required value, spec.LoadBalancerSourceRanges: Forbidden: may only be used when `type` is 'LoadBalancer']",
-   "metadata": {},
-   "reason": "Invalid",
-   "status": "Failure"
-  },
-  "warnings": []
- },
- {
-  "id": "Service/update/combo-2:type-nodeport+protocol-bad",
-  "ok": false,
-  "status": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.ports[0].protocol",
-      "message": "Unsupported value: \"ICMP\": supported values: \"SCTP\", \"TCP\", \"UDP\"",
-      "reason": "FieldValueNotSupported"
-     }
-    ],
-    "kind": "Service",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "Service \"x\" is invalid: spec.ports[0].protocol: Unsupported value: \"ICMP\": supported values: \"SCTP\", \"TCP\", \"UDP\"",
-   "metadata": {},
-   "reason": "Invalid",
-   "status": "Failure"
-  },
-  "warnings": []
- },
- {
-  "id": "Service/update/combo-3:externalip-unspecified+nodeport-on-clusterip",
-  "ok": false,
-  "status": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.externalIPs[0]",
-      "message": "Invalid value: \"0.0.0.0\": may not be unspecified (0.0.0.0)",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "spec.ports[0].nodePort",
-      "message": "Forbidden: may not be used when `type` is 'ClusterIP'",
-      "reason": "FieldValueForbidden"
-     }
-    ],
-    "kind": "Service",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "Service \"x\" is invalid: [spec.externalIPs[0]: Invalid value: \"0.0.0.0\": may not be unspecified (0.0.0.0), spec.ports[0].nodePort: Forbidden: may not be used when `type` is 'ClusterIP']",
-   "metadata": {},
-   "reason": "Invalid",
-   "status": "Failure"
-  },
-  "warnings": []
- },
- {
-  "id": "Service/update/combo-4:lb-ranges-bad+trafficdist-bad",
-  "ok": false,
-  "status": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.LoadBalancerSourceRanges[0]",
-      "message": "Invalid value: \"bad\": must be a valid CIDR value, (e.g. 10.9.8.0/24 or 2001:db8::/64)",
-      "reason": "FieldValueInvalid"
-     },
-     {
-      "field": "spec.trafficDistribution",
-      "message": "Unsupported value: \"Bogus\": supported values: \"PreferClose\", \"PreferSameZone\", \"PreferSameNode\"",
-      "reason": "FieldValueNotSupported"
-     }
-    ],
-    "kind": "Service",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "Service \"x\" is invalid: [spec.LoadBalancerSourceRanges[0]: Invalid value: \"bad\": must be a valid CIDR value, (e.g. 10.9.8.0/24 or 2001:db8::/64), spec.trafficDistribution: Unsupported value: \"Bogus\": supported values: \"PreferClose\", \"PreferSameZone\", \"PreferSameNode\"]",
-   "metadata": {},
-   "reason": "Invalid",
-   "status": "Failure"
-  },
-  "warnings": []
- },
- {
-  "id": "Service/update/combo-5:type-lb-headless+itp-bad",
-  "ok": false,
-  "status": {
-   "apiVersion": "v1",
-   "code": 422,
-   "details": {
-    "causes": [
-     {
-      "field": "spec.clusterIPs",
-      "message": "Required value",
-      "reason": "FieldValueRequired"
-     },
-     {
-      "field": "spec.internalTrafficPolicy",
-      "message": "Unsupported value: \"Bogus\": supported values: \"Cluster\", \"Local\"",
-      "reason": "FieldValueNotSupported"
-     }
-    ],
-    "kind": "Service",
-    "name": "x"
-   },
-   "kind": "Status",
-   "message": "Service \"x\" is invalid: [spec.clusterIPs: Required value, spec.internalTrafficPolicy: Unsupported value: \"Bogus\": supported values: \"Cluster\", \"Local\"]",
-   "metadata": {},
-   "reason": "Invalid",
-   "status": "Failure"
-  },
-  "warnings": []
- },
- {
-  "id": "Service/update/combo-6:type-lb+targetport-zero",
-  "object": {
-   "apiVersion": "v1",
-   "kind": "Service",
-   "metadata": {
-    "name": "x",
-    "namespace": "default",
-    "resourceVersion": "1"
-   },
-   "spec": {
-    "allocateLoadBalancerNodePorts": true,
     "externalTrafficPolicy": "Cluster",
     "internalTrafficPolicy": "Cluster",
+    "ipFamilies": [
+     "IPv4",
+     "IPv6"
+    ],
+    "ipFamilyPolicy": "SingleStack",
     "ports": [
      {
+      "nodePort": 70000,
       "port": 80,
       "protocol": "TCP",
       "targetPort": 80
@@ -80781,7 +80857,7 @@
      "a": "b"
     },
     "sessionAffinity": "None",
-    "type": "LoadBalancer"
+    "type": "NodePort"
    },
    "status": {
     "loadBalancer": {}
@@ -80791,7 +80867,62 @@
   "warnings": []
  },
  {
-  "id": "Service/update/combo-7:type-nodeport+two-ports-unnamed",
+  "id": "Service/update/combo-3:nodeport-dup+affinity-bad",
+  "ok": false,
+  "status": {
+   "apiVersion": "v1",
+   "code": 422,
+   "details": {
+    "causes": [
+     {
+      "field": "spec.sessionAffinity",
+      "message": "Unsupported value: \"Bogus\": supported values: \"ClientIP\", \"None\"",
+      "reason": "FieldValueNotSupported"
+     },
+     {
+      "field": "spec.ports[1].nodePort",
+      "message": "Duplicate value: 30000",
+      "reason": "FieldValueDuplicate"
+     }
+    ],
+    "kind": "Service",
+    "name": "x"
+   },
+   "kind": "Status",
+   "message": "Service \"x\" is invalid: [spec.sessionAffinity: Unsupported value: \"Bogus\": supported values: \"ClientIP\", \"None\", spec.ports[1].nodePort: Duplicate value: 30000]",
+   "metadata": {},
+   "reason": "Invalid",
+   "status": "Failure"
+  },
+  "warnings": []
+ },
+ {
+  "id": "Service/update/combo-4:type-nodeport+clusterips-only",
+  "ok": false,
+  "status": {
+   "apiVersion": "v1",
+   "code": 422,
+   "details": {
+    "causes": [
+     {
+      "field": "spec.clusterIPs",
+      "message": "Invalid value: [\"10.0.0.1\"]: must be empty when `clusterIP` is not specified",
+      "reason": "FieldValueInvalid"
+     }
+    ],
+    "kind": "Service",
+    "name": "x"
+   },
+   "kind": "Status",
+   "message": "Service \"x\" is invalid: spec.clusterIPs: Invalid value: [\"10.0.0.1\"]: must be empty when `clusterIP` is not specified",
+   "metadata": {},
+   "reason": "Invalid",
+   "status": "Failure"
+  },
+  "warnings": []
+ },
+ {
+  "id": "Service/update/combo-5:two-ports-unnamed+allocate-nodeports-on-clusterip",
   "ok": false,
   "status": {
    "apiVersion": "v1",
@@ -80807,13 +80938,88 @@
       "field": "spec.ports[1].name",
       "message": "Required value",
       "reason": "FieldValueRequired"
+     },
+     {
+      "field": "spec.allocateLoadBalancerNodePorts",
+      "message": "Forbidden: may only be used when `type` is 'LoadBalancer'",
+      "reason": "FieldValueForbidden"
      }
     ],
     "kind": "Service",
     "name": "x"
    },
    "kind": "Status",
-   "message": "Service \"x\" is invalid: [spec.ports[0].name: Required value, spec.ports[1].name: Required value]",
+   "message": "Service \"x\" is invalid: [spec.ports[0].name: Required value, spec.ports[1].name: Required value, spec.allocateLoadBalancerNodePorts: Forbidden: may only be used when `type` is 'LoadBalancer']",
+   "metadata": {},
+   "reason": "Invalid",
+   "status": "Failure"
+  },
+  "warnings": []
+ },
+ {
+  "id": "Service/update/combo-6:selector-bad+two-ports-unnamed",
+  "ok": false,
+  "status": {
+   "apiVersion": "v1",
+   "code": 422,
+   "details": {
+    "causes": [
+     {
+      "field": "spec.ports[0].name",
+      "message": "Required value",
+      "reason": "FieldValueRequired"
+     },
+     {
+      "field": "spec.ports[1].name",
+      "message": "Required value",
+      "reason": "FieldValueRequired"
+     },
+     {
+      "field": "spec.selector",
+      "message": "Invalid value: \"bad key!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]')",
+      "reason": "FieldValueInvalid"
+     }
+    ],
+    "kind": "Service",
+    "name": "x"
+   },
+   "kind": "Status",
+   "message": "Service \"x\" is invalid: [spec.ports[0].name: Required value, spec.ports[1].name: Required value, spec.selector: Invalid value: \"bad key!\": name part must consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character (e.g. 'MyName',  or 'my.name',  or '123-abc', regex used for validation is '([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]')]",
+   "metadata": {},
+   "reason": "Invalid",
+   "status": "Failure"
+  },
+  "warnings": []
+ },
+ {
+  "id": "Service/update/combo-7:ranges-annotation-bad+port-negative",
+  "ok": false,
+  "status": {
+   "apiVersion": "v1",
+   "code": 422,
+   "details": {
+    "causes": [
+     {
+      "field": "spec.ports[0].port",
+      "message": "Invalid value: -1: must be between 1 and 65535, inclusive",
+      "reason": "FieldValueInvalid"
+     },
+     {
+      "field": "spec.ports[0].targetPort",
+      "message": "Invalid value: -1: must be between 1 and 65535, inclusive",
+      "reason": "FieldValueInvalid"
+     },
+     {
+      "field": "metadata.annotations[service.beta.kubernetes.io/load-balancer-source-ranges]",
+      "message": "Invalid value: \"bad\": must be a valid CIDR value, (e.g. 10.9.8.0/24 or 2001:db8::/64)",
+      "reason": "FieldValueInvalid"
+     }
+    ],
+    "kind": "Service",
+    "name": "x"
+   },
+   "kind": "Status",
+   "message": "Service \"x\" is invalid: [spec.ports[0].port: Invalid value: -1: must be between 1 and 65535, inclusive, spec.ports[0].targetPort: Invalid value: -1: must be between 1 and 65535, inclusive, metadata.annotations[service.beta.kubernetes.io/load-balancer-source-ranges]: Invalid value: \"bad\": must be a valid CIDR value, (e.g. 10.9.8.0/24 or 2001:db8::/64)]",
    "metadata": {},
    "reason": "Invalid",
    "status": "Failure"

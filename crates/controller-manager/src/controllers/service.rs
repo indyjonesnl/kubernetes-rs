@@ -146,7 +146,7 @@ impl<S: Storage + 'static> ServiceController<S> {
 
             // Track NodePort allocations
             for port in &service.spec.ports {
-                if let Some(node_port) = port.node_port {
+                if let Some(node_port) = port.node_port.and_then(|p| u16::try_from(p).ok()) {
                     ports.insert(node_port);
                 }
             }
@@ -325,7 +325,7 @@ impl<S: Storage + 'static> ServiceController<S> {
                         "Allocated NodePort {} for service {}/{} port {}",
                         node_port, namespace, service_name, i
                     );
-                    port.node_port = Some(node_port);
+                    port.node_port = Some(i32::from(node_port));
                     needs_update = true;
                 }
             }
@@ -364,7 +364,9 @@ impl<S: Storage + 'static> ServiceController<S> {
             let mut ports_lock = self.allocated_node_ports.lock().await;
             for port in &mut updated_service.spec.ports {
                 if let Some(node_port) = port.node_port.take() {
-                    ports_lock.remove(&node_port);
+                    if let Ok(node_port) = u16::try_from(node_port) {
+                        ports_lock.remove(&node_port);
+                    }
                     info!(
                         "Released NodePort {} for service {}/{}",
                         node_port, namespace, service_name

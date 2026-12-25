@@ -235,7 +235,7 @@ pub fn collect_service_node_ports(service: &Service) -> Vec<usize> {
     let mut ports = Vec::new();
     let mut seen: HashMap<usize, HashSet<String>> = HashMap::new();
     for port in &service.spec.ports {
-        let Some(node_port) = port.node_port.filter(|p| *p != 0).map(usize::from) else {
+        let Some(node_port) = port.node_port.filter(|p| *p != 0).map(|p| p as usize) else {
             continue;
         };
         let protocols = seen.entry(node_port).or_default();

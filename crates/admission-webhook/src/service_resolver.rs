@@ -100,7 +100,7 @@ fn find_service_port(
     svc.spec
         .ports
         .iter()
-        .find(|p| i32::from(p.port) == port)
+        .find(|p| p.port == port)
         .ok_or_else(|| {
             format!(
                 "no service port {port} found for service \"{}\"",
@@ -250,10 +250,9 @@ pub async fn resolve_cluster<S: Storage + Send + Sync>(
         // use IP from a clusterIP for these service types
         ServiceType::ClusterIP | ServiceType::LoadBalancer | ServiceType::NodePort => {
             let svc_port = find_service_port(&svc, port)?;
-            Ok((
-                svc.spec.cluster_ip.clone().unwrap_or_default(),
-                svc_port.port,
-            ))
+            let port = u16::try_from(svc_port.port)
+                .map_err(|_| format!("service \"{id}\" has invalid port {}", svc_port.port))?;
+            Ok((svc.spec.cluster_ip.clone().unwrap_or_default(), port))
         }
         ServiceType::ExternalName => Ok((
             svc.spec.external_name.clone().unwrap_or_default(),

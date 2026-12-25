@@ -344,11 +344,16 @@ pub fn lookup_container_port_number_by_name(pod: &Pod, name: &str) -> Result<u16
     )
 }
 
+/// `ServicePort.port` is `int32` on the wire; a port to dial is 16 bits.
+fn service_port_number(port: i32) -> Result<u16> {
+    u16::try_from(port).map_err(|_| anyhow::anyhow!("invalid service port {}", port))
+}
+
 /// `LookupServicePortNumberByName` (kubectl/pkg/util/service_port.go).
 pub fn lookup_service_port_number_by_name(svc: &Service, name: &str) -> Result<u16> {
     for p in &svc.spec.ports {
         if p.name.as_deref() == Some(name) {
-            return Ok(p.port);
+            return service_port_number(p.port);
         }
     }
     anyhow::bail!(
@@ -369,11 +374,11 @@ pub fn lookup_container_port_number_by_service_port(
             continue;
         }
         if svc.spec.cluster_ip.as_deref() == Some("None") {
-            return Ok(sp.port);
+            return service_port_number(sp.port);
         }
         return match &sp.target_port {
             // targetPort omitted: IntValue() is zero, fall back to the port
-            None | Some(IntOrString::Int(0)) => Ok(sp.port),
+            None | Some(IntOrString::Int(0)) => service_port_number(sp.port),
             Some(IntOrString::Int(n)) => u16::try_from(*n)
                 .map_err(|_| anyhow::anyhow!("invalid target port {} for port {}", n, port)),
             Some(IntOrString::String(name)) => lookup_container_port_number_by_name(pod, name),

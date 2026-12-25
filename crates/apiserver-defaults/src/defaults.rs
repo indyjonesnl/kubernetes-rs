@@ -901,7 +901,7 @@ pub fn apply_service_defaults(svc: &mut kubernetes_rs_common::resources::Service
             _ => false,
         };
         if unset {
-            sp.target_port = Some(IntOrString::Int(i32::from(sp.port)));
+            sp.target_port = Some(IntOrString::Int(sp.port));
         }
     }
     if kubernetes_rs_validation::service::externally_accessible(svc)

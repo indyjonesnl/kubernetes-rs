@@ -4,6 +4,8 @@ pub mod config_flags;
 pub mod discovery;
 pub mod discovery_cache;
 pub mod go_filepath;
+pub mod homedir;
+pub mod kuberc;
 pub mod manifest;
 pub mod ops;
 pub mod plugin_handler;

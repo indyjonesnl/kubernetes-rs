@@ -1777,13 +1777,14 @@ enum ConfigCommands {
 /// subcommand is cobra's `Find` error (plugin lookup, else the parse error);
 /// `kubectl create <unknown>` is the one allowed subcommand-plugin case
 /// (`IsSubcommandPluginAllowed`).
-fn parse_cli_or_plugin() -> Cli {
+fn parse_cli_or_plugin() -> (Cli, kubernetes_rs_kubectl::kuberc::Applied) {
     use clap::error::ErrorKind;
     use clap::CommandFactory;
     use kubernetes_rs_kubectl::plugin_handler::{
         dispatch_plugin, DefaultPluginHandler, FoundCommand,
     };
-    let arguments: Vec<String> = std::env::args().collect();
+    let applied = apply_kuberc();
+    let arguments = applied.args.clone();
     let handler = DefaultPluginHandler::default();
     let run = |found: Option<&FoundCommand>| {
         // execute() replaces the process on success; only errors return.
@@ -1820,7 +1821,7 @@ fn parse_cli_or_plugin() -> Cli {
             } = &cli.command
             {
                 if !file.is_empty() {
-                    return cli;
+                    return (cli, applied);
                 }
                 let subcommands = Cli::command()
                     .find_subcommand("create")
@@ -1836,7 +1837,7 @@ fn parse_cli_or_plugin() -> Cli {
                     subcommands,
                 }));
             }
-            cli
+            (cli, applied)
         }
         Err(e) => {
             if e.kind() == ErrorKind::InvalidSubcommand {
@@ -1847,10 +1848,37 @@ fn parse_cli_or_plugin() -> Cli {
     }
 }
 
+/// `pref.Apply` (cmd.go): kuberc rewrites the command line.
+fn apply_kuberc() -> kubernetes_rs_kubectl::kuberc::Applied {
+    let getenv = |key: &str| std::env::var(key).ok();
+    kubernetes_rs_kubectl::kuberc::apply(
+        &cli_command(),
+        std::env::args().collect(),
+        &getenv,
+        kubernetes_rs_kubectl::homedir::home_dir(&getenv),
+        &mut std::io::stderr(),
+    )
+    .unwrap_or_else(|e| {
+        eprintln!("error occurred while applying preferences {e}");
+        std::process::exit(1);
+    })
+}
+
 /// The command line's flags and subcommands, `--template` included.
 fn cli_command() -> clap::Command {
     use clap::CommandFactory;
-    kubernetes_rs_kubectl::template_flag::add(Cli::command())
+    let command = kubernetes_rs_kubectl::template_flag::add(Cli::command());
+    // `pref.AddFlags`, unless `KUBECTL_KUBERC=false`.
+    if std::env::var("KUBECTL_KUBERC").is_ok_and(|v| v.to_lowercase() == "false") {
+        return command;
+    }
+    command.arg(
+        clap::Arg::new("kuberc")
+            .long("kuberc")
+            .global(true)
+            .value_name("string")
+            .help("Path to the kuberc file to use for preferences. This can be disabled by exporting KUBECTL_KUBERC=false feature gate or turning off the feature KUBERC=off."),
+    )
 }
 
 /// `cmdutil.checkErr` for `utilexec.ExitError` (`kubectl/pkg/cmd/util/helpers.go:208`):
@@ -1923,13 +1951,17 @@ async fn main() -> Result<()> {
     // completed.
     if let Some(name @ ("__complete" | "__completeNoDesc")) = std::env::args().nth(1).as_deref() {
         use commands::complete as comp;
-        let words: Vec<String> = std::env::args().skip(2).collect();
+        let kuberc = apply_kuberc();
+        let words: Vec<String> = kuberc.args.iter().skip(2).cloned().collect();
         let getenv = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
         // `getEnvConfig` + `ParseBool`: KUBECTL_COMPLETION_DESCRIPTIONS, then
         // COBRA_COMPLETION_DESCRIPTIONS.
         let descriptions = name == comp::REQUEST_CMD
             && comp::descriptions_from_env("kubectl", &getenv).unwrap_or(true);
-        match comp::run(&cli_command(), &words, &comp::env::ClusterEnv, descriptions) {
+        let env = comp::env::ClusterEnv {
+            plugin_policy: kuberc.plugin_policy,
+        };
+        match comp::run(&cli_command(), &words, &env, descriptions) {
             Ok(out) => {
                 print!("{}", out.stdout);
                 eprint!("{}", out.stderr);
@@ -1941,7 +1973,7 @@ async fn main() -> Result<()> {
             }
         }
     }
-    let cli = parse_cli_or_plugin();
+    let (cli, kuberc) = parse_cli_or_plugin();
     // NewKubectlCommand (cmd.go:166, :182): a deduplicating warning writer on
     // stderr is the default handler for every request.
     let warning_writer = std::sync::Arc::new(kubernetes_rs_client::warnings::WarningWriter::new(
@@ -1969,8 +2001,12 @@ async fn main() -> Result<()> {
     let config = loading_rules_for(&cli.config_flags)
         .load()
         .map_err(anyhow::Error::msg)?;
-    let resolved =
+    let mut resolved =
         resolve(&config, &cli.config_flags.to_overrides()).map_err(anyhow::Error::msg)?;
+    // `applyPluginPolicy` (kuberc.go).
+    if let Some(exec) = resolved.auth_info.exec.as_mut() {
+        exec.plugin_policy = kuberc.plugin_policy.clone();
+    }
     let default_namespace = resolved.namespace.clone();
     // `ToDiscoveryClient` (config_flags.go:302-315): always cached; `--cache-dir`
     // beats `$KUBECACHEDIR`, which beats `~/.kube/cache`.
@@ -2001,9 +2037,10 @@ async fn main() -> Result<()> {
     let client = match command {
         Commands::Proxy { .. } => client,
         _ => {
-            let matches = cli_command().get_matches();
+            let matches = cli_command().get_matches_from(&kuberc.args);
             client.with_extra_headers(kubernetes_rs_kubectl::command_headers::command_headers(
                 &matches,
+                kuberc.alias.as_deref(),
             ))
         }
     };

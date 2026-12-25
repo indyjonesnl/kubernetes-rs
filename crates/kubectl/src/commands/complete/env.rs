@@ -9,12 +9,16 @@ use crate::config_flags::{build_api_client, loading_rules_for, resolve, ConfigFl
 use crate::discovery::{ResourceMapping, RestMapper};
 use crate::ops::{build_path, list_path};
 use clap::{Args, FromArgMatches};
+use kubernetes_rs_client::exec_auth::PluginPolicy;
 use kubernetes_rs_client::http::ApiClient;
 use serde_json::Value;
 use std::future::Future;
 
 /// Cluster-backed environment. Needs a multi-thread tokio runtime.
-pub struct ClusterEnv;
+pub struct ClusterEnv {
+    /// kuberc's credential plugin policy, as for every other command.
+    pub plugin_policy: kubernetes_rs_client::exec_auth::PluginPolicy,
+}
 
 fn block_on<T>(f: impl Future<Output = T>) -> T {
     tokio::task::block_in_place(|| tokio::runtime::Handle::current().block_on(f))
@@ -39,10 +43,13 @@ fn config_flags(values: &FlagValues) -> ConfigFlags {
 }
 
 /// `ToRawKubeConfigLoader().Namespace()` + the client of the factory.
-fn client(values: &FlagValues) -> Option<(ApiClient, String)> {
+fn client(values: &FlagValues, policy: &PluginPolicy) -> Option<(ApiClient, String)> {
     let flags = config_flags(values);
     let config = loading_rules_for(&flags).load().ok()?;
-    let resolved = resolve(&config, &flags.to_overrides()).ok()?;
+    let mut resolved = resolve(&config, &flags.to_overrides()).ok()?;
+    if let Some(exec) = resolved.auth_info.exec.as_mut() {
+        exec.plugin_policy = policy.clone();
+    }
     let client = build_api_client(&resolved).ok()?;
     let namespace = if resolved.namespace.is_empty() {
         "default".to_string()
@@ -131,7 +138,7 @@ impl CompletionEnv for ClusterEnv {
     }
 
     fn api_resources(&self, flags: &FlagValues) -> Vec<String> {
-        let Some((client, _)) = client(flags) else {
+        let Some((client, _)) = client(flags, &self.plugin_policy) else {
             return Vec::new();
         };
         block_on(async {
@@ -165,7 +172,7 @@ impl CompletionEnv for ClusterEnv {
         resource: &str,
         namespace: Option<&str>,
     ) -> Vec<String> {
-        let Some((client, default_ns)) = client(flags) else {
+        let Some((client, default_ns)) = client(flags, &self.plugin_policy) else {
             return Vec::new();
         };
         let namespace = namespace.unwrap_or(&default_ns).to_string();
@@ -187,7 +194,7 @@ impl CompletionEnv for ClusterEnv {
     }
 
     fn containers(&self, flags: &FlagValues, pod: &str) -> Vec<String> {
-        let Some((client, ns)) = client(flags) else {
+        let Some((client, ns)) = client(flags, &self.plugin_policy) else {
             return Vec::new();
         };
         block_on(async {
@@ -204,7 +211,7 @@ impl CompletionEnv for ClusterEnv {
     }
 
     fn pod_ports(&self, flags: &FlagValues, pod: &str) -> Vec<String> {
-        let Some((client, ns)) = client(flags) else {
+        let Some((client, ns)) = client(flags, &self.plugin_policy) else {
             return Vec::new();
         };
         block_on(async {
@@ -228,7 +235,7 @@ impl CompletionEnv for ClusterEnv {
     }
 
     fn service_ports(&self, flags: &FlagValues, service: &str) -> Vec<String> {
-        let Some((client, ns)) = client(flags) else {
+        let Some((client, ns)) = client(flags, &self.plugin_policy) else {
             return Vec::new();
         };
         block_on(async {
@@ -246,7 +253,7 @@ impl CompletionEnv for ClusterEnv {
     /// a pod is itself; otherwise the first of the pods the object's selector
     /// matches, sorted `Reverse(ActivePods)`.
     fn pod_for_resource(&self, flags: &FlagValues, resource: &str) -> Option<String> {
-        let (client, ns) = client(flags)?;
+        let (client, ns) = client(flags, &self.plugin_policy)?;
         let (rtype, name) = resource.split_once('/')?;
         block_on(async {
             let mut mapper = RestMapper::from_server(&client).await.ok()?;

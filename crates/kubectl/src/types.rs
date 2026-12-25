@@ -991,6 +991,9 @@ pub enum ApplyCommands {
         /// (deprecated).
         #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
         record: Option<bool>,
+        /// Validation directive: strict (or true), warn, ignore (or false)
+        #[arg(long, num_args = 0..=1, default_missing_value = "strict")]
+        validate: Option<String>,
     },
     /// Set the last-applied-configuration annotation on a resource to match the contents of a file
     SetLastApplied {

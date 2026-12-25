@@ -62,6 +62,10 @@ fn serve(
             let (status, body) = match sent.target.split('?').next().unwrap() {
                 "/api" => ("200 OK", discovery(true)),
                 "/apis" => ("200 OK", discovery(false)),
+                path if crate::openapi_mock::openapi(path).is_some() => {
+                    let document = crate::openapi_mock::openapi(path).unwrap_or_default();
+                    ("200 OK", serde_json::from_str(&document).unwrap())
+                }
                 _ => {
                     let n = seen2.lock().unwrap().len();
                     let answer = respond(n, &sent);

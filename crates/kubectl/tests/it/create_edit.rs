@@ -146,8 +146,20 @@ fn edit_without_a_change_creates_nothing() {
         assert!(sent.is_empty(), "{editor}");
     }
 
-    let (out, sent) = create("sed -i d", &["--edit"]);
+    let (out, sent) = create("sed -i d", &["--edit", "--validate=false"]);
     assert!(text(&out.stderr).contains("Edit cancelled, saved file was empty."));
+    assert!(sent.is_empty());
+
+    // Under the default `--validate=strict` the schema sees the emptied file
+    // first (editoptions.go:311-326, before `hasLines`) and rejects a null
+    // object, so the editor is reopened and then left alone.
+    let (out, sent) = create("sed -i d", &["--edit"]);
+    let err = text(&out.stderr);
+    assert!(err.contains("\" is invalid"), "{err}");
+    assert!(
+        err.contains("Edit cancelled, no valid changes were saved."),
+        "{err}"
+    );
     assert!(sent.is_empty());
 }
 

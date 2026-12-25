@@ -558,7 +558,11 @@ impl UpstreamCompatArgs {
     /// `ToAuthenticationConfig` (:529-586): with an issuer and client ID,
     /// install the JWT authenticator in the chain. Does nothing when no
     /// `--oidc-*` flag is set.
-    pub fn apply_oidc_authenticator(&self, service_account_issuers: &[String]) -> Result<()> {
+    pub fn apply_oidc_authenticator(
+        &self,
+        service_account_issuers: &[String],
+        api_server_id: &str,
+    ) -> Result<()> {
         if !self.oidc_flags_set() {
             return Ok(());
         }
@@ -581,7 +585,7 @@ impl UpstreamCompatArgs {
         } else {
             self.oidc_signing_algs.clone()
         };
-        let opts = crate::oidc_authenticator::OidcOptions::from_flags(
+        let mut opts = crate::oidc_authenticator::OidcOptions::from_flags(
             &issuer,
             &client,
             self.oidc_username_claim.as_deref().unwrap_or("sub"),
@@ -593,6 +597,7 @@ impl UpstreamCompatArgs {
             &self.oidc_required_claim,
         )
         .map_err(|e| anyhow::anyhow!(e))?;
+        opts.api_server_id = api_server_id.to_string();
         let a = crate::oidc_authenticator::OidcAuthenticator::from_options(opts)
             .map_err(|e| anyhow::anyhow!(e))?;
         kubernetes_rs_middleware::set_oidc_token_authenticator(std::sync::Arc::new(a));
@@ -1531,16 +1536,16 @@ mod tests {
     #[test]
     fn oidc_flags_require_issuer_and_client_together() {
         let a = Args::try_parse_from(["api-server"]).unwrap().upstream;
-        assert!(a.apply_oidc_authenticator(&[]).is_ok());
+        assert!(a.apply_oidc_authenticator(&[], "").is_ok());
         let a = Args::try_parse_from(["api-server", "--oidc-issuer-url=https://i.example"])
             .unwrap()
             .upstream;
-        let e = a.apply_oidc_authenticator(&[]).unwrap_err();
+        let e = a.apply_oidc_authenticator(&[], "").unwrap_err();
         assert!(e.to_string().contains("must be specified together"), "{e}");
         let a = Args::try_parse_from(["api-server", "--oidc-groups-claim=groups"])
             .unwrap()
             .upstream;
-        assert!(a.apply_oidc_authenticator(&[]).is_err());
+        assert!(a.apply_oidc_authenticator(&[], "").is_err());
     }
 
     /// `oidc.New` runs `CompileAndValidateJWTAuthenticator` with the
@@ -1559,14 +1564,14 @@ mod tests {
         };
         let sa = vec!["https://sa.example".to_string()];
         let e = flags("https://sa.example")
-            .apply_oidc_authenticator(&sa)
+            .apply_oidc_authenticator(&sa, "")
             .unwrap_err();
         assert_eq!(
             e.to_string(),
             "issuer.url: Invalid value: \"https://sa.example\": URL must not overlap with disallowed issuers: [https://sa.example]"
         );
         let e = flags("http://i.example?q=1")
-            .apply_oidc_authenticator(&sa)
+            .apply_oidc_authenticator(&sa, "")
             .unwrap_err();
         assert_eq!(
             e.to_string(),

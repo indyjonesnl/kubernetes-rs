@@ -832,8 +832,10 @@ pub async fn run_cli() -> Result<()> {
     // `--allow-privileged` (options.go:107, server.go:212): `capabilities.Setup`.
     args.upstream.apply_allow_privileged();
     // `--authentication-token-webhook-config-file` (config.go:195).
-    args.upstream
-        .apply_oidc_authenticator(&args.service_account.service_account_issuer)?;
+    args.upstream.apply_oidc_authenticator(
+        &args.service_account.service_account_issuer,
+        &crate::apiserver_identity::apiserver_id(&crate::apiserver_identity::hostname()),
+    )?;
     // "adjust authentication for completed authorization" (options.go:266-269).
     args.upstream
         .apply_authorization(&crate::authorizer::complete_authorization_modes(

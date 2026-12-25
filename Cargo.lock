@@ -3314,6 +3314,7 @@ dependencies = [
  "kubernetes-rs-storage",
  "kubernetes-rs-validation",
  "kubernetes-rs-validation-base",
+ "num-bigint",
  "openapiv3",
  "pem",
  "prometheus",
@@ -3339,6 +3340,7 @@ dependencies = [
  "tracing",
  "url",
  "uuid",
+ "x509-parser",
 ]
 
 [[package]]

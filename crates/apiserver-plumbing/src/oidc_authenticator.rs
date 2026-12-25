@@ -20,6 +20,7 @@
 //! algorithm nor the P-521 curve in its JWK types: P-521 keys are kept out of
 //! the `JwkSet` and served through [`KeySource::p521_keys`].
 
+use crate::oidc_metrics as metrics;
 use async_trait::async_trait;
 use axum::http::{header, HeaderMap, Method, StatusCode};
 use base64::Engine;
@@ -28,9 +29,11 @@ use jsonwebtoken::{Algorithm, DecodingKey, Validation};
 use kubernetes_rs_apiserver_core::egress_http::{tls_client_config, EgressHttpClient};
 use kubernetes_rs_apiserver_core::egress_selector::{Dialer, EgressSelector, EgressType};
 use kubernetes_rs_common::auth::UserInfo;
+use kubernetes_rs_common::feature_gates::{self, Feature};
 use kubernetes_rs_middleware::secure_serving::authn::{AuthResult, Response, TokenAuthenticator};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 use tokio::sync::{Mutex, OnceCell};
@@ -100,6 +103,8 @@ pub struct OidcOptions {
     pub es512: bool,
     pub cel: CelMappings,
     pub required_claims: BTreeMap<String, String>,
+    /// `Options.APIServerID`, a label of the JWKS fetch metrics.
+    pub api_server_id: String,
 }
 
 impl OidcOptions {
@@ -163,6 +168,7 @@ impl OidcOptions {
             es512,
             cel: CelMappings::default(),
             required_claims: req,
+            api_server_id: String::new(),
         })
     }
 }
@@ -223,6 +229,7 @@ impl OidcOptions {
             es512: true,
             cel,
             required_claims,
+            api_server_id: String::new(),
         })
     }
 }
@@ -263,6 +270,10 @@ pub trait KeySource: Send + Sync {
     async fn initialize(&self) -> Result<(), String> {
         Ok(())
     }
+
+    /// The authenticator was replaced (`cancel` of its lifecycle context):
+    /// later fetches are not recorded in the metrics.
+    fn retire(&self) {}
 }
 
 /// A fixed key set (used by tests and static deployments).
@@ -283,6 +294,10 @@ pub struct DiscoveryKeys {
     /// `NewProvider` discovers once; only the keys are synced afterwards.
     jwks_uri: OnceCell<String>,
     state: std::sync::Mutex<KeyState>,
+    /// `metricsRoundTripper.apiServerID`; `None` records no JWKS metrics (the
+    /// keys of distributed claim issuers).
+    metrics_api_server_id: Option<String>,
+    retired: AtomicBool,
 }
 
 /// The guarded fields of go-oidc's `remoteKeySet` (jwks.go).
@@ -400,6 +415,8 @@ struct IssuerResponse {
     status: StatusCode,
     headers: HeaderMap,
     body: bytes::Bytes,
+    /// The requested URL answered with a redirect.
+    redirected: bool,
 }
 
 impl IssuerClient {
@@ -434,6 +451,7 @@ impl IssuerClient {
                 }
                 let resp = req.send().await.map_err(|e| e.to_string())?;
                 Ok(IssuerResponse {
+                    redirected: url::Url::parse(url).is_ok_and(|u| u != *resp.url()),
                     status: resp.status(),
                     headers: resp.headers().clone(),
                     body: resp.bytes().await.map_err(|e| e.to_string())?,
@@ -483,6 +501,7 @@ async fn egress_get(
                     status,
                     headers: resp.headers,
                     body: resp.body,
+                    redirected: next != first,
                 })
             }
         }
@@ -511,6 +530,43 @@ impl DiscoveryKeys {
             client,
             jwks_uri: OnceCell::new(),
             state: Default::default(),
+            metrics_api_server_id: None,
+            retired: AtomicBool::new(false),
+        }
+    }
+
+    /// `withMetricsRoundTripper` (oidc.go:443-457, :562-576): record every
+    /// fetch of the key set, behind
+    /// `StructuredAuthenticationConfigurationJWKSMetrics`.
+    fn with_jwks_metrics(mut self, api_server_id: &str) -> Self {
+        if feature_gates::enabled(Feature::StructuredAuthenticationConfigurationJWKSMetrics) {
+            self.metrics_api_server_id = Some(api_server_id.to_string());
+        }
+        self
+    }
+
+    /// `metricsRoundTripper.RoundTrip` (oidc.go:503-549). It sees one request
+    /// at a time: a redirect is a non-200 answer to the key set URL, and the
+    /// requests that follow it go to other URLs.
+    fn record_fetch(&self, fetched: &Result<IssuerResponse, String>) {
+        let Some(id) = &self.metrics_api_server_id else {
+            return;
+        };
+        if self.retired.load(Ordering::Relaxed) {
+            return;
+        }
+        let key_set = fetched
+            .as_ref()
+            .ok()
+            .filter(|resp| !resp.redirected && resp.status == StatusCode::OK)
+            .filter(|resp| crate::jose_jwk::is_key_set(&resp.body));
+        match key_set {
+            Some(resp) => metrics::record_jwks_fetch_success(
+                &self.issuer,
+                id,
+                &String::from_utf8_lossy(&resp.body),
+            ),
+            None => metrics::record_jwks_fetch_failure(&self.issuer, id),
         }
     }
 
@@ -549,9 +605,9 @@ impl DiscoveryKeys {
     /// `updateKeys` (jwks.go:188-235).
     async fn update_keys(&self) -> Result<(Keys, SystemTime), String> {
         let jwks_uri = self.jwks_uri.get_or_try_init(|| self.discover()).await?;
-        let resp = get_ok(&self.client, jwks_uri)
-            .await
-            .map_err(|e| format!("oidc: get keys {jwks_uri}: {e}"))?;
+        let fetched = get_ok(&self.client, jwks_uri).await;
+        self.record_fetch(&fetched);
+        let resp = fetched.map_err(|e| format!("oidc: get keys {jwks_uri}: {e}"))?;
         let expiry = keys_expiry(&resp.headers, SystemTime::now());
         let doc: Value = serde_json::from_slice(&resp.body)
             .map_err(|e| format!("oidc: failed to decode keys: {e}"))?;
@@ -599,6 +655,10 @@ impl DiscoveryKeys {
 
 #[async_trait]
 impl KeySource for DiscoveryKeys {
+    fn retire(&self) {
+        self.retired.store(true, Ordering::Relaxed);
+    }
+
     async fn keys(&self, refresh: bool) -> Result<JwkSet, String> {
         Ok(self.cached(refresh).await?.set)
     }
@@ -674,6 +734,16 @@ impl OidcAuthenticator {
                 self.opts.issuer_url
             )
         })
+    }
+
+    /// The `issuer.url` of the authenticator.
+    pub fn issuer_url(&self) -> &str {
+        &self.opts.issuer_url
+    }
+
+    /// See [`KeySource::retire`].
+    pub fn retire(&self) {
+        self.keys.retire();
     }
 
     /// `claimResolver.expand` (oidc.go:742-795): pull the groups claim in from
@@ -782,8 +852,10 @@ impl OidcAuthenticator {
         dialer: Option<Dialer>,
     ) -> Result<Self, String> {
         let client = IssuerClient::new(opts.ca_pem.as_deref(), dialer)?;
+        metrics::register_metrics();
         let keys = DiscoveryKeys::with_client(&opts.issuer_url, client.clone())
-            .with_discovery_url(opts.discovery_url.clone());
+            .with_discovery_url(opts.discovery_url.clone())
+            .with_jwks_metrics(&opts.api_server_id);
         let mut authenticator = Self::new(opts, Arc::new(keys));
         authenticator.http = Ok(client);
         Ok(authenticator)
@@ -1316,11 +1388,28 @@ impl OidcAuthenticator {
 
 #[async_trait]
 impl TokenAuthenticator for OidcAuthenticator {
-    /// `jwtAuthenticator.AuthenticateToken` (oidc.go:860-972).
+    /// `instrumentedAuthenticator.AuthenticateToken` (metrics.go): the
+    /// latency of every token of this issuer.
     async fn authenticate_token(&self, token: &str) -> AuthResult {
         if !has_correct_issuer(&self.opts.issuer_url, token) {
             return Ok(None);
         }
+        let start = std::time::Instant::now();
+        let result = self.authenticate_issued_token(token).await;
+        let outcome = match &result {
+            Ok(None) => return result,
+            Ok(Some(_)) => "success",
+            Err(_) => "failure",
+        };
+        metrics::record_authentication_latency(outcome, &self.opts.issuer_url, start.elapsed());
+        result
+    }
+}
+
+impl OidcAuthenticator {
+    /// `jwtAuthenticator.AuthenticateToken` (oidc.go:860-972), for a token
+    /// of the configured issuer.
+    async fn authenticate_issued_token(&self, token: &str) -> AuthResult {
         let mut c = self
             .verify(token)
             .await

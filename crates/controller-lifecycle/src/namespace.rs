@@ -1,7 +1,7 @@
 use anyhow::Result;
 use chrono::Utc;
 use futures::StreamExt;
-use kubernetes_rs_common::resources::{Namespace, NamespaceCondition, NamespaceStatus, Pod};
+use kubernetes_rs_common::resources::{Namespace, NamespaceCondition, NamespaceStatus};
 use kubernetes_rs_common::types::Phase;
 use kubernetes_rs_storage::{build_key, build_prefix, extract_key, Storage, WorkQueue};
 use std::collections::BTreeMap;
@@ -573,28 +573,6 @@ impl<S: Storage + 'static> NamespaceController<S> {
         // resources are still deleted and the failure is reported in the
         // `NamespaceDeletionDiscoveryFailure` condition.
         let (resources, discovery_error) = self.discover_resources().await;
-
-        // Delete pods first and wait briefly for graceful termination.
-        // K8s deletes pods before other resources so pods can access configmaps/secrets
-        // during shutdown. We set deletionTimestamp on pods, wait, then delete everything.
-        {
-            let pod_prefix = build_prefix("pods", Some(name));
-            if let Ok(pods) = self.storage.list::<Pod>(&pod_prefix).await {
-                for pod in &pods {
-                    if pod.metadata.deletion_timestamp.is_none() {
-                        let pod_key = build_key("pods", Some(name), &pod.metadata.name);
-                        if let Ok(mut p) = self.storage.get::<Pod>(&pod_key).await {
-                            p.metadata.deletion_timestamp = Some(chrono::Utc::now());
-                            let _ = self.storage.update(&pod_key, &p).await;
-                        }
-                    }
-                }
-                if !pods.is_empty() {
-                    // Brief wait for kubelet to process termination
-                    tokio::time::sleep(tokio::time::Duration::from_secs(2)).await;
-                }
-            }
-        }
 
         // Delete resources in the namespace in TWO phases to match K8s ordering.
         // Phase 1: Delete pods. K8s deletes pods before other resources so

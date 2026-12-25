@@ -262,13 +262,12 @@ pub async fn list_crds(
     if kubernetes_rs_apiserver_handlers_core::watch::is_watch_request(&params) {
         let watch_params =
             kubernetes_rs_apiserver_handlers_core::watch::watch_params_from_query(&params);
-        return kubernetes_rs_apiserver_handlers_core::watch::watch_cluster_scoped_json(
+        return kubernetes_rs_apiserver_handlers_core::watch::watch_cluster_scoped_json_converted(
             state,
             auth_ctx,
             "customresourcedefinitions",
             "apiextensions.k8s.io",
-            watch_params,
-        )
+            watch_params, Some(kubernetes_rs_apiserver_handlers_core::watch::decoding_converter(kubernetes_rs_apiserver_registry_apiextensions::customresourcedefinition::convert_to_internal)))
         .await;
     }
 

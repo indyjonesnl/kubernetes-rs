@@ -156,12 +156,18 @@ pub async fn list_storageclasses(
     if kubernetes_rs_apiserver_handlers_core::watch::is_watch_request(&params) {
         let watch_params =
             kubernetes_rs_apiserver_handlers_core::watch::watch_params_from_query(&params);
-        return kubernetes_rs_apiserver_handlers_core::watch::watch_cluster_scoped::<StorageClass>(
+        return kubernetes_rs_apiserver_handlers_core::watch::watch_cluster_scoped_converted::<
+            StorageClass,
+        >(
             state,
             auth_ctx,
             "storageclasses",
             "storage.k8s.io",
             watch_params,
+            kubernetes_rs_apiserver_handlers_core::watch::decoding_converter(
+                crate::registry::storage::storageclass::convert_to_internal,
+            ),
+            None,
         )
         .await;
     }

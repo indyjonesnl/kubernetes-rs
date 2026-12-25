@@ -240,15 +240,16 @@ pub async fn list_validating_webhooks(
     if kubernetes_rs_apiserver_handlers_core::watch::is_watch_request(&params) {
         let watch_params =
             kubernetes_rs_apiserver_handlers_core::watch::watch_params_from_query(&params);
-        return kubernetes_rs_apiserver_handlers_core::watch::watch_cluster_scoped::<
+        return kubernetes_rs_apiserver_handlers_core::watch::watch_cluster_scoped_converted::<
             ValidatingWebhookConfiguration,
         >(
             state,
             auth_ctx,
             "validatingwebhookconfigurations",
             "admissionregistration.k8s.io",
-            watch_params,
-        )
+            watch_params, kubernetes_rs_apiserver_handlers_core::watch::decoding_converter(
+crate::registry::admissionregistration::webhookconfiguration::validating::convert_to_internal,
+), None)
         .await;
     }
 
@@ -354,15 +355,16 @@ pub async fn list_mutating_webhooks(
     if kubernetes_rs_apiserver_handlers_core::watch::is_watch_request(&params) {
         let watch_params =
             kubernetes_rs_apiserver_handlers_core::watch::watch_params_from_query(&params);
-        return kubernetes_rs_apiserver_handlers_core::watch::watch_cluster_scoped::<
+        return kubernetes_rs_apiserver_handlers_core::watch::watch_cluster_scoped_converted::<
             MutatingWebhookConfiguration,
         >(
             state,
             auth_ctx,
             "mutatingwebhookconfigurations",
             "admissionregistration.k8s.io",
-            watch_params,
-        )
+            watch_params, kubernetes_rs_apiserver_handlers_core::watch::decoding_converter(
+crate::registry::admissionregistration::webhookconfiguration::mutating::convert_to_internal,
+), None)
         .await;
     }
 

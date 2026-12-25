@@ -248,13 +248,19 @@ pub async fn list(
     if kubernetes_rs_apiserver_handlers_core::watch::is_watch_request(&params) {
         let watch_params =
             kubernetes_rs_apiserver_handlers_core::watch::watch_params_from_query(&params);
-        return kubernetes_rs_apiserver_handlers_core::watch::watch_namespaced::<ResourceQuota>(
+        return kubernetes_rs_apiserver_handlers_core::watch::watch_namespaced_converted::<
+            ResourceQuota,
+        >(
             state,
             auth_ctx,
             namespace,
             "resourcequotas",
             "",
             watch_params,
+            kubernetes_rs_apiserver_handlers_core::watch::decoding_converter(
+                kubernetes_rs_apiserver_registry_core::resourcequota::convert_to_internal,
+            ),
+            None,
         )
         .await;
     }
@@ -311,12 +317,18 @@ pub async fn list_all(
     if kubernetes_rs_apiserver_handlers_core::watch::is_watch_request(&params) {
         let watch_params =
             kubernetes_rs_apiserver_handlers_core::watch::watch_params_from_query(&params);
-        return kubernetes_rs_apiserver_handlers_core::watch::watch_cluster_scoped::<ResourceQuota>(
+        return kubernetes_rs_apiserver_handlers_core::watch::watch_cluster_scoped_converted::<
+            ResourceQuota,
+        >(
             state,
             auth_ctx,
             "resourcequotas",
             "",
             watch_params,
+            kubernetes_rs_apiserver_handlers_core::watch::decoding_converter(
+                kubernetes_rs_apiserver_registry_core::resourcequota::convert_to_internal,
+            ),
+            None,
         )
         .await;
     }

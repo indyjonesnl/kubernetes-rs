@@ -262,12 +262,16 @@ pub async fn list(
         // Parse WatchParams from the query parameters
         let watch_params =
             kubernetes_rs_apiserver_handlers_core::watch::watch_params_from_query(&params);
-        return watch::watch_cluster_scoped::<Namespace>(
+        return watch::watch_cluster_scoped_converted::<Namespace>(
             state,
             auth_ctx,
             "namespaces",
             "",
             watch_params,
+            kubernetes_rs_apiserver_handlers_core::watch::decoding_converter(
+                kubernetes_rs_apiserver_registry::namespace::convert_to_internal,
+            ),
+            None,
         )
         .await;
     }

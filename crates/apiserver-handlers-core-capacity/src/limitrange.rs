@@ -184,13 +184,19 @@ pub async fn list(
     if kubernetes_rs_apiserver_handlers_core::watch::is_watch_request(&params) {
         let watch_params =
             kubernetes_rs_apiserver_handlers_core::watch::watch_params_from_query(&params);
-        return kubernetes_rs_apiserver_handlers_core::watch::watch_namespaced::<LimitRange>(
+        return kubernetes_rs_apiserver_handlers_core::watch::watch_namespaced_converted::<
+            LimitRange,
+        >(
             state,
             auth_ctx,
             namespace,
             "limitranges",
             "",
             watch_params,
+            kubernetes_rs_apiserver_handlers_core::watch::decoding_converter(
+                kubernetes_rs_apiserver_registry_core::limitrange::convert_to_internal,
+            ),
+            None,
         )
         .await;
     }
@@ -251,12 +257,18 @@ pub async fn list_all(
     if kubernetes_rs_apiserver_handlers_core::watch::is_watch_request(&params) {
         let watch_params =
             kubernetes_rs_apiserver_handlers_core::watch::watch_params_from_query(&params);
-        return kubernetes_rs_apiserver_handlers_core::watch::watch_cluster_scoped::<LimitRange>(
+        return kubernetes_rs_apiserver_handlers_core::watch::watch_cluster_scoped_converted::<
+            LimitRange,
+        >(
             state,
             auth_ctx,
             "limitranges",
             "",
             watch_params,
+            kubernetes_rs_apiserver_handlers_core::watch::decoding_converter(
+                kubernetes_rs_apiserver_registry_core::limitrange::convert_to_internal,
+            ),
+            None,
         )
         .await;
     }

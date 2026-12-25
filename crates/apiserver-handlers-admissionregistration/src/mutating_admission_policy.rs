@@ -94,15 +94,16 @@ pub async fn list_mutating_admission_policies(
 ) -> Result<Response> {
     gate()?;
     if kubernetes_rs_apiserver_handlers_core::watch::is_watch_request(&params) {
-        return kubernetes_rs_apiserver_handlers_core::watch::watch_cluster_scoped::<
+        return kubernetes_rs_apiserver_handlers_core::watch::watch_cluster_scoped_converted::<
             MutatingAdmissionPolicy,
         >(
             state,
             auth_ctx,
             "mutatingadmissionpolicies",
             GROUP,
-            kubernetes_rs_apiserver_handlers_core::watch::watch_params_from_query(&params),
-        )
+            kubernetes_rs_apiserver_handlers_core::watch::watch_params_from_query(&params), kubernetes_rs_apiserver_handlers_core::watch::decoding_converter(
+crate::registry::admissionregistration::mutatingadmissionpolicy::convert_to_internal,
+), None)
         .await;
     }
 
@@ -197,15 +198,16 @@ pub async fn list_mutating_admission_policy_bindings(
 ) -> Result<Response> {
     gate()?;
     if kubernetes_rs_apiserver_handlers_core::watch::is_watch_request(&params) {
-        return kubernetes_rs_apiserver_handlers_core::watch::watch_cluster_scoped::<
+        return kubernetes_rs_apiserver_handlers_core::watch::watch_cluster_scoped_converted::<
             MutatingAdmissionPolicyBinding,
         >(
             state,
             auth_ctx,
             "mutatingadmissionpolicybindings",
             GROUP,
-            kubernetes_rs_apiserver_handlers_core::watch::watch_params_from_query(&params),
-        )
+            kubernetes_rs_apiserver_handlers_core::watch::watch_params_from_query(&params), kubernetes_rs_apiserver_handlers_core::watch::decoding_converter(
+crate::registry::admissionregistration::mutatingadmissionpolicybinding::convert_to_internal,
+), None)
         .await;
     }
 

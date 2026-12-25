@@ -2559,6 +2559,20 @@ pub async fn watch_cluster_scoped_json(
     api_group: &str,
     params: WatchParams,
 ) -> Result<Response> {
+    watch_cluster_scoped_json_converted(state, auth_ctx, resource_type, api_group, params, None)
+        .await
+}
+
+/// [`watch_cluster_scoped_json`] with every streamed object run through
+/// `converter` before filtering, as the typed `_converted` watches do.
+pub async fn watch_cluster_scoped_json_converted(
+    state: Arc<ApiServerState>,
+    auth_ctx: AuthContext,
+    resource_type: &str,
+    api_group: &str,
+    params: WatchParams,
+    converter: Option<WatchObjectConverter>,
+) -> Result<Response> {
     info!("Starting JSON watch for cluster-scoped {}", resource_type);
 
     let attrs = RequestAttributes::new(
@@ -2600,7 +2614,12 @@ pub async fn watch_cluster_scoped_json(
         Ok(stream) => stream,
         Err(expired) => return Ok(expired),
     };
-    let (existing_resources, snapshot_rv) = watch_snapshot(&state, &prefix).await?;
+    let (mut existing_resources, snapshot_rv) = watch_snapshot(&state, &prefix).await?;
+    if let Some(ref convert) = converter {
+        for object in &mut existing_resources {
+            *object = convert(std::mem::take(object)).await;
+        }
+    }
 
     let current_rev = state.storage.current_revision().await.unwrap_or(1);
     let current_rev_str = current_rev.to_string();
@@ -2716,7 +2735,10 @@ pub async fn watch_cluster_scoped_json(
                                     WatchEvent::Modified(_, v) => ("MODIFIED", v),
                                     WatchEvent::Deleted(_, v) => ("DELETED", v),
                                 };
-                                if let Ok(object) = serde_json::from_str::<serde_json::Value>(&value_str) {
+                                if let Ok(mut object) = serde_json::from_str::<serde_json::Value>(&value_str) {
+                                    if let Some(ref convert) = converter {
+                                        object = convert(object).await;
+                                    }
                                     if let Some(rv) = json_resource_version(&object) {
                                         latest_resource_version = Some(rv);
                                     }
@@ -2824,6 +2846,30 @@ pub async fn watch_namespaced_json(
     api_group: &str,
     params: WatchParams,
 ) -> Result<Response> {
+    watch_namespaced_json_converted(
+        state,
+        auth_ctx,
+        namespace,
+        resource_type,
+        api_group,
+        params,
+        None,
+    )
+    .await
+}
+
+/// [`watch_namespaced_json`] with every streamed object run through
+/// `converter` before filtering, as the typed `_converted` watches do.
+#[allow(clippy::too_many_arguments)]
+pub async fn watch_namespaced_json_converted(
+    state: Arc<ApiServerState>,
+    auth_ctx: AuthContext,
+    namespace: String,
+    resource_type: &str,
+    api_group: &str,
+    params: WatchParams,
+    converter: Option<WatchObjectConverter>,
+) -> Result<Response> {
     info!(
         "Starting JSON watch for namespaced {}/{}",
         namespace, resource_type
@@ -2865,7 +2911,12 @@ pub async fn watch_namespaced_json(
         Ok(stream) => stream,
         Err(expired) => return Ok(expired),
     };
-    let (existing_resources, snapshot_rv) = watch_snapshot(&state, &prefix).await?;
+    let (mut existing_resources, snapshot_rv) = watch_snapshot(&state, &prefix).await?;
+    if let Some(ref convert) = converter {
+        for object in &mut existing_resources {
+            *object = convert(std::mem::take(object)).await;
+        }
+    }
     let current_rev = state.storage.current_revision().await.unwrap_or(1);
     let current_rev_str = current_rev.to_string();
 
@@ -2981,7 +3032,10 @@ pub async fn watch_namespaced_json(
                                     WatchEvent::Modified(_, v) => ("MODIFIED", v),
                                     WatchEvent::Deleted(_, v) => ("DELETED", v),
                                 };
-                                if let Ok(object) = serde_json::from_str::<serde_json::Value>(&value_str) {
+                                if let Ok(mut object) = serde_json::from_str::<serde_json::Value>(&value_str) {
+                                    if let Some(ref convert) = converter {
+                                        object = convert(object).await;
+                                    }
                                     if let Some(rv) = json_resource_version(&object) {
                                         latest_resource_version = Some(rv);
                                     }

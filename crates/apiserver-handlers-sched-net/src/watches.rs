@@ -7,7 +7,8 @@ use axum::{
 };
 use kubernetes_rs_apiserver_endpoints::state::ApiServerState;
 use kubernetes_rs_apiserver_handlers_core::watch::{
-    watch_cluster_scoped, watch_namespaced, WatchParams,
+    watch_cluster_scoped, watch_cluster_scoped_converted, watch_namespaced,
+    watch_namespaced_converted, WatchParams,
 };
 use kubernetes_rs_common::Result;
 use kubernetes_rs_middleware::AuthContext;
@@ -67,12 +68,16 @@ pub async fn watch_priorityclasses(
     Extension(auth_ctx): Extension<AuthContext>,
     Query(params): Query<WatchParams>,
 ) -> Result<Response> {
-    watch_cluster_scoped::<kubernetes_rs_common::resources::PriorityClass>(
+    watch_cluster_scoped_converted::<kubernetes_rs_common::resources::PriorityClass>(
         state,
         auth_ctx,
         "priorityclasses",
         "scheduling.k8s.io",
         params,
+        kubernetes_rs_apiserver_handlers_core::watch::decoding_converter(
+            crate::registry::scheduling::priorityclass::convert_to_internal,
+        ),
+        None,
     )
     .await
 }
@@ -120,13 +125,17 @@ pub async fn watch_networkpolicies(
     Path(namespace): Path<String>,
     Query(params): Query<WatchParams>,
 ) -> Result<Response> {
-    watch_namespaced::<kubernetes_rs_common::resources::NetworkPolicy>(
+    watch_namespaced_converted::<kubernetes_rs_common::resources::NetworkPolicy>(
         state,
         auth_ctx,
         namespace,
         "networkpolicies",
         "networking.k8s.io",
         params,
+        kubernetes_rs_apiserver_handlers_core::watch::decoding_converter(
+            kubernetes_rs_apiserver_registry::networking::networkpolicy::convert_to_internal,
+        ),
+        None,
     )
     .await
 }

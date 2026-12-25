@@ -239,13 +239,17 @@ pub async fn list(
     {
         let watch_params =
             kubernetes_rs_apiserver_handlers_core::watch::watch_params_from_query(&params);
-        return kubernetes_rs_apiserver_handlers_core::watch::watch_namespaced::<Secret>(
+        return kubernetes_rs_apiserver_handlers_core::watch::watch_namespaced_converted::<Secret>(
             state,
             auth_ctx,
             namespace,
             "secrets",
             "",
             watch_params,
+            kubernetes_rs_apiserver_handlers_core::watch::decoding_converter(
+                kubernetes_rs_apiserver_registry_core::secret::convert_to_internal,
+            ),
+            None,
         )
         .await;
     }
@@ -309,12 +313,18 @@ pub async fn list_all_secrets(
     {
         let watch_params =
             kubernetes_rs_apiserver_handlers_core::watch::watch_params_from_query(&params);
-        return kubernetes_rs_apiserver_handlers_core::watch::watch_cluster_scoped::<Secret>(
+        return kubernetes_rs_apiserver_handlers_core::watch::watch_cluster_scoped_converted::<
+            Secret,
+        >(
             state,
             auth_ctx,
             "secrets",
             "",
             watch_params,
+            kubernetes_rs_apiserver_handlers_core::watch::decoding_converter(
+                kubernetes_rs_apiserver_registry_core::secret::convert_to_internal,
+            ),
+            None,
         )
         .await;
     }

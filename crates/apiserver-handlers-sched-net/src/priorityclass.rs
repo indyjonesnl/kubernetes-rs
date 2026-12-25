@@ -157,12 +157,18 @@ pub async fn list(
     if kubernetes_rs_apiserver_handlers_core::watch::is_watch_request(&params) {
         let watch_params =
             kubernetes_rs_apiserver_handlers_core::watch::watch_params_from_query(&params);
-        return kubernetes_rs_apiserver_handlers_core::watch::watch_cluster_scoped::<PriorityClass>(
+        return kubernetes_rs_apiserver_handlers_core::watch::watch_cluster_scoped_converted::<
+            PriorityClass,
+        >(
             state,
             auth_ctx,
             "priorityclasses",
             "scheduling.k8s.io",
             watch_params,
+            kubernetes_rs_apiserver_handlers_core::watch::decoding_converter(
+                crate::registry::scheduling::priorityclass::convert_to_internal,
+            ),
+            None,
         )
         .await;
     }

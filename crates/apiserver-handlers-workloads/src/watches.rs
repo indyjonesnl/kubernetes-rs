@@ -7,7 +7,7 @@ use axum::{
 };
 use kubernetes_rs_apiserver_endpoints::state::ApiServerState;
 use kubernetes_rs_apiserver_handlers_core::watch::{
-    watch_cluster_scoped, watch_namespaced, WatchParams,
+    watch_cluster_scoped_converted, watch_namespaced, watch_namespaced_converted, WatchParams,
 };
 use kubernetes_rs_common::Result;
 use kubernetes_rs_middleware::AuthContext;
@@ -20,13 +20,17 @@ pub async fn watch_deployments(
     Path(namespace): Path<String>,
     Query(params): Query<WatchParams>,
 ) -> Result<impl IntoResponse> {
-    watch_namespaced::<kubernetes_rs_common::resources::Deployment>(
+    watch_namespaced_converted::<kubernetes_rs_common::resources::Deployment>(
         state,
         auth_ctx,
         namespace,
         "deployments",
         "apps",
         params,
+        kubernetes_rs_apiserver_handlers_core::watch::decoding_converter(
+            crate::registry::apps::deployment::convert_to_internal,
+        ),
+        None,
     )
     .await
 }
@@ -38,13 +42,17 @@ pub async fn watch_statefulsets(
     Path(namespace): Path<String>,
     Query(params): Query<WatchParams>,
 ) -> Result<Response> {
-    watch_namespaced::<kubernetes_rs_common::resources::StatefulSet>(
+    watch_namespaced_converted::<kubernetes_rs_common::resources::StatefulSet>(
         state,
         auth_ctx,
         namespace,
         "statefulsets",
         "apps",
         params,
+        kubernetes_rs_apiserver_handlers_core::watch::decoding_converter(
+            crate::registry::apps::statefulset::convert_to_internal,
+        ),
+        None,
     )
     .await
 }
@@ -56,13 +64,17 @@ pub async fn watch_replicasets(
     Path(namespace): Path<String>,
     Query(params): Query<WatchParams>,
 ) -> Result<Response> {
-    watch_namespaced::<kubernetes_rs_common::resources::ReplicaSet>(
+    watch_namespaced_converted::<kubernetes_rs_common::resources::ReplicaSet>(
         state,
         auth_ctx,
         namespace,
         "replicasets",
         "apps",
         params,
+        kubernetes_rs_apiserver_handlers_core::watch::decoding_converter(
+            crate::registry::apps::replicaset::convert_to_internal,
+        ),
+        None,
     )
     .await
 }
@@ -74,13 +86,17 @@ pub async fn watch_daemonsets(
     Path(namespace): Path<String>,
     Query(params): Query<WatchParams>,
 ) -> Result<Response> {
-    watch_namespaced::<kubernetes_rs_common::resources::DaemonSet>(
+    watch_namespaced_converted::<kubernetes_rs_common::resources::DaemonSet>(
         state,
         auth_ctx,
         namespace,
         "daemonsets",
         "apps",
         params,
+        kubernetes_rs_apiserver_handlers_core::watch::decoding_converter(
+            crate::registry::apps::daemonset::convert_to_internal,
+        ),
+        None,
     )
     .await
 }
@@ -92,8 +108,17 @@ pub async fn watch_jobs(
     Path(namespace): Path<String>,
     Query(params): Query<WatchParams>,
 ) -> Result<Response> {
-    watch_namespaced::<kubernetes_rs_common::resources::Job>(
-        state, auth_ctx, namespace, "jobs", "batch", params,
+    watch_namespaced_converted::<kubernetes_rs_common::resources::Job>(
+        state,
+        auth_ctx,
+        namespace,
+        "jobs",
+        "batch",
+        params,
+        kubernetes_rs_apiserver_handlers_core::watch::decoding_converter(
+            crate::registry::batch::job::convert_to_internal,
+        ),
+        None,
     )
     .await
 }
@@ -105,8 +130,17 @@ pub async fn watch_cronjobs(
     Path(namespace): Path<String>,
     Query(params): Query<WatchParams>,
 ) -> Result<Response> {
-    watch_namespaced::<kubernetes_rs_common::resources::CronJob>(
-        state, auth_ctx, namespace, "cronjobs", "batch", params,
+    watch_namespaced_converted::<kubernetes_rs_common::resources::CronJob>(
+        state,
+        auth_ctx,
+        namespace,
+        "cronjobs",
+        "batch",
+        params,
+        kubernetes_rs_apiserver_handlers_core::watch::decoding_converter(
+            crate::registry::batch::cronjob::convert_to_internal,
+        ),
+        None,
     )
     .await
 }
@@ -118,13 +152,17 @@ pub async fn watch_poddisruptionbudgets(
     Path(namespace): Path<String>,
     Query(params): Query<WatchParams>,
 ) -> Result<Response> {
-    watch_namespaced::<kubernetes_rs_common::resources::PodDisruptionBudget>(
+    watch_namespaced_converted::<kubernetes_rs_common::resources::PodDisruptionBudget>(
         state,
         auth_ctx,
         namespace,
         "poddisruptionbudgets",
         "policy",
         params,
+        kubernetes_rs_apiserver_handlers_core::watch::decoding_converter(
+            kubernetes_rs_apiserver_registry::policy::poddisruptionbudget::convert_to_internal,
+        ),
+        None,
     )
     .await
 }
@@ -135,12 +173,16 @@ pub async fn watch_poddisruptionbudgets_all(
     Extension(auth_ctx): Extension<AuthContext>,
     Query(params): Query<WatchParams>,
 ) -> Result<Response> {
-    watch_cluster_scoped::<kubernetes_rs_common::resources::PodDisruptionBudget>(
+    watch_cluster_scoped_converted::<kubernetes_rs_common::resources::PodDisruptionBudget>(
         state,
         auth_ctx,
         "poddisruptionbudgets",
         "policy",
         params,
+        kubernetes_rs_apiserver_handlers_core::watch::decoding_converter(
+            kubernetes_rs_apiserver_registry::policy::poddisruptionbudget::convert_to_internal,
+        ),
+        None,
     )
     .await
 }

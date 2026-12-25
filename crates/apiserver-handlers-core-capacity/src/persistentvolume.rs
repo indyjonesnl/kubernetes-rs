@@ -253,9 +253,19 @@ pub async fn list_pvs(
     {
         let watch_params =
             kubernetes_rs_apiserver_handlers_core::watch::watch_params_from_query(&params);
-        return kubernetes_rs_apiserver_handlers_core::watch::watch_cluster_scoped::<
+        return kubernetes_rs_apiserver_handlers_core::watch::watch_cluster_scoped_converted::<
             PersistentVolume,
-        >(state, auth_ctx, "persistentvolumes", "", watch_params)
+        >(
+            state,
+            auth_ctx,
+            "persistentvolumes",
+            "",
+            watch_params,
+            kubernetes_rs_apiserver_handlers_core::watch::decoding_converter(
+                kubernetes_rs_apiserver_registry_core::persistentvolume::convert_to_internal,
+            ),
+            None,
+        )
         .await;
     }
 

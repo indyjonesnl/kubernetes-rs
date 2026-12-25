@@ -170,12 +170,18 @@ pub async fn list_ingressclasses(
     if kubernetes_rs_apiserver_handlers_core::watch::is_watch_request(&params) {
         let watch_params =
             kubernetes_rs_apiserver_handlers_core::watch::watch_params_from_query(&params);
-        return kubernetes_rs_apiserver_handlers_core::watch::watch_cluster_scoped::<IngressClass>(
+        return kubernetes_rs_apiserver_handlers_core::watch::watch_cluster_scoped_converted::<
+            IngressClass,
+        >(
             state,
             auth_ctx,
             "ingressclasses",
             "networking.k8s.io",
             watch_params,
+            kubernetes_rs_apiserver_handlers_core::watch::decoding_converter(
+                kubernetes_rs_apiserver_registry::networking::ingressclass::convert_to_internal,
+            ),
+            None,
         )
         .await;
     }

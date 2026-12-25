@@ -250,13 +250,14 @@ pub async fn list(
     {
         let watch_params =
             kubernetes_rs_apiserver_handlers_core::watch::watch_params_from_query(&params);
-        return kubernetes_rs_apiserver_handlers_core::watch::watch_cluster_scoped::<Node>(
+        return kubernetes_rs_apiserver_handlers_core::watch::watch_cluster_scoped_converted::<Node>(
             state,
             auth_ctx,
             "nodes",
             "",
-            watch_params,
-        )
+            watch_params, kubernetes_rs_apiserver_handlers_core::watch::decoding_converter(
+kubernetes_rs_apiserver_registry_core::node::convert_to_internal,
+), None)
         .await;
     }
 

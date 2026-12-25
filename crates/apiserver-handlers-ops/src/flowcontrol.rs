@@ -190,15 +190,16 @@ pub async fn list_priority_level_configurations(
     if kubernetes_rs_apiserver_handlers_core::watch::is_watch_request(&params) {
         let watch_params =
             kubernetes_rs_apiserver_handlers_core::watch::watch_params_from_query(&params);
-        return kubernetes_rs_apiserver_handlers_core::watch::watch_cluster_scoped::<
+        return kubernetes_rs_apiserver_handlers_core::watch::watch_cluster_scoped_converted::<
             PriorityLevelConfiguration,
         >(
             state,
             auth_ctx,
             "prioritylevelconfigurations",
             "flowcontrol.apiserver.k8s.io",
-            watch_params,
-        )
+            watch_params, kubernetes_rs_apiserver_handlers_core::watch::decoding_converter(
+kubernetes_rs_apiserver_registry::flowcontrol::prioritylevelconfiguration::convert_to_internal,
+), None)
         .await;
     }
 
@@ -458,12 +459,18 @@ pub async fn list_flow_schemas(
     if kubernetes_rs_apiserver_handlers_core::watch::is_watch_request(&params) {
         let watch_params =
             kubernetes_rs_apiserver_handlers_core::watch::watch_params_from_query(&params);
-        return kubernetes_rs_apiserver_handlers_core::watch::watch_cluster_scoped::<FlowSchema>(
+        return kubernetes_rs_apiserver_handlers_core::watch::watch_cluster_scoped_converted::<
+            FlowSchema,
+        >(
             state,
             auth_ctx,
             "flowschemas",
             "flowcontrol.apiserver.k8s.io",
             watch_params,
+            kubernetes_rs_apiserver_handlers_core::watch::decoding_converter(
+                kubernetes_rs_apiserver_registry::flowcontrol::flowschema::convert_to_internal,
+            ),
+            None,
         )
         .await;
     }

@@ -2,7 +2,7 @@
 //! [`super::watch`]. They live apart from the core so the core does not depend on the resource modules whose
 //! feature gates and converters some of them call (#5497).
 
-use super::watch::{watch_cluster_scoped, WatchParams};
+use super::watch::{watch_cluster_scoped_converted, WatchParams};
 use crate::{middleware::AuthContext, state::ApiServerState};
 use axum::{
     extract::{Query, State},
@@ -50,13 +50,14 @@ pub async fn watch_validatingwebhookconfigurations(
     Extension(auth_ctx): Extension<AuthContext>,
     Query(params): Query<WatchParams>,
 ) -> Result<Response> {
-    watch_cluster_scoped::<kubernetes_rs_common::resources::ValidatingWebhookConfiguration>(
+    watch_cluster_scoped_converted::<kubernetes_rs_common::resources::ValidatingWebhookConfiguration>(
         state,
         auth_ctx,
         "validatingwebhookconfigurations",
         "admissionregistration.k8s.io",
-        params,
-    )
+        params, kubernetes_rs_apiserver_handlers_core::watch::decoding_converter(
+kubernetes_rs_apiserver_handlers_admissionregistration::registry::admissionregistration::webhookconfiguration::validating::convert_to_internal,
+), None)
     .await
 }
 
@@ -66,13 +67,14 @@ pub async fn watch_mutatingwebhookconfigurations(
     Extension(auth_ctx): Extension<AuthContext>,
     Query(params): Query<WatchParams>,
 ) -> Result<Response> {
-    watch_cluster_scoped::<kubernetes_rs_common::resources::MutatingWebhookConfiguration>(
+    watch_cluster_scoped_converted::<kubernetes_rs_common::resources::MutatingWebhookConfiguration>(
         state,
         auth_ctx,
         "mutatingwebhookconfigurations",
         "admissionregistration.k8s.io",
-        params,
-    )
+        params, kubernetes_rs_apiserver_handlers_core::watch::decoding_converter(
+kubernetes_rs_apiserver_handlers_admissionregistration::registry::admissionregistration::webhookconfiguration::mutating::convert_to_internal,
+), None)
     .await
 }
 
@@ -82,13 +84,14 @@ pub async fn watch_validatingadmissionpolicies(
     Extension(auth_ctx): Extension<AuthContext>,
     Query(params): Query<WatchParams>,
 ) -> Result<Response> {
-    watch_cluster_scoped::<kubernetes_rs_common::resources::ValidatingAdmissionPolicy>(
+    watch_cluster_scoped_converted::<kubernetes_rs_common::resources::ValidatingAdmissionPolicy>(
         state,
         auth_ctx,
         "validatingadmissionpolicies",
         "admissionregistration.k8s.io",
-        params,
-    )
+        params, kubernetes_rs_apiserver_handlers_core::watch::decoding_converter(
+kubernetes_rs_apiserver_handlers_admissionregistration::registry::admissionregistration::validatingadmissionpolicy::convert_to_internal,
+), None)
     .await
 }
 
@@ -98,13 +101,14 @@ pub async fn watch_validatingadmissionpolicybindings(
     Extension(auth_ctx): Extension<AuthContext>,
     Query(params): Query<WatchParams>,
 ) -> Result<Response> {
-    watch_cluster_scoped::<kubernetes_rs_common::resources::ValidatingAdmissionPolicyBinding>(
+    watch_cluster_scoped_converted::<kubernetes_rs_common::resources::ValidatingAdmissionPolicyBinding>(
         state,
         auth_ctx,
         "validatingadmissionpolicybindings",
         "admissionregistration.k8s.io",
-        params,
-    )
+        params, kubernetes_rs_apiserver_handlers_core::watch::decoding_converter(
+kubernetes_rs_apiserver_handlers_admissionregistration::registry::admissionregistration::validatingadmissionpolicybinding::convert_to_internal,
+), None)
     .await
 }
 
@@ -116,13 +120,14 @@ pub async fn watch_mutatingadmissionpolicies(
     Query(params): Query<WatchParams>,
 ) -> Result<Response> {
     crate::handlers::mutating_admission_policy::gate()?;
-    watch_cluster_scoped::<kubernetes_rs_common::resources::MutatingAdmissionPolicy>(
+    watch_cluster_scoped_converted::<kubernetes_rs_common::resources::MutatingAdmissionPolicy>(
         state,
         auth_ctx,
         "mutatingadmissionpolicies",
         "admissionregistration.k8s.io",
-        params,
-    )
+        params, kubernetes_rs_apiserver_handlers_core::watch::decoding_converter(
+kubernetes_rs_apiserver_handlers_admissionregistration::registry::admissionregistration::mutatingadmissionpolicy::convert_to_internal,
+), None)
     .await
 }
 
@@ -134,13 +139,14 @@ pub async fn watch_mutatingadmissionpolicybindings(
     Query(params): Query<WatchParams>,
 ) -> Result<Response> {
     crate::handlers::mutating_admission_policy::gate()?;
-    watch_cluster_scoped::<kubernetes_rs_common::resources::MutatingAdmissionPolicyBinding>(
+    watch_cluster_scoped_converted::<kubernetes_rs_common::resources::MutatingAdmissionPolicyBinding>(
         state,
         auth_ctx,
         "mutatingadmissionpolicybindings",
         "admissionregistration.k8s.io",
-        params,
-    )
+        params, kubernetes_rs_apiserver_handlers_core::watch::decoding_converter(
+kubernetes_rs_apiserver_handlers_admissionregistration::registry::admissionregistration::mutatingadmissionpolicybinding::convert_to_internal,
+), None)
     .await
 }
 
@@ -150,12 +156,16 @@ pub async fn watch_flowschemas(
     Extension(auth_ctx): Extension<AuthContext>,
     Query(params): Query<WatchParams>,
 ) -> Result<Response> {
-    watch_cluster_scoped::<kubernetes_rs_common::resources::FlowSchema>(
+    watch_cluster_scoped_converted::<kubernetes_rs_common::resources::FlowSchema>(
         state,
         auth_ctx,
         "flowschemas",
         "flowcontrol.apiserver.k8s.io",
         params,
+        kubernetes_rs_apiserver_handlers_core::watch::decoding_converter(
+            kubernetes_rs_apiserver_registry::flowcontrol::flowschema::convert_to_internal,
+        ),
+        None,
     )
     .await
 }
@@ -166,12 +176,13 @@ pub async fn watch_prioritylevelconfigurations(
     Extension(auth_ctx): Extension<AuthContext>,
     Query(params): Query<WatchParams>,
 ) -> Result<Response> {
-    watch_cluster_scoped::<kubernetes_rs_common::resources::PriorityLevelConfiguration>(
+    watch_cluster_scoped_converted::<kubernetes_rs_common::resources::PriorityLevelConfiguration>(
         state,
         auth_ctx,
         "prioritylevelconfigurations",
         "flowcontrol.apiserver.k8s.io",
-        params,
-    )
+        params, kubernetes_rs_apiserver_handlers_core::watch::decoding_converter(
+kubernetes_rs_apiserver_registry::flowcontrol::prioritylevelconfiguration::convert_to_internal,
+), None)
     .await
 }

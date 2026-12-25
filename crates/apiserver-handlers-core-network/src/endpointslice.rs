@@ -264,12 +264,18 @@ pub async fn list_all_endpointslices(
 
     // Check if this is a watch request
     if params.watch.unwrap_or(false) {
-        return kubernetes_rs_apiserver_handlers_core::watch::watch_cluster_scoped::<EndpointSlice>(
+        return kubernetes_rs_apiserver_handlers_core::watch::watch_cluster_scoped_converted::<
+            EndpointSlice,
+        >(
             state,
             auth_ctx,
             "endpointslices",
             "discovery.k8s.io",
             params,
+            kubernetes_rs_apiserver_handlers_core::watch::decoding_converter(
+                crate::registry::discovery::endpointslice::convert_to_internal,
+            ),
+            None,
         )
         .await;
     }

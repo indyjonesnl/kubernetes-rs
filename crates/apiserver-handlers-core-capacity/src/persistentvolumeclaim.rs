@@ -259,7 +259,7 @@ pub async fn list_pvcs(
     {
         let watch_params =
             kubernetes_rs_apiserver_handlers_core::watch::watch_params_from_query(&params);
-        return kubernetes_rs_apiserver_handlers_core::watch::watch_namespaced::<
+        return kubernetes_rs_apiserver_handlers_core::watch::watch_namespaced_converted::<
             PersistentVolumeClaim,
         >(
             state,
@@ -268,6 +268,10 @@ pub async fn list_pvcs(
             "persistentvolumeclaims",
             "",
             watch_params,
+            kubernetes_rs_apiserver_handlers_core::watch::decoding_converter(
+                kubernetes_rs_apiserver_registry_core::persistentvolumeclaim::convert_to_internal,
+            ),
+            None,
         )
         .await;
     }
@@ -329,9 +333,19 @@ pub async fn list_all_pvcs(
     {
         let watch_params =
             kubernetes_rs_apiserver_handlers_core::watch::watch_params_from_query(&params);
-        return kubernetes_rs_apiserver_handlers_core::watch::watch_cluster_scoped::<
+        return kubernetes_rs_apiserver_handlers_core::watch::watch_cluster_scoped_converted::<
             PersistentVolumeClaim,
-        >(state, auth_ctx, "persistentvolumeclaims", "", watch_params)
+        >(
+            state,
+            auth_ctx,
+            "persistentvolumeclaims",
+            "",
+            watch_params,
+            kubernetes_rs_apiserver_handlers_core::watch::decoding_converter(
+                kubernetes_rs_apiserver_registry_core::persistentvolumeclaim::convert_to_internal,
+            ),
+            None,
+        )
         .await;
     }
 

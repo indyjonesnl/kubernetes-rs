@@ -7,7 +7,7 @@ use axum::{
 };
 use kubernetes_rs_apiserver_endpoints::state::ApiServerState;
 use kubernetes_rs_apiserver_handlers_core::watch::{
-    watch_cluster_scoped, watch_namespaced, WatchParams,
+    watch_cluster_scoped_converted, watch_namespaced_converted, WatchParams,
 };
 use kubernetes_rs_common::Result;
 use kubernetes_rs_middleware::AuthContext;
@@ -19,12 +19,16 @@ pub async fn watch_persistentvolumes(
     Extension(auth_ctx): Extension<AuthContext>,
     Query(params): Query<WatchParams>,
 ) -> Result<Response> {
-    watch_cluster_scoped::<kubernetes_rs_common::resources::PersistentVolume>(
+    watch_cluster_scoped_converted::<kubernetes_rs_common::resources::PersistentVolume>(
         state,
         auth_ctx,
         "persistentvolumes",
         "",
         params,
+        kubernetes_rs_apiserver_handlers_core::watch::decoding_converter(
+            kubernetes_rs_apiserver_registry_core::persistentvolume::convert_to_internal,
+        ),
+        None,
     )
     .await
 }
@@ -36,13 +40,17 @@ pub async fn watch_persistentvolumeclaims(
     Path(namespace): Path<String>,
     Query(params): Query<WatchParams>,
 ) -> Result<Response> {
-    watch_namespaced::<kubernetes_rs_common::resources::PersistentVolumeClaim>(
+    watch_namespaced_converted::<kubernetes_rs_common::resources::PersistentVolumeClaim>(
         state,
         auth_ctx,
         namespace,
         "persistentvolumeclaims",
         "",
         params,
+        kubernetes_rs_apiserver_handlers_core::watch::decoding_converter(
+            kubernetes_rs_apiserver_registry_core::persistentvolumeclaim::convert_to_internal,
+        ),
+        None,
     )
     .await
 }
@@ -54,13 +62,17 @@ pub async fn watch_resourcequotas(
     Path(namespace): Path<String>,
     Query(params): Query<WatchParams>,
 ) -> Result<Response> {
-    watch_namespaced::<kubernetes_rs_common::resources::ResourceQuota>(
+    watch_namespaced_converted::<kubernetes_rs_common::resources::ResourceQuota>(
         state,
         auth_ctx,
         namespace,
         "resourcequotas",
         "",
         params,
+        kubernetes_rs_apiserver_handlers_core::watch::decoding_converter(
+            kubernetes_rs_apiserver_registry_core::resourcequota::convert_to_internal,
+        ),
+        None,
     )
     .await
 }
@@ -71,12 +83,16 @@ pub async fn watch_resourcequotas_all(
     Extension(auth_ctx): Extension<AuthContext>,
     Query(params): Query<WatchParams>,
 ) -> Result<Response> {
-    watch_cluster_scoped::<kubernetes_rs_common::resources::ResourceQuota>(
+    watch_cluster_scoped_converted::<kubernetes_rs_common::resources::ResourceQuota>(
         state,
         auth_ctx,
         "resourcequotas",
         "",
         params,
+        kubernetes_rs_apiserver_handlers_core::watch::decoding_converter(
+            kubernetes_rs_apiserver_registry_core::resourcequota::convert_to_internal,
+        ),
+        None,
     )
     .await
 }
@@ -88,13 +104,17 @@ pub async fn watch_limitranges(
     Path(namespace): Path<String>,
     Query(params): Query<WatchParams>,
 ) -> Result<Response> {
-    watch_namespaced::<kubernetes_rs_common::resources::LimitRange>(
+    watch_namespaced_converted::<kubernetes_rs_common::resources::LimitRange>(
         state,
         auth_ctx,
         namespace,
         "limitranges",
         "",
         params,
+        kubernetes_rs_apiserver_handlers_core::watch::decoding_converter(
+            kubernetes_rs_apiserver_registry_core::limitrange::convert_to_internal,
+        ),
+        None,
     )
     .await
 }
@@ -106,13 +126,17 @@ pub async fn watch_replicationcontrollers(
     Path(namespace): Path<String>,
     Query(params): Query<WatchParams>,
 ) -> Result<Response> {
-    watch_namespaced::<kubernetes_rs_common::resources::ReplicationController>(
+    watch_namespaced_converted::<kubernetes_rs_common::resources::ReplicationController>(
         state,
         auth_ctx,
         namespace,
         "replicationcontrollers",
         "",
         params,
+        kubernetes_rs_apiserver_handlers_core::watch::decoding_converter(
+            kubernetes_rs_apiserver_registry_core::replicationcontroller::convert_to_internal,
+        ),
+        None,
     )
     .await
 }
@@ -124,13 +148,17 @@ pub async fn watch_podtemplates(
     Path(namespace): Path<String>,
     Query(params): Query<WatchParams>,
 ) -> Result<Response> {
-    watch_namespaced::<kubernetes_rs_common::resources::PodTemplate>(
+    watch_namespaced_converted::<kubernetes_rs_common::resources::PodTemplate>(
         state,
         auth_ctx,
         namespace,
         "podtemplates",
         "",
         params,
+        kubernetes_rs_apiserver_handlers_core::watch::decoding_converter(
+            kubernetes_rs_apiserver_registry_core::podtemplate::convert_to_internal,
+        ),
+        None,
     )
     .await
 }

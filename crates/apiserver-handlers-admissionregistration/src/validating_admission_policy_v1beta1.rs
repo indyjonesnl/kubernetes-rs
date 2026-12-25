@@ -93,10 +93,15 @@ async fn convert_response(response: Response) -> Result<Response> {
     Ok(Response::from_parts(parts, Body::from(out)))
 }
 
-/// Every streamed object (initial `ADDED`s, `DELETED`, ...) as v1beta1.
-fn watch_converter() -> kubernetes_rs_apiserver_handlers_core::watch::WatchObjectConverter {
-    Arc::new(|mut val: serde_json::Value| {
+/// Every streamed object (initial `ADDED`s, `DELETED`, ...) decoded with
+/// `decode` and served as v1beta1.
+fn watch_converter(
+    decode: kubernetes_rs_apiserver_handlers_core::watch::WatchObjectConverter,
+) -> kubernetes_rs_apiserver_handlers_core::watch::WatchObjectConverter {
+    Arc::new(move |val: serde_json::Value| {
+        let decoded = decode(val);
         Box::pin(async move {
+            let mut val = decoded.await;
             to_v1beta1(&mut val);
             val
         })
@@ -170,7 +175,9 @@ pub async fn list_validating_admission_policies(
             "validatingadmissionpolicies",
             GROUP,
             kubernetes_rs_apiserver_handlers_core::watch::watch_params_from_query(&params),
-            watch_converter(),
+            watch_converter(kubernetes_rs_apiserver_handlers_core::watch::decoding_converter(
+crate::registry::admissionregistration::validatingadmissionpolicy::convert_to_internal,
+)),
             Some((
                 "ValidatingAdmissionPolicy".to_string(),
                 SERVED_API_VERSION.to_string(),
@@ -343,7 +350,9 @@ pub async fn list_validating_admission_policy_bindings(
             "validatingadmissionpolicybindings",
             GROUP,
             kubernetes_rs_apiserver_handlers_core::watch::watch_params_from_query(&params),
-            watch_converter(),
+            watch_converter(kubernetes_rs_apiserver_handlers_core::watch::decoding_converter(
+crate::registry::admissionregistration::validatingadmissionpolicybinding::convert_to_internal,
+)),
             Some((
                 "ValidatingAdmissionPolicyBinding".to_string(),
                 SERVED_API_VERSION.to_string(),
@@ -414,7 +423,9 @@ pub async fn watch_validatingadmissionpolicies(
         "validatingadmissionpolicies",
         GROUP,
         params,
-        watch_converter(),
+        watch_converter(kubernetes_rs_apiserver_handlers_core::watch::decoding_converter(
+crate::registry::admissionregistration::validatingadmissionpolicy::convert_to_internal,
+)),
         Some((
             "ValidatingAdmissionPolicy".to_string(),
             SERVED_API_VERSION.to_string(),
@@ -438,7 +449,9 @@ pub async fn watch_validatingadmissionpolicybindings(
         "validatingadmissionpolicybindings",
         GROUP,
         params,
-        watch_converter(),
+        watch_converter(kubernetes_rs_apiserver_handlers_core::watch::decoding_converter(
+crate::registry::admissionregistration::validatingadmissionpolicybinding::convert_to_internal,
+)),
         Some((
             "ValidatingAdmissionPolicyBinding".to_string(),
             SERVED_API_VERSION.to_string(),

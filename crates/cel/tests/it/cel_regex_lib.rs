@@ -289,3 +289,19 @@ fn crd_rules_report_the_instantiation_failure() {
         assert_eq!(got, RuleCompilation::Failed(want), "{expr}");
     }
 }
+
+/// Go's fold tables are Unicode 15: the pairs Unicode 16 added do not fold.
+#[test]
+fn case_folding_follows_unicode_15() {
+    for expr in [
+        "'\u{19B}'.find('(?i)\\\\x{A7DC}') == ''",
+        "'\u{A7DC}'.find('(?i)\u{19B}') == ''",
+        "'\u{19B}'.find('(?i)\\\\p{Lu}') == ''",
+        "'\u{19B}'.find('(?i)[^\u{A7DC}]') == '\u{19B}'",
+        "'\u{A7DC}'.find('(?i)\u{A7DC}') == '\u{A7DC}'",
+        "'\u{1C89}'.find('(?i:x|\u{1C8A})') == ''",
+        "'ABC'.find('(?i)abc') == 'ABC'",
+    ] {
+        assert_eq!(eval(expr), Ok(true), "{expr}");
+    }
+}

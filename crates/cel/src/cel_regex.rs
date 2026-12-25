@@ -12,11 +12,8 @@
 //!
 //! Unicode data: Go's tables are Unicode 15.0.0, the `regex` crate's are 16,
 //! so every `\p{..}` / `\P{..}` is intersected with `\p{Age=15.0}`
-//! ([`unicode_class`]). Residual gap, found by diffing go1.26.8
-//! `unicode.SimpleFold` orbits against `(?i)` literals: the `regex` crate
-//! also folds the pairs Unicode 16 added, so under `(?i)` U+019B/U+A7DC,
-//! U+1C89/U+1C8A, U+A7CC/U+A7CD, U+A7DA/U+A7DB and Garay
-//! U+10D50..U+10D65 / U+10D70..U+10D85 match each other here and not in Go.
+//! ([`unicode_class`]), and `(?i)` leaves the pairs Unicode 16 added unfolded
+//! (`cel_regex_fold.rs`).
 //!
 //! `FindRegexOptimization` / `FindAllRegexOptimization` (`regex.go`, via
 //! `cel.OptimizeRegex`) fail program creation on an invalid constant pattern:
@@ -32,6 +29,8 @@ use cel::{Context, ExecutionError, Value};
 use kubernetes_rs_cel_checker::validator::collect_calls;
 use kubernetes_rs_validation_base::field::{Error as FieldError, Path};
 use regex::Regex;
+
+use crate::cel_regex_fold::go_case_folding;
 
 type R = Result<Value, ExecutionError>;
 
@@ -232,7 +231,7 @@ static CACHE: LazyLock<RwLock<HashMap<String, Regex>>> =
 
 fn build(pattern: &str) -> Result<Regex, String> {
     kubernetes_rs_validation_base::go_regexp::compile(pattern).map_err(|e| e.to_string())?;
-    Regex::new(&translate(pattern)).map_err(|e| e.to_string())
+    Regex::new(&go_case_folding(translate(pattern))).map_err(|e| e.to_string())
 }
 
 /// The `Detail` prefix of an `env.Program` error (`compile.go:216`,

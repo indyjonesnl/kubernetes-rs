@@ -26,6 +26,7 @@ pub mod cel_net;
 pub mod cel_openapi_resolver;
 pub mod cel_policy_types;
 pub mod cel_regex;
+mod cel_regex_fold;
 pub mod cel_schema_types;
 pub mod cel_semver;
 pub mod cel_struct;

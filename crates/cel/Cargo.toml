@@ -17,6 +17,7 @@ cel.workspace = true
 chrono.workspace = true
 prometheus.workspace = true
 regex = "1.10"
+regex-syntax = "0.8"
 serde_json.workspace = true
 tokio = { workspace = true, features = ["fs", "io-util", "macros"] }
 tracing.workspace = true

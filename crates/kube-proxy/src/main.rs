@@ -814,6 +814,37 @@ fn kube_proxy_config(args: &Args) -> KubeProxyConfig {
     }
 }
 
+/// Which backends' leftovers `platformCleanup` removes, as (iptables and
+/// ipvs, nftables) (server_linux.go:81-84 `isIPTablesBased`, :427-440). An
+/// empty `mode` is the Linux default, iptables.
+fn leftovers_to_clean(mode: &str, cleanup_and_exit: bool) -> (bool, bool) {
+    use kubernetes_rs_kube_proxy::config::{PROXY_MODE_IPTABLES, PROXY_MODE_IPVS};
+    let iptables_based = matches!(mode, "" | PROXY_MODE_IPTABLES | PROXY_MODE_IPVS);
+    (
+        !iptables_based || cleanup_and_exit,
+        iptables_based || cleanup_and_exit,
+    )
+}
+
+/// `platformCleanup` (server_linux.go:427-445): remove the rules of every
+/// backend not in use by `mode`, or of all of them with `--cleanup`.
+fn platform_cleanup(mode: &str, cleanup_and_exit: bool) -> Result<()> {
+    let (iptables_and_ipvs, nftables) = leftovers_to_clean(mode, cleanup_and_exit);
+    let mut encountered_error = false;
+    if iptables_and_ipvs {
+        encountered_error |=
+            kubernetes_rs_kube_proxy::iptables::IptablesManager::cleanup_leftovers();
+        encountered_error |= kubernetes_rs_kube_proxy::ipvs::cleanup_leftovers();
+    }
+    if nftables {
+        encountered_error |= kubernetes_rs_kube_proxy::nftables::cleanup_leftovers();
+    }
+    if encountered_error {
+        anyhow::bail!("encountered an error while tearing down rules");
+    }
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     let cmd = <Args as clap::CommandFactory>::command();
@@ -856,8 +887,6 @@ async fn main() -> Result<()> {
             args.iptables_masquerade_bit
         );
     }
-    kubernetes_rs_kube_proxy::config::select_proxy_mode(&args.proxy_mode)
-        .map_err(|e| anyhow::anyhow!("{e}"))?;
     if let Some(path) = args.config.clone() {
         // options.go initWatcher/runLoop: exit with an error when the file changes.
         let watcher =
@@ -898,19 +927,16 @@ async fn main() -> Result<()> {
         }
     };
 
-    // `Options.Run` (options.go:367-372) always runs `platformCleanup`
-    // (server_linux.go:427-445). The mode is iptables, so a normal start
-    // removes only nftables leftovers and ignores a failure; `--cleanup`
-    // removes everything and exits.
-    let mut encountered_error =
-        args.cleanup && kubernetes_rs_kube_proxy::iptables::IptablesManager::cleanup_leftovers();
-    encountered_error |= kubernetes_rs_kube_proxy::nftables::cleanup_leftovers();
+    // `Options.Run` (options.go:367-372) always runs `platformCleanup`; its
+    // error only matters with `--cleanup`, which then exits.
+    let cleaned = platform_cleanup(&args.proxy_mode, args.cleanup);
     if args.cleanup {
-        if encountered_error {
-            anyhow::bail!("encountered an error while tearing down rules");
-        }
-        return Ok(());
+        return cleaned;
     }
+    // `newProxyServer` runs after the cleanup, so a mode whose proxier is not
+    // implemented is reported only now.
+    kubernetes_rs_kube_proxy::config::select_proxy_mode(&args.proxy_mode)
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
     info!(
         "Starting kubernetes-rs kube-proxy {}",
         kubernetes_rs_common::build_info::version_line()
@@ -1059,6 +1085,16 @@ mod cleanup_flag_tests {
         assert!(a.cleanup);
         let a = Args::try_parse_from(["kube-proxy", "--node-name", "n"]).unwrap();
         assert!(!a.cleanup);
+    }
+
+    #[test]
+    fn cleans_the_backends_the_mode_does_not_use() {
+        for mode in ["", "iptables", "ipvs"] {
+            assert_eq!(leftovers_to_clean(mode, false), (false, true), "{mode}");
+            assert_eq!(leftovers_to_clean(mode, true), (true, true), "{mode}");
+        }
+        assert_eq!(leftovers_to_clean("nftables", false), (true, false));
+        assert_eq!(leftovers_to_clean("nftables", true), (true, true));
     }
 }
 

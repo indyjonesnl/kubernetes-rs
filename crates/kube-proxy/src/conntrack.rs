@@ -749,6 +749,15 @@ impl LibcNetlink {
 /// nl_linux.go): send `req` on a fresh socket and collect the replies to
 /// `seq`.
 pub(crate) fn netlink_execute(req: &[u8], seq: u32) -> (Vec<Vec<u8>>, Result<(), i32>) {
+    netlink_execute_on(NETLINK_NETFILTER, req, seq)
+}
+
+/// [`netlink_execute`] on a socket of the given netlink `protocol`.
+pub(crate) fn netlink_execute_on(
+    protocol: i32,
+    req: &[u8],
+    seq: u32,
+) -> (Vec<Vec<u8>>, Result<(), i32>) {
     let mut msgs = Vec::new();
     let last_errno = || {
         std::io::Error::last_os_error()
@@ -760,7 +769,7 @@ pub(crate) fn netlink_execute(req: &[u8], seq: u32) -> (Vec<Vec<u8>>, Result<(),
         libc::socket(
             libc::AF_NETLINK,
             libc::SOCK_RAW | libc::SOCK_CLOEXEC,
-            NETLINK_NETFILTER,
+            protocol,
         )
     };
     if raw < 0 {

@@ -358,6 +358,38 @@ fn composition_short_circuit_does_not_evaluate_or_charge() {
     assert_eq!(lazy.get_and_reset_cost(), 0);
 }
 
+// `MapValue.Get` (cel/lazy/lazy.go): a computed key, reachable through
+// `dyn(variables)`, resolves only the variable it names.
+#[test]
+fn composition_computed_key_evaluates_only_that_variable() {
+    let c = ctx();
+    let lazy = LazyVariables::new(
+        defs(&[("a", "1"), ("bad", "object.spec.nope.deeper")]),
+        c.variables.clone(),
+    );
+    let mut ev = CELEvaluator::new();
+    let (r, _) = ev.evaluate_with_cost_lazy(
+        "dyn(variables)['a' + ''] == 1",
+        &c,
+        CostOptions::default(),
+        &lazy,
+    );
+    assert!(matches!(r, Ok(cel::Value::Bool(true))), "{r:?}");
+    assert_eq!(lazy.evaluated_count(), 1);
+
+    let (r, _) = ev.evaluate_with_cost_lazy(
+        "dyn(variables)['ba' + 'd'] == 1",
+        &c,
+        CostOptions::default(),
+        &lazy,
+    );
+    let err = r.unwrap_err().to_string();
+    assert!(
+        err.contains(r#"composited variable "bad" fails to evaluate"#),
+        "{err}"
+    );
+}
+
 // activation.go:132-141: the variable's cost counts against the budget.
 #[test]
 fn variable_cost_counts_against_the_budget() {

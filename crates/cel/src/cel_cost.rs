@@ -343,6 +343,19 @@ impl LazyVariables {
 /// Hidden identifier a [`LazyVariables`] map is bound to for one access.
 const LAZY_VARIABLES_IDENT: &str = "@variables";
 
+/// `variables` or `dyn(variables)`.
+fn is_variables_operand(e: &IdedExpr) -> bool {
+    match &e.expr {
+        Expr::Ident(n) => n == "variables",
+        Expr::Call(c) => {
+            c.func_name == "dyn"
+                && c.target.is_none()
+                && matches!(c.args.as_slice(), [a] if is_variables_operand(a))
+        }
+        _ => false,
+    }
+}
+
 /// The name read by `variables.<name>` / `variables["<name>"]` (also the
 /// presence test), when `e` is one.
 fn lazy_access(e: &IdedExpr) -> Option<String> {
@@ -841,6 +854,11 @@ impl<'a> Tracker<'a> {
     /// constant key: `cost++`; `evalWatchAttrQual` for an attribute key: the
     /// key's own attribute observation is the qualifier observation).
     fn walk_index(&mut self, e: &IdedExpr, c: &CallExpr, ctx: &Context) -> R {
+        if let Some(lazy) = self.lazy {
+            if is_variables_operand(&c.args[0]) {
+                return self.walk_lazy_index(lazy, e, c, ctx);
+            }
+        }
         let computed_base = !is_attr_like(&c.args[0]);
         let base = match self.walk(&c.args[0], ctx) {
             Ok(base) => base,
@@ -865,6 +883,51 @@ impl<'a> Tracker<'a> {
             }
         };
         if computed_key {
+            self.add(SELECT_AND_IDENT_COST)?;
+        }
+        let mut call = c.clone();
+        call.args = vec![alias(0), alias(1)];
+        let mut out = e.clone();
+        out.expr = Expr::Call(call);
+        resolve_aliased(ctx, &[base, key], &out)
+    }
+
+    /// `MapValue.Get` / `Find` (`cel/lazy/lazy.go`) for a computed key,
+    /// reachable through `dyn(variables)`: only the variable it names is
+    /// evaluated.
+    fn walk_lazy_index(
+        &mut self,
+        lazy: &LazyVariables,
+        e: &IdedExpr,
+        c: &CallExpr,
+        ctx: &Context,
+    ) -> R {
+        let computed_key = is_const(&c.args[1]) || !is_attr_like(&c.args[1]);
+        let key = self.walk(&c.args[1], ctx);
+        if computed_key {
+            match &key {
+                Ok(_) => self.add(SELECT_AND_IDENT_COST)?,
+                Err(err) => self.observe_failed_attribute(err)?,
+            }
+        }
+        let key = key?;
+        if let Value::String(name) = &key {
+            lazy.ensure(name, self.visible, self.opts);
+            if let Some(Err(msg)) = lazy.lookup(name) {
+                return Err(CostEvalError::Exec(ExecutionError::function_error(
+                    "variables",
+                    msg,
+                )));
+            }
+        }
+        // The base over the variables evaluated so far.
+        let mut scope = ctx.new_inner_scope();
+        scope.add_variable_from_value("variables", lazy.bound_map());
+        let outer = self.lazy.take();
+        let base = self.walk(&c.args[0], &scope);
+        self.lazy = outer;
+        let base = base?;
+        if !is_attr_like(&c.args[0]) {
             self.add(SELECT_AND_IDENT_COST)?;
         }
         let mut call = c.clone();

@@ -460,3 +460,16 @@
 {"expr":"[1].map(x, x > 0, x * 2)"}
 {"expr":"[1].exists_one(x, x > 0)"}
 {"expr":"has(1)"}
+{"expr":"optional.of(1).optMap(__result__, 1)"}
+{"expr":"optional.of(1).optMap(x, x + 1)"}
+{"expr":"optional.of(1).optFlatMap(x, optional.of(x))"}
+{"expr":"optional.of(optional.of(1)).optFlatMap(x, x).optMap(y, y)"}
+{"expr":"optional.of(1).optMap(x, x).optMap(y, y + 1)"}
+{"expr":"optional.of(1).optMap(x, optional.of(x).optMap(y, y))"}
+{"expr":"optional.of([1, 2, 3].map(i, i)).optMap(l, l.size())"}
+{"expr":"optional.of(missing).optMap(x, x)"}
+{"expr":"[1].map(i, i).optMap(x, x)"}
+{"expr":"{'a': 'b'}[?'a'].optMap(v, v + 'c')"}
+{"expr":"optional.of(JSONPatch{op: 1}).optMap(x, x)","patchTypes":true}
+{"expr":"optional.of(Object{a: {'k': 1 + 'a'}}).optFlatMap(x, optional.of(x))","patchTypes":true}
+{"expr":"optional.of(JSONPatch{op: 'add', path: {'k': [1].map(i, i)}[?'k']}).optMap(x, x)","patchTypes":true}

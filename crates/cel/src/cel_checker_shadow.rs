@@ -151,12 +151,13 @@ fn run_checker_result(
     // The antlr4rust parser panics on some invalid expressions.
     let version = set.compatibility_version();
     let (env_set, ct) = checker_env_set(set, env_type);
-    let (parsed, source_info) =
-        match std::panic::catch_unwind(|| env_set.parser(ct).parse_with_source_info(&source)) {
-            Ok(Ok(p)) => p,
-            Ok(Err(e)) => return Err(Some(e.to_string().replace("\n| ", "\n | "))),
-            Err(_) => return Err(None),
-        };
+    let (parsed, source_info) = match std::panic::catch_unwind(|| {
+        kubernetes_rs_cel_checker::parser::parse_for_check(env_set.parser(ct), &source)
+    }) {
+        Ok(Ok(p)) => p,
+        Ok(Err(e)) => return Err(Some(e.to_string().replace("\n| ", "\n | "))),
+        Err(_) => return Err(None),
+    };
     let stored = env_type == EnvType::StoredExpressions;
     let (provider, scoped): (Arc<dyn checker::Provider>, Option<DeclType>) = match scope {
         Some(scope) => {

@@ -650,7 +650,7 @@ async fn binding_copies_the_node_topology_labels() {
 // ---------------------------------------------------------------------------
 
 /// `ResizeREST.Update` is the store's: a PUT takes the new container
-/// `resources`, drops every other change, flags the resize, and bumps the
+/// `resources`, drops every other change, leaves the status, and bumps the
 /// generation (`updatePodGeneration`).
 #[tokio::test]
 async fn resize_put_changes_only_the_resources() {
@@ -664,7 +664,7 @@ async fn resize_put_changes_only_the_resources() {
     let c = &out["spec"]["containers"][0];
     assert_eq!(c["resources"]["requests"]["cpu"], "500m", "{out}");
     assert_eq!(c["image"], "busybox", "{out}");
-    assert_eq!(out["status"]["resize"], "Proposed", "{out}");
+    assert!(out["status"]["resize"].is_null(), "{out}");
     assert_eq!(out["metadata"]["generation"], 2, "{out}");
 }
 

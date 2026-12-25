@@ -1204,5 +1204,252 @@ for label, (annotations, pod_sc, ctr_sc) in PROFILE_CASES.items():
     old["metadata"]["resourceVersion"] = "1"
     add(f"Pod/update/{label}", "update", "Pod", copy.deepcopy(old), old=old)
 
+# Subresource strategies (status, resize, ephemeralcontainers): update only,
+# appended last so the ids above do not move. Every kind also probes that the
+# strategy resets `spec` and `metadata` changes.
+def C(t, **kw):
+    return {"type": t, "status": "True", **kw}
+
+
+T0 = "2026-01-01T00:00:00Z"
+T1 = "2026-01-02T00:00:00Z"
+RUNNING = {"running": {"startedAt": T0}}
+CS = {"name": "c", "image": "busybox", "imageID": "i", "ready": True, "restartCount": 0, "state": RUNNING}
+
+
+def ST(**kw):
+    return [S("status." + k, v) for k, v in kw.items()]
+
+
+def counters(*names):
+    return {f"{n}-negative": ST(**{n: -1}) for n in names}
+
+
+REPLICAS = {
+    **counters("replicas", "readyReplicas", "availableReplicas", "observedGeneration"),
+    "ready-gt-replicas": ST(replicas=1, readyReplicas=2),
+    "available-gt-ready": ST(replicas=2, readyReplicas=1, availableReplicas=2),
+    "valid": ST(replicas=2, readyReplicas=1, availableReplicas=1),
+}
+LB_STATUS = {
+    "lb-ip": ST(loadBalancer={"ingress": [{"ip": "1.2.3.4"}]}),
+    "lb-ip-bad": ST(loadBalancer={"ingress": [{"ip": "bad"}]}),
+    "lb-host": ST(loadBalancer={"ingress": [{"hostname": "a.example.com"}]}),
+    "lb-host-bad": ST(loadBalancer={"ingress": [{"hostname": "Bad_H"}]}),
+    "lb-host-is-ip": ST(loadBalancer={"ingress": [{"hostname": "1.2.3.4"}]}),
+    "lb-ipmode": ST(loadBalancer={"ingress": [{"ip": "1.2.3.4", "ipMode": "Bogus"}]}),
+    "lb-ipmode-no-ip": ST(loadBalancer={"ingress": [{"hostname": "a.example.com", "ipMode": "VIP"}]}),
+}
+COND = {
+    "conditions-valid": ST(conditions=[C("Ready", reason="R", lastTransitionTime=T0)]),
+    "conditions-dup": ST(conditions=[C("A", reason="R", lastTransitionTime=T0), C("A", reason="R", lastTransitionTime=T0)]),
+    "conditions-bad": ST(conditions=[{"type": "bad type!", "status": "Maybe", "reason": "bad reason!"}]),
+}
+
+STATUS = {
+    "Pod": {
+        "phase": ST(phase="Running"),
+        "conditions": ST(conditions=[C("Ready")]),
+        "condition-custom-bad": ST(conditions=[C("bad type!")]),
+        "podip": ST(podIP="1.2.3.4", podIPs=[{"ip": "1.2.3.4"}]),
+        "podip-bad": ST(podIPs=[{"ip": "bad"}]),
+        "podips-same-family": ST(podIPs=[{"ip": "1.2.3.4"}, {"ip": "1.2.3.5"}]),
+        "hostips-mismatch": ST(hostIP="1.2.3.4", hostIPs=[{"ip": "1.2.3.5"}]),
+        "container-statuses": ST(containerStatuses=[CS]),
+        "init-terminated": ST(initContainerStatuses=[{**CS, "state": {"terminated": {"exitCode": 0}}}]),
+        "nominated-bad": ST(nominatedNodeName="Bad_N"),
+        "qos-change": ST(qosClass="Guaranteed"),
+        "observed-negative": ST(observedGeneration=-1),
+    },
+    "Node": {
+        **COND,
+        "capacity": ST(capacity={"cpu": "1", "memory": "1Gi"}),
+        "capacity-negative": ST(capacity={"cpu": "-1"}),
+        "addresses-dup": ST(addresses=[{"type": "InternalIP", "address": "1.2.3.4"}] * 2),
+    },
+    "Namespace": {
+        "phase-active": ST(phase="Active"),
+        "phase-terminating": ST(phase="Terminating"),
+    },
+    "PersistentVolume": {
+        "phase": ST(phase="Available"),
+        "message": ST(message="m", reason="R"),
+    },
+    "PersistentVolumeClaim": {
+        "bound": ST(phase="Bound", accessModes=["ReadWriteOnce"], capacity={"storage": "1Gi"}),
+        "capacity-negative": ST(capacity={"storage": "-1"}),
+        "allocated": ST(allocatedResources={"storage": "1Gi"}),
+        "allocated-unknown": ST(allocatedResources={"example.com/x": "1"}),
+        "allocated-bad-name": ST(allocatedResources={"cpu": "1"}),
+        "resize-status": ST(allocatedResourceStatuses={"storage": "ControllerResizeInProgress"}),
+        "resize-status-bad": ST(allocatedResourceStatuses={"storage": "Bogus"}),
+    },
+    "ReplicationController": {k: v for k, v in REPLICAS.items()},
+    "ReplicaSet": {**REPLICAS, **counters("fullyLabeledReplicas", "terminatingReplicas")},
+    "Deployment": {**REPLICAS, **counters("updatedReplicas", "collisionCount", "unavailableReplicas", "terminatingReplicas")},
+    "StatefulSet": {**REPLICAS, **counters("currentReplicas", "updatedReplicas", "collisionCount")},
+    "DaemonSet": {
+        **counters("currentNumberScheduled", "numberMisscheduled", "desiredNumberScheduled", "numberReady",
+                   "observedGeneration", "updatedNumberScheduled", "numberAvailable", "numberUnavailable",
+                   "collisionCount"),
+    },
+    "Job": {
+        **counters("active", "succeeded", "failed", "ready", "terminating"),
+        "running": ST(startTime=T0, active=1),
+        "complete-no-time": ST(startTime=T0, conditions=[C("Complete"), C("SuccessCriteriaMet")]),
+        "complete": ST(startTime=T0, completionTime=T1, succeeded=1,
+                       conditions=[C("SuccessCriteriaMet"), C("Complete")]),
+        "completion-without-complete": ST(startTime=T0, completionTime=T1),
+        "completion-before-start": ST(startTime=T1, completionTime=T0,
+                                      conditions=[C("SuccessCriteriaMet"), C("Complete")]),
+        "failed-and-complete": ST(startTime=T0, completionTime=T1,
+                                  conditions=[C("FailureTarget"), C("Failed"), C("SuccessCriteriaMet"), C("Complete")]),
+        "failed-no-target": ST(startTime=T0, conditions=[C("Failed")]),
+        "finished-active": ST(startTime=T0, active=1, conditions=[C("FailureTarget"), C("Failed")]),
+        "completed-indexes": ST(completedIndexes="0"),
+        "failed-indexes": ST(failedIndexes="0"),
+        "uncounted-dup": ST(uncountedTerminatedPods={"succeeded": ["u", "u"], "failed": [""]}),
+        "ready-gt-active": ST(active=0, ready=1),
+    },
+    "CronJob": {
+        "active": ST(active=[{"apiVersion": "batch/v1", "kind": "Job", "name": "j", "namespace": NS}]),
+        "scheduled": ST(lastScheduleTime=T0, lastSuccessfulTime=T1),
+    },
+    "HorizontalPodAutoscaler": {
+        **counters("currentReplicas", "desiredReplicas", "observedGeneration"),
+        "valid": ST(currentReplicas=1, desiredReplicas=2),
+    },
+    "Service": {**LB_STATUS, **COND},
+    "Ingress": LB_STATUS,
+    "PodDisruptionBudget": {
+        **counters("disruptionsAllowed", "currentHealthy", "desiredHealthy", "expectedPods", "observedGeneration"),
+        **COND,
+    },
+    "ResourceQuota": {
+        "used": ST(hard={"pods": "10"}, used={"pods": "1"}),
+        "used-negative": ST(used={"pods": "-1"}),
+        "hard-bad-name": ST(hard={"bad name!": "1"}),
+        "used-fraction": ST(used={"pods": "1.5"}),
+    },
+    "ServiceCIDR": COND,
+}
+STATUS_RESETS = {
+    "labels-change": [S("metadata.labels", {"n": "v"})],
+    "annotations-change": [S("metadata.annotations", {"n": "v"})],
+    "finalizers-change": [S("metadata.finalizers", ["example.com/f"])],
+    "ownerrefs-change": [S("metadata.ownerReferences", [{"apiVersion": "v1", "kind": "ConfigMap", "name": "o", "uid": "u1"}])],
+    "spec-change": [S("spec.extraProbe", None)],
+}
+SPEC_CHANGE = {
+    "Pod": S("spec.activeDeadlineSeconds", 5),
+    "Node": S("spec.unschedulable", True),
+    "Namespace": S("spec.finalizers", ["example.com/f"]),
+    "PersistentVolume": S("spec.capacity.storage", "2Gi"),
+    "PersistentVolumeClaim": S("spec.resources.requests.storage", "2Gi"),
+    "ReplicationController": S("spec.replicas", 5),
+    "ReplicaSet": S("spec.replicas", 5),
+    "Deployment": S("spec.replicas", 5),
+    "StatefulSet": S("spec.replicas", 5),
+    "DaemonSet": S("spec.minReadySeconds", 5),
+    "Job": S("spec.parallelism", 5),
+    "CronJob": S("spec.schedule", "0 0 * * *"),
+    "HorizontalPodAutoscaler": S("spec.maxReplicas", 5),
+    "Service": S("spec.selector", {"a": "c"}),
+    "Ingress": S("spec.defaultBackend.service.port.number", 81),
+    "PodDisruptionBudget": S("spec.minAvailable", 2),
+    "ResourceQuota": S("spec.hard.pods", "20"),
+    "ServiceCIDR": S("spec.cidrs", ["10.97.0.0/24"]),
+}
+
+
+# A status the reset probes carry, as a real status update does. An object
+# without one is not compared here: upstream writes the zero-valued status
+# fields (`replicas: 0`) and this API server omits them.
+BASE_STATUS = {
+    "Pod": {"phase": "Running"},
+    "Node": {"daemonEndpoints": {"kubeletEndpoint": {"Port": 10250}}, "capacity": {"cpu": "1"}},
+    "Namespace": {"phase": "Active"},
+    "PersistentVolume": {"phase": "Available"},
+    "PersistentVolumeClaim": {"phase": "Pending"},
+    "ReplicationController": {"replicas": 1},
+    "ReplicaSet": {"replicas": 1},
+    "Deployment": {"replicas": 1},
+    "StatefulSet": {"replicas": 1, "availableReplicas": 1},
+    "DaemonSet": {"currentNumberScheduled": 1, "desiredNumberScheduled": 1, "numberMisscheduled": 1,
+                  "numberReady": 1},
+    "Job": {"active": 1, "startTime": T0},
+    "CronJob": {"lastScheduleTime": T0},
+    "HorizontalPodAutoscaler": {"currentReplicas": 1, "desiredReplicas": 1},
+    "Service": {"loadBalancer": {"ingress": [{"ip": "1.2.3.4", "ipMode": "VIP"}]}},
+    "Ingress": {"loadBalancer": {"ingress": [{"ip": "1.2.3.4"}]}},
+    "PodDisruptionBudget": {"disruptionsAllowed": 1, "currentHealthy": 1, "desiredHealthy": 1, "expectedPods": 1},
+    "ResourceQuota": {"hard": {"pods": "10"}, "used": {"pods": "1"}},
+    "ServiceCIDR": {"conditions": [{"type": "Ready", "status": "True", "reason": "R", "message": "m",
+                                    "lastTransitionTime": T0}]},
+}
+
+
+def add_sub(sub, label, kind, old, ops):
+    add(f"{kind}/update-{sub}/{label}", "update", kind, apply(old, ops), old=old)
+    cases[-1]["subresource"] = sub
+
+
+for kind, pool in STATUS.items():
+    old = mk(kind)
+    old["metadata"]["resourceVersion"] = "1"
+    old["status"] = copy.deepcopy(BASE_STATUS[kind])
+    add_sub("status", "noop", kind, old, [])
+    resets = {**STATUS_RESETS, "spec-change": [SPEC_CHANGE[kind]]}
+    for label, ops in {**resets, **pool}.items():
+        add_sub("status", label, kind, old, ops)
+
+RES = {"requests": {"cpu": "1", "memory": "1Gi"}, "limits": {"cpu": "2", "memory": "2Gi"}}
+resize_old = mk("Pod")
+resize_old["metadata"]["resourceVersion"] = "1"
+resize_old["status"] = copy.deepcopy(BASE_STATUS["Pod"])
+resize_old["spec"]["containers"][0]["resources"] = copy.deepcopy(RES)
+R0 = "spec.containers.0.resources."
+for label, ops in {
+    "noop": [],
+    "cpu-up": [S(R0 + "requests.cpu", "1500m")],
+    "memory-down": [S(R0 + "limits.memory", "1536Mi")],
+    "request-gt-limit": [S(R0 + "requests.cpu", "3")],
+    "negative": [S(R0 + "requests.cpu", "-1")],
+    "qos-change": [S(R0 + "requests", {"cpu": "2", "memory": "2Gi"})],
+    "requests-removed": [D(R0 + "requests.cpu")],
+    "limits-removed": [D(R0 + "limits")],
+    "extended": [S(R0 + "requests", {"cpu": "1", "memory": "1Gi", "example.com/x": "1"})],
+    "image-change": [S("spec.containers.0.image", "other")],
+    "container-added": [S("spec.containers.1", {"name": "d", "image": "busybox"})],
+    "resize-policy-change": [S("spec.containers.0.resizePolicy",
+                              [{"resourceName": "cpu", "restartPolicy": "RestartContainer"}])],
+    "labels-change": [S("metadata.labels", {"n": "v"})],
+    "status-change": [S("status.phase", "Running")],
+}.items():
+    add_sub("resize", label, "Pod", resize_old, ops)
+
+eph_old = mk("Pod")
+eph_old["metadata"]["resourceVersion"] = "1"
+eph_old["status"] = copy.deepcopy(BASE_STATUS["Pod"])
+EPH = {"name": "dbg", "image": "busybox"}
+for label, extra in {
+    "add": {},
+    "name-dup": {"name": "c"},
+    "name-bad": {"name": "Bad_N"},
+    "no-image": {"image": ""},
+    "target-missing": {"targetContainerName": "nope"},
+    "target-ok": {"targetContainerName": "c"},
+    "ports": {"ports": [{"containerPort": 80}]},
+    "resources": {"resources": {"requests": {"cpu": "1"}}},
+    "probe": {"livenessProbe": {"exec": {"command": ["true"]}}},
+    "lifecycle": {"lifecycle": {"preStop": {"exec": {"command": ["true"]}}}},
+    "restart-policy": {"restartPolicy": "Always"},
+}.items():
+    add_sub("ephemeralcontainers", label, "Pod", eph_old, [S("spec.ephemeralContainers", [{**EPH, **extra}])])
+with_eph = apply(eph_old, [S("spec.ephemeralContainers", [EPH])])
+add_sub("ephemeralcontainers", "removed", "Pod", with_eph, [D("spec.ephemeralContainers")])
+add_sub("ephemeralcontainers", "changed", "Pod", with_eph, [S("spec.ephemeralContainers.0.image", "other")])
+add_sub("ephemeralcontainers", "spec-change", "Pod", eph_old, [S("spec.activeDeadlineSeconds", 5)])
+
 json.dump(cases, open(sys.argv[1], "w"), indent=1, sort_keys=True)
 open(sys.argv[1], "a").write("\n")

@@ -397,9 +397,20 @@ pub fn validate_node_update(new_node: &Node, old_node: &Node) -> ErrorList {
         let mut seen: HashSet<(&str, &str)> = HashSet::new();
         for (i, addr) in addresses.iter().enumerate() {
             if !seen.insert((addr.address_type.as_str(), addr.address.as_str())) {
+                // The value is the internal `core.NodeAddress`: no json tags
+                // (validation.go:7258).
+                #[derive(serde::Serialize)]
+                #[serde(rename_all = "PascalCase")]
+                struct GoNodeAddress<'a> {
+                    r#type: &'a str,
+                    address: &'a str,
+                }
                 errs.push(Error::duplicate(
                     &addr_path.index(i),
-                    format!("{}/{}", addr.address_type, addr.address),
+                    BadValue::marshal(&GoNodeAddress {
+                        r#type: &addr.address_type,
+                        address: &addr.address,
+                    }),
                 ));
             }
         }

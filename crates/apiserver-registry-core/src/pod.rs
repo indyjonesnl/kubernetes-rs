@@ -703,22 +703,6 @@ pub fn drop_non_resize_updates(new: &mut Pod, old: &Pod) {
     reset_object_meta_for_status(&mut new.metadata, &old.metadata);
 }
 
-/// Whether a container's compute resources differ, the way
-/// `apiequality.Semantic.DeepEqual` sees them: an unset resources block and
-/// one with empty maps are the same (a Go client re-marshals `"resources":{}`).
-fn container_resources_changed(old: &Pod, new: &Pod) -> bool {
-    let containers = |p: &Pod| p.spec.as_ref().map(|s| s.containers.clone());
-    let (Some(old_cs), Some(new_cs)) = (containers(old), containers(new)) else {
-        return false;
-    };
-    new_cs.iter().any(|new_c| {
-        old_cs
-            .iter()
-            .find(|c| c.name == new_c.name)
-            .is_some_and(|old_c| !semantic_equal(&old_c.resources, &new_c.resources))
-    })
-}
-
 impl RestUpdateStrategy<Pod> for ResizeStrategy {
     /// `GetResetFieldsFilter` (core/pod/strategy.go:437-445, filter at
     /// :349-355): only the containers' `resources` and `resizePolicy` are
@@ -747,17 +731,11 @@ impl RestUpdateStrategy<Pod> for ResizeStrategy {
         false
     }
 
-    /// strategy.go `podResizeStrategy.PrepareForUpdate`, plus the legacy
-    /// `status.resize = Proposed` the kubelet reads (KEP-1287).
+    /// `podResizeStrategy.PrepareForUpdate` (strategy.go:415-422).
     fn prepare_for_update(&self, _ctx: &RequestContext, obj: &mut Pod, old: &Pod) {
         drop_non_resize_updates(obj, old);
         kubernetes_rs_common::pod_drop_disabled::drop_disabled_pod_fields(obj, Some(old));
         update_pod_generation(obj, old);
-        if container_resources_changed(old, obj) {
-            if let Some(status) = obj.status.as_mut() {
-                status.resize = Some("Proposed".to_string());
-            }
-        }
     }
 
     /// `ValidatePodResize` (validation.go:6217-6346), ported in

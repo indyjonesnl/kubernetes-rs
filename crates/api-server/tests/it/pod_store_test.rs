@@ -271,9 +271,10 @@ async fn a_patch_cannot_change_container_resources() {
         .contains("pod updates may not change fields"));
 }
 
-/// `podResizeStrategy` (strategy.go): `/resize` takes the new `resources` of
-/// the containers, drops every other change, and flags the resize for the
-/// kubelet (`status.resize = Proposed`, KEP-1287).
+/// `podResizeStrategy` (pkg/registry/core/pod/strategy.go:415-422): `/resize`
+/// takes the new `resources` of the containers and drops every other change.
+/// The status is the stored one (`newPod.Status = oldPod.Status`,
+/// strategy.go:383), so no `status.resize` is written.
 #[tokio::test]
 async fn a_resize_patch_changes_only_the_resources() {
     let api = TestApiServer::new();
@@ -298,7 +299,7 @@ async fn a_resize_patch_changes_only_the_resources() {
         c["image"], "busybox",
         "the image is not a resize field: {body}"
     );
-    assert_eq!(body["status"]["resize"], "Proposed", "{body}");
+    assert!(body["status"]["resize"].is_null(), "{body}");
 }
 
 /// `ValidatePodEphemeralContainersUpdate` (validation.go:6181-6212): an

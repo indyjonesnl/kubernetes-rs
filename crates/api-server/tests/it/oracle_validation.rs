@@ -164,23 +164,69 @@ where
                 return decode_fail();
             };
             conv(&mut old);
-            fill_object_meta_system_fields(old.metadata_mut());
-            old.metadata_mut().resource_version = Some("1".to_string());
-            if obj.metadata().uid.is_empty() {
-                obj.metadata_mut().uid = old.metadata().uid.clone();
-            }
-            if obj
-                .metadata()
-                .resource_version
-                .as_deref()
-                .is_none_or(str::is_empty)
-            {
-                obj.metadata_mut().resource_version = Some("1".to_string());
-            }
+            carry_over(&mut obj, &mut old);
             before_update(strat, &ctx, &mut obj, &old).await
         }
     };
-    let warnings = ctx.warnings();
+    finish(c, group, obj, res, ctx.warnings(), true).await
+}
+
+/// An update through a subresource strategy. The status is part of what such a
+/// strategy stores, so the top-level `status` is compared.
+async fn exec_sub<T, S>(c: &Value, group: &str, conv: fn(&mut T), strat: &S) -> Outcome
+where
+    T: Object,
+    S: RestUpdateStrategy<T>,
+{
+    let decode_fail = || Outcome {
+        kind: "decode",
+        status: Value::Null,
+        warnings: vec![],
+        object: Value::Null,
+    };
+    let ns = c["namespace"].as_str().unwrap_or("");
+    let api = c["apiVersion"].as_str().unwrap();
+    let (g, v) = api.split_once('/').unwrap_or(("", api));
+    let ctx = RequestContext::new(Some(ns)).with_group_version(g, v);
+    let (Ok(mut obj), Ok(mut old)) = (
+        serde_json::from_value::<T>(c["object"].clone()),
+        serde_json::from_value::<T>(c["old"].clone()),
+    ) else {
+        return decode_fail();
+    };
+    conv(&mut obj);
+    conv(&mut old);
+    carry_over(&mut obj, &mut old);
+    let res = before_update(strat, &ctx, &mut obj, &old).await;
+    finish(c, group, obj, res, ctx.warnings(), false).await
+}
+
+/// The stored copy's system fields, and the UID and resourceVersion the new
+/// object arrives with.
+fn carry_over<T: Object>(obj: &mut T, old: &mut T) {
+    fill_object_meta_system_fields(old.metadata_mut());
+    old.metadata_mut().resource_version = Some("1".to_string());
+    if obj.metadata().uid.is_empty() {
+        obj.metadata_mut().uid = old.metadata().uid.clone();
+    }
+    if obj
+        .metadata()
+        .resource_version
+        .as_deref()
+        .is_none_or(str::is_empty)
+    {
+        obj.metadata_mut().resource_version = Some("1".to_string());
+    }
+}
+
+async fn finish<T: Object>(
+    c: &Value,
+    group: &str,
+    obj: T,
+    res: Result<(), kubernetes_rs_common::Error>,
+    warnings: Vec<String>,
+    strip_status: bool,
+) -> Outcome {
     match res {
         Ok(()) => {
             let mut o = serde_json::to_value(&obj).unwrap();
@@ -194,7 +240,7 @@ where
                 kind: "ok",
                 status: Value::Null,
                 warnings,
-                object: canon(&o, true),
+                object: canon(&o, strip_status),
             }
         }
         Err(e) => {
@@ -219,6 +265,113 @@ where
 
 fn noop<T>(_: &mut T) {}
 
+async fn rust_subresource_outcome(c: &Value, group: &str, sub: &str) -> Outcome {
+    macro_rules! k {
+        ($t:ty, $conv:expr, $s:expr) => {
+            exec_sub::<$t, _>(c, group, $conv, &$s).await
+        };
+    }
+    match (sub, c["kind"].as_str().unwrap()) {
+        ("status", "Pod") => k!(
+            res::Pod,
+            r::core::pod::convert_to_internal,
+            r::core::pod::StatusStrategy
+        ),
+        ("resize", "Pod") => k!(
+            res::Pod,
+            r::core::pod::convert_to_internal,
+            r::core::pod::ResizeStrategy
+        ),
+        ("ephemeralcontainers", "Pod") => k!(
+            res::Pod,
+            r::core::pod::convert_to_internal,
+            r::core::pod::EphemeralContainersStrategy
+        ),
+        ("status", "Node") => k!(
+            res::Node,
+            r::core::node::convert_to_internal,
+            r::core::node::StatusStrategy
+        ),
+        ("status", "Namespace") => k!(
+            res::Namespace,
+            r::core::namespace::convert_to_internal,
+            r::core::namespace::StatusStrategy
+        ),
+        ("status", "PersistentVolume") => k!(
+            res::PersistentVolume,
+            r::core::persistentvolume::convert_to_internal,
+            r::core::persistentvolume::StatusStrategy
+        ),
+        ("status", "PersistentVolumeClaim") => k!(
+            res::PersistentVolumeClaim,
+            r::core::persistentvolumeclaim::convert_to_internal,
+            r::core::persistentvolumeclaim::StatusStrategy
+        ),
+        ("status", "ReplicationController") => k!(
+            res::ReplicationController,
+            r::core::replicationcontroller::convert_to_internal,
+            r::core::replicationcontroller::StatusStrategy
+        ),
+        ("status", "ResourceQuota") => k!(
+            res::ResourceQuota,
+            noop,
+            r::core::resourcequota::StatusStrategy
+        ),
+        ("status", "Deployment") => k!(
+            res::Deployment,
+            r::apps::deployment::convert_to_internal,
+            r::apps::deployment::StatusStrategy
+        ),
+        ("status", "ReplicaSet") => k!(
+            res::ReplicaSet,
+            r::apps::replicaset::convert_to_internal,
+            r::apps::replicaset::StatusStrategy
+        ),
+        ("status", "StatefulSet") => k!(
+            res::StatefulSet,
+            r::apps::statefulset::convert_to_internal,
+            r::apps::statefulset::StatusStrategy
+        ),
+        ("status", "DaemonSet") => k!(
+            res::DaemonSet,
+            r::apps::daemonset::convert_to_internal,
+            r::apps::daemonset::StatusStrategy
+        ),
+        ("status", "Job") => k!(
+            res::Job,
+            r::batch::job::convert_to_internal,
+            r::batch::job::StatusStrategy
+        ),
+        ("status", "CronJob") => k!(
+            res::CronJob,
+            r::batch::cronjob::convert_to_internal,
+            r::batch::cronjob::StatusStrategy
+        ),
+        ("status", "HorizontalPodAutoscaler") => k!(
+            res::HorizontalPodAutoscaler,
+            r::autoscaling::horizontalpodautoscaler::convert_to_internal,
+            r::autoscaling::horizontalpodautoscaler::StatusStrategy
+        ),
+        ("status", "Service") => k!(
+            res::Service,
+            r::core::service::storage::convert_to_internal,
+            r::core::service::strategy::StatusStrategy
+        ),
+        ("status", "Ingress") => k!(res::Ingress, noop, r::networking::ingress::StatusStrategy),
+        ("status", "PodDisruptionBudget") => k!(
+            res::PodDisruptionBudget,
+            noop,
+            r::policy::poddisruptionbudget::StatusStrategy
+        ),
+        ("status", "ServiceCIDR") => k!(
+            res::ServiceCIDR,
+            noop,
+            r::networking::servicecidr::StatusStrategy
+        ),
+        other => panic!("no Rust strategy for {other:?}"),
+    }
+}
+
 async fn rust_outcome(c: &Value) -> Outcome {
     let api = c["apiVersion"].as_str().unwrap();
     let group = api.split_once('/').map_or("", |(g, _)| g);
@@ -226,6 +379,9 @@ async fn rust_outcome(c: &Value) -> Outcome {
         ($t:ty, $conv:expr, $s:expr) => {
             exec::<$t, _>(c, group, $conv, &$s).await
         };
+    }
+    if let Some(sub) = c["subresource"].as_str() {
+        return rust_subresource_outcome(c, group, sub).await;
     }
     match c["kind"].as_str().unwrap() {
         "Pod" => k!(
@@ -415,7 +571,7 @@ fn upstream_outcome(c: &Value, x: &Value) -> Outcome {
                     mask_generated_name(m, &c["object"]);
                 }
                 mask_uuids(&mut o);
-                canon(&o, true)
+                canon(&o, c["subresource"].is_null())
             },
         };
     }

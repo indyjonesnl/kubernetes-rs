@@ -81,6 +81,8 @@ type kase struct {
 	Namespace  string          `json:"namespace"`
 	Object     json.RawMessage `json:"object"`
 	Old        json.RawMessage `json:"old"`
+	// "status", "resize" or "ephemeralcontainers"; updates only.
+	Subresource string `json:"subresource"`
 }
 
 type result struct {
@@ -139,6 +141,29 @@ var strategies = map[string]both{
 	"events.k8s.io/Event":                 event.Strategy,
 }
 
+var subresourceStrategies = map[string]rest.RESTUpdateStrategy{
+	"status /Pod":                                       pod.StatusStrategy,
+	"resize /Pod":                                       pod.ResizeStrategy,
+	"ephemeralcontainers /Pod":                          pod.EphemeralContainersStrategy,
+	"status /Node":                                      node.StatusStrategy,
+	"status /Namespace":                                 namespace.StatusStrategy,
+	"status /PersistentVolume":                          persistentvolume.StatusStrategy,
+	"status /PersistentVolumeClaim":                     persistentvolumeclaim.StatusStrategy,
+	"status /ReplicationController":                     replicationcontroller.StatusStrategy,
+	"status /ResourceQuota":                             resourcequota.StatusStrategy,
+	"status apps/Deployment":                            deployment.StatusStrategy,
+	"status apps/ReplicaSet":                            replicaset.StatusStrategy,
+	"status apps/StatefulSet":                           statefulset.StatusStrategy,
+	"status apps/DaemonSet":                             daemonset.StatusStrategy,
+	"status batch/Job":                                  job.StatusStrategy,
+	"status batch/CronJob":                              cronjob.StatusStrategy,
+	"status autoscaling/HorizontalPodAutoscaler":        horizontalpodautoscaler.StatusStrategy,
+	"status /Service":                                   service.StatusStrategy,
+	"status networking.k8s.io/Ingress":                  ingress.StatusStrategy,
+	"status policy/PodDisruptionBudget":                 poddisruptionbudget.StatusStrategy,
+	"status networking.k8s.io/ServiceCIDR":              servicecidr.StatusStrategy,
+}
+
 func decode(raw []byte) (runtime.Object, error) {
 	obj, _, err := legacyscheme.Codecs.UniversalDecoder().Decode(raw, nil, nil)
 	return obj, err
@@ -156,6 +181,10 @@ func run(c kase) result {
 	r := result{ID: c.ID, Warnings: []string{}}
 	gv, _ := schema.ParseGroupVersion(c.APIVersion)
 	st, ok := strategies[gv.Group+"/"+c.Kind]
+	var update rest.RESTUpdateStrategy = st
+	if c.Subresource != "" {
+		update, ok = subresourceStrategies[c.Subresource+" "+gv.Group+"/"+c.Kind]
+	}
 	if !ok {
 		r.Error = "no strategy for " + gv.Group + "/" + c.Kind
 		return r
@@ -164,7 +193,7 @@ func run(c kase) result {
 	ctx := warning.WithWarningRecorder(context.Background(), rec)
 	ctx = genericapirequest.WithNamespace(ctx, c.Namespace)
 	ctx = genericapirequest.WithRequestInfo(ctx, &genericapirequest.RequestInfo{
-		APIGroup: gv.Group, APIVersion: gv.Version, Verb: c.Op, Namespace: c.Namespace})
+		APIGroup: gv.Group, APIVersion: gv.Version, Verb: c.Op, Namespace: c.Namespace, Subresource: c.Subresource})
 
 	obj, err := decode(c.Object)
 	if err != nil {
@@ -192,7 +221,7 @@ func run(c kase) result {
 		if nm.GetResourceVersion() == "" {
 			nm.SetResourceVersion("1")
 		}
-		opErr = rest.BeforeUpdate(st, ctx, obj, old)
+		opErr = rest.BeforeUpdate(update, ctx, obj, old)
 	}
 	r.Warnings = append(r.Warnings, rec.w...)
 	if opErr != nil {

@@ -2,11 +2,13 @@
 //!
 //! Ported from cmd/kube-controller-manager/app/options/{namespacecontroller,resourcequotacontroller,persistentvolumebindercontroller}.go
 //! with defaults from the matching `config/v1alpha1/defaults.go`.
-//! `--enable-hostpath-provisioner` reaches the PV controller's hostPath plugin.
-//! For the other flags the controllers still run with built-in values; a
-//! non-default value is reported as accepted-but-ignored.
+//! `--namespace-sync-period` and `--pvclaimbinder-sync-period` set the resync
+//! periods of those controllers; `--enable-hostpath-provisioner` reaches the PV
+//! controller's hostPath plugin. For the other flags the controllers still run
+//! with built-in values; a non-default value is reported as accepted-but-ignored.
 
 use clap::Args;
+use std::time::Duration;
 
 /// Parse a Go duration (`time.ParseDuration`, as pflag `DurationVar`) into signed
 /// nanoseconds. Go accepts negative durations and the upstream `Validate()`
@@ -63,18 +65,31 @@ impl Default for SyncPeriodVolumeFlags {
 }
 
 impl SyncPeriodVolumeFlags {
+    /// The namespace informer's resync period. `None` when zero or negative (no
+    /// resync); at least one second otherwise (`minimumResyncPeriod`,
+    /// client-go `tools/cache/shared_informer.go`).
+    pub fn namespace_resync_period(&self) -> Option<Duration> {
+        u64::try_from(self.namespace_sync_period)
+            .ok()
+            .filter(|nanos| *nanos > 0)
+            .map(|nanos| Duration::from_nanos(nanos).max(Duration::from_secs(1)))
+    }
+
+    /// The PV controller's `wait.Until` period. Upstream runs a period of zero
+    /// or less back to back; one millisecond is the shortest tokio timer.
+    pub fn pv_claim_binder_sync_period(&self) -> Duration {
+        u64::try_from(self.pvclaimbinder_sync_period)
+            .map(Duration::from_nanos)
+            .unwrap_or_default()
+            .max(Duration::from_millis(1))
+    }
+
     /// Flags set to a non-default value (not honoured yet).
     pub fn given(&self) -> Vec<&'static str> {
         let d = Self::default();
         let mut out = Vec::new();
-        if self.namespace_sync_period != d.namespace_sync_period {
-            out.push("--namespace-sync-period");
-        }
         if self.resource_quota_sync_period != d.resource_quota_sync_period {
             out.push("--resource-quota-sync-period");
-        }
-        if self.pvclaimbinder_sync_period != d.pvclaimbinder_sync_period {
-            out.push("--pvclaimbinder-sync-period");
         }
         if self.flex_volume_plugin_dir != d.flex_volume_plugin_dir {
             out.push("--flex-volume-plugin-dir");

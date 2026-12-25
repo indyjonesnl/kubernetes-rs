@@ -235,6 +235,8 @@ pub struct PVBinderController<S: Storage> {
     enable_dynamic_provisioning: bool,
     /// `ctrl.operationTimestamps`.
     operation_timestamps: Arc<metrics::OperationStartTimeCache>,
+    /// `ctrl.resyncPeriod` (`--pvclaimbinder-sync-period`).
+    sync_period: Duration,
 }
 
 impl<S: Storage + 'static> PVBinderController<S> {
@@ -246,7 +248,16 @@ impl<S: Storage + 'static> PVBinderController<S> {
             recycler_config: Arc::default(),
             enable_dynamic_provisioning: true,
             operation_timestamps: Arc::default(),
+            // pkg/controller/volume/persistentvolume/config/v1alpha1/defaults.go
+            sync_period: Duration::from_secs(15),
         }
+    }
+
+    /// Set how often `run` syncs every claim and volume again
+    /// (`pv_controller_base.go:325`).
+    pub fn with_sync_period(mut self, period: Duration) -> Self {
+        self.sync_period = period;
+        self
     }
 
     /// Set `--enable-dynamic-provisioning` (default true).
@@ -273,6 +284,7 @@ impl<S: Storage + 'static> PVBinderController<S> {
             recycler_config: Arc::clone(&self.recycler_config),
             enable_dynamic_provisioning: self.enable_dynamic_provisioning,
             operation_timestamps: Arc::clone(&self.operation_timestamps),
+            sync_period: self.sync_period,
         }
     }
 
@@ -365,8 +377,8 @@ impl<S: Storage + 'static> PVBinderController<S> {
                 }
             };
 
-            let mut resync = tokio::time::interval(std::time::Duration::from_secs(30));
-            resync.tick().await;
+            let mut resync =
+                tokio::time::interval_at(time::Instant::now() + self.sync_period, self.sync_period);
 
             let mut watch_broken = false;
             while !watch_broken {

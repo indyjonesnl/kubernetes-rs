@@ -3,7 +3,9 @@ use chrono::Utc;
 use futures::StreamExt;
 use kubernetes_rs_common::resources::{Namespace, NamespaceCondition, NamespaceStatus, Pod};
 use kubernetes_rs_common::types::Phase;
-use kubernetes_rs_storage::{build_key, build_prefix, extract_key, Storage, WorkQueue};
+use kubernetes_rs_storage::{
+    build_key, build_prefix, extract_key, Storage, WorkQueue, WorkQueueConfig,
+};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -162,9 +164,19 @@ pub struct NamespaceController<S: Storage> {
     delete_collection_unsupported: std::sync::Mutex<std::collections::HashSet<String>>,
     /// Workers draining the queue (`--concurrent-*-syncs`).
     workers: usize,
+    /// The namespace informer's resync period (`--namespace-sync-period`);
+    /// `None` never resyncs.
+    resync_period: Option<Duration>,
 }
 
 impl<S: Storage> NamespaceController<S> {
+    /// Set how often `run` enqueues every namespace again (upstream
+    /// `AddEventHandlerWithResyncPeriod`, `namespace_controller.go:87-98`).
+    pub fn with_resync_period(mut self, period: Option<Duration>) -> Self {
+        self.resync_period = period;
+        self
+    }
+
     /// Set the worker count of `run`.
     pub fn with_workers(mut self, workers: usize) -> Self {
         self.workers = workers;
@@ -178,6 +190,8 @@ impl<S: Storage + 'static> NamespaceController<S> {
             workers: CONCURRENT_NAMESPACE_SYNCS,
             storage,
             delete_collection_unsupported: Default::default(),
+            // pkg/controller/namespace/config/v1alpha1/defaults.go
+            resync_period: Some(Duration::from_secs(5 * 60)),
         }
     }
 
@@ -185,7 +199,15 @@ impl<S: Storage + 'static> NamespaceController<S> {
     /// a pool of [`CONCURRENT_NAMESPACE_SYNCS`] workers drains the queue with
     /// deduplication and exponential backoff on failures.
     pub async fn run(self: Arc<Self>) -> Result<()> {
-        let queue = WorkQueue::named("namespace");
+        // `nsControllerRateLimiter` (namespace_controller.go:111-120): deletion
+        // is retried at least every minute.
+        let queue = WorkQueue::named_with_config(
+            "namespace",
+            WorkQueueConfig {
+                base_delay: Duration::from_millis(5),
+                max_delay: Duration::from_secs(60),
+            },
+        );
 
         // One worker per upstream `ConcurrentNamespaceSyncs`
         // (pkg/controller/namespace/config/v1alpha1/defaults.go:38), all
@@ -235,8 +257,9 @@ impl<S: Storage + 'static> NamespaceController<S> {
                 }
             };
 
-            let mut resync = tokio::time::interval(Duration::from_secs(30));
-            resync.tick().await;
+            let mut resync = self.resync_period.map(|period| {
+                tokio::time::interval_at(tokio::time::Instant::now() + period, period)
+            });
 
             let mut watch_broken = false;
             while !watch_broken {
@@ -257,7 +280,7 @@ impl<S: Storage + 'static> NamespaceController<S> {
                             }
                         }
                     }
-                    _ = resync.tick() => {
+                    _ = async { resync.as_mut().unwrap().tick().await }, if resync.is_some() => {
                         self.enqueue_all(&queue).await;
                     }
                 }
@@ -293,15 +316,19 @@ impl<S: Storage + 'static> NamespaceController<S> {
 
             match self.storage.get::<Namespace>(&storage_key).await {
                 Ok(ns) => match self.reconcile_namespace(&ns).await {
-                    Ok(estimate) => {
+                    Ok(estimate) if estimate > 0 => {
+                        // namespace_controller.go:157-160
                         queue.forget(&key).await;
-                        if estimate > 0 {
-                            // namespace_controller.go:157-160
-                            queue
-                                .add_after(key.clone(), requeue_delay_for_estimate(estimate))
-                                .await;
-                        }
+                        queue
+                            .add_after(key.clone(), requeue_delay_for_estimate(estimate))
+                            .await;
                     }
+                    // namespace_controller.go:161-164: "rather than wait for a
+                    // full resync, re-add the namespace to the queue".
+                    Ok(_) if self.awaits_finalization(&storage_key).await => {
+                        queue.requeue_rate_limited(key.clone()).await;
+                    }
+                    Ok(_) => queue.forget(&key).await,
                     Err(e) => {
                         error!("Failed to reconcile namespace {}: {}", name, e);
                         queue.requeue_rate_limited(key.clone()).await;
@@ -314,6 +341,18 @@ impl<S: Storage + 'static> NamespaceController<S> {
             }
             queue.done(&key).await;
         }
+    }
+
+    /// Whether the namespace is terminating and the `kubernetes` finalizer
+    /// this controller retires is still on it.
+    async fn awaits_finalization(&self, key: &str) -> bool {
+        self.storage.get::<Namespace>(key).await.is_ok_and(|ns| {
+            ns.metadata.deletion_timestamp.is_some()
+                && ns
+                    .spec
+                    .and_then(|spec| spec.finalizers)
+                    .is_some_and(|f| f.iter().any(|f| f == "kubernetes"))
+        })
     }
 
     /// Main reconciliation loop - processes all namespaces

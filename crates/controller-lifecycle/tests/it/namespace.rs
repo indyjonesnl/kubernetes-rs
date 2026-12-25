@@ -1267,6 +1267,10 @@ mod tests {
         failing: std::sync::Mutex<Option<String>>,
         /// The key whose delete fails, if any.
         failing_delete: std::sync::Mutex<Option<String>>,
+        /// How many `finalize` writes still fail.
+        failing_finalize: std::sync::atomic::AtomicUsize,
+        /// Watches deliver nothing.
+        mute_watch: std::sync::atomic::AtomicBool,
     }
 
     impl FailingList {
@@ -1275,6 +1279,8 @@ mod tests {
                 inner: MemoryStorage::new(),
                 failing: std::sync::Mutex::new(Some(prefix)),
                 failing_delete: std::sync::Mutex::new(None),
+                failing_finalize: Default::default(),
+                mute_watch: Default::default(),
             }
         }
 
@@ -1315,6 +1321,29 @@ mod tests {
             self.inner.update_raw(key, value).await
         }
 
+        async fn update_subresource<T>(
+            &self,
+            key: &str,
+            subresource: &str,
+            value: &T,
+        ) -> kubernetes_rs_common::Result<T>
+        where
+            T: serde::Serialize + serde::de::DeserializeOwned + Send + Sync,
+        {
+            use std::sync::atomic::Ordering::SeqCst;
+            if subresource == "finalize"
+                && self
+                    .failing_finalize
+                    .try_update(SeqCst, SeqCst, |n| n.checked_sub(1))
+                    .is_ok()
+            {
+                return Err(kubernetes_rs_common::Error::Internal(
+                    "connection refused".to_string(),
+                ));
+            }
+            self.inner.update_subresource(key, subresource, value).await
+        }
+
         async fn delete(&self, key: &str) -> kubernetes_rs_common::Result<()> {
             if self.failing_delete.lock().unwrap().as_deref() == Some(key) {
                 return Err(kubernetes_rs_common::Error::Internal(
@@ -1340,6 +1369,9 @@ mod tests {
             &self,
             prefix: &str,
         ) -> kubernetes_rs_common::Result<kubernetes_rs_storage::WatchStream> {
+            if self.mute_watch.load(std::sync::atomic::Ordering::SeqCst) {
+                return Ok(Box::pin(futures::stream::pending()));
+            }
             self.inner.watch(prefix).await
         }
 
@@ -1358,6 +1390,65 @@ mod tests {
         async fn is_revision_compacted(&self, revision: i64) -> kubernetes_rs_common::Result<bool> {
             self.inner.is_revision_compacted(revision).await
         }
+    }
+
+    /// `run` with a resync period, against a store holding one terminating
+    /// namespace. Returns whether the namespace went away within five seconds.
+    async fn run_removes_doomed(
+        storage: Arc<FailingList>,
+        resync_period: Duration,
+        heal_after: Duration,
+    ) -> bool {
+        let key = build_key("namespaces", None, "doomed");
+        storage
+            .create(&key, &terminating_namespace("doomed"))
+            .await
+            .unwrap();
+        let controller = Arc::new(
+            NamespaceController::new(storage.clone()).with_resync_period(Some(resync_period)),
+        );
+        let run = tokio::spawn(controller.run());
+        tokio::time::sleep(heal_after).await;
+        storage.heal();
+        let mut removed = false;
+        for _ in 0..100 {
+            if storage.get::<Namespace>(&key).await.is_err() {
+                removed = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        run.abort();
+        removed
+    }
+
+    /// The first list fails and nothing writes the namespace again, so only the
+    /// informer resync (`namespace_controller.go:87-98`) can enqueue it.
+    #[tokio::test]
+    async fn run_resyncs_at_the_configured_period() {
+        let storage = Arc::new(FailingList::new(build_prefix("namespaces", None)));
+        assert!(
+            run_removes_doomed(
+                storage,
+                Duration::from_millis(100),
+                Duration::from_millis(50)
+            )
+            .await
+        );
+    }
+
+    /// A pass that leaves the namespace unfinalized is retried from the queue,
+    /// without a watch event or the resync (`namespace_controller.go:161-164`).
+    #[tokio::test]
+    async fn run_retries_an_unfinished_namespace_before_the_resync() {
+        let storage = Arc::new(FailingList::new("none".to_string()));
+        storage
+            .failing_finalize
+            .store(5, std::sync::atomic::Ordering::SeqCst);
+        storage
+            .mute_watch
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        assert!(run_removes_doomed(storage, Duration::from_secs(3600), Duration::ZERO).await);
     }
 
     /// A terminating namespace holding one custom resource, with lists under

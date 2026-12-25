@@ -1121,7 +1121,8 @@ pub async fn run_cli() -> Result<()> {
     // `egressSelectorType` dials through is installed.
     let anonymous = args.upstream.apply_authentication_config(
         &args.service_account.service_account_issuer,
-        crate::egress_selector::egress_selector().as_deref(),
+        crate::egress_selector::egress_selector(),
+        &crate::apiserver_identity::apiserver_id(&crate::apiserver_identity::hostname()),
     )?;
     // `--authentication-token-webhook-config-file` (config.go:195), after the
     // egress selector its client dials through is installed.

@@ -258,6 +258,11 @@ pub trait KeySource: Send + Sync {
     async fn p521_keys(&self, _refresh: bool) -> Result<Vec<Value>, String> {
         Ok(vec![])
     }
+
+    /// Make the source ready to serve keys.
+    async fn initialize(&self) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 /// A fixed key set (used by tests and static deployments).
@@ -601,6 +606,14 @@ impl KeySource for DiscoveryKeys {
     async fn p521_keys(&self, refresh: bool) -> Result<Vec<Value>, String> {
         Ok(self.cached(refresh).await?.p521)
     }
+
+    /// `oidc.NewProvider`: the discovery document.
+    async fn initialize(&self) -> Result<(), String> {
+        self.jwks_uri
+            .get_or_try_init(|| self.discover())
+            .await
+            .map(drop)
+    }
 }
 
 /// `jwtAuthenticator`.
@@ -650,6 +663,17 @@ impl OidcAuthenticator {
             http,
             resolver_keys: Mutex::new(Default::default()),
         }
+    }
+
+    /// `jwtAuthenticator.HealthCheck` (oidc.go:974-980): healthy once the
+    /// issuer's provider configuration has been read (:427-470).
+    pub async fn health_check(&self) -> Result<(), String> {
+        self.keys.initialize().await.map_err(|e| {
+            format!(
+                "oidc: authenticator for issuer {:?} is not healthy: {e}",
+                self.opts.issuer_url
+            )
+        })
     }
 
     /// `claimResolver.expand` (oidc.go:742-795): pull the groups claim in from

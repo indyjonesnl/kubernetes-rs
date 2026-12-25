@@ -23,15 +23,15 @@ pub use kubernetes_rs_apiserver_core::{
 };
 pub use kubernetes_rs_apiserver_endpoints::{endpoints, state};
 pub use kubernetes_rs_apiserver_plumbing::{
-    audit_format, audit_truncate, audit_webhook, authentication_config, authorization_filter,
-    autoregister, bootstrap_token_authenticator, crd_openapi, crdregistration, debug_socket,
-    encryption_config, encryption_config_metrics, encryption_reload, flow_control_filter,
-    flow_control_object_count, flow_control_stats_poller, flow_control_watch_tracker,
-    flow_control_work_estimator, gnostic, konnectivity, kube_openapi, legacy_token_tracking,
-    lifecycle, max_in_flight_filter, negotiated_error, oidc_authenticator, openapi, openapiconv,
-    peer_cert_acceptor, request_header_authentication, request_timeout, storage_readiness_hook,
-    streaming, trace_provider, tracing_config, watch_websocket, watcher_bookmark,
-    webhook_transport,
+    audit_format, audit_truncate, audit_webhook, authentication_config, authentication_reload,
+    authorization_filter, autoregister, bootstrap_token_authenticator, crd_openapi,
+    crdregistration, debug_socket, encryption_config, encryption_config_metrics, encryption_reload,
+    flow_control_filter, flow_control_object_count, flow_control_stats_poller,
+    flow_control_watch_tracker, flow_control_work_estimator, gnostic, konnectivity, kube_openapi,
+    legacy_token_tracking, lifecycle, max_in_flight_filter, negotiated_error, oidc_authenticator,
+    openapi, openapiconv, peer_cert_acceptor, request_header_authentication, request_timeout,
+    storage_readiness_hook, streaming, trace_provider, tracing_config, watch_websocket,
+    watcher_bookmark, webhook_transport,
 };
 pub use kubernetes_rs_middleware::{cbor, set_loopback_token};
 #[doc(hidden)]

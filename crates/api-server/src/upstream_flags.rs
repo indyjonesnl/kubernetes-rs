@@ -495,7 +495,8 @@ impl UpstreamCompatArgs {
 
     /// `--authentication-config`: load, validate (`ValidateAuthenticationConfiguration`,
     /// with `--service-account-issuer` as the disallowed issuers)
-    /// and install one JWT authenticator per `jwt` entry. An issuer with an
+    /// and install one JWT authenticator per `jwt` entry, reloaded when the
+    /// file changes (authentication.go:754-830). An issuer with an
     /// `egressSelectorType` is dialed through `egress_selector`
     /// (`authenticatorConfig.EgressLookup`, authentication.go:737-744).
     ///
@@ -504,10 +505,11 @@ impl UpstreamCompatArgs {
     pub fn apply_authentication_config(
         &self,
         service_account_issuers: &[String],
-        egress_selector: Option<&crate::egress_selector::EgressSelector>,
+        egress_selector: Option<std::sync::Arc<crate::egress_selector::EgressSelector>>,
+        api_server_id: &str,
     ) -> Result<AnonymousAuth> {
         use crate::authentication_config as ac;
-        use crate::oidc_authenticator as oidc;
+        use crate::authentication_reload::AuthenticationConfigReloader;
         let mut anonymous = AnonymousAuth {
             enabled: self.anonymous_enabled(),
             paths: vec![],
@@ -518,7 +520,7 @@ impl UpstreamCompatArgs {
         if self.oidc_flags_set() {
             bail!("authentication-config file and oidc-* flags are mutually exclusive");
         }
-        let (cfg, _) = ac::load_from_file(path).map_err(|e| anyhow::anyhow!(e))?;
+        let (cfg, data) = ac::load_from_file(path).map_err(|e| anyhow::anyhow!(e))?;
         let errs = ac::validate_authentication_configuration(&cfg, service_account_issuers);
         if !errs.is_empty() {
             bail!("invalid authentication config: {}", errs.join(", "));
@@ -532,24 +534,23 @@ impl UpstreamCompatArgs {
                 paths: file.conditions.iter().map(|c| c.path.clone()).collect(),
             };
         }
-        let mut auths: Vec<
-            std::sync::Arc<dyn kubernetes_rs_middleware::secure_serving::authn::TokenAuthenticator>,
-        > = vec![];
-        for j in &cfg.jwt {
-            let dialer = oidc::egress_dialer(&j.issuer.egress_selector_type, egress_selector)
-                .map_err(|e| anyhow::anyhow!(e))?;
-            let opts =
-                oidc::OidcOptions::from_jwt_authenticator(j).map_err(|e| anyhow::anyhow!(e))?;
-            auths.push(std::sync::Arc::new(
-                oidc::OidcAuthenticator::from_options_with_dialer(opts, dialer)
-                    .map_err(|e| anyhow::anyhow!(e))?,
-            ));
-        }
-        if !auths.is_empty() {
-            kubernetes_rs_middleware::set_oidc_token_authenticator(std::sync::Arc::new(
-                oidc::UnionTokenAuthenticator(auths),
-            ));
-        }
+        // Installed even without a `jwt` entry: a reload may add one.
+        let reloader = AuthenticationConfigReloader::new(
+            path.clone(),
+            api_server_id.to_string(),
+            &cfg,
+            data,
+            service_account_issuers.to_vec(),
+            egress_selector,
+        )
+        .map_err(|e| anyhow::anyhow!(e))?;
+        kubernetes_rs_middleware::set_oidc_token_authenticator(reloader.authenticator());
+        // Stopped once the in-flight requests have drained
+        // (pkg/controlplane/apiserver/config.go:211-214, `DrainedNotify`).
+        let drained = &crate::lifecycle::lifecycle()
+            .signals
+            .in_flight_requests_drained;
+        reloader.spawn(drained.signaled());
         Ok(anonymous)
     }
 
@@ -1574,10 +1575,10 @@ mod tests {
         );
     }
 
-    #[test]
-    fn authentication_config_flag_rules() {
+    #[tokio::test]
+    async fn authentication_config_flag_rules() {
         let a = Args::try_parse_from(["api-server"]).unwrap().upstream;
-        assert!(a.apply_authentication_config(&[], None).is_ok());
+        assert!(a.apply_authentication_config(&[], None, "id").is_ok());
         let a = Args::try_parse_from([
             "api-server",
             "--authentication-config=/nonexistent",
@@ -1585,7 +1586,7 @@ mod tests {
         ])
         .unwrap()
         .upstream;
-        let e = a.apply_authentication_config(&[], None).unwrap_err();
+        let e = a.apply_authentication_config(&[], None, "id").unwrap_err();
         assert!(e.to_string().contains("mutually exclusive"), "{e}");
         let dir = std::env::temp_dir().join(format!("authn-cfg-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -1601,7 +1602,7 @@ mod tests {
         ])
         .unwrap()
         .upstream;
-        let e = a.apply_authentication_config(&[], None).unwrap_err();
+        let e = a.apply_authentication_config(&[], None, "id").unwrap_err();
         assert_eq!(
             e.to_string(),
             r#"oidc: egress lookup required with egress selector type "cluster""#
@@ -1610,8 +1611,8 @@ mod tests {
 
     /// authentication.go:589-600: the file's `anonymous` section replaces
     /// `--anonymous-auth`, and giving both is an error.
-    #[test]
-    fn authentication_config_anonymous_section() {
+    #[tokio::test]
+    async fn authentication_config_anonymous_section() {
         let dir = std::env::temp_dir().join(format!("authn-anon-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let f = dir.join("c.yaml");
@@ -1625,7 +1626,7 @@ mod tests {
             .unwrap()
             .upstream;
         assert_eq!(
-            a.apply_authentication_config(&[], None).unwrap(),
+            a.apply_authentication_config(&[], None, "id").unwrap(),
             AnonymousAuth {
                 enabled: true,
                 paths: vec!["/healthz".into(), "/livez".into()],
@@ -1635,7 +1636,7 @@ mod tests {
             let a = Args::try_parse_from(["api-server", file.as_str(), flag])
                 .unwrap()
                 .upstream;
-            let e = a.apply_authentication_config(&[], None).unwrap_err();
+            let e = a.apply_authentication_config(&[], None, "id").unwrap_err();
             assert!(
                 e.to_string().contains("cannot be set when anonymous"),
                 "{e}"
@@ -1644,13 +1645,17 @@ mod tests {
         let a = Args::try_parse_from(["api-server", "--anonymous-auth=false"])
             .unwrap()
             .upstream;
-        assert!(!a.apply_authentication_config(&[], None).unwrap().enabled);
+        assert!(
+            !a.apply_authentication_config(&[], None, "id")
+                .unwrap()
+                .enabled
+        );
     }
 
     /// `ApplyAuthorization` (authentication.go:832-846): `AlwaysAllow` turns
     /// the flag's anonymous authenticator off, not the file's.
-    #[test]
-    fn always_allow_disables_anonymous_auth() {
+    #[tokio::test]
+    async fn always_allow_disables_anonymous_auth() {
         let modes = |m: &[&str]| m.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         for (flags, authz, want) in [
             (vec![], modes(&["AlwaysAllow"]), false),
@@ -1668,7 +1673,9 @@ mod tests {
             a.apply_authorization(&authz);
             assert_eq!(a.anonymous_enabled(), want, "{flags:?} {authz:?}");
             assert_eq!(
-                a.apply_authentication_config(&[], None).unwrap().enabled,
+                a.apply_authentication_config(&[], None, "id")
+                    .unwrap()
+                    .enabled,
                 want
             );
         }
@@ -1685,7 +1692,11 @@ mod tests {
             .unwrap()
             .upstream;
         a.apply_authorization(&modes(&["AlwaysAllow"]));
-        assert!(a.apply_authentication_config(&[], None).unwrap().enabled);
+        assert!(
+            a.apply_authentication_config(&[], None, "id")
+                .unwrap()
+                .enabled
+        );
     }
 
     #[test]

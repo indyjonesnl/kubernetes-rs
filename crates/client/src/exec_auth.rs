@@ -17,6 +17,7 @@ use std::collections::HashSet;
 use std::io::IsTerminal;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -184,6 +185,24 @@ struct WireCredential {
     status: Option<WireStatus>,
 }
 
+/// The labels of one run (`incrementCallsMetric`, exec/metrics.go). The outer
+/// error is `cmd.Start` failing, the inner one `cmd.Wait`: a failure to start
+/// the process is upstream's `exec.Error` / `fs.PathError`, while a `Wait`
+/// error that is not an exit status falls to the `default` case.
+fn call_outcome(
+    run: &std::io::Result<std::io::Result<std::process::Output>>,
+) -> (i32, &'static str) {
+    match run {
+        Ok(Ok(out)) if out.status.success() => (0, "no_error"),
+        // `ExitError.ExitCode` is -1 for a process ended by a signal.
+        Ok(Ok(out)) => (out.status.code().unwrap_or(-1), "plugin_execution_error"),
+        Err(e) if e.raw_os_error().is_some() || e.kind() == std::io::ErrorKind::NotFound => {
+            (1, "plugin_not_found_error")
+        }
+        Err(_) | Ok(Err(_)) => (1, "client_internal_error"),
+    }
+}
+
 /// `sometimes` (exec.go:100): runs a function at most `threshold` times per
 /// `interval` window.
 struct Sometimes {
@@ -315,6 +334,8 @@ fn validate_allowlist(list: Option<&[AllowlistEntry]>) -> Result<(), String> {
 /// The exec plugin authenticator (`Authenticator`, exec.go:262) without the
 /// credential cache.
 pub struct Authenticator {
+    /// Key of this authenticator in `certificateExpirationTracker`.
+    id: u64,
     cmd: String,
     args: Vec<String>,
     group_version: &'static str,
@@ -425,7 +446,9 @@ impl Authenticator {
             .filter(|e| !e.name.is_empty())
             .map(|e| e.name.clone())
             .collect();
+        static NEXT_ID: AtomicU64 = AtomicU64::new(0);
         Ok(Self {
+            id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
             cmd: clean_path(&config.command),
             args: config.args.clone().unwrap_or_default(),
             group_version,
@@ -626,7 +649,14 @@ impl Authenticator {
             Stdio::null()
         });
 
-        let out = cmd.output().map_err(|e| self.wrap_run_error(&e, None))?;
+        // `cmd.Run` is `Start` then `Wait`.
+        let run = cmd.spawn().map(|child| child.wait_with_output());
+        // `incrementCallsMetric` (exec.go:472).
+        let (code, call_status) = call_outcome(&run);
+        crate::metrics::exec_plugin_call(code, call_status);
+        let out = run
+            .and_then(|waited| waited)
+            .map_err(|e| self.wrap_run_error(&e, None))?;
         if !out.status.success() {
             return Err(self.wrap_run_error(&std::io::Error::other("exit"), Some(out.status)));
         }
@@ -756,9 +786,13 @@ impl Authenticator {
         // Only count a rotation when the TLS cert changed, not for tokens.
         if let Some(old) = &st.cached {
             if old.cert != new.cert {
+                if let Some(cert) = &old.cert {
+                    crate::metrics::exec_plugin_cert_rotated(cert.not_before);
+                }
                 st.cert_rotations += 1;
             }
         }
+        crate::metrics::exec_plugin_cert_expiry(self.id, new.cert.as_ref().map(|c| c.not_after));
         st.cached = Some(new);
         Ok(())
     }

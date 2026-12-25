@@ -1189,6 +1189,9 @@ impl ApiClient {
         token: Option<String>,
         opts: &TransportOptions,
     ) -> Result<Self> {
+        // The `init` of component-base/metrics/prometheus/restclient: the
+        // series exist in any process with a client, exec plugin or not.
+        crate::metrics::register_exec_plugin();
         // `TLSConfigFor` (client-go transport/transport.go:81-82): a CA and
         // the insecure flag conflict. `HasCA` (transport/config.go) is "a CA
         // is configured", so `Some` counts even when the CA file was empty.

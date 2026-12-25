@@ -155,3 +155,38 @@ fn exec_credential_tls_rejects_bad_pairs() {
         "failed parsing client key/certificate: tls: private key does not match public key"
     );
 }
+
+/// The value of one series of the default registry.
+fn series(name: &str, labels: &[&str]) -> Option<f64> {
+    let family = prometheus::default_registry()
+        .gather()
+        .into_iter()
+        .find(|f| f.name() == name)?;
+    family
+        .get_metric()
+        .iter()
+        .find(|m| {
+            labels
+                .iter()
+                .all(|v| m.get_label().iter().any(|l| l.value() == *v))
+        })
+        // The other of the two reads as zero.
+        .map(|m| m.get_counter().value() + m.get_gauge().value())
+}
+
+/// `TestRoundTripper`'s metric assertions: calls by exit code and status.
+#[test]
+fn exec_plugin_calls_are_counted() {
+    let d = tempfile::tempdir().unwrap();
+    let count =
+        |code, status| series("rest_client_exec_plugin_call_total", &[code, status]).unwrap_or(0.0);
+    let failed = count("3", "plugin_execution_error");
+    let missing = count("1", "plugin_not_found_error");
+
+    assert!(auth(&plugin(d.path(), "exit 3")).get_creds().is_err());
+    assert!(auth("/nonexistent/plugin").get_creds().is_err());
+
+    // The counters are process-wide and other tests run plugins too.
+    assert!(count("3", "plugin_execution_error") >= failed + 1.0);
+    assert!(count("1", "plugin_not_found_error") >= missing + 1.0);
+}

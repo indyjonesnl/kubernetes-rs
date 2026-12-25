@@ -246,7 +246,7 @@ async fn missing_device_class_is_unschedulable_in_prefilter() {
 
 #[tokio::test]
 #[serial_test::serial]
-async fn allocated_claim_needs_the_node_selector_and_device() {
+async fn allocated_claim_needs_the_node_selector_only() {
     let status = json!({"allocation": {
         "devices": {"results": [{"request": "r", "driver": "d", "pool": "pool", "device": "dev0"}]},
         "nodeSelector": {"nodeSelectorTerms": [{"matchExpressions": [
@@ -264,10 +264,28 @@ async fn allocated_claim_needs_the_node_selector_and_device() {
         filter(&h, &p, &node("n1", "b")).await.0,
         Code::UnschedulableAndUnresolvable
     );
-    // Right zone but the device is not advertised for this node.
+    // The only slice names n1: upstream does not look at slices for an
+    // allocated claim, the allocation's node selector decides.
+    assert_eq!(filter(&h, &p, &node("n2", "a")).await.0, Code::Success);
+}
+
+/// An allocation without a node selector is usable on every node
+/// (dynamicresources.go Filter, `availableOnNodes == nil`), even while no
+/// ResourceSlice lists its device: a network-attached device, or a driver that
+/// has withdrawn its slices.
+#[tokio::test]
+#[serial_test::serial]
+async fn allocated_claim_without_node_selector_passes_without_slices() {
+    let status = json!({"allocation": {
+        "devices": {"results": [{"request": "r", "driver": "d", "pool": "pool", "device": "dev0"}]}
+    }});
+    let h = Dra {
+        claims: vec![claim("c", status)],
+        ..Default::default()
+    };
     assert_eq!(
-        filter(&h, &p, &node("n2", "a")).await.0,
-        Code::UnschedulableAndUnresolvable
+        filter(&h, &pod(Some("c")), &node("n", "a")).await.0,
+        Code::Success
     );
 }
 
@@ -422,20 +440,20 @@ async fn post_filter_deallocates_an_unavailable_unused_claim() {
     assert!(st.allocation.is_none() && st.devices.is_empty() && st.reserved_for.is_empty());
 }
 
-/// An allocated claim whose device is not advertised for the node must be
+/// An allocated claim whose node selector does not match the node must be
 /// remembered by Filter (not lost to an early return) so that PostFilter can
 /// deallocate it (dynamicresources.go:743-760, :777-830).
 #[tokio::test]
 #[serial_test::serial]
-async fn post_filter_deallocates_a_claim_whose_device_is_missing_from_the_node() {
+async fn post_filter_deallocates_a_claim_unavailable_on_the_node() {
     use kubernetes_rs_scheduler::fwk::PostFilterPlugin;
     let status = json!({"allocation": {
-        "devices": {"results": [{"request": "r", "driver": "d", "pool": "pool", "device": "dev0"}]}
+        "devices": {"results": [{"request": "r", "driver": "d", "pool": "pool", "device": "dev0"}]},
+        "nodeSelector": {"nodeSelectorTerms": [{"matchExpressions": [
+            {"key": "zone", "operator": "In", "values": ["b"]}]}]}
     }, "devices": [{"driver": "d", "pool": "pool", "device": "dev0"}]});
     let h = Dra {
         claims: vec![claim("c", status)],
-        // The only slice is for n1, so n2 does not advertise dev0.
-        slices: vec![slice("n1")],
         ..Default::default()
     };
     let p = pod(Some("c"));

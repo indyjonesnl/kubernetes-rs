@@ -91,30 +91,13 @@ pub struct Event {
     /// Name of the controller that emitted this Event (e.g., "kubernetes.io/kubelet").
     /// core/v1 wire name is `reportingComponent` (`api/core/v1/generated.proto`
     /// `Event.reportingComponent`, field 14); events.k8s.io/v1 calls it
-    /// `reportingController`, which `Event::to_events_v1` emits and which is
-    /// still accepted on input.
-    #[serde(
-        rename = "reportingComponent",
-        skip_serializing_if = "Option::is_none",
-        alias = "reportingController"
-    )]
+    /// `reportingController`, which is [`EventV1`]'s field, not this one's.
+    #[serde(rename = "reportingComponent", skip_serializing_if = "Option::is_none")]
     pub reporting_component: Option<String>,
 
     /// ID of the controller instance (e.g., "kubelet-xyzf")
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reporting_instance: Option<String>,
-
-    /// Note is a human-readable description (used by events.k8s.io/v1 format)
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub note: Option<String>,
-
-    /// Regarding contains the object this Event is about (events.k8s.io/v1 format)
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub regarding: Option<ObjectReference>,
-
-    /// Catch-all for any additional fields not explicitly defined
-    #[serde(flatten)]
-    pub extra: Option<std::collections::HashMap<String, serde_json::Value>>,
 }
 
 impl Event {
@@ -149,9 +132,6 @@ impl Event {
             event_time: None,
             reporting_component: None,
             reporting_instance: None,
-            note: None,
-            regarding: None,
-            extra: None,
         }
     }
 
@@ -432,9 +412,9 @@ impl EventV1 {
             api_version: "v1".to_string(),
             kind: self.kind,
             metadata: self.metadata,
-            involved_object: self.regarding.clone(),
+            involved_object: self.regarding,
             reason: self.reason,
-            message: self.note.clone(),
+            message: self.note,
             source: self.deprecated_source,
             event_type: self.event_type,
             first_timestamp: self.deprecated_first_timestamp,
@@ -458,16 +438,6 @@ impl EventV1 {
             } else {
                 Some(self.reporting_instance)
             },
-            // `note` and `regarding` have no core counterpart; they are kept on
-            // the core struct only so the fields the v1 wire type owns survive
-            // a round trip through storage byte-for-byte.
-            note: if self.note.is_empty() {
-                None
-            } else {
-                Some(self.note)
-            },
-            regarding: Some(self.regarding),
-            extra: None,
         }
     }
 }

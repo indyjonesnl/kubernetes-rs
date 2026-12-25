@@ -575,15 +575,6 @@ fn event_strategy() -> impl Strategy<Value = Event> {
                 event_time,
                 reporting_component,
                 reporting_instance: None,
-                note: None,
-                regarding: None,
-                // The events.k8s.io/v1 aliases are drained by
-                // Event never carries them.
-                // The Event struct has a `#[serde(flatten)] extra` field that
-                // would round-trip *into* itself if non-empty (any unknown key
-                // would land here on decode, then re-emit at the top level on
-                // encode). Setting it to `None` keeps the JSON shape stable.
-                extra: None,
             },
         )
 }

@@ -12,6 +12,32 @@ mod tests {
     use super::__parent::*;
     use kubernetes_rs_common::resources::event::*;
 
+    /// `core/v1` `Event` (staging/src/k8s.io/api/core/v1/types.go) has no
+    /// `reportingController`, `note` or `regarding`; an unknown field is
+    /// dropped on decode (#6444).
+    #[test]
+    fn a_core_event_keeps_only_core_fields() {
+        let event: Event = serde_json::from_value(serde_json::json!({
+            "metadata": {"name": "e"},
+            "reportingController": "probe",
+            "note": "n",
+            "regarding": {"kind": "Pod", "name": "p"},
+            "bogusField": "x",
+        }))
+        .expect("decode");
+        assert_eq!(event.reporting_component, None);
+        let wire = serde_json::to_value(&event).expect("encode");
+        for field in [
+            "reportingComponent",
+            "reportingController",
+            "note",
+            "regarding",
+            "bogusField",
+        ] {
+            assert!(wire.get(field).is_none(), "{field}: {wire}");
+        }
+    }
+
     #[test]
     fn test_event_creation() {
         let obj_ref = ObjectReference {

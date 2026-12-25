@@ -6840,9 +6840,8 @@ impl ProtoRegistry {
                     // `decode_with_schema` writes the raw varint into the
                     // JSON object without checking the declared FieldType,
                     // so a Message-typed slot fed a varint becomes
-                    // `"<fieldName>": <number>` — which then round-trips
-                    // through the `Event.extra` catch-all and is rejected
-                    // by client-go's typed Event decoder (regression seen
+                    // `"<fieldName>": <number>`, which is rejected by
+                    // client-go's typed Event decoder (regression seen
                     // in [sig-instrumentation] Events API conformance,
                     // canary run 2026-05-27).
                     (

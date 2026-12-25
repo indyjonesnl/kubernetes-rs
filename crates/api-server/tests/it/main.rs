@@ -75,6 +75,7 @@ mod conformance_storage_volumeattributesclass;
 mod conformance_wide_serialization_sweep_test;
 mod controller_sa_credentials_test;
 mod controllerrevision_generic_store_test;
+mod core_event_fields_test;
 mod core_modules_decode_when_absent_test;
 mod cors_hsts_router_test;
 mod crd_async_establish_test;

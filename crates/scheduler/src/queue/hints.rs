@@ -34,6 +34,7 @@ use super::events::*;
 use super::scheduling_queue::{QueueingHintFunction, QueueingHintMap, QueueingHintMapPerProfile};
 use crate::framework_runtime::names;
 use crate::profile::Profile;
+use kubernetes_rs_common::feature_gates::{self, Feature};
 use kubernetes_rs_common::resources::{Node, NodeSelector, Pod};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -166,6 +167,19 @@ pub fn events_to_register(
                     node_affinity::is_schedulable_after_node_change(added.as_ref(), pod, old, new)
                 }),
             )]
+        }
+        // nodedeclaredfeatures.go `EventsToRegister`: nothing when disabled.
+        names::NODE_DECLARED_FEATURES if feature_gates::enabled(Feature::NodeDeclaredFeatures) => {
+            vec![
+                ClusterEventWithHint::with_hint(
+                    ClusterEvent::new(R::Node, A::ADD | A::UPDATE_NODE_DECLARED_FEATURE),
+                    Arc::new(node_declared_features::is_schedulable_after_node_change),
+                ),
+                ClusterEventWithHint::with_hint(
+                    ClusterEvent::new(R::Pod, A::UPDATE),
+                    Arc::new(node_declared_features::is_schedulable_after_pod_update),
+                ),
+            ]
         }
         // nodename/node_name.go:48-58
         names::NODE_NAME => vec![ev(R::Node, A::ADD)],
@@ -724,6 +738,49 @@ fn node_unschedulable_flag(node: &Node) -> bool {
 }
 
 /// `nodeunschedulable/node_unschedulable.go` queueing hints.
+pub mod node_declared_features {
+    use super::*;
+    use crate::node_declared_features::infer_for_pod_scheduling;
+
+    /// `isSchedulableAfterPodUpdate` (`nodedeclaredfeatures.go`): only the
+    /// pod's own update counts, when it changes what the pod requires.
+    pub fn is_schedulable_after_pod_update(
+        pod: &Pod,
+        old_obj: Option<&EventObject>,
+        new_obj: Option<&EventObject>,
+    ) -> Result<QueueingHint, String> {
+        let (Some(old_pod), Some(new_pod)) = as_typed::<Pod>(old_obj, new_obj)? else {
+            return Err("pod update event without both objects".to_string());
+        };
+        if pod.metadata.uid != new_pod.metadata.uid
+            || infer_for_pod_scheduling(old_pod) == infer_for_pod_scheduling(new_pod)
+        {
+            return Ok(QueueingHint::QueueSkip);
+        }
+        Ok(QueueingHint::Queue)
+    }
+
+    /// `isSchedulableAfterNodeChange` (`nodedeclaredfeatures.go`).
+    pub fn is_schedulable_after_node_change(
+        _pod: &Pod,
+        old_obj: Option<&EventObject>,
+        new_obj: Option<&EventObject>,
+    ) -> Result<QueueingHint, String> {
+        let (old_node, new_node) = as_typed::<Node>(old_obj, new_obj)?;
+        let new_node = new_node.ok_or_else(|| "node event without a new object".to_string())?;
+        let features = |n: &Node| {
+            n.status
+                .as_ref()
+                .and_then(|s| s.declared_features.clone())
+                .unwrap_or_default()
+        };
+        if old_node.is_some_and(|old| features(old) == features(new_node)) {
+            return Ok(QueueingHint::QueueSkip);
+        }
+        Ok(QueueingHint::Queue)
+    }
+}
+
 pub mod node_unschedulable {
     use super::*;
     use kubernetes_rs_common::resources::Taint;

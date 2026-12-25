@@ -68,6 +68,7 @@ pub fn new_filter_plugin(name: &str, args: &FilterPluginArgs<'_>) -> Option<Arc<
         })),
         names::INTER_POD_AFFINITY => Some(Arc::new(InterPodAffinity)),
         names::TAINT_TOLERATION => Some(Arc::new(TaintToleration)),
+        names::NODE_DECLARED_FEATURES => Some(Arc::new(NodeDeclaredFeatures::new())),
         _ => None,
     }
 }
@@ -80,6 +81,7 @@ pub fn new_pre_filter_plugin(
 ) -> Option<Arc<dyn PreFilterPlugin>> {
     match name {
         names::NODE_AFFINITY => Some(Arc::new(NodeAffinityPlugin::new(args.added_affinity))),
+        names::NODE_DECLARED_FEATURES => Some(Arc::new(NodeDeclaredFeatures::new())),
         names::NODE_PORTS => Some(Arc::new(NodePorts)),
         names::NODE_RESOURCES_FIT => Some(Arc::new(NodeResourcesFit {
             ignored: args.fit_ignored.cloned().unwrap_or_default(),
@@ -228,6 +230,7 @@ pub fn new_sign_plugin(name: &str) -> Option<Arc<dyn SignPlugin>> {
         names::TAINT_TOLERATION => Some(Arc::new(TaintToleration)),
         names::NODE_AFFINITY => Some(Arc::new(NodeAffinityPlugin::new(None))),
         names::NODE_PORTS => Some(Arc::new(NodePorts)),
+        names::NODE_DECLARED_FEATURES => Some(Arc::new(NodeDeclaredFeatures::new())),
         names::NODE_RESOURCES_FIT => Some(Arc::new(NodeResourcesFit::default())),
         names::NODE_RESOURCES_BALANCED_ALLOCATION => Some(Arc::new(BalancedAllocation)),
         names::VOLUME_RESTRICTIONS => Some(Arc::new(VolumeRestrictions)),
@@ -310,6 +313,8 @@ impl FilterPlugin for NodeUnschedulable {
 
 /// `nodename.ErrReason`.
 pub const ERR_REASON_NODE_NAME: &str = "node(s) didn't match the requested node name";
+
+use crate::node_declared_features::NodeDeclaredFeatures;
 
 /// `nodename.NodeName` (`plugins/nodename/node_name.go`): filters nodes that
 /// do not match the name in `pod.Spec.NodeName`.

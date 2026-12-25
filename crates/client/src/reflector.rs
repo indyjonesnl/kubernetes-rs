@@ -33,6 +33,10 @@ use crate::informer_queue::{Queue, QueueKind};
 use crate::pager::{ListOptions, ListPage, ListPager};
 use crate::resync::ResyncRegistry;
 use crate::watch::{watch_stream, WatchEvent};
+use crate::watch_list::{
+    handle_list_watch, is_initial_events_end, watch_list_query, WatchListItem,
+};
+use kubernetes_rs_common::feature_gates::gate_enabled;
 
 /// One watch event paired with the resourceVersion observed on its object
 /// (`None` for an event whose object carries no `metadata.resourceVersion`).
@@ -68,6 +72,17 @@ pub trait ListWatch<T>: Send + Sync {
         Ok((items, rv, false))
     }
     async fn watch<'a>(&'a self, rv: Option<String>) -> Result<BoxStream<'a, WatchItem<T>>>;
+
+    /// A watch request with `sendInitialEvents=true` (reflector.go:760-767)
+    /// from `rv`. `None` when the list-watcher does not support WatchList
+    /// semantics (`watchlist.DoesClientNotSupportWatchListSemantics`), which
+    /// is the default here: the reflector then lists.
+    async fn watch_list<'a>(
+        &'a self,
+        _rv: Option<String>,
+    ) -> Option<Result<BoxStream<'a, WatchListItem<T>>>> {
+        None
+    }
 }
 
 /// Store mutation emitted to subscribers (bookmarks are not emitted): the
@@ -308,6 +323,9 @@ pub struct Reflector<T, K: Fn(&T) -> String> {
     last_sync_rv_unavailable: AtomicBool,
     /// `paginatedResult`: the initial RV="0" list came back paginated.
     paginated_result: AtomicBool,
+    /// `useWatchList`: the client-go `WatchListClient` gate (Beta, on by
+    /// default in 1.35), read at construction.
+    use_watch_list: bool,
     /// `r.backoffManager` (reflector.go:282): ONE jittered manager shared by
     /// `run` (`BackoffUntil`, :368-372), the watch-establish / 429 paths of
     /// `watch` (:544, :571) and `watchList` (:725).
@@ -464,6 +482,7 @@ where
             store,
             fifo,
             batch_process: true,
+            use_watch_list: gate_enabled("WatchListClient").unwrap_or(false),
             processing: Processing::default(),
             consumer_running: AtomicBool::new(false),
             initial_done: AtomicBool::new(false),
@@ -794,15 +813,32 @@ where
         Ok((items, list_rv))
     }
 
-    /// `syncWith` the list, when no resourceVersion is held yet.
-    async fn list_if_needed(&self) -> Result<()> {
+    /// `syncWith` the list, when no resourceVersion is held yet. A watch-list
+    /// stream that did so is returned, to be reused as the first watch
+    /// (`ListAndWatchWithContext`).
+    async fn sync_initial(&self) -> Result<Option<BoxStream<'_, WatchItem<T>>>> {
+        let mut established = None;
         if self.last_rv.read().unwrap().is_none() {
-            let (items, rv) = self.list().await.context("reflector list")?;
-            self.replace(items).context("reflector sync list")?;
-            self.set_last_sync_resource_version(&rv);
+            let initial = if self.use_watch_list {
+                self.watch_list().await
+            } else {
+                None
+            };
+            let rv = match initial {
+                Some((stream, rv)) => {
+                    established = Some(stream);
+                    rv
+                }
+                None => {
+                    let (items, rv) = self.list().await.context("reflector list")?;
+                    self.replace(items).context("reflector sync list")?;
+                    self.set_last_sync_resource_version(&rv);
+                    rv
+                }
+            };
             *self.last_rv.write().unwrap() = Some(rv);
         }
-        Ok(())
+        Ok(established)
     }
 
     /// One list (only when no resourceVersion is held yet) + one watch
@@ -811,15 +847,28 @@ where
     /// `run` loop reconnects. An error mid-stream (e.g. the api-server's
     /// `Expired` envelope) propagates so `run` can decide to re-list.
     pub async fn sync_once(&self) -> Result<()> {
-        self.list_if_needed().await?;
+        let established = self.sync_initial().await?;
+        self.watch_session(established).await
+    }
 
+    /// One watch session, on `established` when there is one.
+    async fn watch_session<'a>(
+        &'a self,
+        mut established: Option<BoxStream<'a, WatchItem<T>>>,
+    ) -> Result<()> {
         // reflector.go watch() (:500-590): re-watch from `LastSyncResourceVersion`
         // after a 429 (establish or ERROR event) or a refused connection, with
         // `backoffManager` (800ms..30s, factor 2), without re-listing.
         loop {
             let start = tokio::time::Instant::now();
-            let rv = Some(self.last_sync_resource_version());
-            let mut stream = match self.lw.watch(rv).await {
+            let watch = match established.take() {
+                Some(stream) => Ok(stream),
+                None => {
+                    let rv = Some(self.last_sync_resource_version());
+                    self.lw.watch(rv).await
+                }
+            };
+            let mut stream = match watch {
                 Ok(s) => s,
                 Err(e) if is_watch_error_retriable(&e) => {
                     self.watch_backoff().await;
@@ -860,6 +909,55 @@ where
             }
             // A 429 `break`s out with events possibly 0: re-watch, not an error.
             return Ok(());
+        }
+    }
+
+    /// `watchList` (reflector.go:712-830): fill the store from a watch-list
+    /// stream and return it, positioned after the end bookmark, with the
+    /// bookmark's resourceVersion. `None` means "use a regular list": not
+    /// supported, or an error that is not retried.
+    async fn watch_list(&self) -> Option<(BoxStream<'_, WatchItem<T>>, String)> {
+        loop {
+            // `rewatchResourceVersion` (reflector.go:1032-1040).
+            let rv = if self.last_sync_rv_unavailable.load(Ordering::SeqCst) {
+                String::new()
+            } else {
+                self.last_sync_resource_version()
+            };
+            // Only a completed watch-list moves `lastSyncResourceVersion`:
+            // `watchList` hands `handleListWatch` a closure that sets a local
+            // (reflector.go:779) and stores it after the bookmark (:809), so a
+            // retry rewatches from the same version as the failed attempt.
+            let error = match self.lw.watch_list((!rv.is_empty()).then_some(rv)).await? {
+                Ok(mut stream) => match handle_list_watch(&mut stream, &*self.key_fn).await {
+                    Ok(Some((items, rv))) => {
+                        self.last_sync_rv_unavailable.store(false, Ordering::SeqCst);
+                        match self.replace(items) {
+                            Ok(()) => {
+                                self.set_last_sync_resource_version(&rv);
+                                let stream = stream.map(|item| item.map(|(e, rv, _)| (e, rv)));
+                                return Some((stream.boxed(), rv));
+                            }
+                            Err(e) => e.context("unable to sync watch-list result"),
+                        }
+                    }
+                    // Closed before the bookmark: retry with a clean store.
+                    Ok(None) => continue,
+                    Err(e) => e,
+                },
+                Err(e) => e,
+            };
+            // `isErrorRetriableWithSideEffectsFn`.
+            if is_watch_error_retriable(&error) {
+                self.watch_backoff().await;
+            } else if is_expired_error(&error) || is_too_large_resource_version(&error) {
+                self.last_sync_rv_unavailable.store(true, Ordering::SeqCst);
+            } else {
+                tracing::info!(
+                    "reflector: watch-list failed, falling back to a regular list: {error:#}"
+                );
+                return None;
+            }
         }
     }
 
@@ -1146,13 +1244,13 @@ where
     /// only with the error that ends it, a watch or a resync one; the timer
     /// ends with it, and the next call starts a new one.
     async fn list_and_watch(&self) -> Result<()> {
-        self.list_if_needed().await?;
+        let established = self.sync_initial().await?;
         let watch = async {
-            loop {
-                if let Err(e) = self.sync_once().await {
-                    break Err(e);
-                }
+            let mut result = self.watch_session(established).await;
+            while result.is_ok() {
+                result = self.sync_once().await;
             }
+            result
         };
         tokio::select! {
             result = watch => result,
@@ -1240,6 +1338,30 @@ fn encode_query(v: &str) -> String {
 
 #[async_trait::async_trait]
 impl<T: DeserializeOwned + Send + Sync + 'static> ListWatch<T> for ApiListWatch {
+    async fn watch_list<'a>(
+        &'a self,
+        rv: Option<String>,
+    ) -> Option<Result<BoxStream<'a, WatchListItem<T>>>> {
+        let sep = if self.path.contains('?') { '&' } else { '?' };
+        let query = watch_list_query(watch_timeout_seconds() as u64);
+        let path = format!("{}{sep}{query}", self.path);
+        let raw = watch_stream::<serde_json::Value>(&self.client, &path, rv.as_deref()).await;
+        Some(raw.map(|raw| {
+            raw.filter_map(|item| async move {
+                match item {
+                    Ok(event) => {
+                        let end =
+                            matches!(&event, WatchEvent::Bookmark(o) if is_initial_events_end(o));
+                        map_production_event::<T>(event)
+                            .map(|item| item.map(|(e, rv)| (e, rv, end)))
+                    }
+                    Err(e) => Some(Err(e)),
+                }
+            })
+            .boxed()
+        }))
+    }
+
     async fn list(&self) -> Result<(Vec<T>, String)> {
         let (items, rv, _) = self.list_from("", None).await?;
         Ok((items, rv))

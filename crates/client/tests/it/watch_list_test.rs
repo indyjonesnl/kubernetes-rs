@@ -1,8 +1,13 @@
 //! WatchList stream collector (reflector.go watchList / handleListWatch).
 
 use kubernetes_rs_client::http::ApiClient;
-use kubernetes_rs_client::watch_list::{is_initial_events_end, watch_list, watch_list_query};
+use kubernetes_rs_client::reflector::{ApiListWatch, ListWatch, Reflector};
+use kubernetes_rs_client::watch_list::{
+    handle_list_watch, is_initial_events_end, watch_list_query,
+};
 use serde_json::json;
+use serde_json::Value;
+use std::sync::Arc;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
@@ -56,32 +61,82 @@ fn pod(name: &str, rv: &str) -> serde_json::Value {
     json!({"metadata": {"namespace": "ns", "name": name, "resourceVersion": rv}})
 }
 
+fn key(o: &Value) -> String {
+    o["metadata"]["name"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string()
+}
+
+fn list_watch(base: &str) -> ApiListWatch {
+    let client = Arc::new(ApiClient::new(base, false, None).unwrap());
+    ApiListWatch::new(client, "/api/v1/pods")
+}
+
+fn end_bookmark(rv: &str) -> Value {
+    json!({"type": "BOOKMARK", "object": {"metadata": {"resourceVersion": rv, "annotations": {"k8s.io/initial-events-end": "true"}}}})
+}
+
 #[tokio::test]
 async fn collects_initial_state_until_the_annotated_bookmark() {
     let (base, req) = serve(vec![
         json!({"type": "ADDED", "object": pod("a", "1")}),
         json!({"type": "ADDED", "object": pod("b", "2")}),
         json!({"type": "DELETED", "object": pod("a", "3")}),
-        json!({"type": "BOOKMARK", "object": {"metadata": {"resourceVersion": "4", "annotations": {"k8s.io/initial-events-end": "true"}}}}),
+        end_bookmark("4"),
     ])
     .await;
-    let client = ApiClient::new(&base, false, None).unwrap();
-    let r = watch_list(&client, "/api/v1/pods", Some("5"), 300)
+    let lw = list_watch(&base);
+    let mut stream = ListWatch::<Value>::watch_list(&lw, Some("5".into()))
         .await
+        .unwrap()
         .unwrap();
-    assert_eq!(r.items.len(), 1);
-    assert_eq!(r.items[0]["metadata"]["name"], "b");
-    assert_eq!(r.resource_version, "4");
+    let (items, rv) = handle_list_watch(&mut stream, &key).await.unwrap().unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["metadata"]["name"], "b");
+    assert_eq!(rv, "4");
     let req = req.await.unwrap();
     assert!(req.contains("sendInitialEvents=true"), "{req}");
     assert!(req.contains("resourceVersion=5"), "{req}");
 }
 
 #[tokio::test]
-async fn stream_closed_before_bookmark_is_an_error() {
+async fn stream_closed_before_bookmark_is_retried_or_very_short() {
     let (base, _) = serve(vec![json!({"type": "ADDED", "object": pod("a", "1")})]).await;
-    let client = ApiClient::new(&base, false, None).unwrap();
-    assert!(watch_list(&client, "/api/v1/pods", None, 300)
+    let lw = list_watch(&base);
+    let mut stream = ListWatch::<Value>::watch_list(&lw, None)
         .await
-        .is_err());
+        .unwrap()
+        .unwrap();
+    assert!(handle_list_watch(&mut stream, &key)
+        .await
+        .unwrap()
+        .is_none());
+
+    let (base, _) = serve(vec![]).await;
+    let lw = list_watch(&base);
+    let mut stream = ListWatch::<Value>::watch_list(&lw, None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(handle_list_watch(&mut stream, &key).await.is_err());
+}
+
+/// The reflector takes its initial state from the watch-list stream and goes on
+/// reading the same watch: the server answers one request only.
+#[tokio::test]
+async fn reflector_syncs_by_watch_list_and_reuses_the_watch() {
+    let (base, req) = serve(vec![
+        json!({"type": "ADDED", "object": pod("a", "1")}),
+        end_bookmark("2"),
+        json!({"type": "ADDED", "object": pod("b", "3")}),
+    ])
+    .await;
+    let r = Reflector::new(Arc::new(list_watch(&base)), key);
+    r.sync_once().await.unwrap();
+    let mut names: Vec<String> = r.store().items().iter().map(key).collect();
+    names.sort();
+    assert_eq!(names, ["a", "b"]);
+    assert_eq!(r.last_sync_resource_version(), "3");
+    assert!(req.await.unwrap().contains("sendInitialEvents=true"));
 }

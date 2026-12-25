@@ -111,6 +111,13 @@ async fn claim_server() -> String {
                 let mut buf = vec![0u8; 1 << 16];
                 let n = s.read(&mut buf).await.unwrap_or(0);
                 let head = String::from_utf8_lossy(&buf[..n]).into_owned();
+                // A server with the `WatchList` gate off: list + watch.
+                if head.contains("sendInitialEvents") {
+                    let _ = s
+                        .write_all(b"HTTP/1.1 422 Unprocessable Entity\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                        .await;
+                    return;
+                }
                 if head.contains("watch=") {
                     // Keep the watch open without events.
                     let _ = s

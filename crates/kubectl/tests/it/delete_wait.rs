@@ -39,7 +39,12 @@ fn spawn_server(respond: fn(&str, &str) -> Reply) -> (String, Arc<Mutex<Vec<Stri
                 let method = words.next().unwrap_or("GET");
                 let target = words.next().unwrap_or("/");
                 record.lock().unwrap().push(format!("{method} {target}"));
-                let reply = respond(method, target);
+                // A server with the `WatchList` gate off: list + watch.
+                let reply = if target.contains("sendInitialEvents") {
+                    reply(422, "")
+                } else {
+                    respond(method, target)
+                };
                 if reply.hold {
                     let _ = write!(
                         sock,
@@ -151,17 +156,22 @@ fn waits_on_a_watch_selected_by_name_until_the_delete_event() {
     assert_eq!(out, "pod \"web\" deleted from default namespace\n");
     // The mock's watch closes after the event, so the reflector may reconnect
     // before the store is seen to be synced.
-    assert!(requests.len() >= 4, "{requests:?}");
+    assert!(requests.len() >= 5, "{requests:?}");
     assert!(requests[0].starts_with("DELETE "), "{requests:?}");
     assert!(requests[1].ends_with("/pods/web"), "{requests:?}");
-    for request in &requests[2..4] {
+    // The rejected watch-list, then the list and the watch it falls back to.
+    assert!(
+        requests[2].contains("sendInitialEvents=true"),
+        "{requests:?}"
+    );
+    for request in &requests[2..5] {
         assert!(
             request.contains("fieldSelector=metadata.name%3Dweb"),
             "{requests:?}"
         );
     }
-    assert!(requests[3].contains("watch=true"), "{requests:?}");
-    assert!(requests[3].contains("resourceVersion=5"), "{requests:?}");
+    assert!(requests[4].contains("watch=true"), "{requests:?}");
+    assert!(requests[4].contains("resourceVersion=5"), "{requests:?}");
 }
 
 #[test]

@@ -958,18 +958,40 @@ enum Commands {
 
     /// Update the taints on one or more nodes
     Taint {
-        /// Resource type (must be "nodes" or "node")
-        resource_type: String,
+        /// TYPE NAME... KEY=VAL:EFFECT... KEY-
+        args: Vec<String>,
 
-        /// Node name
-        node_name: String,
+        /// Selector (label query) to filter on
+        #[arg(short = 'l', long)]
+        selector: Option<String>,
 
-        /// Taint specifications (key=value:Effect or key:Effect- or key-)
-        taints: Vec<String>,
+        /// Select all nodes in the cluster
+        #[arg(long)]
+        all: bool,
 
-        /// Overwrite existing taints with same key and effect
+        /// Allow existing taints to be overwritten
         #[arg(long)]
         overwrite: bool,
+
+        /// Must be "none", "server", or "client"
+        #[arg(long, default_value = "none", num_args = 0..=1, require_equals = true, default_missing_value = "unchanged")]
+        dry_run: String,
+
+        /// Output format (json, yaml, name, jsonpath, go-template)
+        #[arg(short = 'o', long)]
+        output: Option<String>,
+
+        /// Name of the manager used to track field ownership
+        #[arg(long, default_value = "kubectl-taint")]
+        field_manager: String,
+
+        /// Validation directive: strict (or true), warn, ignore (or false)
+        #[arg(long, default_value = "strict", num_args = 0..=1, default_missing_value = "strict")]
+        validate: String,
+
+        /// Keep the managedFields when printing objects in JSON or YAML
+        #[arg(long)]
+        show_managed_fields: bool,
     },
 
     /// Drain node in preparation for maintenance
@@ -2712,15 +2734,31 @@ async fn main() -> Result<()> {
             .await?;
         }
         Commands::Taint {
-            resource_type,
-            node_name,
-            taints,
+            args,
+            selector,
+            all,
             overwrite,
+            dry_run,
+            output,
+            field_manager,
+            validate,
+            show_managed_fields,
         } => {
-            if resource_type != "nodes" && resource_type != "node" {
-                anyhow::bail!("Taint only supports nodes, got: {}", resource_type);
-            }
-            commands::taint::execute(&client, &node_name, &taints, overwrite).await?;
+            let dry_run =
+                commands::label::validate_dry_run(&dry_run).map_err(anyhow::Error::msg)?;
+            let taint = commands::taint::TaintArgs {
+                args,
+                selector,
+                all,
+                overwrite,
+                dry_run: dry_run.to_string(),
+                output,
+                field_manager,
+                validate,
+                show_managed_fields,
+            };
+            commands::taint::execute(&client, &default_namespace, &taint, &mut std::io::stdout())
+                .await?;
         }
         Commands::Drain {
             nodes,

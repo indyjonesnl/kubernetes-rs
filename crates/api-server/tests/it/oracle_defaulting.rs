@@ -5,13 +5,16 @@
 //! points under `registry/`). See `conformance/oracle/defaulting/ORACLE.md`.
 //!
 //! Comparison is on canonical JSON (see `canon`): nulls, `false`, `""` and
-//! `[]` are dropped on both sides. `{}` is kept, so a non-nil pointer to an
-//! empty struct differs from nil, except at the paths the oracle reports as
-//! non-pointer structs (`valueStructs`), which Go always writes.
+//! `[]` are dropped on both sides, except at the paths the oracle reports as
+//! pointer-to-scalar fields (`pointerScalars`), where an explicit zero differs
+//! from omitted. `{}` is kept, so a non-nil pointer to an empty struct differs
+//! from nil, except at the paths the oracle reports as non-pointer structs
+//! (`valueStructs`), which Go always writes.
 //!
 //! `ORACLE_DUMP=<path>` writes every mismatch instead of failing.
 
 use kubernetes_rs_api_server::registry as r;
+use kubernetes_rs_common::feature_gates::{self, Feature};
 use kubernetes_rs_common::resources as res;
 use serde_json::{json, Map, Value};
 use std::collections::HashSet;
@@ -31,23 +34,29 @@ fn read(name: &str) -> Value {
 /// `omitempty` (`replicas: 0`, `kubeletEndpoint.Port: 0`), which is
 /// serialization, not defaulting. Status is otherwise compared, so
 /// `status.phase: Pending` and the ResourceList rounding are checked.
-fn canon(v: &Value, values: &HashSet<&str>) -> Value {
-    canon_in(v, &mut Vec::new(), values)
+fn canon(v: &Value, values: &HashSet<&str>, scalars: &HashSet<&str>) -> Value {
+    canon_in(v, &mut Vec::new(), values, scalars)
 }
 
-fn canon_in(v: &Value, path: &mut Vec<String>, values: &HashSet<&str>) -> Value {
+fn canon_in(
+    v: &Value,
+    path: &mut Vec<String>,
+    values: &HashSet<&str>,
+    scalars: &HashSet<&str>,
+) -> Value {
     let in_status = path.iter().any(|p| p == "status");
     match v {
         Value::Object(m) => {
             let mut out = Map::new();
             for (k, x) in m {
                 path.push(k.clone());
-                let c = canon_in(x, path, values);
+                let c = canon_in(x, path, values, scalars);
+                let pointer_scalar = !c.is_null() && scalars.contains(path.join(".").as_str());
                 let value_struct = c.as_object().is_some_and(Map::is_empty)
                     && values.contains(path.join(".").as_str());
                 let zero_number = (in_status || k == "status") && c == json!(0);
                 path.pop();
-                if !is_empty(&c) && !value_struct && !zero_number {
+                if pointer_scalar || (!is_empty(&c) && !value_struct && !zero_number) {
                     out.insert(k.clone(), c);
                 }
             }
@@ -58,7 +67,7 @@ fn canon_in(v: &Value, path: &mut Vec<String>, values: &HashSet<&str>) -> Value 
                 .enumerate()
                 .map(|(i, x)| {
                     path.push(i.to_string());
-                    let c = canon_in(x, path, values);
+                    let c = canon_in(x, path, values, scalars);
                     path.pop();
                     c
                 })
@@ -215,17 +224,33 @@ fn defaulting_matches_upstream() {
             c["apiVersion"].as_str().unwrap(),
             c["kind"].as_str().unwrap(),
         );
-        let values: HashSet<&str> = e["valueStructs"]
-            .as_array()
+        let paths = |key: &str| -> HashSet<&str> {
+            e[key]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|p| p.as_str().unwrap())
+                .collect()
+        };
+        let (values, scalars) = (paths("valueStructs"), paths("pointerScalars"));
+        let up = canon(&e["object"], &values, &scalars);
+        // The gates are process-wide; this is the only test that sets these two.
+        let restore: Vec<(Feature, bool)> = c["featureGates"]
+            .as_object()
             .into_iter()
             .flatten()
-            .map(|p| p.as_str().unwrap())
+            .map(|(name, on)| {
+                let feature = feature_gates::feature_by_name(name).unwrap();
+                (feature, feature_gates::set(feature, on.as_bool().unwrap()))
+            })
             .collect();
-        let up = canon(&e["object"], &values);
         let rs = match rust_default(kind, api, &c["object"]) {
-            Ok(v) => canon(&v, &values),
+            Ok(v) => canon(&v, &values, &scalars),
             Err(err) => json!({"error": err}),
         };
+        for (feature, previous) in restore {
+            feature_gates::set(feature, previous);
+        }
         if up == rs {
             continue;
         }

@@ -71,7 +71,7 @@ RUN mkdir -p /home/runner/.docker/cli-plugins \
 # and SCCACHE_* (an in-cluster S3 cache), so the binary MUST be on PATH or every
 # cargo build / clippy / nextest fails with "RUSTC_WRAPPER not found". The musl
 # build is statically linked and portable across the runner base image.
-ENV SCCACHE_VERSION=v0.8.2
+ENV SCCACHE_VERSION=v0.23.0
 RUN curl -fsSL \
       "https://github.com/mozilla/sccache/releases/download/${SCCACHE_VERSION}/sccache-${SCCACHE_VERSION}-x86_64-unknown-linux-musl.tar.gz" \
       | tar xz -C /tmp \

@@ -56,7 +56,7 @@ RUN curl -LsSf https://get.nexte.st/latest/linux \
 # sccache — rustc cache. compose.yml points SCCACHE_DIR at a persistent host
 # volume shared by all runner containers, so the ephemeral containers still
 # share compilation results. musl build is static; pinned, bump here.
-ENV SCCACHE_VERSION=v0.8.2
+ENV SCCACHE_VERSION=v0.23.0
 RUN case "$(uname -m)" in x86_64) A=x86_64;; aarch64) A=aarch64;; esac \
  && curl -fsSL "https://github.com/mozilla/sccache/releases/download/${SCCACHE_VERSION}/sccache-${SCCACHE_VERSION}-${A}-unknown-linux-musl.tar.gz" \
       | tar xz -C /tmp \

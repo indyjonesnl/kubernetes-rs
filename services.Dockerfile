@@ -89,7 +89,7 @@ FROM rust:1.100.1 AS cargo-builder
 # the cache for those too. The sccache binary itself is downloaded once
 # from upstream releases — installing via `cargo install` would re-compile
 # a 100+ crate dep tree.
-ARG SCCACHE_VERSION=v0.8.2
+ARG SCCACHE_VERSION=v0.23.0
 # TARGETARCH is injected by BuildKit (amd64 | arm64). Map it to sccache's
 # release triple so multi-arch builds (linux/amd64 + linux/arm64, published by
 # .github/workflows/publish-images.yml) each pull the matching binary instead

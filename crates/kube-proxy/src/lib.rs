@@ -1,9 +1,11 @@
 pub mod canary;
+mod changes;
 pub mod config;
 pub mod conntrack;
 pub mod conntrack_sysctl;
 pub mod endpoints_map;
 pub mod endpointslice_cache;
+mod informers;
 pub mod iptables;
 mod iptables_wait;
 pub mod ipvs;
@@ -24,9 +26,9 @@ pub mod serve_metrics;
 pub mod service_health;
 pub mod service_map;
 pub mod topology;
-mod watches;
 
 use kubernetes_rs_client::http::ApiClient;
+use kubernetes_rs_common::resources::{EndpointSlice, Service};
 use kubernetes_rs_storage::api_storage::ApiStorage;
 use kubernetes_rs_storage::{Storage, StorageBackend};
 use proxy::KubeProxy;
@@ -135,7 +137,7 @@ pub async fn run_with_diagnostics(
     config: KubeProxyConfig,
     diagnostics: serve_metrics::DiagnosticsOptions,
 ) -> anyhow::Result<()> {
-    run_proxy(storage, config, diagnostics).await
+    run_proxy(storage, None, config, diagnostics).await
 }
 
 /// Run as an API client with explicit diagnostic listener options.
@@ -144,7 +146,8 @@ pub async fn run_with_api_and_diagnostics(
     config: KubeProxyConfig,
     diagnostics: serve_metrics::DiagnosticsOptions,
 ) -> anyhow::Result<()> {
-    run_proxy(Arc::new(ApiStorage::new(client)), config, diagnostics).await
+    let storage = Arc::new(ApiStorage::new(Arc::clone(&client)));
+    run_proxy(storage, Some(client), config, diagnostics).await
 }
 
 /// Port of the `watchPodCIDRs` wait in `newNodeManager`
@@ -184,6 +187,8 @@ async fn wait_for_node_pod_cidrs<S: Storage + Send + Sync>(
 /// logic runs against either a real `StorageBackend` or [`ApiStorage`].
 async fn run_proxy<S: Storage + Send + Sync + 'static>(
     storage: Arc<S>,
+    // The informers list and watch through it when there is one.
+    api: Option<Arc<ApiClient>>,
     mut config: KubeProxyConfig,
     diagnostics: serve_metrics::DiagnosticsOptions,
 ) -> anyhow::Result<()> {
@@ -342,10 +347,14 @@ async fn run_proxy<S: Storage + Send + Sync + 'static>(
                 let proxy = Arc::clone(&proxy);
                 let health = health.clone();
                 async move {
-                    match proxy.lock().await.sync().await {
+                    let mut proxy = proxy.lock().await;
+                    match proxy.sync_proxy_rules().await {
                         Ok(()) => {
-                            // Updated only after successful dataplane sync (proxier.go:1521-1522).
-                            health.updated("IPv4");
+                            // Updated only after successful dataplane sync (proxier.go:1521-1522);
+                            // an uninitialized proxier syncs nothing (:752-756).
+                            if proxy.is_initialized() {
+                                health.updated("IPv4");
+                            }
                             Ok(())
                         }
                         Err(e) => {
@@ -434,7 +443,7 @@ async fn run_proxy<S: Storage + Send + Sync + 'static>(
     // not postpone BindAddressHardFail.
     let node_name = config.node_name.clone();
     tokio::select! {
-        result = run_loop(storage, config, health, run_now) => result,
+        result = run_loop(storage, api, kube_proxy, config, health, run_now) => result,
         error = lifecycle_events::listener_failure(
             &event_recorder, &node_name, healthz_failed, metrics_failed,
         ) => Err(error),
@@ -443,6 +452,8 @@ async fn run_proxy<S: Storage + Send + Sync + 'static>(
 
 async fn run_loop<S: Storage + Send + Sync + 'static>(
     storage: Arc<S>,
+    api: Option<Arc<ApiClient>>,
+    kube_proxy: Arc<tokio::sync::Mutex<proxy::KubeProxy<S>>>,
     config: KubeProxyConfig,
     health: serve_metrics::ProxyHealthServer,
     run_now: Arc<dyn Fn() + Send + Sync>,
@@ -502,17 +513,86 @@ async fn run_loop<S: Storage + Send + Sync + 'static>(
     let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
         .expect("install SIGTERM handler");
 
-    let watches = watches::watch_loop(
-        |prefix| storage.watch(prefix),
-        move || run_now(),
+    let handler = ProxierHandler {
+        proxy: kube_proxy,
         request_sync,
+        run_now,
+    };
+    let services = informers::list_watch::<S, Service>(
+        &storage,
+        api.as_ref(),
+        "/registry/services/",
+        "/api/v1/services",
+    );
+    let slices = informers::list_watch::<S, EndpointSlice>(
+        &storage,
+        api.as_ref(),
+        "/registry/endpointslices/",
+        "/apis/discovery.k8s.io/v1/endpointslices",
+    );
+    let informers = futures::future::join(
+        informers::run_informer(services, informers::service_key, &handler),
+        informers::run_informer(slices, informers::endpoint_slice_key, &handler),
     );
     tokio::select! {
-        never = watches => match never {},
+        (never, _) = informers => match never {},
         _ = tokio::signal::ctrl_c() => info!("Received SIGINT — shutting down"),
         _ = sigterm.recv() => info!("Received SIGTERM — shutting down"),
     }
     Ok(())
+}
+
+/// The proxier as the informers' event handler.
+struct ProxierHandler<S: Storage, R: Fn() + Send + Sync> {
+    proxy: Arc<tokio::sync::Mutex<proxy::KubeProxy<S>>>,
+    /// `Proxier.Sync`.
+    request_sync: R,
+    run_now: Arc<dyn Fn() + Send + Sync>,
+}
+
+impl<S, R> informers::Handler<Service> for ProxierHandler<S, R>
+where
+    S: Storage + Send + Sync + 'static,
+    R: Fn() + Send + Sync,
+{
+    async fn on_change(&self, (old, new): informers::Change<Service>) {
+        if self
+            .proxy
+            .lock()
+            .await
+            .on_service(old.as_ref(), new.as_ref())
+        {
+            (self.request_sync)();
+        }
+    }
+
+    async fn on_synced(&self) {
+        self.proxy.lock().await.on_services_synced();
+        // `OnServiceSynced` syncs unconditionally (proxier.go:576-577).
+        (self.run_now)();
+    }
+}
+
+impl<S, R> informers::Handler<EndpointSlice> for ProxierHandler<S, R>
+where
+    S: Storage + Send + Sync + 'static,
+    R: Fn() + Send + Sync,
+{
+    async fn on_change(&self, (old, new): informers::Change<EndpointSlice>) {
+        if self
+            .proxy
+            .lock()
+            .await
+            .on_endpoint_slice(old.as_ref(), new.as_ref())
+        {
+            (self.request_sync)();
+        }
+    }
+
+    async fn on_synced(&self) {
+        self.proxy.lock().await.on_endpoint_slices_synced();
+        (self.run_now)();
+    }
 }
 
 /// `proxyutil.FullSyncPeriod` (pkg/proxy/util/utils.go): the longest a proxier

@@ -3,6 +3,9 @@
 //! `conntrack_linux.go`, tested without root against a mock handler.
 use kubernetes_rs_common::resources::{EndpointSlice, Service};
 use kubernetes_rs_kube_proxy::conntrack::*;
+use kubernetes_rs_kube_proxy::endpointslice_cache::endpoints_map_from_slices;
+use kubernetes_rs_kube_proxy::iptables;
+use kubernetes_rs_kube_proxy::service_map::service_port_map_from_services;
 use std::net::IpAddr;
 
 fn nla(ty: u16, nested: bool, value: &[u8]) -> Vec<u8> {
@@ -288,7 +291,9 @@ fn conntrack_cleanup_netlink_service_infos_from_objects() {
                       {"addresses": ["10.244.0.6"], "conditions": {"serving": false}},
                       {"addresses": ["10.244.0.5"]}]
     }))];
-    let infos = service_conntrack_infos(&services, &slices, IpFamily::IPv4);
+    let service_map = service_port_map_from_services(&services, iptables::IpFamily::V4);
+    let endpoints_map = endpoints_map_from_slices("n", "IPv4", &slices);
+    let infos = service_conntrack_infos(&service_map, &endpoints_map, IpFamily::IPv4);
     assert_eq!(infos.len(), 1, "ExternalName is skipped");
     let i = &infos[0];
     assert_eq!(
@@ -304,7 +309,7 @@ fn conntrack_cleanup_netlink_service_infos_from_objects() {
     assert_eq!(i.endpoints.len(), 2, "duplicate endpoint collapsed");
     assert!(i.endpoints.iter().any(|e| e.port == 5353 && e.serving));
     assert!(i.endpoints.iter().any(|e| !e.serving));
-    assert!(service_conntrack_infos(&services, &slices, IpFamily::IPv6).is_empty());
+    assert!(service_conntrack_infos(&service_map, &endpoints_map, IpFamily::IPv6).is_empty());
 }
 
 #[test]

@@ -1,4 +1,4 @@
-use anyhow::{Context, Result};
+use anyhow::Result;
 use kubernetes_rs_common::resources::{EndpointSlice, Service};
 use kubernetes_rs_storage::Storage;
 use std::collections::{BTreeMap, BTreeSet};
@@ -6,14 +6,15 @@ use std::net::IpAddr;
 use std::sync::Arc;
 use tracing::{debug, error, info};
 
+use crate::changes::ProxyChanges;
 use crate::conntrack::{
     clean_stale_entries, new_conntracker, service_conntrack_infos, ConntrackInterface,
     IpFamily as ConntrackFamily, ServiceConntrackInfo,
 };
-use crate::endpointslice_cache::{EndpointsMap, NamespacedName, ServicePortName};
-use crate::iptables::{IpFamily, IptablesManager};
+use crate::endpoints_map::UpdateEndpointsMapResult;
+use crate::endpointslice_cache::NamespacedName;
+use crate::iptables::IptablesManager;
 use crate::service_health::ServiceHealthServer;
-use crate::service_map::ServicePortMap;
 
 /// The `ip_family` label of the (IPv4-only) proxier.
 const IP_FAMILY_LABEL: &str = "IPv4";
@@ -89,6 +90,18 @@ fn record_sync_success(no_local: crate::proxier_rules::NoLocalEndpoints) {
     );
 }
 
+/// `NetworkProgrammingLatency` for every trigger time of the applied changes
+/// (iptables/proxier.go:1509-1516).
+fn observe_network_programming(result: &UpdateEndpointsMapResult) {
+    let latency = crate::serve_metrics::kube_proxy_metrics()
+        .network_programming_latency
+        .with_label_values(&[IP_FAMILY_LABEL]);
+    let now = chrono::Utc::now();
+    for time in result.last_change_trigger_times.values().flatten() {
+        latency.observe((now - *time).num_microseconds().unwrap_or(i64::MAX) as f64 / 1e6);
+    }
+}
+
 /// `proxyutil.FullSyncPeriod` (pkg/proxy/util/utils.go:41).
 const FULL_SYNC_PERIOD: std::time::Duration = std::time::Duration::from_secs(60 * 60);
 
@@ -108,51 +121,11 @@ fn full_sync_due(
 /// (pkg/proxy/config/config.go:513-516).
 const LABEL_TOPOLOGY_ZONE: &str = "topology.kubernetes.io/zone";
 
-/// `apis.LabelServiceProxyName` (pkg/proxy/apis/well_known_labels.go:22).
-const LABEL_SERVICE_PROXY_NAME: &str = "service.kubernetes.io/service-proxy-name";
-/// `v1.IsHeadlessService` (core/v1/well_known_labels.go:64).
-const LABEL_HEADLESS_SERVICE: &str = "service.kubernetes.io/headless";
-
-/// `!service.kubernetes.io/service-proxy-name,!service.kubernetes.io/headless`.
-fn proxied(labels: Option<&std::collections::HashMap<String, String>>) -> bool {
-    labels.is_none_or(|l| {
-        !l.contains_key(LABEL_SERVICE_PROXY_NAME) && !l.contains_key(LABEL_HEADLESS_SERVICE)
-    })
-}
-
-/// The state the rules were last restored from, to tell which services a
-/// partial sync has to write.
+/// The Node facts the rules were last restored with: a change to them is a
+/// full sync.
 struct SyncedState {
-    services: ServicePortMap,
-    endpoints: EndpointsMap,
     zone: Option<String>,
     node_ip: Option<IpAddr>,
-}
-
-/// `serviceUpdateResult.UpdatedServices` plus
-/// `endpointUpdateResult.UpdatedServices` (proxier.go:760-761). This proxier
-/// re-lists on every sync instead of tracking watch events, so the changed
-/// services are those whose map entries differ.
-fn updated_services(
-    previous: &SyncedState,
-    services: &ServicePortMap,
-    endpoints: &EndpointsMap,
-) -> BTreeSet<NamespacedName> {
-    fn changed<V: PartialEq>(
-        previous: &BTreeMap<ServicePortName, V>,
-        current: &BTreeMap<ServicePortName, V>,
-        out: &mut BTreeSet<NamespacedName>,
-    ) {
-        for name in previous.keys().chain(current.keys()) {
-            if previous.get(name) != current.get(name) {
-                out.insert(name.namespaced_name.clone());
-            }
-        }
-    }
-    let mut updated = BTreeSet::new();
-    changed(&previous.services, services, &mut updated);
-    changed(&previous.endpoints, endpoints, &mut updated);
-    updated
 }
 
 /// KubeProxy manages service networking through iptables rules.
@@ -186,17 +159,14 @@ pub struct KubeProxy<S: Storage> {
     /// `proxier.conntrack` (iptables/proxier.go): the conntrack table
     /// interface. `None` disables stale-entry cleanup.
     conntrack: Option<SharedConntrack>,
-    /// Serving UDP endpoints per service port at the last cleanup, to decide
-    /// `ConntrackCleanupRequired` (see [`Self::reconcile_conntrack`]).
-    last_udp_endpoints: Option<UdpEndpoints>,
+    /// What the informers reported (`serviceChanges`, `endpointsChanges`,
+    /// `svcPortMap`, `endpointsMap`).
+    changes: ProxyChanges,
 }
 
 /// A conntrack interface shared with the blocking task that runs the netlink
 /// round trips.
 type SharedConntrack = Arc<std::sync::Mutex<Box<dyn ConntrackInterface + Send>>>;
-/// `(cluster IP, port)` of a UDP service port -> its endpoints.
-type UdpEndpoints = BTreeMap<(IpAddr, u16), BTreeSet<(IpAddr, u16, bool)>>;
-
 impl<S: Storage> KubeProxy<S> {
     pub fn new(storage: Arc<S>, node_name: String) -> Result<Self> {
         Self::new_with_nodeport_addresses(storage, node_name, &[], true)
@@ -216,6 +186,7 @@ impl<S: Storage> KubeProxy<S> {
         Ok(Self {
             storage,
             iptables,
+            changes: ProxyChanges::new(&node_name),
             node_name,
             last_sync_hash: 0,
             force_sync: Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -225,7 +196,6 @@ impl<S: Storage> KubeProxy<S> {
             bind_ip: None,
             service_health_server: None,
             conntrack: Some(Arc::new(std::sync::Mutex::new(Box::new(new_conntracker())))),
-            last_udp_endpoints: None,
         })
     }
 
@@ -252,37 +222,18 @@ impl<S: Storage> KubeProxy<S> {
         self.conntrack = Some(Arc::new(std::sync::Mutex::new(ct)));
     }
 
-    /// The end of `syncProxyRules` (iptables/proxier.go:1536-1539): when any
-    /// UDP service port changed endpoints, clear the stale conntrack entries
-    /// of UDP Services.
-    ///
-    /// `endpointUpdateResult.ConntrackCleanupRequired`
-    /// (endpointschangetracker.go:212-230) is derived from the change tracker;
-    /// this proxier re-lists every sync, so it is derived by comparing the UDP
-    /// service ports' endpoints with those of the previous cleanup instead
-    /// (the first sync counts as a change, as every endpoint is new then).
-    async fn reconcile_conntrack(&mut self, services: &[Service], slices: &[EndpointSlice]) {
+    /// The end of `syncProxyRules` (iptables/proxier.go:1536-1539): clear the
+    /// stale conntrack entries of UDP Services. Called when a UDP service
+    /// port changed endpoints (`ConntrackCleanupRequired`).
+    async fn reconcile_conntrack(&mut self) {
         let Some(ct) = self.conntrack.clone() else {
             return;
         };
-        let infos = service_conntrack_infos(services, slices, ConntrackFamily::IPv4);
-        let current: UdpEndpoints = infos
-            .iter()
-            .filter(|i| i.protocol == "UDP")
-            .map(|i| {
-                (
-                    (i.cluster_ip, i.port),
-                    i.endpoints
-                        .iter()
-                        .map(|e| (e.ip, e.port, e.serving))
-                        .collect(),
-                )
-            })
-            .collect();
-        if self.last_udp_endpoints.as_ref() == Some(&current) {
-            return;
-        }
-        self.last_udp_endpoints = Some(current);
+        let infos = service_conntrack_infos(
+            &self.changes.service_map,
+            &self.changes.endpoints_map,
+            ConntrackFamily::IPv4,
+        );
         let run = move |infos: Vec<ServiceConntrackInfo>| {
             // A poisoned lock only means an earlier cleanup panicked.
             let mut ct = ct.lock().unwrap_or_else(|e| e.into_inner());
@@ -323,27 +274,24 @@ impl<S: Storage> KubeProxy<S> {
     /// service healthchecks. The endpoints list might include services that
     /// are not "OnlyLocal", but the services list will not, and the
     /// serviceHealthServer will just drop those endpoints.
-    fn sync_service_health(&self, services: &[Service], slices: &[EndpointSlice]) {
+    fn sync_service_health(&self) {
         let Some(server) = &self.service_health_server else {
             return;
         };
-        let family = IpFamily::V4;
-        let service_port_map = crate::service_map::service_port_map_from_services(services, family);
-        let healthcheck_ports = crate::service_map::health_check_node_ports(&service_port_map)
-            .into_iter()
-            .map(|(nsn, port)| {
-                (
-                    crate::service_health::NamespacedName::new(nsn.namespace, nsn.name),
-                    port,
-                )
-            })
-            .collect();
+        let healthcheck_ports =
+            crate::service_map::health_check_node_ports(&self.changes.service_map)
+                .into_iter()
+                .map(|(nsn, port)| {
+                    (
+                        crate::service_health::NamespacedName::new(nsn.namespace, nsn.name),
+                        port,
+                    )
+                })
+                .collect();
         if let Err(err) = server.sync_services(&healthcheck_ports) {
             error!("Error syncing healthcheck services: {err}");
         }
-        let endpoints_map =
-            crate::endpointslice_cache::endpoints_map_from_slices(&self.node_name, "IPv4", slices);
-        let local = crate::endpoints_map::local_ready_endpoints(&endpoints_map)
+        let local = crate::endpoints_map::local_ready_endpoints(&self.changes.endpoints_map)
             .into_iter()
             .map(|(nsn, count)| {
                 (
@@ -357,8 +305,40 @@ impl<S: Storage> KubeProxy<S> {
         }
     }
 
-    /// Sync all services and their endpoints
-    pub async fn sync(&mut self) -> Result<()> {
+    /// `OnServiceUpdate`; true when a sync is due.
+    pub(crate) fn on_service(&mut self, old: Option<&Service>, new: Option<&Service>) -> bool {
+        self.changes.on_service(old, new)
+    }
+
+    /// `OnEndpointSliceUpdate`; true when a sync is due.
+    pub(crate) fn on_endpoint_slice(
+        &mut self,
+        old: Option<&EndpointSlice>,
+        new: Option<&EndpointSlice>,
+    ) -> bool {
+        self.changes.on_endpoint_slice(old, new)
+    }
+
+    pub(crate) fn on_services_synced(&mut self) {
+        self.changes.on_services_synced();
+    }
+
+    pub(crate) fn on_endpoint_slices_synced(&mut self) {
+        self.changes.on_endpoint_slices_synced();
+    }
+
+    pub(crate) fn is_initialized(&self) -> bool {
+        self.changes.is_initialized()
+    }
+
+    /// `syncProxyRules`: apply the changes the informers reported and program
+    /// the rules.
+    pub async fn sync_proxy_rules(&mut self) -> Result<()> {
+        // proxier.go:752-756: nothing is programmed from a partial view.
+        if !self.is_initialized() {
+            debug!("Not syncing iptables until Services and EndpointSlices have been received");
+            return Ok(());
+        }
         info!("Starting kube-proxy sync");
         // `start := time.Now()` (iptables/proxier.go:735).
         let start = std::time::Instant::now();
@@ -380,59 +360,18 @@ impl<S: Storage> KubeProxy<S> {
             ),
         };
 
-        // Upstream syncs from the Service and EndpointSlice informers only
-        // (cmd/kube-proxy/app/server.go:563-600): it reads no Endpoints.
-        let mut services: Vec<Service> = self
-            .storage
-            .list("/registry/services/")
-            .await
-            .context("Failed to list services")?;
-        // A failed list never empties upstream's EndpointSliceCache, so the
-        // sync fails rather than render services without endpoints.
-        let mut all_endpointslices: Vec<EndpointSlice> = self
-            .storage
-            .list("/registry/endpointslices/")
-            .await
-            .context("Failed to list endpointslices")?;
-        // The informers' label selector (server.go:563-579): objects of another
-        // service proxy, and of headless services, are not ours to program.
-        // The Service informer also selects `spec.clusterIP!=None` (:590-595).
-        services.retain(|s| {
-            proxied(s.metadata.labels.as_ref()) && s.spec.cluster_ip.as_deref() != Some("None")
-        });
-        all_endpointslices.retain(|s| proxied(s.metadata.labels.as_ref()));
+        let (service_update, endpoint_update) = self.changes.apply();
 
-        debug!(
-            "Kube-proxy sync: {} services, {} endpointslices",
-            services.len(),
-            all_endpointslices.len()
-        );
-
-        // Compute an ORDER-INDEPENDENT hash of the current state.
-        // Services and slices come back from etcd in arbitrary order,
-        // so we must use a commutative hash (XOR of per-item hashes) to
-        // avoid false "changed" detections that cause unnecessary flush+rebuild.
-        // K8s uses atomic iptables-restore; we skip no-op syncs instead.
+        // Everything the renderer reads from the two maps (both deterministic
+        // BTreeMaps); the Node facts are added below.
         use std::hash::{Hash, Hasher};
 
-        let mut current_hash: u64 = 0;
-        current_hash ^= services.len() as u64;
-        current_hash ^= (all_endpointslices.len() as u64).wrapping_mul(37);
-        // Everything the renderer reads: the Service port map (ClusterIP,
-        // ports, affinity, external IPs, LB VIPs and source ranges, traffic
-        // policies, health check port) and the endpoint map (readiness,
-        // locality), both deterministic BTreeMaps.
-        let svc_port_map =
-            crate::service_map::service_port_map_from_services(&services, IpFamily::V4);
-        let ep_map = crate::endpointslice_cache::endpoints_map_from_slices(
-            &self.node_name,
-            "IPv4",
-            &all_endpointslices,
-        );
-        let mut maps_hash = std::collections::hash_map::DefaultHasher::new();
-        format!("{svc_port_map:?}").hash(&mut maps_hash);
-        format!("{ep_map:?}").hash(&mut maps_hash);
-        current_hash ^= maps_hash.finish();
+        let mut current_hash: u64 = {
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            format!("{:?}", self.changes.service_map).hash(&mut h);
+            format!("{:?}", self.changes.endpoints_map).hash(&mut h);
+            h.finish()
+        };
         let node = self
             .storage
             .get::<kubernetes_rs_common::resources::Node>(&format!(
@@ -476,9 +415,13 @@ impl<S: Storage> KubeProxy<S> {
         let do_full_sync = latency.full;
         if !do_full_sync && current_hash == self.last_sync_hash {
             debug!("Kube-proxy: state unchanged, skipping sync");
-            // The previous sync succeeded; upstream re-reports health state
-            // on every sync (iptables/proxier.go:1527-1535).
-            self.sync_service_health(&services, &all_endpointslices);
+            // The previous sync succeeded; upstream still observes the
+            // changes and reports health state (iptables/proxier.go:1509-1539).
+            observe_network_programming(&endpoint_update);
+            self.sync_service_health();
+            if endpoint_update.conntrack_cleanup_required {
+                self.reconcile_conntrack().await;
+            }
             return Ok(());
         }
 
@@ -502,9 +445,16 @@ impl<S: Storage> KubeProxy<S> {
         }
 
         // proxier.go:912-918.
-        let total_endpoints: usize = svc_port_map
+        let total_endpoints: usize = self
+            .changes
+            .service_map
             .keys()
-            .map(|name| ep_map.get(name).map_or(0, |eps| eps.len()))
+            .map(|name| {
+                self.changes
+                    .endpoints_map
+                    .get(name)
+                    .map_or(0, |eps| eps.len())
+            })
             .sum();
         self.large_cluster_mode = total_endpoints > LARGE_CLUSTER_ENDPOINTS_THRESHOLD;
         self.iptables
@@ -517,18 +467,23 @@ impl<S: Storage> KubeProxy<S> {
         //
         // Build all rules in memory, then apply atomically.
         info!(
-            "Kube-proxy sync: {} services, {} endpoint entries",
-            services.len(),
+            "Kube-proxy sync: {} service ports, {} endpoint entries",
+            self.changes.service_map.len(),
             total_endpoints
         );
-        let updated = self
-            .last_synced
-            .as_ref()
-            .filter(|_| !do_full_sync)
-            .map(|previous| updated_services(previous, &svc_port_map, &ep_map));
+        // `serviceUpdateResult.UpdatedServices` and
+        // `endpointUpdateResult.UpdatedServices`, for a partial sync.
+        let updated = (!do_full_sync).then(|| {
+            service_update
+                .updated_services
+                .iter()
+                .chain(&endpoint_update.updated_services)
+                .cloned()
+                .collect::<BTreeSet<NamespacedName>>()
+        });
         let input = self.iptables.build_restore_input(
-            &svc_port_map,
-            &ep_map,
+            &self.changes.service_map,
+            &self.changes.endpoints_map,
             &topology_labels,
             &self.node_name,
             updated.as_ref(),
@@ -571,23 +526,20 @@ impl<S: Storage> KubeProxy<S> {
             self.last_full_sync = Some(std::time::Instant::now());
         }
 
-        self.last_synced = Some(SyncedState {
-            services: svc_port_map,
-            endpoints: ep_map,
-            zone,
-            node_ip,
-        });
+        self.last_synced = Some(SyncedState { zone, node_ip });
 
         // iptables/proxier.go:1519-1524: the no-local-endpoints gauges and the
         // last-sync timestamp are only updated after a successful restore.
+        observe_network_programming(&endpoint_update);
         record_sync_success(input.no_local);
 
         // iptables/proxier.go:1527-1535, after Healthz.Updated.
-        self.sync_service_health(&services, &all_endpointslices);
+        self.sync_service_health();
 
         // iptables/proxier.go:1536-1539.
-        self.reconcile_conntrack(&services, &all_endpointslices)
-            .await;
+        if endpoint_update.conntrack_cleanup_required {
+            self.reconcile_conntrack().await;
+        }
 
         debug!("Kube-proxy sync completed");
         Ok(())
@@ -602,22 +554,17 @@ impl<S: Storage> Drop for KubeProxy<S> {
 
 #[cfg(test)]
 mod tests {
-    /// The observation is deferred upstream (iptables/proxier.go:752-758), so
-    /// a sync that fails on a storage read is observed too.
+    /// `isInitialized` (iptables/proxier.go:752-756): nothing is programmed
+    /// until both informers have synced.
     #[tokio::test]
-    async fn a_sync_failing_on_a_storage_read_is_observed() {
-        use kubernetes_rs_storage::Storage;
+    async fn nothing_is_synced_before_both_informers_have_synced() {
         let storage = std::sync::Arc::new(kubernetes_rs_storage::memory::MemoryStorage::new());
-        storage
-            .create(
-                "/registry/services/default/bad",
-                &serde_json::json!({"spec": 5}),
-            )
-            .await
-            .unwrap();
         let mut proxy = super::KubeProxy {
             storage,
-            iptables: crate::iptables::IptablesManager::for_testing(false),
+            // A sync would fail: there is no such command.
+            iptables: crate::iptables::IptablesManager::for_testing(false)
+                .with_iptables_command("/nonexistent")
+                .with_restore_command("/nonexistent"),
             node_name: "n".into(),
             last_sync_hash: 0,
             force_sync: Default::default(),
@@ -627,49 +574,13 @@ mod tests {
             bind_ip: None,
             service_health_server: None,
             conntrack: None,
-            last_udp_endpoints: None,
+            changes: crate::changes::ProxyChanges::new("n"),
         };
-        let latency = crate::serve_metrics::kube_proxy_metrics()
-            .sync_proxy_rules_latency
-            .with_label_values(&[IP_FAMILY_LABEL]);
-        let before = latency.get_sample_count();
-        assert!(proxy.sync().await.is_err());
-        assert!(latency.get_sample_count() > before);
-    }
-
-    /// Upstream kube-proxy has no Endpoints informer (cmd/kube-proxy/app/
-    /// server.go, `Run`), and syncs from the EndpointSliceCache, which a
-    /// failed list never empties. So a sync reads no Endpoints, and one that
-    /// cannot read the slices fails rather than render services without any.
-    #[tokio::test]
-    async fn a_sync_reads_endpointslices_only_and_fails_without_them() {
-        use kubernetes_rs_storage::Storage;
-        let storage = std::sync::Arc::new(kubernetes_rs_storage::memory::MemoryStorage::new());
-        for key in [
-            "/registry/endpoints/default/bad",
-            "/registry/endpointslices/default/bad",
-        ] {
-            storage
-                .create(key, &serde_json::json!({"endpoints": 5, "subsets": 5}))
-                .await
-                .unwrap();
-        }
-        let mut proxy = super::KubeProxy {
-            storage,
-            iptables: crate::iptables::IptablesManager::for_testing(false),
-            node_name: "n".into(),
-            last_sync_hash: 0,
-            force_sync: Default::default(),
-            last_full_sync: None,
-            large_cluster_mode: false,
-            last_synced: None,
-            bind_ip: None,
-            service_health_server: None,
-            conntrack: None,
-            last_udp_endpoints: None,
-        };
-        let err = proxy.sync().await.expect_err("unreadable slices");
-        assert_eq!(err.to_string(), "Failed to list endpointslices");
+        proxy.sync_proxy_rules().await.expect("nothing to do");
+        proxy.on_services_synced();
+        proxy.sync_proxy_rules().await.expect("still waiting");
+        proxy.on_endpoint_slices_synced();
+        assert!(proxy.sync_proxy_rules().await.is_err());
     }
 
     /// proxier.go:740-742: the periodic full sync is skipped in large cluster
@@ -700,7 +611,7 @@ mod tests {
             bind_ip: None,
             service_health_server: None,
             conntrack: None,
-            last_udp_endpoints: None,
+            changes: crate::changes::ProxyChanges::new("n"),
         };
         for unset in ["", "0.0.0.0", "::", "2001:db8::1"] {
             proxy.set_bind_address(unset);

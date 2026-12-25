@@ -17,6 +17,7 @@ use tracing::{debug, error};
 
 use crate::endpointslice_cache::{NamespacedName, ServicePortName};
 use crate::iptables::{cluster_ip_for_family, IpFamily};
+use crate::serve_metrics::kube_proxy_metrics;
 
 /// `DefaultClientIPServiceAffinitySeconds` (pkg/apis/core/v1/defaults.go):
 /// kube-apiserver always fills `sessionAffinityConfig` for ClientIP affinity,
@@ -317,6 +318,8 @@ impl ServiceChangeTracker {
         let Some(svc) = current.or(previous) else {
             return false;
         };
+        let metrics = kube_proxy_metrics();
+        metrics.service_changes_total.inc();
         let name = NamespacedName {
             namespace: svc.metadata.namespace.clone().unwrap_or_default(),
             name: svc.metadata.name.clone(),
@@ -345,6 +348,7 @@ impl ServiceChangeTracker {
                 change.current.as_ref().map_or(0, |m| m.len())
             );
         }
+        metrics.service_changes_pending.set(self.items.len() as i64);
         !self.items.is_empty()
     }
 
@@ -356,6 +360,7 @@ impl ServiceChangeTracker {
     /// `ServicePortMap.Update(sct)`: apply and clear the pending changes.
     pub fn apply(&mut self, sm: &mut ServicePortMap) -> UpdateServiceMapResult {
         let mut result = UpdateServiceMapResult::default();
+        kube_proxy_metrics().service_changes_pending.set(0);
         for (nn, change) in std::mem::take(&mut self.items) {
             let previous = change.previous.unwrap_or_default();
             let current = change.current.unwrap_or_default();
@@ -411,10 +416,9 @@ fn service_to_service_map(service: &Service, family: IpFamily) -> Option<Service
     Some(map)
 }
 
-/// Full-snapshot `ServicePortMap` for a list of Services (what the proxier
-/// computes on every sync, where the tracker upstream relies on watch
-/// events to accumulate). Services that upstream skips are absent; the map
-/// only contains proxied ports.
+/// Full-snapshot `ServicePortMap` for a list of Services, for callers without
+/// a [`ServiceChangeTracker`] (tests and test adapters; the proxier tracks
+/// watch events). Services that upstream skips are absent.
 pub fn service_port_map_from_services(services: &[Service], family: IpFamily) -> ServicePortMap {
     let mut map = ServicePortMap::new();
     for svc in services {

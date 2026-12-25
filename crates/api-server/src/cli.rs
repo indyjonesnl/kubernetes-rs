@@ -677,6 +677,17 @@ pub fn spawn_stop_signal_handler(stop: kubernetes_rs_middleware::lifecycle::Life
     });
 }
 
+/// The end of [`run_cli`] when the stop signal ended its startup.
+async fn stopped_during_startup(
+    cfg: &crate::lifecycle::ShutdownConfig,
+    stop: kubernetes_rs_middleware::lifecycle::LifecycleSignal,
+) -> Result<()> {
+    crate::lifecycle::lifecycle()
+        .terminate_before_serving(cfg, stop)
+        .await
+        .map_err(anyhow::Error::msg)
+}
+
 /// `ServerRunOptions.Validate` for the shutdown options
 /// (server/options/server_run_options.go:220-226).
 pub fn validate_shutdown_options(args: &Args) -> Result<()> {
@@ -1174,7 +1185,13 @@ pub async fn run_cli() -> Result<()> {
 
     let crd_controllers: Arc<registry::apiextensions::controller_queue::CrdControllers> =
         Default::default();
-    crate::startup::register_post_start_hooks(
+    let shutdown_cfg = crate::lifecycle::ShutdownConfig::from_flags(
+        args.shutdown_delay_duration,
+        args.shutdown_send_retry_after,
+        args.shutdown_watch_termination_grace_period,
+        args.request_timeout,
+    );
+    let registration = crate::startup::register_post_start_hooks(
         storage.clone(),
         api_port,
         service_ranges.api_server_service_ip(),
@@ -1191,8 +1208,13 @@ pub async fn run_cli() -> Result<()> {
                 registry::apiextensions::customresourcedefinition::start_controllers(s, c);
             }
         },
-    )
-    .await;
+    );
+    if crate::lifecycle::start_unless_stopped(&shutdown_cfg, stop.clone(), registration)
+        .await
+        .is_none()
+    {
+        return stopped_during_startup(&shutdown_cfg, stop).await;
+    }
 
     crate::upgrade_aware::set_reject_forwarding_redirects(
         args.aggregator_reject_forwarding_redirect,
@@ -1315,7 +1337,13 @@ pub async fn run_cli() -> Result<()> {
     // The ClusterIP and NodePort repair loops; startup waits for their
     // first passes. The ClusterIP repair also creates the IPAddress of
     // every Service stored without one.
-    bootstrap::start_service_ip_repair_controllers(&state).await?;
+    let repairs = bootstrap::start_service_ip_repair_controllers(&state);
+    let Some(repairs) =
+        crate::lifecycle::start_unless_stopped(&shutdown_cfg, stop.clone(), repairs).await
+    else {
+        return stopped_during_startup(&shutdown_cfg, stop).await;
+    };
+    repairs?;
 
     // Build router
     // `Config.ShutdownSendRetryAfter` / `ShutdownWatchTerminationGracePeriod`
@@ -1364,12 +1392,6 @@ pub async fn run_cli() -> Result<()> {
 
     // `RunWithContext`'s [graceful-termination] sequence
     // (server/genericapiserver.go:525-700), started on SIGTERM/SIGINT.
-    let shutdown_cfg = crate::lifecycle::ShutdownConfig::from_flags(
-        args.shutdown_delay_duration,
-        args.shutdown_send_retry_after,
-        args.shutdown_watch_termination_grace_period,
-        args.request_timeout,
-    );
     let listener_stopped =
         kubernetes_rs_middleware::lifecycle::LifecycleSignal::new("ListenerStopped");
     let lifecycle = crate::lifecycle::lifecycle();

@@ -277,3 +277,43 @@ async fn tls_goaway_chance_stalled_handshake_is_reaped_after_five_seconds() {
     )
     .await;
 }
+
+/// The removal of the `kubernetes` endpoint is registered before anything can
+/// write it, so a startup abandoned at any point still removes it
+/// (pkg/controlplane/instance.go:364-367).
+#[tokio::test]
+async fn the_endpoint_removal_is_registered_before_the_bootstrap_writes() {
+    use kubernetes_rs_api_server::{bootstrap, lifecycle, startup};
+    let dir = tempfile::tempdir().unwrap();
+    let storage = std::sync::Arc::new(
+        kubernetes_rs_storage::StorageBackend::new(kubernetes_rs_storage::StorageConfig::Sqlite {
+            path: dir.path().join("db").display().to_string(),
+        })
+        .await
+        .unwrap(),
+    );
+    let startup = startup::register_post_start_hooks(
+        storage,
+        6443,
+        "10.96.0.1".parse().unwrap(),
+        bootstrap::AdvertiseAddress::new(None, "127.0.0.1:6443"),
+        vec!["10.96.0.0/12".to_string()],
+        startup::ClusterAuthnInputs {
+            ca_cert_pem: None,
+            client_ca_file: None,
+            request_header: None,
+        },
+        |_| {},
+    );
+    // One poll: as far as the first wait for storage.
+    let mut startup = std::pin::pin!(startup);
+    assert!(futures::poll!(&mut startup).is_pending());
+    let again = lifecycle::lifecycle().pre_shutdown_hooks.add(
+        bootstrap::STOP_KUBERNETES_SERVICE_CONTROLLER_HOOK,
+        || async { Ok(()) },
+    );
+    assert!(
+        again.is_err_and(|e| e.contains("already registered")),
+        "no pre-shutdown hook before the first write"
+    );
+}

@@ -527,6 +527,14 @@ pub fn install_server_options(config: &ApiServerConfig) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The end of [`run`] when the stop signal ended its startup.
+async fn stopped_during_startup(config: &ApiServerConfig) -> anyhow::Result<()> {
+    lifecycle::lifecycle()
+        .terminate_before_serving(&config.shutdown, config.stop.clone())
+        .await
+        .map_err(anyhow::Error::msg)
+}
+
 /// Run the API server component.
 ///
 /// This is the main entry point for embedding the API server in the all-in-one binary.
@@ -626,7 +634,7 @@ pub async fn run(storage: Arc<StorageBackend>, mut config: ApiServerConfig) -> a
     flow_control_filter::register_object_count_tracker_hook_without_apf(post_start_hooks::global());
     let crd_controllers: Arc<registry::apiextensions::controller_queue::CrdControllers> =
         Default::default();
-    startup::register_post_start_hooks(
+    let registration = startup::register_post_start_hooks(
         storage.clone(),
         api_port,
         service_ranges.api_server_service_ip(),
@@ -643,8 +651,13 @@ pub async fn run(storage: Arc<StorageBackend>, mut config: ApiServerConfig) -> a
                 registry::apiextensions::customresourcedefinition::start_controllers(s, c);
             }
         },
-    )
-    .await;
+    );
+    if lifecycle::start_unless_stopped(&config.shutdown, config.stop.clone(), registration)
+        .await
+        .is_none()
+    {
+        return stopped_during_startup(&config).await;
+    }
 
     // `generic.Plugin.ValidateInitialization` starts the MutatingAdmissionPolicy
     // source when the gate is on (generic/plugin.go:137-198); `None` otherwise.
@@ -674,7 +687,13 @@ pub async fn run(storage: Arc<StorageBackend>, mut config: ApiServerConfig) -> a
     // The ClusterIP and NodePort repair loops; startup waits for their
     // first passes. The ClusterIP repair also creates the IPAddress of
     // every Service stored without one.
-    bootstrap::start_service_ip_repair_controllers(&state).await?;
+    let repairs = bootstrap::start_service_ip_repair_controllers(&state);
+    let Some(repairs) =
+        lifecycle::start_unless_stopped(&config.shutdown, config.stop.clone(), repairs).await
+    else {
+        return stopped_during_startup(&config).await;
+    };
+    repairs?;
 
     // Gates of the retry-after / watch-termination filters; set before the
     // chain is built.

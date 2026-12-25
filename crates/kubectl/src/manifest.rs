@@ -103,6 +103,18 @@ pub fn read_documents(source: &str) -> Result<Vec<serde_yaml::Value>> {
     Ok(docs)
 }
 
+/// The documents of manifest text, lists left as they are.
+pub fn parse_documents(contents: &str) -> Result<Vec<serde_json::Value>> {
+    let mut out = Vec::new();
+    for de in serde_yaml::Deserializer::from_str(contents) {
+        let value = serde_yaml::Value::deserialize(de)?;
+        if !value.is_null() {
+            out.push(serde_json::to_value(&value)?);
+        }
+    }
+    Ok(out)
+}
+
 /// Parse manifest text into its objects, `resource.Builder.Flatten()` applied:
 /// every `List`-kind object (`kind: List`, `kind: PodList`, ... with an
 /// `items` array) is replaced by its items (staging/src/k8s.io/cli-runtime/pkg/

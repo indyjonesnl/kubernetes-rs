@@ -49,6 +49,9 @@ fn spawn_server(lagging: bool) -> (String, Requests) {
                     *n == 1
                 };
                 let (code, response) = match (method, path) {
+                    ("GET", p) if crate::openapi_mock::openapi(p).is_some() => {
+                        (200, crate::openapi_mock::openapi(p).unwrap_or_default())
+                    }
                     ("GET", "/api") if behind => (200, r#"{"apiVersion":"apidiscovery.k8s.io/v2","kind":"APIGroupDiscoveryList","items":[{"metadata":{"name":""},"versions":[{"version":"v1","freshness":"Current","resources":[{"resource":"configmaps","scope":"Namespaced","responseKind":{"group":"","version":"v1","kind":"ConfigMap"},"singularResource":"configmap","verbs":["create"]}]}]}]}"#.to_string()),
                     ("GET", "/api") => (200, r#"{"apiVersion":"apidiscovery.k8s.io/v2","kind":"APIGroupDiscoveryList","items":[{"metadata":{"name":""},"versions":[{"version":"v1","freshness":"Current","resources":[{"resource":"configmaps","scope":"Namespaced","responseKind":{"group":"","version":"v1","kind":"ConfigMap"},"singularResource":"configmap","verbs":["create","get","list"]},{"resource":"namespaces","scope":"Cluster","responseKind":{"group":"","version":"v1","kind":"Namespace"},"singularResource":"namespace","verbs":["create","get","list"]}]}]}]}"#.to_string()),
                     ("GET", "/apis") => (200, r#"{"apiVersion":"apidiscovery.k8s.io/v2","kind":"APIGroupDiscoveryList","items":[]}"#.to_string()),

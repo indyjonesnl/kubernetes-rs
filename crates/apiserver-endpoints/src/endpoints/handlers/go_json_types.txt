@@ -1,0 +1,1484 @@
+=admission.k8s.io/v1 AdmissionReview 0
+=admission.k8s.io/v1beta1 AdmissionReview 11
+=admissionregistration.k8s.io/v1 MutatingWebhookConfiguration 14
+=admissionregistration.k8s.io/v1 MutatingWebhookConfigurationList 26
+=admissionregistration.k8s.io/v1 ValidatingAdmissionPolicy 27
+=admissionregistration.k8s.io/v1 ValidatingAdmissionPolicyBinding 39
+=admissionregistration.k8s.io/v1 ValidatingAdmissionPolicyBindingList 42
+=admissionregistration.k8s.io/v1 ValidatingAdmissionPolicyList 43
+=admissionregistration.k8s.io/v1 ValidatingWebhookConfiguration 44
+=admissionregistration.k8s.io/v1 ValidatingWebhookConfigurationList 46
+=admissionregistration.k8s.io/v1alpha1 MutatingAdmissionPolicy 47
+=admissionregistration.k8s.io/v1alpha1 MutatingAdmissionPolicyBinding 56
+=admissionregistration.k8s.io/v1alpha1 MutatingAdmissionPolicyBindingList 59
+=admissionregistration.k8s.io/v1alpha1 MutatingAdmissionPolicyList 60
+=admissionregistration.k8s.io/v1alpha1 ValidatingAdmissionPolicy 61
+=admissionregistration.k8s.io/v1alpha1 ValidatingAdmissionPolicyBinding 68
+=admissionregistration.k8s.io/v1alpha1 ValidatingAdmissionPolicyBindingList 70
+=admissionregistration.k8s.io/v1alpha1 ValidatingAdmissionPolicyList 71
+=admissionregistration.k8s.io/v1beta1 MutatingAdmissionPolicy 72
+=admissionregistration.k8s.io/v1beta1 MutatingAdmissionPolicyBinding 82
+=admissionregistration.k8s.io/v1beta1 MutatingAdmissionPolicyBindingList 85
+=admissionregistration.k8s.io/v1beta1 MutatingAdmissionPolicyList 86
+=admissionregistration.k8s.io/v1beta1 MutatingWebhookConfiguration 87
+=admissionregistration.k8s.io/v1beta1 MutatingWebhookConfigurationList 91
+=admissionregistration.k8s.io/v1beta1 ValidatingAdmissionPolicy 92
+=admissionregistration.k8s.io/v1beta1 ValidatingAdmissionPolicyBinding 99
+=admissionregistration.k8s.io/v1beta1 ValidatingAdmissionPolicyBindingList 101
+=admissionregistration.k8s.io/v1beta1 ValidatingAdmissionPolicyList 102
+=admissionregistration.k8s.io/v1beta1 ValidatingWebhookConfiguration 103
+=admissionregistration.k8s.io/v1beta1 ValidatingWebhookConfigurationList 105
+=apidiscovery.k8s.io/v2 APIGroupDiscovery 106
+=apidiscovery.k8s.io/v2 APIGroupDiscoveryList 110
+=apidiscovery.k8s.io/v2beta1 APIGroupDiscovery 111
+=apidiscovery.k8s.io/v2beta1 APIGroupDiscoveryList 115
+=internal.apiserver.k8s.io/v1alpha1 StorageVersion 116
+=internal.apiserver.k8s.io/v1alpha1 StorageVersionList 121
+=apps/v1 ControllerRevision 122
+=apps/v1 ControllerRevisionList 123
+=apps/v1 DaemonSet 124
+=apps/v1 DaemonSetList 238
+=apps/v1 Deployment 239
+=apps/v1 DeploymentList 245
+=apps/v1 ReplicaSet 246
+=apps/v1 ReplicaSetList 250
+=apps/v1 StatefulSet 251
+=apps/v1 StatefulSetList 263
+=apps/v1beta1 ControllerRevision 264
+=apps/v1beta1 ControllerRevisionList 265
+=apps/v1beta1 Deployment 266
+=apps/v1beta1 DeploymentList 273
+=apps/v1beta1 DeploymentRollback 274
+=apps/v1beta1 Scale 275
+=apps/v1beta1 StatefulSet 278
+=apps/v1beta1 StatefulSetList 286
+=apps/v1beta2 ControllerRevision 287
+=apps/v1beta2 ControllerRevisionList 288
+=apps/v1beta2 DaemonSet 289
+=apps/v1beta2 DaemonSetList 295
+=apps/v1beta2 Deployment 296
+=apps/v1beta2 DeploymentList 302
+=apps/v1beta2 ReplicaSet 303
+=apps/v1beta2 ReplicaSetList 307
+=apps/v1beta2 Scale 308
+=apps/v1beta2 StatefulSet 311
+=apps/v1beta2 StatefulSetList 319
+=authentication.k8s.io/v1 SelfSubjectReview 320
+=authentication.k8s.io/v1 TokenRequest 322
+=authentication.k8s.io/v1 TokenReview 326
+=authentication.k8s.io/v1alpha1 SelfSubjectReview 329
+=authentication.k8s.io/v1beta1 SelfSubjectReview 331
+=authentication.k8s.io/v1beta1 TokenReview 333
+=authorization.k8s.io/v1 LocalSubjectAccessReview 337
+=authorization.k8s.io/v1 SelfSubjectAccessReview 345
+=authorization.k8s.io/v1 SelfSubjectRulesReview 347
+=authorization.k8s.io/v1 SubjectAccessReview 352
+=authorization.k8s.io/v1beta1 LocalSubjectAccessReview 353
+=authorization.k8s.io/v1beta1 SelfSubjectAccessReview 358
+=authorization.k8s.io/v1beta1 SelfSubjectRulesReview 360
+=authorization.k8s.io/v1beta1 SubjectAccessReview 365
+=autoscaling/v1 HorizontalPodAutoscaler 366
+=autoscaling/v1 HorizontalPodAutoscalerList 370
+=autoscaling/v1 Scale 371
+=autoscaling/v2 HorizontalPodAutoscaler 374
+=autoscaling/v2 HorizontalPodAutoscalerList 397
+=autoscaling/v2beta1 HorizontalPodAutoscaler 398
+=autoscaling/v2beta1 HorizontalPodAutoscalerList 415
+=autoscaling/v2beta2 HorizontalPodAutoscaler 416
+=autoscaling/v2beta2 HorizontalPodAutoscalerList 439
+=batch/v1 CronJob 440
+=batch/v1 CronJobList 452
+=batch/v1 Job 453
+=batch/v1 JobList 457
+=batch/v1beta1 CronJob 458
+=batch/v1beta1 CronJobList 462
+=certificates.k8s.io/v1 CertificateSigningRequest 463
+=certificates.k8s.io/v1 CertificateSigningRequestList 467
+=certificates.k8s.io/v1alpha1 ClusterTrustBundle 468
+=certificates.k8s.io/v1alpha1 ClusterTrustBundleList 470
+=certificates.k8s.io/v1beta1 CertificateSigningRequest 471
+=certificates.k8s.io/v1beta1 CertificateSigningRequestList 475
+=certificates.k8s.io/v1beta1 ClusterTrustBundle 476
+=certificates.k8s.io/v1beta1 ClusterTrustBundleList 478
+=certificates.k8s.io/v1beta1 PodCertificateRequest 479
+=certificates.k8s.io/v1beta1 PodCertificateRequestList 482
+=coordination.k8s.io/v1 Lease 483
+=coordination.k8s.io/v1 LeaseList 485
+=coordination.k8s.io/v1alpha2 LeaseCandidate 486
+=coordination.k8s.io/v1alpha2 LeaseCandidateList 488
+=coordination.k8s.io/v1beta1 Lease 489
+=coordination.k8s.io/v1beta1 LeaseCandidate 491
+=coordination.k8s.io/v1beta1 LeaseCandidateList 493
+=coordination.k8s.io/v1beta1 LeaseList 494
+=v1 Binding 495
+=v1 ComponentStatus 496
+=v1 ComponentStatusList 498
+=v1 ConfigMap 499
+=v1 ConfigMapList 500
+=v1 Endpoints 501
+=v1 EndpointsList 505
+=v1 Event 506
+=v1 EventList 509
+=v1 LimitRange 510
+=v1 LimitRangeList 513
+=v1 Namespace 514
+=v1 NamespaceList 518
+=v1 Node 519
+=v1 NodeList 537
+=v1 NodeProxyOptions 538
+=v1 PersistentVolume 539
+=v1 PersistentVolumeClaim 253
+=v1 PersistentVolumeClaimList 556
+=v1 PersistentVolumeList 557
+=v1 Pod 558
+=v1 PodAttachOptions 576
+=v1 PodExecOptions 577
+=v1 PodList 578
+=v1 PodLogOptions 579
+=v1 PodPortForwardOptions 580
+=v1 PodProxyOptions 581
+=v1 PodStatusResult 582
+=v1 PodTemplate 583
+=v1 PodTemplateList 584
+=v1 RangeAllocation 585
+=v1 ReplicationController 586
+=v1 ReplicationControllerList 590
+=v1 ResourceQuota 591
+=v1 ResourceQuotaList 596
+=v1 Secret 597
+=v1 SecretList 598
+=v1 SerializedReference 599
+=v1 Service 600
+=v1 ServiceAccount 609
+=v1 ServiceAccountList 610
+=v1 ServiceList 611
+=v1 ServiceProxyOptions 612
+=discovery.k8s.io/v1 EndpointSlice 613
+=discovery.k8s.io/v1 EndpointSliceList 620
+=discovery.k8s.io/v1beta1 EndpointSlice 621
+=discovery.k8s.io/v1beta1 EndpointSliceList 628
+=events.k8s.io/v1 Event 629
+=events.k8s.io/v1 EventList 631
+=events.k8s.io/v1beta1 Event 632
+=events.k8s.io/v1beta1 EventList 634
+=extensions/v1beta1 DaemonSet 635
+=extensions/v1beta1 DaemonSetList 641
+=extensions/v1beta1 Deployment 642
+=extensions/v1beta1 DeploymentList 649
+=extensions/v1beta1 DeploymentRollback 650
+=extensions/v1beta1 Ingress 651
+=extensions/v1beta1 IngressList 663
+=extensions/v1beta1 NetworkPolicy 664
+=extensions/v1beta1 NetworkPolicyList 671
+=extensions/v1beta1 ReplicaSet 672
+=extensions/v1beta1 ReplicaSetList 676
+=extensions/v1beta1 Scale 677
+=flowcontrol.apiserver.k8s.io/v1 FlowSchema 680
+=flowcontrol.apiserver.k8s.io/v1 FlowSchemaList 693
+=flowcontrol.apiserver.k8s.io/v1 PriorityLevelConfiguration 694
+=flowcontrol.apiserver.k8s.io/v1 PriorityLevelConfigurationList 702
+=flowcontrol.apiserver.k8s.io/v1beta1 FlowSchema 703
+=flowcontrol.apiserver.k8s.io/v1beta1 FlowSchemaList 716
+=flowcontrol.apiserver.k8s.io/v1beta1 PriorityLevelConfiguration 717
+=flowcontrol.apiserver.k8s.io/v1beta1 PriorityLevelConfigurationList 725
+=flowcontrol.apiserver.k8s.io/v1beta2 FlowSchema 726
+=flowcontrol.apiserver.k8s.io/v1beta2 FlowSchemaList 739
+=flowcontrol.apiserver.k8s.io/v1beta2 PriorityLevelConfiguration 740
+=flowcontrol.apiserver.k8s.io/v1beta2 PriorityLevelConfigurationList 748
+=flowcontrol.apiserver.k8s.io/v1beta3 FlowSchema 749
+=flowcontrol.apiserver.k8s.io/v1beta3 FlowSchemaList 762
+=flowcontrol.apiserver.k8s.io/v1beta3 PriorityLevelConfiguration 763
+=flowcontrol.apiserver.k8s.io/v1beta3 PriorityLevelConfigurationList 771
+=imagepolicy.k8s.io/v1alpha1 ImageReview 772
+=networking.k8s.io/v1 IPAddress 776
+=networking.k8s.io/v1 IPAddressList 779
+=networking.k8s.io/v1 Ingress 780
+=networking.k8s.io/v1 IngressClass 794
+=networking.k8s.io/v1 IngressClassList 797
+=networking.k8s.io/v1 IngressList 798
+=networking.k8s.io/v1 NetworkPolicy 799
+=networking.k8s.io/v1 NetworkPolicyList 806
+=networking.k8s.io/v1 ServiceCIDR 807
+=networking.k8s.io/v1 ServiceCIDRList 810
+=networking.k8s.io/v1beta1 IPAddress 811
+=networking.k8s.io/v1beta1 IPAddressList 814
+=networking.k8s.io/v1beta1 Ingress 815
+=networking.k8s.io/v1beta1 IngressClass 827
+=networking.k8s.io/v1beta1 IngressClassList 830
+=networking.k8s.io/v1beta1 IngressList 831
+=networking.k8s.io/v1beta1 ServiceCIDR 832
+=networking.k8s.io/v1beta1 ServiceCIDRList 835
+=node.k8s.io/v1 RuntimeClass 836
+=node.k8s.io/v1 RuntimeClassList 839
+=node.k8s.io/v1alpha1 RuntimeClass 840
+=node.k8s.io/v1alpha1 RuntimeClassList 844
+=node.k8s.io/v1beta1 RuntimeClass 845
+=node.k8s.io/v1beta1 RuntimeClassList 848
+=policy/v1 Eviction 849
+=policy/v1 PodDisruptionBudget 852
+=policy/v1 PodDisruptionBudgetList 855
+=policy/v1beta1 Eviction 856
+=policy/v1beta1 PodDisruptionBudget 857
+=policy/v1beta1 PodDisruptionBudgetList 860
+=rbac.authorization.k8s.io/v1 ClusterRole 861
+=rbac.authorization.k8s.io/v1 ClusterRoleBinding 864
+=rbac.authorization.k8s.io/v1 ClusterRoleBindingList 867
+=rbac.authorization.k8s.io/v1 ClusterRoleList 868
+=rbac.authorization.k8s.io/v1 Role 869
+=rbac.authorization.k8s.io/v1 RoleBinding 870
+=rbac.authorization.k8s.io/v1 RoleBindingList 871
+=rbac.authorization.k8s.io/v1 RoleList 872
+=rbac.authorization.k8s.io/v1alpha1 ClusterRole 873
+=rbac.authorization.k8s.io/v1alpha1 ClusterRoleBinding 876
+=rbac.authorization.k8s.io/v1alpha1 ClusterRoleBindingList 879
+=rbac.authorization.k8s.io/v1alpha1 ClusterRoleList 880
+=rbac.authorization.k8s.io/v1alpha1 Role 881
+=rbac.authorization.k8s.io/v1alpha1 RoleBinding 882
+=rbac.authorization.k8s.io/v1alpha1 RoleBindingList 883
+=rbac.authorization.k8s.io/v1alpha1 RoleList 884
+=rbac.authorization.k8s.io/v1beta1 ClusterRole 885
+=rbac.authorization.k8s.io/v1beta1 ClusterRoleBinding 888
+=rbac.authorization.k8s.io/v1beta1 ClusterRoleBindingList 891
+=rbac.authorization.k8s.io/v1beta1 ClusterRoleList 892
+=rbac.authorization.k8s.io/v1beta1 Role 893
+=rbac.authorization.k8s.io/v1beta1 RoleBinding 894
+=rbac.authorization.k8s.io/v1beta1 RoleBindingList 895
+=rbac.authorization.k8s.io/v1beta1 RoleList 896
+=resource.k8s.io/v1 DeviceClass 897
+=resource.k8s.io/v1 DeviceClassList 904
+=resource.k8s.io/v1 ResourceClaim 905
+=resource.k8s.io/v1 ResourceClaimList 923
+=resource.k8s.io/v1 ResourceClaimTemplate 924
+=resource.k8s.io/v1 ResourceClaimTemplateList 926
+=resource.k8s.io/v1 ResourceSlice 927
+=resource.k8s.io/v1 ResourceSliceList 939
+=resource.k8s.io/v1alpha3 DeviceTaintRule 940
+=resource.k8s.io/v1alpha3 DeviceTaintRuleList 945
+=resource.k8s.io/v1beta1 DeviceClass 946
+=resource.k8s.io/v1beta1 DeviceClassList 953
+=resource.k8s.io/v1beta1 ResourceClaim 954
+=resource.k8s.io/v1beta1 ResourceClaimList 971
+=resource.k8s.io/v1beta1 ResourceClaimTemplate 972
+=resource.k8s.io/v1beta1 ResourceClaimTemplateList 974
+=resource.k8s.io/v1beta1 ResourceSlice 975
+=resource.k8s.io/v1beta1 ResourceSliceList 988
+=resource.k8s.io/v1beta2 DeviceClass 989
+=resource.k8s.io/v1beta2 DeviceClassList 996
+=resource.k8s.io/v1beta2 ResourceClaim 997
+=resource.k8s.io/v1beta2 ResourceClaimList 1015
+=resource.k8s.io/v1beta2 ResourceClaimTemplate 1016
+=resource.k8s.io/v1beta2 ResourceClaimTemplateList 1018
+=resource.k8s.io/v1beta2 ResourceSlice 1019
+=resource.k8s.io/v1beta2 ResourceSliceList 1031
+=scheduling.k8s.io/v1 PriorityClass 1032
+=scheduling.k8s.io/v1 PriorityClassList 1033
+=scheduling.k8s.io/v1alpha1 PriorityClass 1034
+=scheduling.k8s.io/v1alpha1 PriorityClassList 1035
+=scheduling.k8s.io/v1alpha1 Workload 1036
+=scheduling.k8s.io/v1alpha1 WorkloadList 1043
+=scheduling.k8s.io/v1beta1 PriorityClass 1044
+=scheduling.k8s.io/v1beta1 PriorityClassList 1045
+=storage.k8s.io/v1 CSIDriver 1046
+=storage.k8s.io/v1 CSIDriverList 1049
+=storage.k8s.io/v1 CSINode 1050
+=storage.k8s.io/v1 CSINodeList 1054
+=storage.k8s.io/v1 CSIStorageCapacity 1055
+=storage.k8s.io/v1 CSIStorageCapacityList 1056
+=storage.k8s.io/v1 StorageClass 1057
+=storage.k8s.io/v1 StorageClassList 1060
+=storage.k8s.io/v1 VolumeAttachment 1061
+=storage.k8s.io/v1 VolumeAttachmentList 1066
+=storage.k8s.io/v1 VolumeAttributesClass 1067
+=storage.k8s.io/v1 VolumeAttributesClassList 1068
+=storage.k8s.io/v1alpha1 CSIStorageCapacity 1069
+=storage.k8s.io/v1alpha1 CSIStorageCapacityList 1070
+=storage.k8s.io/v1alpha1 VolumeAttachment 1071
+=storage.k8s.io/v1alpha1 VolumeAttachmentList 1076
+=storage.k8s.io/v1alpha1 VolumeAttributesClass 1077
+=storage.k8s.io/v1alpha1 VolumeAttributesClassList 1078
+=storage.k8s.io/v1beta1 CSIDriver 1079
+=storage.k8s.io/v1beta1 CSIDriverList 1082
+=storage.k8s.io/v1beta1 CSINode 1083
+=storage.k8s.io/v1beta1 CSINodeList 1087
+=storage.k8s.io/v1beta1 CSIStorageCapacity 1088
+=storage.k8s.io/v1beta1 CSIStorageCapacityList 1089
+=storage.k8s.io/v1beta1 StorageClass 1090
+=storage.k8s.io/v1beta1 StorageClassList 1091
+=storage.k8s.io/v1beta1 VolumeAttachment 1092
+=storage.k8s.io/v1beta1 VolumeAttachmentList 1097
+=storage.k8s.io/v1beta1 VolumeAttributesClass 1098
+=storage.k8s.io/v1beta1 VolumeAttributesClassList 1099
+=storagemigration.k8s.io/v1beta1 StorageVersionMigration 1100
+=storagemigration.k8s.io/v1beta1 StorageVersionMigrationList 1104
+=apiextensions.k8s.io/v1 ConversionReview 1105
+=apiextensions.k8s.io/v1 CustomResourceDefinition 1108
+=apiextensions.k8s.io/v1 CustomResourceDefinitionList 1127
+=apiextensions.k8s.io/v1beta1 ConversionReview 1128
+=apiextensions.k8s.io/v1beta1 CustomResourceDefinition 1131
+=apiextensions.k8s.io/v1beta1 CustomResourceDefinitionList 1149
+=apiregistration.k8s.io/v1 APIService 1150
+=apiregistration.k8s.io/v1 APIServiceList 1155
+=apiregistration.k8s.io/v1beta1 APIService 1156
+=apiregistration.k8s.io/v1beta1 APIServiceList 1161
+kind:s,apiVersion:s,request:*2,response:*6
+kind:s,apiVersion:s
+uid:s,kind:3,resource:4,subResource:s,requestKind:*3,requestResource:*4,requestSubResource:s,name:s,namespace:s,operation:s,userInfo:5,object:r,oldObject:r,dryRun:*o,options:r
+group:s,version:s,kind:s
+group:s,version:s,resource:s
+username:s,uid:s,groups:[s,extra:{[s
+uid:s,allowed:o,status:*7,patch:b,patchType:*s,auditAnnotations:{s,warnings:[s
+kind:s,apiVersion:s,metadata:8,status:s,message:s,reason:s,details:*9,code:n
+selfLink:s,resourceVersion:s,continue:s,remainingItemCount:*n
+name:s,group:s,kind:s,uid:s,causes:[10,retryAfterSeconds:n
+reason:s,message:s,field:s
+kind:s,apiVersion:s,request:*12,response:*13
+uid:s,kind:3,resource:4,subResource:s,requestKind:*3,requestResource:*4,requestSubResource:s,name:s,namespace:s,operation:s,userInfo:5,object:r,oldObject:r,dryRun:*o,options:r
+uid:s,allowed:o,status:*7,patch:b,patchType:*s,auditAnnotations:{s,warnings:[s
+kind:s,apiVersion:s,metadata:15,webhooks:[18
+name:s,generateName:s,namespace:s,selfLink:s,uid:s,resourceVersion:s,generation:n,creationTimestamp:t,deletionTimestamp:*t,deletionGracePeriodSeconds:*n,labels:{s,annotations:{s,ownerReferences:[16,finalizers:[s,managedFields:[17
+apiVersion:s,kind:s,name:s,uid:s,controller:*o,blockOwnerDeletion:*o
+manager:s,operation:s,apiVersion:s,time:*t,fieldsType:s,fieldsV1:*r,subresource:s
+name:s,clientConfig:19,rules:[21,failurePolicy:*s,matchPolicy:*s,namespaceSelector:*23,objectSelector:*23,sideEffects:*s,timeoutSeconds:*n,admissionReviewVersions:[s,reinvocationPolicy:*s,matchConditions:[25
+url:*s,service:*20,caBundle:b
+namespace:s,name:s,path:*s,port:*n
+operations:[s,apiGroups:[s,apiVersions:[s,resources:[s,scope:*s
+apiGroups:[s,apiVersions:[s,resources:[s,scope:*s
+matchLabels:{s,matchExpressions:[24
+key:s,operator:s,values:[s
+name:s,expression:s
+kind:s,apiVersion:s,metadata:8,items:[14
+kind:s,apiVersion:s,metadata:15,spec:28,status:35
+paramKind:*29,matchConstraints:*30,validations:[32,failurePolicy:*s,auditAnnotations:[33,matchConditions:[25,variables:[34
+apiVersion:s,kind:s
+namespaceSelector:*23,objectSelector:*23,resourceRules:[31,excludeResourceRules:[31,matchPolicy:*s
+resourceNames:[s,operations:[s,apiGroups:[s,apiVersions:[s,resources:[s,scope:*s
+expression:s,message:s,reason:*s,messageExpression:s
+key:s,valueExpression:s
+name:s,expression:s
+observedGeneration:n,typeChecking:*36,conditions:[38
+expressionWarnings:[37
+fieldRef:s,warning:s
+type:s,status:s,observedGeneration:n,lastTransitionTime:t,reason:s,message:s
+kind:s,apiVersion:s,metadata:15,spec:40
+policyName:s,paramRef:*41,matchResources:*30,validationActions:[s
+name:s,namespace:s,selector:*23,parameterNotFoundAction:*s
+kind:s,apiVersion:s,metadata:8,items:[39
+kind:s,apiVersion:s,metadata:8,items:[27
+kind:s,apiVersion:s,metadata:15,webhooks:[45
+name:s,clientConfig:19,rules:[21,failurePolicy:*s,matchPolicy:*s,namespaceSelector:*23,objectSelector:*23,sideEffects:*s,timeoutSeconds:*n,admissionReviewVersions:[s,matchConditions:[25
+kind:s,apiVersion:s,metadata:8,items:[44
+kind:s,apiVersion:s,metadata:15,spec:48
+paramKind:*49,matchConstraints:*50,variables:[52,mutations:[53,failurePolicy:*s,matchConditions:[25,reinvocationPolicy:s
+apiVersion:s,kind:s
+namespaceSelector:*23,objectSelector:*23,resourceRules:[51,excludeResourceRules:[51,matchPolicy:*s
+resourceNames:[s,operations:[s,apiGroups:[s,apiVersions:[s,resources:[s,scope:*s
+name:s,expression:s
+patchType:s,applyConfiguration:*54,jsonPatch:*55
+expression:s
+expression:s
+kind:s,apiVersion:s,metadata:15,spec:57
+policyName:s,paramRef:*58,matchResources:*50
+name:s,namespace:s,selector:*23,parameterNotFoundAction:*s
+kind:s,apiVersion:s,metadata:8,items:[56
+kind:s,apiVersion:s,metadata:8,items:[47
+kind:s,apiVersion:s,metadata:15,spec:62,status:65
+paramKind:*49,matchConstraints:*50,validations:[63,failurePolicy:*s,auditAnnotations:[64,matchConditions:[25,variables:[52
+expression:s,message:s,reason:*s,messageExpression:s
+key:s,valueExpression:s
+observedGeneration:n,typeChecking:*66,conditions:[38
+expressionWarnings:[67
+fieldRef:s,warning:s
+kind:s,apiVersion:s,metadata:15,spec:69
+policyName:s,paramRef:*58,matchResources:*50,validationActions:[s
+kind:s,apiVersion:s,metadata:8,items:[68
+kind:s,apiVersion:s,metadata:8,items:[61
+kind:s,apiVersion:s,metadata:15,spec:73
+paramKind:*74,matchConstraints:*75,variables:[77,mutations:[78,failurePolicy:*s,matchConditions:[81,reinvocationPolicy:s
+apiVersion:s,kind:s
+namespaceSelector:*23,objectSelector:*23,resourceRules:[76,excludeResourceRules:[76,matchPolicy:*s
+resourceNames:[s,operations:[s,apiGroups:[s,apiVersions:[s,resources:[s,scope:*s
+name:s,expression:s
+patchType:s,applyConfiguration:*79,jsonPatch:*80
+expression:s
+expression:s
+name:s,expression:s
+kind:s,apiVersion:s,metadata:15,spec:83
+policyName:s,paramRef:*84,matchResources:*75
+name:s,namespace:s,selector:*23,parameterNotFoundAction:*s
+kind:s,apiVersion:s,metadata:8,items:[82
+kind:s,apiVersion:s,metadata:8,items:[72
+kind:s,apiVersion:s,metadata:15,webhooks:[88
+name:s,clientConfig:89,rules:[21,failurePolicy:*s,matchPolicy:*s,namespaceSelector:*23,objectSelector:*23,sideEffects:*s,timeoutSeconds:*n,admissionReviewVersions:[s,reinvocationPolicy:*s,matchConditions:[81
+url:*s,service:*90,caBundle:b
+namespace:s,name:s,path:*s,port:*n
+kind:s,apiVersion:s,metadata:8,items:[87
+kind:s,apiVersion:s,metadata:15,spec:93,status:96
+paramKind:*74,matchConstraints:*75,validations:[94,failurePolicy:*s,auditAnnotations:[95,matchConditions:[81,variables:[77
+expression:s,message:s,reason:*s,messageExpression:s
+key:s,valueExpression:s
+observedGeneration:n,typeChecking:*97,conditions:[38
+expressionWarnings:[98
+fieldRef:s,warning:s
+kind:s,apiVersion:s,metadata:15,spec:100
+policyName:s,paramRef:*84,matchResources:*75,validationActions:[s
+kind:s,apiVersion:s,metadata:8,items:[99
+kind:s,apiVersion:s,metadata:8,items:[92
+kind:s,apiVersion:s,metadata:15,webhooks:[104
+name:s,clientConfig:89,rules:[21,failurePolicy:*s,matchPolicy:*s,namespaceSelector:*23,objectSelector:*23,sideEffects:*s,timeoutSeconds:*n,admissionReviewVersions:[s,matchConditions:[81
+kind:s,apiVersion:s,metadata:8,items:[103
+kind:s,apiVersion:s,metadata:15,versions:[107
+version:s,resources:[108,freshness:s
+resource:s,responseKind:*3,scope:s,singularResource:s,verbs:[s,shortNames:[s,categories:[s,subresources:[109
+subresource:s,responseKind:*3,acceptedTypes:[3,verbs:[s
+kind:s,apiVersion:s,metadata:8,items:[106
+kind:s,apiVersion:s,metadata:15,versions:[112
+version:s,resources:[113,freshness:s
+resource:s,responseKind:*3,scope:s,singularResource:s,verbs:[s,shortNames:[s,categories:[s,subresources:[114
+subresource:s,responseKind:*3,acceptedTypes:[3,verbs:[s
+kind:s,apiVersion:s,metadata:8,items:[111
+kind:s,apiVersion:s,metadata:15,spec:117,status:118
+
+storageVersions:[119,commonEncodingVersion:*s,conditions:[120
+apiServerID:s,encodingVersion:s,decodableVersions:[s,servedVersions:[s
+type:s,status:s,observedGeneration:n,lastTransitionTime:t,reason:s,message:s
+kind:s,apiVersion:s,metadata:8,items:[116
+kind:s,apiVersion:s,metadata:15,data:r,revision:n
+kind:s,apiVersion:s,metadata:8,items:[122
+kind:s,apiVersion:s,metadata:15,spec:125,status:236
+selector:*23,template:126,updateStrategy:234,minReadySeconds:n,revisionHistoryLimit:*n
+metadata:15,spec:127
+volumes:[128,initContainers:[177,containers:[177,ephemeralContainers:[210,restartPolicy:s,terminationGracePeriodSeconds:*n,activeDeadlineSeconds:*n,dnsPolicy:s,nodeSelector:{s,serviceAccountName:s,serviceAccount:s,automountServiceAccountToken:*o,nodeName:s,hostNetwork:o,hostPID:o,hostIPC:o,shareProcessNamespace:*o,securityContext:*212,imagePullSecrets:[139,hostname:s,subdomain:s,affinity:*214,schedulerName:s,tolerations:[224,hostAliases:[225,priorityClassName:s,priority:*n,dnsConfig:*226,readinessGates:[228,runtimeClassName:*s,enableServiceLinks:*o,preemptionPolicy:*s,overhead:{q,topologySpreadConstraints:[229,setHostnameAsFQDN:*o,os:*230,hostUsers:*o,schedulingGates:[231,resourceClaims:[232,resources:*187,hostnameOverride:*s,workloadRef:*233
+name:s,hostPath:*130,emptyDir:*131,gcePersistentDisk:*132,awsElasticBlockStore:*133,gitRepo:*134,secret:*135,nfs:*137,iscsi:*138,glusterfs:*140,persistentVolumeClaim:*141,rbd:*142,flexVolume:*143,cinder:*144,cephfs:*145,flocker:*146,downwardAPI:*147,fc:*151,azureFile:*152,configMap:*153,vsphereVolume:*154,quobyte:*155,azureDisk:*156,photonPersistentDisk:*157,projected:*158,portworxVolume:*166,scaleIO:*167,storageos:*168,csi:*169,ephemeral:*170,image:*176
+hostPath:*130,emptyDir:*131,gcePersistentDisk:*132,awsElasticBlockStore:*133,gitRepo:*134,secret:*135,nfs:*137,iscsi:*138,glusterfs:*140,persistentVolumeClaim:*141,rbd:*142,flexVolume:*143,cinder:*144,cephfs:*145,flocker:*146,downwardAPI:*147,fc:*151,azureFile:*152,configMap:*153,vsphereVolume:*154,quobyte:*155,azureDisk:*156,photonPersistentDisk:*157,projected:*158,portworxVolume:*166,scaleIO:*167,storageos:*168,csi:*169,ephemeral:*170,image:*176
+path:s,type:*s
+medium:s,sizeLimit:*q
+pdName:s,fsType:s,partition:n,readOnly:o
+volumeID:s,fsType:s,partition:n,readOnly:o
+repository:s,revision:s,directory:s
+secretName:s,items:[136,defaultMode:*n,optional:*o
+key:s,path:s,mode:*n
+server:s,path:s,readOnly:o
+targetPortal:s,iqn:s,lun:n,iscsiInterface:s,fsType:s,readOnly:o,portals:[s,chapAuthDiscovery:o,chapAuthSession:o,secretRef:*139,initiatorName:*s
+name:s
+endpoints:s,path:s,readOnly:o
+claimName:s,readOnly:o
+monitors:[s,image:s,fsType:s,pool:s,user:s,keyring:s,secretRef:*139,readOnly:o
+driver:s,fsType:s,secretRef:*139,readOnly:o,options:{s
+volumeID:s,fsType:s,readOnly:o,secretRef:*139
+monitors:[s,path:s,user:s,secretFile:s,secretRef:*139,readOnly:o
+datasetName:s,datasetUUID:s
+items:[148,defaultMode:*n
+path:s,fieldRef:*149,resourceFieldRef:*150,mode:*n
+apiVersion:s,fieldPath:s
+containerName:s,resource:s,divisor:q
+targetWWNs:[s,lun:*n,fsType:s,readOnly:o,wwids:[s
+secretName:s,shareName:s,readOnly:o
+name:s,items:[136,defaultMode:*n,optional:*o
+volumePath:s,fsType:s,storagePolicyName:s,storagePolicyID:s
+registry:s,volume:s,readOnly:o,user:s,group:s,tenant:s
+diskName:s,diskURI:s,cachingMode:*s,fsType:*s,readOnly:*o,kind:*s
+pdID:s,fsType:s
+sources:[159,defaultMode:*n
+secret:*160,downwardAPI:*161,configMap:*162,serviceAccountToken:*163,clusterTrustBundle:*164,podCertificate:*165
+name:s,items:[136,optional:*o
+items:[148
+name:s,items:[136,optional:*o
+audience:s,expirationSeconds:*n,path:s
+name:*s,signerName:*s,labelSelector:*23,optional:*o,path:s
+signerName:s,keyType:s,maxExpirationSeconds:*n,credentialBundlePath:s,keyPath:s,certificateChainPath:s,userAnnotations:{s
+volumeID:s,fsType:s,readOnly:o
+gateway:s,system:s,secretRef:*139,sslEnabled:o,protectionDomain:s,storagePool:s,storageMode:s,volumeName:s,fsType:s,readOnly:o
+volumeName:s,volumeNamespace:s,fsType:s,readOnly:o,secretRef:*139
+driver:s,readOnly:*o,fsType:*s,volumeAttributes:{s,nodePublishSecretRef:*139
+volumeClaimTemplate:*171
+metadata:15,spec:172
+accessModes:[s,selector:*23,resources:173,volumeName:s,storageClassName:*s,volumeMode:*s,dataSource:*174,dataSourceRef:*175,volumeAttributesClassName:*s
+limits:{q,requests:{q
+apiGroup:*s,kind:s,name:s
+apiGroup:*s,kind:s,name:s,namespace:*s
+reference:s,pullPolicy:s
+name:s,image:s,command:[s,args:[s,workingDir:s,ports:[178,envFrom:[179,env:[182,resources:187,resizePolicy:[189,restartPolicy:*s,restartPolicyRules:[190,volumeMounts:[192,volumeDevices:[193,livenessProbe:*194,readinessProbe:*194,startupProbe:*194,lifecycle:*201,terminationMessagePath:s,terminationMessagePolicy:s,imagePullPolicy:s,securityContext:*204,stdin:o,stdinOnce:o,tty:o
+name:s,hostPort:n,containerPort:n,protocol:s,hostIP:s
+prefix:s,configMapRef:*180,secretRef:*181
+name:s,optional:*o
+name:s,optional:*o
+name:s,value:s,valueFrom:*183
+fieldRef:*149,resourceFieldRef:*150,configMapKeyRef:*184,secretKeyRef:*185,fileKeyRef:*186
+name:s,key:s,optional:*o
+name:s,key:s,optional:*o
+volumeName:s,path:s,key:s,optional:*o
+limits:{q,requests:{q,claims:[188
+name:s,request:s
+resourceName:s,restartPolicy:s
+action:s,exitCodes:*191
+operator:s,values:[n
+name:s,readOnly:o,recursiveReadOnly:*s,mountPath:s,subPath:s,mountPropagation:*s,subPathExpr:s
+name:s,devicePath:s
+exec:*196,httpGet:*197,tcpSocket:*199,grpc:*200,initialDelaySeconds:n,timeoutSeconds:n,periodSeconds:n,successThreshold:n,failureThreshold:n,terminationGracePeriodSeconds:*n
+exec:*196,httpGet:*197,tcpSocket:*199,grpc:*200
+command:[s
+path:s,port:i,host:s,scheme:s,httpHeaders:[198
+name:s,value:s
+port:i,host:s
+port:n,service:*s
+postStart:*202,preStop:*202,stopSignal:*s
+exec:*196,httpGet:*197,tcpSocket:*199,sleep:*203
+seconds:n
+capabilities:*205,privileged:*o,seLinuxOptions:*206,windowsOptions:*207,runAsUser:*n,runAsGroup:*n,runAsNonRoot:*o,readOnlyRootFilesystem:*o,allowPrivilegeEscalation:*o,procMount:*s,seccompProfile:*208,appArmorProfile:*209
+add:[s,drop:[s
+user:s,role:s,type:s,level:s
+gmsaCredentialSpecName:*s,gmsaCredentialSpec:*s,runAsUserName:*s,hostProcess:*o
+type:s,localhostProfile:*s
+type:s,localhostProfile:*s
+name:s,image:s,command:[s,args:[s,workingDir:s,ports:[178,envFrom:[179,env:[182,resources:187,resizePolicy:[189,restartPolicy:*s,restartPolicyRules:[190,volumeMounts:[192,volumeDevices:[193,livenessProbe:*194,readinessProbe:*194,startupProbe:*194,lifecycle:*201,terminationMessagePath:s,terminationMessagePolicy:s,imagePullPolicy:s,securityContext:*204,stdin:o,stdinOnce:o,tty:o,targetContainerName:s
+name:s,image:s,command:[s,args:[s,workingDir:s,ports:[178,envFrom:[179,env:[182,resources:187,resizePolicy:[189,restartPolicy:*s,restartPolicyRules:[190,volumeMounts:[192,volumeDevices:[193,livenessProbe:*194,readinessProbe:*194,startupProbe:*194,lifecycle:*201,terminationMessagePath:s,terminationMessagePolicy:s,imagePullPolicy:s,securityContext:*204,stdin:o,stdinOnce:o,tty:o
+seLinuxOptions:*206,windowsOptions:*207,runAsUser:*n,runAsGroup:*n,runAsNonRoot:*o,supplementalGroups:[n,supplementalGroupsPolicy:*s,fsGroup:*n,sysctls:[213,fsGroupChangePolicy:*s,seccompProfile:*208,appArmorProfile:*209,seLinuxChangePolicy:*s
+name:s,value:s
+nodeAffinity:*215,podAffinity:*220,podAntiAffinity:*223
+requiredDuringSchedulingIgnoredDuringExecution:*216,preferredDuringSchedulingIgnoredDuringExecution:[219
+nodeSelectorTerms:[217
+matchExpressions:[218,matchFields:[218
+key:s,operator:s,values:[s
+weight:n,preference:217
+requiredDuringSchedulingIgnoredDuringExecution:[221,preferredDuringSchedulingIgnoredDuringExecution:[222
+labelSelector:*23,namespaces:[s,topologyKey:s,namespaceSelector:*23,matchLabelKeys:[s,mismatchLabelKeys:[s
+weight:n,podAffinityTerm:221
+requiredDuringSchedulingIgnoredDuringExecution:[221,preferredDuringSchedulingIgnoredDuringExecution:[222
+key:s,operator:s,value:s,effect:s,tolerationSeconds:*n
+ip:s,hostnames:[s
+nameservers:[s,searches:[s,options:[227
+name:s,value:*s
+conditionType:s
+maxSkew:n,topologyKey:s,whenUnsatisfiable:s,labelSelector:*23,minDomains:*n,nodeAffinityPolicy:*s,nodeTaintsPolicy:*s,matchLabelKeys:[s
+name:s
+name:s
+name:s,resourceClaimName:*s,resourceClaimTemplateName:*s
+name:s,podGroup:s,podGroupReplicaKey:s
+type:s,rollingUpdate:*235
+maxUnavailable:*i,maxSurge:*i
+currentNumberScheduled:n,numberMisscheduled:n,desiredNumberScheduled:n,numberReady:n,observedGeneration:n,updatedNumberScheduled:n,numberAvailable:n,numberUnavailable:n,collisionCount:*n,conditions:[237
+type:s,status:s,lastTransitionTime:t,reason:s,message:s
+kind:s,apiVersion:s,metadata:8,items:[124
+kind:s,apiVersion:s,metadata:15,spec:240,status:243
+replicas:*n,selector:*23,template:126,strategy:241,minReadySeconds:n,revisionHistoryLimit:*n,paused:o,progressDeadlineSeconds:*n
+type:s,rollingUpdate:*242
+maxUnavailable:*i,maxSurge:*i
+observedGeneration:n,replicas:n,updatedReplicas:n,readyReplicas:n,availableReplicas:n,unavailableReplicas:n,terminatingReplicas:*n,conditions:[244,collisionCount:*n
+type:s,status:s,lastUpdateTime:t,lastTransitionTime:t,reason:s,message:s
+kind:s,apiVersion:s,metadata:8,items:[239
+kind:s,apiVersion:s,metadata:15,spec:247,status:248
+replicas:*n,minReadySeconds:n,selector:*23,template:126
+replicas:n,fullyLabeledReplicas:n,readyReplicas:n,availableReplicas:n,terminatingReplicas:*n,observedGeneration:n,conditions:[249
+type:s,status:s,lastTransitionTime:t,reason:s,message:s
+kind:s,apiVersion:s,metadata:8,items:[246
+kind:s,apiVersion:s,metadata:15,spec:252,status:261
+replicas:*n,selector:*23,template:126,volumeClaimTemplates:[253,serviceName:s,podManagementPolicy:s,updateStrategy:257,revisionHistoryLimit:*n,minReadySeconds:n,persistentVolumeClaimRetentionPolicy:*259,ordinals:*260
+kind:s,apiVersion:s,metadata:15,spec:172,status:254
+phase:s,accessModes:[s,capacity:{q,conditions:[255,allocatedResources:{q,allocatedResourceStatuses:{s,currentVolumeAttributesClassName:*s,modifyVolumeStatus:*256
+type:s,status:s,lastProbeTime:t,lastTransitionTime:t,reason:s,message:s
+targetVolumeAttributesClassName:s,status:s
+type:s,rollingUpdate:*258
+partition:*n,maxUnavailable:*i
+whenDeleted:s,whenScaled:s
+start:n
+observedGeneration:n,replicas:n,readyReplicas:n,currentReplicas:n,updatedReplicas:n,currentRevision:s,updateRevision:s,collisionCount:*n,conditions:[262,availableReplicas:n
+type:s,status:s,lastTransitionTime:t,reason:s,message:s
+kind:s,apiVersion:s,metadata:8,items:[251
+kind:s,apiVersion:s,metadata:15,data:r,revision:n
+kind:s,apiVersion:s,metadata:8,items:[264
+kind:s,apiVersion:s,metadata:15,spec:267,status:271
+replicas:*n,selector:*23,template:126,strategy:268,minReadySeconds:n,revisionHistoryLimit:*n,paused:o,rollbackTo:*270,progressDeadlineSeconds:*n
+type:s,rollingUpdate:*269
+maxUnavailable:*i,maxSurge:*i
+revision:n
+observedGeneration:n,replicas:n,updatedReplicas:n,readyReplicas:n,availableReplicas:n,unavailableReplicas:n,terminatingReplicas:*n,conditions:[272,collisionCount:*n
+type:s,status:s,lastUpdateTime:t,lastTransitionTime:t,reason:s,message:s
+kind:s,apiVersion:s,metadata:8,items:[266
+kind:s,apiVersion:s,name:s,updatedAnnotations:{s,rollbackTo:270
+kind:s,apiVersion:s,metadata:15,spec:276,status:277
+replicas:n
+replicas:n,selector:{s,targetSelector:s
+kind:s,apiVersion:s,metadata:15,spec:279,status:284
+replicas:*n,selector:*23,template:126,volumeClaimTemplates:[253,serviceName:s,podManagementPolicy:s,updateStrategy:280,revisionHistoryLimit:*n,minReadySeconds:n,persistentVolumeClaimRetentionPolicy:*282,ordinals:*283
+type:s,rollingUpdate:*281
+partition:*n,maxUnavailable:*i
+whenDeleted:s,whenScaled:s
+start:n
+observedGeneration:*n,replicas:n,readyReplicas:n,currentReplicas:n,updatedReplicas:n,currentRevision:s,updateRevision:s,collisionCount:*n,conditions:[285,availableReplicas:n
+type:s,status:s,lastTransitionTime:t,reason:s,message:s
+kind:s,apiVersion:s,metadata:8,items:[278
+kind:s,apiVersion:s,metadata:15,data:r,revision:n
+kind:s,apiVersion:s,metadata:8,items:[287
+kind:s,apiVersion:s,metadata:15,spec:290,status:293
+selector:*23,template:126,updateStrategy:291,minReadySeconds:n,revisionHistoryLimit:*n
+type:s,rollingUpdate:*292
+maxUnavailable:*i,maxSurge:*i
+currentNumberScheduled:n,numberMisscheduled:n,desiredNumberScheduled:n,numberReady:n,observedGeneration:n,updatedNumberScheduled:n,numberAvailable:n,numberUnavailable:n,collisionCount:*n,conditions:[294
+type:s,status:s,lastTransitionTime:t,reason:s,message:s
+kind:s,apiVersion:s,metadata:8,items:[289
+kind:s,apiVersion:s,metadata:15,spec:297,status:300
+replicas:*n,selector:*23,template:126,strategy:298,minReadySeconds:n,revisionHistoryLimit:*n,paused:o,progressDeadlineSeconds:*n
+type:s,rollingUpdate:*299
+maxUnavailable:*i,maxSurge:*i
+observedGeneration:n,replicas:n,updatedReplicas:n,readyReplicas:n,availableReplicas:n,unavailableReplicas:n,terminatingReplicas:*n,conditions:[301,collisionCount:*n
+type:s,status:s,lastUpdateTime:t,lastTransitionTime:t,reason:s,message:s
+kind:s,apiVersion:s,metadata:8,items:[296
+kind:s,apiVersion:s,metadata:15,spec:304,status:305
+replicas:*n,minReadySeconds:n,selector:*23,template:126
+replicas:n,fullyLabeledReplicas:n,readyReplicas:n,availableReplicas:n,terminatingReplicas:*n,observedGeneration:n,conditions:[306
+type:s,status:s,lastTransitionTime:t,reason:s,message:s
+kind:s,apiVersion:s,metadata:8,items:[303
+kind:s,apiVersion:s,metadata:15,spec:309,status:310
+replicas:n
+replicas:n,selector:{s,targetSelector:s
+kind:s,apiVersion:s,metadata:15,spec:312,status:317
+replicas:*n,selector:*23,template:126,volumeClaimTemplates:[253,serviceName:s,podManagementPolicy:s,updateStrategy:313,revisionHistoryLimit:*n,minReadySeconds:n,persistentVolumeClaimRetentionPolicy:*315,ordinals:*316
+type:s,rollingUpdate:*314
+partition:*n,maxUnavailable:*i
+whenDeleted:s,whenScaled:s
+start:n
+observedGeneration:n,replicas:n,readyReplicas:n,currentReplicas:n,updatedReplicas:n,currentRevision:s,updateRevision:s,collisionCount:*n,conditions:[318,availableReplicas:n
+type:s,status:s,lastTransitionTime:t,reason:s,message:s
+kind:s,apiVersion:s,metadata:8,items:[311
+kind:s,apiVersion:s,metadata:15,status:321
+userInfo:5
+kind:s,apiVersion:s,metadata:15,spec:323,status:325
+audiences:[s,expirationSeconds:*n,boundObjectRef:*324
+kind:s,apiVersion:s,name:s,uid:s
+token:s,expirationTimestamp:t
+kind:s,apiVersion:s,metadata:15,spec:327,status:328
+token:s,audiences:[s
+authenticated:o,user:5,audiences:[s,error:s
+kind:s,apiVersion:s,metadata:15,status:330
+userInfo:5
+kind:s,apiVersion:s,metadata:15,status:332
+userInfo:5
+kind:s,apiVersion:s,metadata:15,spec:334,status:335
+token:s,audiences:[s
+authenticated:o,user:336,audiences:[s,error:s
+username:s,uid:s,groups:[s,extra:{[s
+kind:s,apiVersion:s,metadata:15,spec:338,status:344
+resourceAttributes:*339,nonResourceAttributes:*343,user:s,groups:[s,extra:{[s,uid:s
+namespace:s,verb:s,group:s,version:s,resource:s,subresource:s,name:s,fieldSelector:*340,labelSelector:*342
+rawSelector:s,requirements:[341
+key:s,operator:s,values:[s
+rawSelector:s,requirements:[24
+path:s,verb:s
+allowed:o,denied:o,reason:s,evaluationError:s
+kind:s,apiVersion:s,metadata:15,spec:346,status:344
+resourceAttributes:*339,nonResourceAttributes:*343
+kind:s,apiVersion:s,metadata:15,spec:348,status:349
+namespace:s
+resourceRules:[350,nonResourceRules:[351,incomplete:o,evaluationError:s
+verbs:[s,apiGroups:[s,resources:[s,resourceNames:[s
+verbs:[s,nonResourceURLs:[s
+kind:s,apiVersion:s,metadata:15,spec:338,status:344
+kind:s,apiVersion:s,metadata:15,spec:354,status:357
+resourceAttributes:*355,nonResourceAttributes:*356,user:s,group:[s,extra:{[s,uid:s
+namespace:s,verb:s,group:s,version:s,resource:s,subresource:s,name:s,fieldSelector:*340,labelSelector:*342
+path:s,verb:s
+allowed:o,denied:o,reason:s,evaluationError:s
+kind:s,apiVersion:s,metadata:15,spec:359,status:357
+resourceAttributes:*355,nonResourceAttributes:*356
+kind:s,apiVersion:s,metadata:15,spec:361,status:362
+namespace:s
+resourceRules:[363,nonResourceRules:[364,incomplete:o,evaluationError:s
+verbs:[s,apiGroups:[s,resources:[s,resourceNames:[s
+verbs:[s,nonResourceURLs:[s
+kind:s,apiVersion:s,metadata:15,spec:354,status:357
+kind:s,apiVersion:s,metadata:15,spec:367,status:369
+scaleTargetRef:368,minReplicas:*n,maxReplicas:n,targetCPUUtilizationPercentage:*n
+kind:s,name:s,apiVersion:s
+observedGeneration:*n,lastScaleTime:*t,currentReplicas:n,desiredReplicas:n,currentCPUUtilizationPercentage:*n
+kind:s,apiVersion:s,metadata:8,items:[366
+kind:s,apiVersion:s,metadata:15,spec:372,status:373
+replicas:n
+replicas:n,selector:s
+kind:s,apiVersion:s,metadata:15,spec:375,status:388
+scaleTargetRef:376,minReplicas:*n,maxReplicas:n,metrics:[377,behavior:*385
+kind:s,name:s,apiVersion:s
+type:s,object:*378,pods:*381,resource:*382,containerResource:*383,external:*384
+describedObject:376,target:379,metric:380
+type:s,value:*q,averageValue:*q,averageUtilization:*n
+name:s,selector:*23
+metric:380,target:379
+name:s,target:379
+name:s,target:379,container:s
+metric:380,target:379
+scaleUp:*386,scaleDown:*386
+stabilizationWindowSeconds:*n,selectPolicy:*s,policies:[387,tolerance:*q
+type:s,value:n,periodSeconds:n
+observedGeneration:*n,lastScaleTime:*t,currentReplicas:n,desiredReplicas:n,currentMetrics:[389,conditions:[396
+type:s,object:*390,pods:*392,resource:*393,containerResource:*394,external:*395
+metric:380,current:391,describedObject:376
+value:*q,averageValue:*q,averageUtilization:*n
+metric:380,current:391
+name:s,current:391
+name:s,current:391,container:s
+metric:380,current:391
+type:s,status:s,lastTransitionTime:t,reason:s,message:s
+kind:s,apiVersion:s,metadata:8,items:[374
+kind:s,apiVersion:s,metadata:15,spec:399,status:407
+scaleTargetRef:400,minReplicas:*n,maxReplicas:n,metrics:[401
+kind:s,name:s,apiVersion:s
+type:s,object:*402,pods:*403,resource:*404,containerResource:*405,external:*406
+target:400,metricName:s,targetValue:q,selector:*23,averageValue:*q
+metricName:s,targetAverageValue:q,selector:*23
+name:s,targetAverageUtilization:*n,targetAverageValue:*q
+name:s,targetAverageUtilization:*n,targetAverageValue:*q,container:s
+metricName:s,metricSelector:*23,targetValue:*q,targetAverageValue:*q
+observedGeneration:*n,lastScaleTime:*t,currentReplicas:n,desiredReplicas:n,currentMetrics:[408,conditions:[414
+type:s,object:*409,pods:*410,resource:*411,containerResource:*412,external:*413
+target:400,metricName:s,currentValue:q,selector:*23,averageValue:*q
+metricName:s,currentAverageValue:q,selector:*23
+name:s,currentAverageUtilization:*n,currentAverageValue:q
+name:s,currentAverageUtilization:*n,currentAverageValue:q,container:s
+metricName:s,metricSelector:*23,currentValue:q,currentAverageValue:*q
+type:s,status:s,lastTransitionTime:t,reason:s,message:s
+kind:s,apiVersion:s,metadata:8,items:[398
+kind:s,apiVersion:s,metadata:15,spec:417,status:430
+scaleTargetRef:418,minReplicas:*n,maxReplicas:n,metrics:[419,behavior:*427
+kind:s,name:s,apiVersion:s
+type:s,object:*420,pods:*423,resource:*424,containerResource:*425,external:*426
+describedObject:418,target:421,metric:422
+type:s,value:*q,averageValue:*q,averageUtilization:*n
+name:s,selector:*23
+metric:422,target:421
+name:s,target:421
+name:s,target:421,container:s
+metric:422,target:421
+scaleUp:*428,scaleDown:*428
+stabilizationWindowSeconds:*n,selectPolicy:*s,policies:[429
+type:s,value:n,periodSeconds:n
+observedGeneration:*n,lastScaleTime:*t,currentReplicas:n,desiredReplicas:n,currentMetrics:[431,conditions:[438
+type:s,object:*432,pods:*434,resource:*435,containerResource:*436,external:*437
+metric:422,current:433,describedObject:418
+value:*q,averageValue:*q,averageUtilization:*n
+metric:422,current:433
+name:s,current:433
+name:s,current:433,container:s
+metric:422,current:433
+type:s,status:s,lastTransitionTime:t,reason:s,message:s
+kind:s,apiVersion:s,metadata:8,items:[416
+kind:s,apiVersion:s,metadata:15,spec:441,status:450
+schedule:s,timeZone:*s,startingDeadlineSeconds:*n,concurrencyPolicy:s,suspend:*o,jobTemplate:442,successfulJobsHistoryLimit:*n,failedJobsHistoryLimit:*n
+metadata:15,spec:443
+parallelism:*n,completions:*n,activeDeadlineSeconds:*n,podFailurePolicy:*444,successPolicy:*448,backoffLimit:*n,backoffLimitPerIndex:*n,maxFailedIndexes:*n,selector:*23,manualSelector:*o,template:126,ttlSecondsAfterFinished:*n,completionMode:*s,suspend:*o,podReplacementPolicy:*s,managedBy:*s
+rules:[445
+action:s,onExitCodes:*446,onPodConditions:[447
+containerName:*s,operator:s,values:[n
+type:s,status:s
+rules:[449
+succeededIndexes:*s,succeededCount:*n
+active:[451,lastScheduleTime:*t,lastSuccessfulTime:*t
+kind:s,namespace:s,name:s,uid:s,apiVersion:s,resourceVersion:s,fieldPath:s
+kind:s,apiVersion:s,metadata:8,items:[440
+kind:s,apiVersion:s,metadata:15,spec:443,status:454
+conditions:[455,startTime:*t,completionTime:*t,active:n,succeeded:n,failed:n,terminating:*n,completedIndexes:s,failedIndexes:*s,uncountedTerminatedPods:*456,ready:*n
+type:s,status:s,lastProbeTime:t,lastTransitionTime:t,reason:s,message:s
+succeeded:[s,failed:[s
+kind:s,apiVersion:s,metadata:8,items:[453
+kind:s,apiVersion:s,metadata:15,spec:459,status:461
+schedule:s,timeZone:*s,startingDeadlineSeconds:*n,concurrencyPolicy:s,suspend:*o,jobTemplate:460,successfulJobsHistoryLimit:*n,failedJobsHistoryLimit:*n
+metadata:15,spec:443
+active:[451,lastScheduleTime:*t,lastSuccessfulTime:*t
+kind:s,apiVersion:s,metadata:8,items:[458
+kind:s,apiVersion:s,metadata:15,spec:464,status:465
+request:b,signerName:s,expirationSeconds:*n,usages:[s,username:s,uid:s,groups:[s,extra:{[s
+conditions:[466,certificate:b
+type:s,status:s,reason:s,message:s,lastUpdateTime:t,lastTransitionTime:t
+kind:s,apiVersion:s,metadata:8,items:[463
+kind:s,apiVersion:s,metadata:15,spec:469
+signerName:s,trustBundle:s
+kind:s,apiVersion:s,metadata:8,items:[468
+kind:s,apiVersion:s,metadata:15,spec:472,status:473
+request:b,signerName:*s,expirationSeconds:*n,usages:[s,username:s,uid:s,groups:[s,extra:{[s
+conditions:[474,certificate:b
+type:s,status:s,reason:s,message:s,lastUpdateTime:t,lastTransitionTime:t
+kind:s,apiVersion:s,metadata:8,items:[471
+kind:s,apiVersion:s,metadata:15,spec:477
+signerName:s,trustBundle:s
+kind:s,apiVersion:s,metadata:8,items:[476
+kind:s,apiVersion:s,metadata:15,spec:480,status:481
+signerName:s,podName:s,podUID:s,serviceAccountName:s,serviceAccountUID:s,nodeName:s,nodeUID:s,maxExpirationSeconds:*n,pkixPublicKey:b,proofOfPossession:b,unverifiedUserAnnotations:{s
+conditions:[38,certificateChain:s,notBefore:*t,beginRefreshAt:*t,notAfter:*t
+kind:s,apiVersion:s,metadata:8,items:[479
+kind:s,apiVersion:s,metadata:15,spec:484
+holderIdentity:*s,leaseDurationSeconds:*n,acquireTime:*t,renewTime:*t,leaseTransitions:*n,strategy:*s,preferredHolder:*s
+kind:s,apiVersion:s,metadata:8,items:[483
+kind:s,apiVersion:s,metadata:15,spec:487
+leaseName:s,pingTime:*t,renewTime:*t,binaryVersion:s,emulationVersion:s,strategy:s
+kind:s,apiVersion:s,metadata:8,items:[486
+kind:s,apiVersion:s,metadata:15,spec:490
+holderIdentity:*s,leaseDurationSeconds:*n,acquireTime:*t,renewTime:*t,leaseTransitions:*n,strategy:*s,preferredHolder:*s
+kind:s,apiVersion:s,metadata:15,spec:492
+leaseName:s,pingTime:*t,renewTime:*t,binaryVersion:s,emulationVersion:s,strategy:s
+kind:s,apiVersion:s,metadata:8,items:[491
+kind:s,apiVersion:s,metadata:8,items:[489
+kind:s,apiVersion:s,metadata:15,target:451
+kind:s,apiVersion:s,metadata:15,conditions:[497
+type:s,status:s,message:s,error:s
+kind:s,apiVersion:s,metadata:8,items:[496
+kind:s,apiVersion:s,metadata:15,immutable:*o,data:{s,binaryData:{b
+kind:s,apiVersion:s,metadata:8,items:[499
+kind:s,apiVersion:s,metadata:15,subsets:[502
+addresses:[503,notReadyAddresses:[503,ports:[504
+ip:s,hostname:s,nodeName:*s,targetRef:*451
+name:s,port:n,protocol:s,appProtocol:*s
+kind:s,apiVersion:s,metadata:8,items:[501
+kind:s,apiVersion:s,metadata:15,involvedObject:451,reason:s,message:s,source:507,firstTimestamp:t,lastTimestamp:t,count:n,type:s,eventTime:t,series:*508,action:s,related:*451,reportingComponent:s,reportingInstance:s
+component:s,host:s
+count:n,lastObservedTime:t
+kind:s,apiVersion:s,metadata:8,items:[506
+kind:s,apiVersion:s,metadata:15,spec:511
+limits:[512
+type:s,max:{q,min:{q,default:{q,defaultRequest:{q,maxLimitRequestRatio:{q
+kind:s,apiVersion:s,metadata:8,items:[510
+kind:s,apiVersion:s,metadata:15,spec:515,status:516
+finalizers:[s
+phase:s,conditions:[517
+type:s,status:s,lastTransitionTime:t,reason:s,message:s
+kind:s,apiVersion:s,metadata:8,items:[514
+kind:s,apiVersion:s,metadata:15,spec:520,status:524
+podCIDR:s,podCIDRs:[s,providerID:s,unschedulable:o,taints:[521,configSource:*522,externalID:s
+key:s,value:s,effect:s,timeAdded:*t
+configMap:*523
+namespace:s,name:s,uid:s,resourceVersion:s,kubeletConfigKey:s
+capacity:{q,allocatable:{q,phase:s,conditions:[525,addresses:[526,daemonEndpoints:527,nodeInfo:529,images:[531,volumesInUse:[s,volumesAttached:[532,config:*533,runtimeHandlers:[534,features:*536,declaredFeatures:[s
+type:s,status:s,lastHeartbeatTime:t,lastTransitionTime:t,reason:s,message:s
+type:s,address:s
+kubeletEndpoint:528
+Port:n
+machineID:s,systemUUID:s,bootID:s,kernelVersion:s,osImage:s,containerRuntimeVersion:s,kubeletVersion:s,kubeProxyVersion:s,operatingSystem:s,architecture:s,swap:*530
+capacity:*n
+names:[s,sizeBytes:n
+name:s,devicePath:s
+assigned:*522,active:*522,lastKnownGood:*522,error:s
+name:s,features:*535
+recursiveReadOnlyMounts:*o,userNamespaces:*o
+supplementalGroupsPolicy:*o
+kind:s,apiVersion:s,metadata:8,items:[519
+kind:s,apiVersion:s,path:s
+kind:s,apiVersion:s,metadata:15,spec:540,status:555
+capacity:{q,gcePersistentDisk:*132,awsElasticBlockStore:*133,hostPath:*130,glusterfs:*542,nfs:*137,rbd:*543,iscsi:*545,cinder:*546,cephfs:*547,fc:*151,flocker:*146,flexVolume:*548,azureFile:*549,vsphereVolume:*154,quobyte:*155,azureDisk:*156,photonPersistentDisk:*157,portworxVolume:*166,scaleIO:*550,local:*551,storageos:*552,csi:*553,accessModes:[s,claimRef:*451,persistentVolumeReclaimPolicy:s,storageClassName:s,mountOptions:[s,volumeMode:*s,nodeAffinity:*554,volumeAttributesClassName:*s
+gcePersistentDisk:*132,awsElasticBlockStore:*133,hostPath:*130,glusterfs:*542,nfs:*137,rbd:*543,iscsi:*545,cinder:*546,cephfs:*547,fc:*151,flocker:*146,flexVolume:*548,azureFile:*549,vsphereVolume:*154,quobyte:*155,azureDisk:*156,photonPersistentDisk:*157,portworxVolume:*166,scaleIO:*550,local:*551,storageos:*552,csi:*553
+endpoints:s,path:s,readOnly:o,endpointsNamespace:*s
+monitors:[s,image:s,fsType:s,pool:s,user:s,keyring:s,secretRef:*544,readOnly:o
+name:s,namespace:s
+targetPortal:s,iqn:s,lun:n,iscsiInterface:s,fsType:s,readOnly:o,portals:[s,chapAuthDiscovery:o,chapAuthSession:o,secretRef:*544,initiatorName:*s
+volumeID:s,fsType:s,readOnly:o,secretRef:*544
+monitors:[s,path:s,user:s,secretFile:s,secretRef:*544,readOnly:o
+driver:s,fsType:s,secretRef:*544,readOnly:o,options:{s
+secretName:s,shareName:s,readOnly:o,secretNamespace:*s
+gateway:s,system:s,secretRef:*544,sslEnabled:o,protectionDomain:s,storagePool:s,storageMode:s,volumeName:s,fsType:s,readOnly:o
+path:s,fsType:*s
+volumeName:s,volumeNamespace:s,fsType:s,readOnly:o,secretRef:*451
+driver:s,volumeHandle:s,readOnly:o,fsType:s,volumeAttributes:{s,controllerPublishSecretRef:*544,nodeStageSecretRef:*544,nodePublishSecretRef:*544,controllerExpandSecretRef:*544,nodeExpandSecretRef:*544
+required:*216
+phase:s,message:s,reason:s,lastPhaseTransitionTime:*t
+kind:s,apiVersion:s,metadata:8,items:[253
+kind:s,apiVersion:s,metadata:8,items:[539
+kind:s,apiVersion:s,metadata:15,spec:127,status:559
+observedGeneration:n,phase:s,conditions:[560,message:s,reason:s,nominatedNodeName:s,hostIP:s,hostIPs:[561,podIP:s,podIPs:[562,startTime:*t,initContainerStatuses:[563,containerStatuses:[563,qosClass:s,ephemeralContainerStatuses:[563,resize:s,resourceClaimStatuses:[573,extendedResourceClaimStatus:*574,allocatedResources:{q,resources:*187
+type:s,observedGeneration:n,status:s,lastProbeTime:t,lastTransitionTime:t,reason:s,message:s
+ip:s
+ip:s
+name:s,state:564,lastState:564,ready:o,restartCount:n,image:s,imageID:s,containerID:s,started:*o,allocatedResources:{q,resources:*187,volumeMounts:[568,user:*569,allocatedResourcesStatus:[571,stopSignal:*s
+waiting:*565,running:*566,terminated:*567
+reason:s,message:s
+startedAt:t
+exitCode:n,signal:n,reason:s,message:s,startedAt:t,finishedAt:t,containerID:s
+name:s,mountPath:s,readOnly:o,recursiveReadOnly:*s
+linux:*570
+uid:n,gid:n,supplementalGroups:[n
+name:s,resources:[572
+resourceID:s,health:s
+name:s,resourceClaimName:*s
+requestMappings:[575,resourceClaimName:s
+containerName:s,resourceName:s,requestName:s
+kind:s,apiVersion:s,stdin:o,stdout:o,stderr:o,tty:o,container:s
+kind:s,apiVersion:s,stdin:o,stdout:o,stderr:o,tty:o,container:s,command:[s
+kind:s,apiVersion:s,metadata:8,items:[558
+kind:s,apiVersion:s,container:s,follow:o,previous:o,sinceSeconds:*n,sinceTime:*t,timestamps:o,tailLines:*n,limitBytes:*n,insecureSkipTLSVerifyBackend:o,stream:*s
+kind:s,apiVersion:s,ports:[n
+kind:s,apiVersion:s,path:s
+kind:s,apiVersion:s,metadata:15,status:559
+kind:s,apiVersion:s,metadata:15,template:126
+kind:s,apiVersion:s,metadata:8,items:[583
+kind:s,apiVersion:s,metadata:15,range:s,data:b
+kind:s,apiVersion:s,metadata:15,spec:587,status:588
+replicas:*n,minReadySeconds:n,selector:{s,template:*126
+replicas:n,fullyLabeledReplicas:n,readyReplicas:n,availableReplicas:n,observedGeneration:n,conditions:[589
+type:s,status:s,lastTransitionTime:t,reason:s,message:s
+kind:s,apiVersion:s,metadata:8,items:[586
+kind:s,apiVersion:s,metadata:15,spec:592,status:595
+hard:{q,scopes:[s,scopeSelector:*593
+matchExpressions:[594
+scopeName:s,operator:s,values:[s
+hard:{q,used:{q
+kind:s,apiVersion:s,metadata:8,items:[591
+kind:s,apiVersion:s,metadata:15,immutable:*o,data:{b,stringData:{s,type:s
+kind:s,apiVersion:s,metadata:8,items:[597
+kind:s,apiVersion:s,reference:451
+kind:s,apiVersion:s,metadata:15,spec:601,status:605
+ports:[602,selector:{s,clusterIP:s,clusterIPs:[s,type:s,externalIPs:[s,sessionAffinity:s,loadBalancerIP:s,loadBalancerSourceRanges:[s,externalName:s,externalTrafficPolicy:s,healthCheckNodePort:n,publishNotReadyAddresses:o,sessionAffinityConfig:*603,ipFamilies:[s,ipFamilyPolicy:*s,allocateLoadBalancerNodePorts:*o,loadBalancerClass:*s,internalTrafficPolicy:*s,trafficDistribution:*s
+name:s,protocol:s,appProtocol:*s,port:n,targetPort:i,nodePort:n
+clientIP:*604
+timeoutSeconds:*n
+loadBalancer:606,conditions:[38
+ingress:[607
+ip:s,hostname:s,ipMode:*s,ports:[608
+port:n,protocol:s,error:*s
+kind:s,apiVersion:s,metadata:15,secrets:[451,imagePullSecrets:[139,automountServiceAccountToken:*o
+kind:s,apiVersion:s,metadata:8,items:[609
+kind:s,apiVersion:s,metadata:8,items:[600
+kind:s,apiVersion:s,path:s
+kind:s,apiVersion:s,metadata:15,addressType:s,endpoints:[614,ports:[619
+addresses:[s,conditions:615,hostname:*s,targetRef:*451,deprecatedTopology:{s,nodeName:*s,zone:*s,hints:*616
+ready:*o,serving:*o,terminating:*o
+forZones:[617,forNodes:[618
+name:s
+name:s
+name:*s,protocol:*s,port:*n,appProtocol:*s
+kind:s,apiVersion:s,metadata:8,items:[613
+kind:s,apiVersion:s,metadata:15,addressType:s,endpoints:[622,ports:[627
+addresses:[s,conditions:623,hostname:*s,targetRef:*451,topology:{s,nodeName:*s,hints:*624
+ready:*o,serving:*o,terminating:*o
+forZones:[625,forNodes:[626
+name:s
+name:s
+name:*s,protocol:*s,port:*n,appProtocol:*s
+kind:s,apiVersion:s,metadata:8,items:[621
+kind:s,apiVersion:s,metadata:15,eventTime:t,series:*630,reportingController:s,reportingInstance:s,action:s,reason:s,regarding:451,related:*451,note:s,type:s,deprecatedSource:507,deprecatedFirstTimestamp:t,deprecatedLastTimestamp:t,deprecatedCount:n
+count:n,lastObservedTime:t
+kind:s,apiVersion:s,metadata:8,items:[629
+kind:s,apiVersion:s,metadata:15,eventTime:t,series:*633,reportingController:s,reportingInstance:s,action:s,reason:s,regarding:451,related:*451,note:s,type:s,deprecatedSource:507,deprecatedFirstTimestamp:t,deprecatedLastTimestamp:t,deprecatedCount:n
+count:n,lastObservedTime:t
+kind:s,apiVersion:s,metadata:8,items:[632
+kind:s,apiVersion:s,metadata:15,spec:636,status:639
+selector:*23,template:126,updateStrategy:637,minReadySeconds:n,templateGeneration:n,revisionHistoryLimit:*n
+type:s,rollingUpdate:*638
+maxUnavailable:*i,maxSurge:*i
+currentNumberScheduled:n,numberMisscheduled:n,desiredNumberScheduled:n,numberReady:n,observedGeneration:n,updatedNumberScheduled:n,numberAvailable:n,numberUnavailable:n,collisionCount:*n,conditions:[640
+type:s,status:s,lastTransitionTime:t,reason:s,message:s
+kind:s,apiVersion:s,metadata:8,items:[635
+kind:s,apiVersion:s,metadata:15,spec:643,status:647
+replicas:*n,selector:*23,template:126,strategy:644,minReadySeconds:n,revisionHistoryLimit:*n,paused:o,rollbackTo:*646,progressDeadlineSeconds:*n
+type:s,rollingUpdate:*645
+maxUnavailable:*i,maxSurge:*i
+revision:n
+observedGeneration:n,replicas:n,updatedReplicas:n,readyReplicas:n,availableReplicas:n,unavailableReplicas:n,terminatingReplicas:*n,conditions:[648,collisionCount:*n
+type:s,status:s,lastUpdateTime:t,lastTransitionTime:t,reason:s,message:s
+kind:s,apiVersion:s,metadata:8,items:[642
+kind:s,apiVersion:s,name:s,updatedAnnotations:{s,rollbackTo:646
+kind:s,apiVersion:s,metadata:15,spec:652,status:659
+ingressClassName:*s,backend:*653,tls:[654,rules:[655
+serviceName:s,servicePort:i,resource:*174
+hosts:[s,secretName:s
+host:s,http:*657
+http:*657
+paths:[658
+path:s,pathType:*s,backend:653
+loadBalancer:660
+ingress:[661
+ip:s,hostname:s,ports:[662
+port:n,protocol:s,error:*s
+kind:s,apiVersion:s,metadata:8,items:[651
+kind:s,apiVersion:s,metadata:15,spec:665
+podSelector:23,ingress:[666,egress:[670,policyTypes:[s
+ports:[667,from:[668
+protocol:*s,port:*i,endPort:*n
+podSelector:*23,namespaceSelector:*23,ipBlock:*669
+cidr:s,except:[s
+ports:[667,to:[668
+kind:s,apiVersion:s,metadata:8,items:[664
+kind:s,apiVersion:s,metadata:15,spec:673,status:674
+replicas:*n,minReadySeconds:n,selector:*23,template:126
+replicas:n,fullyLabeledReplicas:n,readyReplicas:n,availableReplicas:n,terminatingReplicas:*n,observedGeneration:n,conditions:[675
+type:s,status:s,lastTransitionTime:t,reason:s,message:s
+kind:s,apiVersion:s,metadata:8,items:[672
+kind:s,apiVersion:s,metadata:15,spec:678,status:679
+replicas:n
+replicas:n,selector:{s,targetSelector:s
+kind:s,apiVersion:s,metadata:15,spec:681,status:691
+priorityLevelConfiguration:682,matchingPrecedence:n,distinguisherMethod:*683,rules:[684
+name:s
+type:s
+subjects:[685,resourceRules:[689,nonResourceRules:[690
+kind:s,user:*686,group:*687,serviceAccount:*688
+name:s
+name:s
+namespace:s,name:s
+verbs:[s,apiGroups:[s,resources:[s,clusterScope:o,namespaces:[s
+verbs:[s,nonResourceURLs:[s
+conditions:[692
+type:s,status:s,lastTransitionTime:t,reason:s,message:s
+kind:s,apiVersion:s,metadata:8,items:[680
+kind:s,apiVersion:s,metadata:15,spec:695,status:700
+type:s,limited:*696,exempt:*699
+nominalConcurrencyShares:*n,limitResponse:697,lendablePercent:*n,borrowingLimitPercent:*n
+type:s,queuing:*698
+queues:n,handSize:n,queueLengthLimit:n
+nominalConcurrencyShares:*n,lendablePercent:*n
+conditions:[701
+type:s,status:s,lastTransitionTime:t,reason:s,message:s
+kind:s,apiVersion:s,metadata:8,items:[694
+kind:s,apiVersion:s,metadata:15,spec:704,status:714
+priorityLevelConfiguration:705,matchingPrecedence:n,distinguisherMethod:*706,rules:[707
+name:s
+type:s
+subjects:[708,resourceRules:[712,nonResourceRules:[713
+kind:s,user:*709,group:*710,serviceAccount:*711
+name:s
+name:s
+namespace:s,name:s
+verbs:[s,apiGroups:[s,resources:[s,clusterScope:o,namespaces:[s
+verbs:[s,nonResourceURLs:[s
+conditions:[715
+type:s,status:s,lastTransitionTime:t,reason:s,message:s
+kind:s,apiVersion:s,metadata:8,items:[703
+kind:s,apiVersion:s,metadata:15,spec:718,status:723
+type:s,limited:*719,exempt:*722
+assuredConcurrencyShares:n,limitResponse:720,lendablePercent:*n,borrowingLimitPercent:*n
+type:s,queuing:*721
+queues:n,handSize:n,queueLengthLimit:n
+nominalConcurrencyShares:*n,lendablePercent:*n
+conditions:[724
+type:s,status:s,lastTransitionTime:t,reason:s,message:s
+kind:s,apiVersion:s,metadata:8,items:[717
+kind:s,apiVersion:s,metadata:15,spec:727,status:737
+priorityLevelConfiguration:728,matchingPrecedence:n,distinguisherMethod:*729,rules:[730
+name:s
+type:s
+subjects:[731,resourceRules:[735,nonResourceRules:[736
+kind:s,user:*732,group:*733,serviceAccount:*734
+name:s
+name:s
+namespace:s,name:s
+verbs:[s,apiGroups:[s,resources:[s,clusterScope:o,namespaces:[s
+verbs:[s,nonResourceURLs:[s
+conditions:[738
+type:s,status:s,lastTransitionTime:t,reason:s,message:s
+kind:s,apiVersion:s,metadata:8,items:[726
+kind:s,apiVersion:s,metadata:15,spec:741,status:746
+type:s,limited:*742,exempt:*745
+assuredConcurrencyShares:n,limitResponse:743,lendablePercent:*n,borrowingLimitPercent:*n
+type:s,queuing:*744
+queues:n,handSize:n,queueLengthLimit:n
+nominalConcurrencyShares:*n,lendablePercent:*n
+conditions:[747
+type:s,status:s,lastTransitionTime:t,reason:s,message:s
+kind:s,apiVersion:s,metadata:8,items:[740
+kind:s,apiVersion:s,metadata:15,spec:750,status:760
+priorityLevelConfiguration:751,matchingPrecedence:n,distinguisherMethod:*752,rules:[753
+name:s
+type:s
+subjects:[754,resourceRules:[758,nonResourceRules:[759
+kind:s,user:*755,group:*756,serviceAccount:*757
+name:s
+name:s
+namespace:s,name:s
+verbs:[s,apiGroups:[s,resources:[s,clusterScope:o,namespaces:[s
+verbs:[s,nonResourceURLs:[s
+conditions:[761
+type:s,status:s,lastTransitionTime:t,reason:s,message:s
+kind:s,apiVersion:s,metadata:8,items:[749
+kind:s,apiVersion:s,metadata:15,spec:764,status:769
+type:s,limited:*765,exempt:*768
+nominalConcurrencyShares:n,limitResponse:766,lendablePercent:*n,borrowingLimitPercent:*n
+type:s,queuing:*767
+queues:n,handSize:n,queueLengthLimit:n
+nominalConcurrencyShares:*n,lendablePercent:*n
+conditions:[770
+type:s,status:s,lastTransitionTime:t,reason:s,message:s
+kind:s,apiVersion:s,metadata:8,items:[763
+kind:s,apiVersion:s,metadata:15,spec:773,status:775
+containers:[774,annotations:{s,namespace:s
+image:s
+allowed:o,reason:s,auditAnnotations:{s
+kind:s,apiVersion:s,metadata:15,spec:777
+parentRef:*778
+group:s,resource:s,namespace:s,name:s
+kind:s,apiVersion:s,metadata:8,items:[776
+kind:s,apiVersion:s,metadata:15,spec:781,status:790
+ingressClassName:*s,defaultBackend:*782,tls:[785,rules:[786
+service:*783,resource:*174
+name:s,port:784
+name:s,number:n
+hosts:[s,secretName:s
+host:s,http:*788
+http:*788
+paths:[789
+path:s,pathType:*s,backend:782
+loadBalancer:791
+ingress:[792
+ip:s,hostname:s,ports:[793
+port:n,protocol:s,error:*s
+kind:s,apiVersion:s,metadata:15,spec:795
+controller:s,parameters:*796
+apiGroup:*s,kind:s,name:s,scope:*s,namespace:*s
+kind:s,apiVersion:s,metadata:8,items:[794
+kind:s,apiVersion:s,metadata:8,items:[780
+kind:s,apiVersion:s,metadata:15,spec:800
+podSelector:23,ingress:[801,egress:[805,policyTypes:[s
+ports:[802,from:[803
+protocol:*s,port:*i,endPort:*n
+podSelector:*23,namespaceSelector:*23,ipBlock:*804
+cidr:s,except:[s
+ports:[802,to:[803
+kind:s,apiVersion:s,metadata:8,items:[799
+kind:s,apiVersion:s,metadata:15,spec:808,status:809
+cidrs:[s
+conditions:[38
+kind:s,apiVersion:s,metadata:8,items:[807
+kind:s,apiVersion:s,metadata:15,spec:812
+parentRef:*813
+group:s,resource:s,namespace:s,name:s
+kind:s,apiVersion:s,metadata:8,items:[811
+kind:s,apiVersion:s,metadata:15,spec:816,status:823
+ingressClassName:*s,backend:*817,tls:[818,rules:[819
+serviceName:s,servicePort:i,resource:*174
+hosts:[s,secretName:s
+host:s,http:*821
+http:*821
+paths:[822
+path:s,pathType:*s,backend:817
+loadBalancer:824
+ingress:[825
+ip:s,hostname:s,ports:[826
+port:n,protocol:s,error:*s
+kind:s,apiVersion:s,metadata:15,spec:828
+controller:s,parameters:*829
+apiGroup:*s,kind:s,name:s,scope:*s,namespace:*s
+kind:s,apiVersion:s,metadata:8,items:[827
+kind:s,apiVersion:s,metadata:8,items:[815
+kind:s,apiVersion:s,metadata:15,spec:833,status:834
+cidrs:[s
+conditions:[38
+kind:s,apiVersion:s,metadata:8,items:[832
+kind:s,apiVersion:s,metadata:15,handler:s,overhead:*837,scheduling:*838
+podFixed:{q
+nodeSelector:{s,tolerations:[224
+kind:s,apiVersion:s,metadata:8,items:[836
+kind:s,apiVersion:s,metadata:15,spec:841
+runtimeHandler:s,overhead:*842,scheduling:*843
+podFixed:{q
+nodeSelector:{s,tolerations:[224
+kind:s,apiVersion:s,metadata:8,items:[840
+kind:s,apiVersion:s,metadata:15,handler:s,overhead:*846,scheduling:*847
+podFixed:{q
+nodeSelector:{s,tolerations:[224
+kind:s,apiVersion:s,metadata:8,items:[845
+kind:s,apiVersion:s,metadata:15,deleteOptions:*850
+kind:s,apiVersion:s,gracePeriodSeconds:*n,preconditions:*851,orphanDependents:*o,propagationPolicy:*s,dryRun:[s,ignoreStoreReadErrorWithClusterBreakingPotential:*o
+uid:*s,resourceVersion:*s
+kind:s,apiVersion:s,metadata:15,spec:853,status:854
+minAvailable:*i,selector:*23,maxUnavailable:*i,unhealthyPodEvictionPolicy:*s
+observedGeneration:n,disruptedPods:{t,disruptionsAllowed:n,currentHealthy:n,desiredHealthy:n,expectedPods:n,conditions:[38
+kind:s,apiVersion:s,metadata:8,items:[852
+kind:s,apiVersion:s,metadata:15,deleteOptions:*850
+kind:s,apiVersion:s,metadata:15,spec:858,status:859
+minAvailable:*i,selector:*23,maxUnavailable:*i,unhealthyPodEvictionPolicy:*s
+observedGeneration:n,disruptedPods:{t,disruptionsAllowed:n,currentHealthy:n,desiredHealthy:n,expectedPods:n,conditions:[38
+kind:s,apiVersion:s,metadata:8,items:[857
+kind:s,apiVersion:s,metadata:15,rules:[862,aggregationRule:*863
+verbs:[s,apiGroups:[s,resources:[s,resourceNames:[s,nonResourceURLs:[s
+clusterRoleSelectors:[23
+kind:s,apiVersion:s,metadata:15,subjects:[865,roleRef:866
+kind:s,apiGroup:s,name:s,namespace:s
+apiGroup:s,kind:s,name:s
+kind:s,apiVersion:s,metadata:8,items:[864
+kind:s,apiVersion:s,metadata:8,items:[861
+kind:s,apiVersion:s,metadata:15,rules:[862
+kind:s,apiVersion:s,metadata:15,subjects:[865,roleRef:866
+kind:s,apiVersion:s,metadata:8,items:[870
+kind:s,apiVersion:s,metadata:8,items:[869
+kind:s,apiVersion:s,metadata:15,rules:[874,aggregationRule:*875
+verbs:[s,apiGroups:[s,resources:[s,resourceNames:[s,nonResourceURLs:[s
+clusterRoleSelectors:[23
+kind:s,apiVersion:s,metadata:15,subjects:[877,roleRef:878
+kind:s,apiVersion:s,name:s,namespace:s
+apiGroup:s,kind:s,name:s
+kind:s,apiVersion:s,metadata:8,items:[876
+kind:s,apiVersion:s,metadata:8,items:[873
+kind:s,apiVersion:s,metadata:15,rules:[874
+kind:s,apiVersion:s,metadata:15,subjects:[877,roleRef:878
+kind:s,apiVersion:s,metadata:8,items:[882
+kind:s,apiVersion:s,metadata:8,items:[881
+kind:s,apiVersion:s,metadata:15,rules:[886,aggregationRule:*887
+verbs:[s,apiGroups:[s,resources:[s,resourceNames:[s,nonResourceURLs:[s
+clusterRoleSelectors:[23
+kind:s,apiVersion:s,metadata:15,subjects:[889,roleRef:890
+kind:s,apiGroup:s,name:s,namespace:s
+apiGroup:s,kind:s,name:s
+kind:s,apiVersion:s,metadata:8,items:[888
+kind:s,apiVersion:s,metadata:8,items:[885
+kind:s,apiVersion:s,metadata:15,rules:[886
+kind:s,apiVersion:s,metadata:15,subjects:[889,roleRef:890
+kind:s,apiVersion:s,metadata:8,items:[894
+kind:s,apiVersion:s,metadata:8,items:[893
+kind:s,apiVersion:s,metadata:15,spec:898
+selectors:[899,config:[901,extendedResourceName:*s
+cel:*900
+expression:s
+opaque:*903
+opaque:*903
+driver:s,parameters:r
+kind:s,apiVersion:s,metadata:8,items:[897
+kind:s,apiVersion:s,metadata:15,spec:906,status:915
+devices:907
+requests:[908,constraints:[913,config:[914
+name:s,exactly:*909,firstAvailable:[912
+deviceClassName:s,selectors:[899,allocationMode:s,count:n,adminAccess:*o,tolerations:[910,capacity:*911
+key:s,operator:s,value:s,effect:s,tolerationSeconds:*n
+requests:{q
+name:s,deviceClassName:s,selectors:[899,allocationMode:s,count:n,tolerations:[910,capacity:*911
+requests:[s,matchAttribute:*s,distinctAttribute:*s
+requests:[s,opaque:*903
+allocation:*916,reservedFor:[920,devices:[921
+devices:917,nodeSelector:*216,allocationTimestamp:*t
+results:[918,config:[919
+request:s,driver:s,pool:s,device:s,adminAccess:*o,tolerations:[910,bindingConditions:[s,bindingFailureConditions:[s,shareID:*s,consumedCapacity:{q
+source:s,requests:[s,opaque:*903
+apiGroup:s,resource:s,name:s,uid:s
+driver:s,pool:s,device:s,shareID:*s,conditions:[38,data:*r,networkData:*922
+interfaceName:s,ips:[s,hardwareAddress:s
+kind:s,apiVersion:s,metadata:8,items:[905
+kind:s,apiVersion:s,metadata:15,spec:925
+metadata:15,spec:906
+kind:s,apiVersion:s,metadata:8,items:[924
+kind:s,apiVersion:s,metadata:15,spec:928
+driver:s,pool:929,nodeName:*s,nodeSelector:*216,allNodes:*o,devices:[930,perDeviceNodeSelection:*o,sharedCounters:[938
+name:s,generation:n,resourceSliceCount:n
+name:s,attributes:{931,capacity:{932,consumesCounters:[935,nodeName:*s,nodeSelector:*216,allNodes:*o,taints:[937,bindsToNode:*o,bindingConditions:[s,bindingFailureConditions:[s,allowMultipleAllocations:*o
+int:*n,bool:*o,string:*s,version:*s
+value:q,requestPolicy:*933
+default:*q,validValues:[q,validRange:*934
+min:*q,max:*q,step:*q
+counterSet:s,counters:{936
+value:q
+key:s,value:s,effect:s,timeAdded:*t
+name:s,counters:{936
+kind:s,apiVersion:s,metadata:8,items:[927
+kind:s,apiVersion:s,metadata:15,spec:941,status:944
+deviceSelector:*942,taint:943
+driver:*s,pool:*s,device:*s
+key:s,value:s,effect:s,timeAdded:*t
+conditions:[38
+kind:s,apiVersion:s,metadata:8,items:[940
+kind:s,apiVersion:s,metadata:15,spec:947
+selectors:[948,config:[950,extendedResourceName:*s
+cel:*949
+expression:s
+opaque:*952
+opaque:*952
+driver:s,parameters:r
+kind:s,apiVersion:s,metadata:8,items:[946
+kind:s,apiVersion:s,metadata:15,spec:955,status:963
+devices:956
+requests:[957,constraints:[961,config:[962
+name:s,deviceClassName:s,selectors:[948,allocationMode:s,count:n,adminAccess:*o,firstAvailable:[958,tolerations:[959,capacity:*960
+name:s,deviceClassName:s,selectors:[948,allocationMode:s,count:n,tolerations:[959,capacity:*960
+key:s,operator:s,value:s,effect:s,tolerationSeconds:*n
+requests:{q
+requests:[s,matchAttribute:*s,distinctAttribute:*s
+requests:[s,opaque:*952
+allocation:*964,reservedFor:[968,devices:[969
+devices:965,nodeSelector:*216,allocationTimestamp:*t
+results:[966,config:[967
+request:s,driver:s,pool:s,device:s,adminAccess:*o,tolerations:[959,bindingConditions:[s,bindingFailureConditions:[s,shareID:*s,consumedCapacity:{q
+source:s,requests:[s,opaque:*952
+apiGroup:s,resource:s,name:s,uid:s
+driver:s,pool:s,device:s,shareID:*s,conditions:[38,data:*r,networkData:*970
+interfaceName:s,ips:[s,hardwareAddress:s
+kind:s,apiVersion:s,metadata:8,items:[954
+kind:s,apiVersion:s,metadata:15,spec:973
+metadata:15,spec:955
+kind:s,apiVersion:s,metadata:8,items:[972
+kind:s,apiVersion:s,metadata:15,spec:976
+driver:s,pool:977,nodeName:s,nodeSelector:*216,allNodes:o,devices:[978,perDeviceNodeSelection:*o,sharedCounters:[987
+name:s,generation:n,resourceSliceCount:n
+name:s,basic:*979
+attributes:{980,capacity:{981,consumesCounters:[984,nodeName:*s,nodeSelector:*216,allNodes:*o,taints:[986,bindsToNode:*o,bindingConditions:[s,bindingFailureConditions:[s,allowMultipleAllocations:*o
+int:*n,bool:*o,string:*s,version:*s
+value:q,requestPolicy:*982
+default:*q,validValues:[q,validRange:*983
+min:*q,max:*q,step:*q
+counterSet:s,counters:{985
+value:q
+key:s,value:s,effect:s,timeAdded:*t
+name:s,counters:{985
+kind:s,apiVersion:s,metadata:8,items:[975
+kind:s,apiVersion:s,metadata:15,spec:990
+selectors:[991,config:[993,extendedResourceName:*s
+cel:*992
+expression:s
+opaque:*995
+opaque:*995
+driver:s,parameters:r
+kind:s,apiVersion:s,metadata:8,items:[989
+kind:s,apiVersion:s,metadata:15,spec:998,status:1007
+devices:999
+requests:[1000,constraints:[1005,config:[1006
+name:s,exactly:*1001,firstAvailable:[1004
+deviceClassName:s,selectors:[991,allocationMode:s,count:n,adminAccess:*o,tolerations:[1002,capacity:*1003
+key:s,operator:s,value:s,effect:s,tolerationSeconds:*n
+requests:{q
+name:s,deviceClassName:s,selectors:[991,allocationMode:s,count:n,tolerations:[1002,capacity:*1003
+requests:[s,matchAttribute:*s,distinctAttribute:*s
+requests:[s,opaque:*995
+allocation:*1008,reservedFor:[1012,devices:[1013
+devices:1009,nodeSelector:*216,allocationTimestamp:*t
+results:[1010,config:[1011
+request:s,driver:s,pool:s,device:s,adminAccess:*o,tolerations:[1002,bindingConditions:[s,bindingFailureConditions:[s,shareID:*s,consumedCapacity:{q
+source:s,requests:[s,opaque:*995
+apiGroup:s,resource:s,name:s,uid:s
+driver:s,pool:s,device:s,shareID:*s,conditions:[38,data:*r,networkData:*1014
+interfaceName:s,ips:[s,hardwareAddress:s
+kind:s,apiVersion:s,metadata:8,items:[997
+kind:s,apiVersion:s,metadata:15,spec:1017
+metadata:15,spec:998
+kind:s,apiVersion:s,metadata:8,items:[1016
+kind:s,apiVersion:s,metadata:15,spec:1020
+driver:s,pool:1021,nodeName:*s,nodeSelector:*216,allNodes:*o,devices:[1022,perDeviceNodeSelection:*o,sharedCounters:[1030
+name:s,generation:n,resourceSliceCount:n
+name:s,attributes:{1023,capacity:{1024,consumesCounters:[1027,nodeName:*s,nodeSelector:*216,allNodes:*o,taints:[1029,bindsToNode:*o,bindingConditions:[s,bindingFailureConditions:[s,allowMultipleAllocations:*o
+int:*n,bool:*o,string:*s,version:*s
+value:q,requestPolicy:*1025
+default:*q,validValues:[q,validRange:*1026
+min:*q,max:*q,step:*q
+counterSet:s,counters:{1028
+value:q
+key:s,value:s,effect:s,timeAdded:*t
+name:s,counters:{1028
+kind:s,apiVersion:s,metadata:8,items:[1019
+kind:s,apiVersion:s,metadata:15,value:n,globalDefault:o,description:s,preemptionPolicy:*s
+kind:s,apiVersion:s,metadata:8,items:[1032
+kind:s,apiVersion:s,metadata:15,value:n,globalDefault:o,description:s,preemptionPolicy:*s
+kind:s,apiVersion:s,metadata:8,items:[1034
+kind:s,apiVersion:s,metadata:15,spec:1037
+controllerRef:*1038,podGroups:[1039
+apiGroup:s,kind:s,name:s
+name:s,policy:1040
+basic:*1041,gang:*1042
+
+minCount:n
+kind:s,apiVersion:s,metadata:8,items:[1036
+kind:s,apiVersion:s,metadata:15,value:n,globalDefault:o,description:s,preemptionPolicy:*s
+kind:s,apiVersion:s,metadata:8,items:[1044
+kind:s,apiVersion:s,metadata:15,spec:1047
+attachRequired:*o,podInfoOnMount:*o,volumeLifecycleModes:[s,storageCapacity:*o,fsGroupPolicy:*s,tokenRequests:[1048,requiresRepublish:*o,seLinuxMount:*o,nodeAllocatableUpdatePeriodSeconds:*n,serviceAccountTokenInSecrets:*o
+audience:s,expirationSeconds:*n
+kind:s,apiVersion:s,metadata:8,items:[1046
+kind:s,apiVersion:s,metadata:15,spec:1051
+drivers:[1052
+name:s,nodeID:s,topologyKeys:[s,allocatable:*1053
+count:*n
+kind:s,apiVersion:s,metadata:8,items:[1050
+kind:s,apiVersion:s,metadata:15,nodeTopology:*23,storageClassName:s,capacity:*q,maximumVolumeSize:*q
+kind:s,apiVersion:s,metadata:8,items:[1055
+kind:s,apiVersion:s,metadata:15,provisioner:s,parameters:{s,reclaimPolicy:*s,mountOptions:[s,allowVolumeExpansion:*o,volumeBindingMode:*s,allowedTopologies:[1058
+matchLabelExpressions:[1059
+key:s,values:[s
+kind:s,apiVersion:s,metadata:8,items:[1057
+kind:s,apiVersion:s,metadata:15,spec:1062,status:1064
+attacher:s,source:1063,nodeName:s
+persistentVolumeName:*s,inlineVolumeSpec:*540
+attached:o,attachmentMetadata:{s,attachError:*1065,detachError:*1065
+time:t,message:s,errorCode:*n
+kind:s,apiVersion:s,metadata:8,items:[1061
+kind:s,apiVersion:s,metadata:15,driverName:s,parameters:{s
+kind:s,apiVersion:s,metadata:8,items:[1067
+kind:s,apiVersion:s,metadata:15,nodeTopology:*23,storageClassName:s,capacity:*q,maximumVolumeSize:*q
+kind:s,apiVersion:s,metadata:8,items:[1069
+kind:s,apiVersion:s,metadata:15,spec:1072,status:1074
+attacher:s,source:1073,nodeName:s
+persistentVolumeName:*s,inlineVolumeSpec:*540
+attached:o,attachmentMetadata:{s,attachError:*1075,detachError:*1075
+time:t,message:s,errorCode:*n
+kind:s,apiVersion:s,metadata:8,items:[1071
+kind:s,apiVersion:s,metadata:15,driverName:s,parameters:{s
+kind:s,apiVersion:s,metadata:8,items:[1077
+kind:s,apiVersion:s,metadata:15,spec:1080
+attachRequired:*o,podInfoOnMount:*o,volumeLifecycleModes:[s,storageCapacity:*o,fsGroupPolicy:*s,tokenRequests:[1081,requiresRepublish:*o,seLinuxMount:*o,nodeAllocatableUpdatePeriodSeconds:*n,serviceAccountTokenInSecrets:*o
+audience:s,expirationSeconds:*n
+kind:s,apiVersion:s,metadata:8,items:[1079
+kind:s,apiVersion:s,metadata:15,spec:1084
+drivers:[1085
+name:s,nodeID:s,topologyKeys:[s,allocatable:*1086
+count:*n
+kind:s,apiVersion:s,metadata:8,items:[1083
+kind:s,apiVersion:s,metadata:15,nodeTopology:*23,storageClassName:s,capacity:*q,maximumVolumeSize:*q
+kind:s,apiVersion:s,metadata:8,items:[1088
+kind:s,apiVersion:s,metadata:15,provisioner:s,parameters:{s,reclaimPolicy:*s,mountOptions:[s,allowVolumeExpansion:*o,volumeBindingMode:*s,allowedTopologies:[1058
+kind:s,apiVersion:s,metadata:8,items:[1090
+kind:s,apiVersion:s,metadata:15,spec:1093,status:1095
+attacher:s,source:1094,nodeName:s
+persistentVolumeName:*s,inlineVolumeSpec:*540
+attached:o,attachmentMetadata:{s,attachError:*1096,detachError:*1096
+time:t,message:s,errorCode:*n
+kind:s,apiVersion:s,metadata:8,items:[1092
+kind:s,apiVersion:s,metadata:15,driverName:s,parameters:{s
+kind:s,apiVersion:s,metadata:8,items:[1098
+kind:s,apiVersion:s,metadata:15,spec:1101,status:1103
+resource:1102
+group:s,resource:s
+conditions:[38,resourceVersion:s
+kind:s,apiVersion:s,metadata:8,items:[1100
+kind:s,apiVersion:s,request:*1106,response:*1107
+uid:s,desiredAPIVersion:s,objects:[r
+uid:s,convertedObjects:[r,result:7
+kind:s,apiVersion:s,metadata:15,spec:1109,status:1125
+group:s,names:1110,scope:s,versions:[1111,conversion:*1121,preserveUnknownFields:o
+plural:s,singular:s,shortNames:[s,kind:s,listKind:s,categories:[s
+name:s,served:o,storage:o,deprecated:o,deprecationWarning:*s,schema:*1112,subresources:*1116,additionalPrinterColumns:[1119,selectableFields:[1120
+openAPIV3Schema:*1113
+id:s,$schema:s,$ref:*s,description:s,type:s,format:s,title:s,default:*r,maximum:*n,exclusiveMaximum:o,minimum:*n,exclusiveMinimum:o,maxLength:*n,minLength:*n,pattern:s,maxItems:*n,minItems:*n,uniqueItems:o,multipleOf:*n,enum:[r,maxProperties:*n,minProperties:*n,required:[s,items:*r,allOf:[1113,oneOf:[1113,anyOf:[1113,not:*1113,properties:{1113,additionalProperties:*r,patternProperties:{1113,dependencies:{r,additionalItems:*r,definitions:{1113,externalDocs:*1114,example:*r,nullable:o,x-kubernetes-preserve-unknown-fields:*o,x-kubernetes-embedded-resource:o,x-kubernetes-int-or-string:o,x-kubernetes-list-map-keys:[s,x-kubernetes-list-type:*s,x-kubernetes-map-type:*s,x-kubernetes-validations:[1115
+description:s,url:s
+rule:s,message:s,messageExpression:s,reason:*s,fieldPath:s,optionalOldSelf:*o
+status:*1117,scale:*1118
+
+specReplicasPath:s,statusReplicasPath:s,labelSelectorPath:*s
+name:s,type:s,format:s,description:s,priority:n,jsonPath:s
+jsonPath:s
+strategy:s,webhook:*1122
+clientConfig:*1123,conversionReviewVersions:[s
+url:*s,service:*1124,caBundle:b
+namespace:s,name:s,path:*s,port:*n
+conditions:[1126,acceptedNames:1110,storedVersions:[s,observedGeneration:n
+type:s,status:s,lastTransitionTime:t,reason:s,message:s,observedGeneration:n
+kind:s,apiVersion:s,metadata:8,items:[1108
+kind:s,apiVersion:s,request:*1129,response:*1130
+uid:s,desiredAPIVersion:s,objects:[r
+uid:s,convertedObjects:[r,result:7
+kind:s,apiVersion:s,metadata:15,spec:1132,status:1147
+group:s,version:s,names:1133,scope:s,validation:*1134,subresources:*1138,versions:[1141,additionalPrinterColumns:[1142,selectableFields:[1143,conversion:*1144,preserveUnknownFields:*o
+plural:s,singular:s,shortNames:[s,kind:s,listKind:s,categories:[s
+openAPIV3Schema:*1135
+id:s,$schema:s,$ref:*s,description:s,type:s,format:s,title:s,default:*r,maximum:*n,exclusiveMaximum:o,minimum:*n,exclusiveMinimum:o,maxLength:*n,minLength:*n,pattern:s,maxItems:*n,minItems:*n,uniqueItems:o,multipleOf:*n,enum:[r,maxProperties:*n,minProperties:*n,required:[s,items:*r,allOf:[1135,oneOf:[1135,anyOf:[1135,not:*1135,properties:{1135,additionalProperties:*r,patternProperties:{1135,dependencies:{r,additionalItems:*r,definitions:{1135,externalDocs:*1136,example:*r,nullable:o,x-kubernetes-preserve-unknown-fields:*o,x-kubernetes-embedded-resource:o,x-kubernetes-int-or-string:o,x-kubernetes-list-map-keys:[s,x-kubernetes-list-type:*s,x-kubernetes-map-type:*s,x-kubernetes-validations:[1137
+description:s,url:s
+rule:s,message:s,messageExpression:s,reason:*s,fieldPath:s,optionalOldSelf:*o
+status:*1139,scale:*1140
+
+specReplicasPath:s,statusReplicasPath:s,labelSelectorPath:*s
+name:s,served:o,storage:o,deprecated:o,deprecationWarning:*s,schema:*1134,subresources:*1138,additionalPrinterColumns:[1142,selectableFields:[1143
+name:s,type:s,format:s,description:s,priority:n,JSONPath:s
+jsonPath:s
+strategy:s,webhookClientConfig:*1145,conversionReviewVersions:[s
+url:*s,service:*1146,caBundle:b
+namespace:s,name:s,path:*s,port:*n
+conditions:[1148,acceptedNames:1133,storedVersions:[s,observedGeneration:n
+type:s,status:s,lastTransitionTime:t,reason:s,message:s,observedGeneration:n
+kind:s,apiVersion:s,metadata:8,items:[1131
+kind:s,apiVersion:s,metadata:15,spec:1151,status:1153
+service:*1152,group:s,version:s,insecureSkipTLSVerify:o,caBundle:b,groupPriorityMinimum:n,versionPriority:n
+namespace:s,name:s,port:*n
+conditions:[1154
+type:s,status:s,lastTransitionTime:t,reason:s,message:s
+kind:s,apiVersion:s,metadata:8,items:[1150
+kind:s,apiVersion:s,metadata:15,spec:1157,status:1159
+service:*1158,group:s,version:s,insecureSkipTLSVerify:o,caBundle:b,groupPriorityMinimum:n,versionPriority:n
+namespace:s,name:s,port:*n
+conditions:[1160
+type:s,status:s,lastTransitionTime:t,reason:s,message:s
+kind:s,apiVersion:s,metadata:8,items:[1156

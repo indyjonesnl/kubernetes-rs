@@ -678,6 +678,21 @@ pub fn validate_strict_fields<T>(
 where
     T: serde::Serialize + serde::de::DeserializeOwned,
 {
+    validate_strict_fields_of(params, original_body, original_body, parsed_resource)
+}
+
+/// [`validate_strict_fields`] for a body whose repeated members were merged:
+/// duplicates are those of `original_body`, unknown fields those of
+/// `document`.
+pub fn validate_strict_fields_of<T>(
+    params: &HashMap<String, String>,
+    original_body: &[u8],
+    document: &[u8],
+    parsed_resource: &T,
+) -> Result<Vec<String>, Error>
+where
+    T: serde::Serialize + serde::de::DeserializeOwned,
+{
     let mode = FieldValidationMode::from_query(params);
     if matches!(mode, FieldValidationMode::Ignore) {
         return Ok(Vec::new());
@@ -687,7 +702,7 @@ where
     // syntactic error → BadRequest regardless of mode (matches upstream:
     // duplicate-field detection at the decoder level can't be downgraded by
     // ?fieldValidation=Warn).
-    let original: serde_json::Value = serde_json::from_slice(original_body).map_err(|e| {
+    let original: serde_json::Value = serde_json::from_slice(document).map_err(|e| {
         let msg = e.to_string();
         if msg.contains("duplicate field") {
             if let Some(field) = msg.split('`').nth(1) {

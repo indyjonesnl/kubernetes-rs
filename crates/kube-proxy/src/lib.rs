@@ -6,6 +6,7 @@ pub mod endpoints_map;
 pub mod endpointslice_cache;
 pub mod iptables;
 mod iptables_wait;
+pub mod ipvs;
 mod lifecycle_events;
 pub mod linebuffer;
 pub mod localdetector;

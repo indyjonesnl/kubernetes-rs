@@ -2,8 +2,8 @@
 //! (`pkg/scheduler/framework/api_calls`): call types, their relevances and the
 //! calls themselves, executed by [`crate::api_dispatcher::ApiDispatcher`].
 //!
-//! Gate `SchedulerAsyncAPICalls` (Beta, off by default in 1.35); nothing in the
-//! scheduling cycle enqueues these yet (wiring is a later #4931 slice).
+//! Gate `SchedulerAsyncAPICalls` (Beta, off by default in 1.35): the scheduler
+//! enqueues these through [`crate::api_cache::ApiCache`].
 
 use std::any::Any;
 use std::sync::{Arc, Mutex};

@@ -9,8 +9,8 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use kubernetes_rs_client::http::{ApiClient, GetError};
 use kubernetes_rs_common::go_duration::parse_go_duration;
+use kubernetes_rs_common::label_selector::LabelSelector;
 use kubernetes_rs_common::resources::CrossVersionObjectReference;
-use kubernetes_rs_common::types::LabelSelector;
 use reqwest::Client;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -355,7 +355,7 @@ impl HttpMetricsClient {
             "{}/apis/metrics.k8s.io/v1beta1/namespaces/{}/pods",
             self.base, namespace
         );
-        let selector = selector.as_selector_string().map_err(anyhow::Error::msg)?;
+        let selector = selector.to_string();
         let body = self
             .get_json(&url, &[("labelSelector", &selector)])
             .await
@@ -622,9 +622,7 @@ impl HttpMetricsClient {
         metric_selector: &str,
     ) -> Result<serde_json::Value> {
         let resource = self.qual_resource_for_kind("", "Pod").await?;
-        let selector = selector
-            .as_selector_string()
-            .map_err(|e| anyhow::anyhow!(e))?;
+        let selector = selector.to_string();
         let url = format!(
             "{}/apis/custom.metrics.k8s.io/v1beta2/namespaces/{}/{}/*/{}",
             self.base, namespace, resource, metric

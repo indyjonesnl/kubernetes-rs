@@ -3,19 +3,20 @@ use crate::hpa_monitor::{self, Action, ErrorKind};
 use crate::hpa_pod_grouping as grp_defaults;
 use anyhow::Result;
 use chrono::Utc;
+use kubernetes_rs_common::label_selector::LabelSelector;
 use kubernetes_rs_common::resources::autoscaling::ResourceMetricStatus;
 use kubernetes_rs_common::resources::pod::Pod;
 use kubernetes_rs_common::resources::EventType;
 use kubernetes_rs_common::resources::{
-    Deployment, HorizontalPodAutoscaler, HorizontalPodAutoscalerCondition,
-    HorizontalPodAutoscalerStatus, MetricSpec, MetricStatus, MetricValueStatus, ReplicaSet,
-    StatefulSet,
+    HorizontalPodAutoscaler, HorizontalPodAutoscalerCondition, HorizontalPodAutoscalerStatus,
+    MetricSpec, MetricStatus, MetricValueStatus,
 };
-use kubernetes_rs_common::types::{label_selector_as_selector, Selector};
 use kubernetes_rs_controller_core::worker_pool::spawn_workers;
 use kubernetes_rs_storage::{
-    build_key, build_prefix, extract_key, EventRecorder, Storage, WatchEvent, WorkQueue,
+    build_key, build_prefix, extract_key, EventRecorder, ScaleResource, Storage, WatchEvent,
+    WorkQueue,
 };
+use serde_json::Value;
 use std::sync::Arc;
 use tracing::{debug, error, info, warn};
 
@@ -24,7 +25,7 @@ use crate::hpa_metrics_client::{
     PodMetricsInfo,
 };
 use crate::hpa_replica_calculator as calc;
-use crate::hpa_selector::{HpaSelectors, SelectorError};
+use crate::hpa_selector::{selects, HpaSelectors, SelectorError};
 
 /// Workers draining this controller's queue: upstream `ConcurrentHorizontalPodAutoscalerSyncs` default,
 /// pkg/controller/podautoscaler/config/v1alpha1/defaults.go:37-38, launched at cmd/kube-controller-manager/app/autoscaling.go:103.
@@ -346,14 +347,15 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
         let api_version = target_ref.api_version.as_deref().unwrap_or_default();
         let scale = if api_version.matches('/').count() > 1 {
             outcome.error = ErrorKind::Spec;
-            Err(anyhow::anyhow!(
-                "unexpected GroupVersion string: {api_version}"
+            Err(ScaleError::new(
+                "invalid API version in scale target reference",
+                format!("unexpected GroupVersion string: {api_version}"),
             ))
         } else {
-            self.get_current_replicas(namespace, target_ref).await
+            self.read_scale(namespace, target_ref).await
         };
-        let current_replicas = match scale {
-            Ok(replicas) => replicas,
+        let mut scale = match scale {
+            Ok(scale) => scale,
             Err(e) => {
                 warn!(
                     "Failed to get current replicas for HPA {}/{}: {}",
@@ -362,7 +364,7 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
                 if outcome.error == ErrorKind::None {
                     outcome.error = ErrorKind::Internal;
                 }
-                self.record_hpa_event(hpa, EventType::Warning, "FailedGetScale", &e.to_string())
+                self.record_hpa_event(hpa, EventType::Warning, "FailedGetScale", &e.cause)
                     .await;
                 // Update status with error condition
                 self.update_hpa_status_with_error(
@@ -375,6 +377,7 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
             }
         };
 
+        let current_replicas = replicas_of(&scale.object["spec"]);
         debug!(
             "Current replicas for {}/{}: {}",
             namespace, target_ref.name, current_replicas
@@ -382,7 +385,13 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
 
         // 2. Calculate desired replica count based on metrics
         let (desired_replicas, metric_statuses, rescale_reason) = match self
-            .compute_desired_replicas(hpa, current_replicas, namespace, &mut outcome.error)
+            .compute_desired_replicas(
+                hpa,
+                &scale.object,
+                current_replicas,
+                namespace,
+                &mut outcome.error,
+            )
             .await
         {
             Ok(v) => v,
@@ -425,7 +434,7 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
             );
 
             if let Err(e) = self
-                .scale_target(namespace, target_ref, desired_replicas)
+                .write_scale(namespace, &target_ref.name, &mut scale, desired_replicas)
                 .await
             {
                 outcome.error = ErrorKind::Internal;
@@ -477,61 +486,93 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
         Ok(())
     }
 
-    /// Get current replica count from the target resource
+    /// `mapper.RESTMappings(targetGK)` then `scaleForResourceMappings`
+    /// (horizontal.go:793-815, :1389-1410): the target's scale from the first
+    /// mapping that serves it, else the first mapping's error.
+    async fn read_scale(
+        &self,
+        namespace: &str,
+        target_ref: &kubernetes_rs_common::resources::CrossVersionObjectReference,
+    ) -> std::result::Result<TargetScale, ScaleError> {
+        let api_version = target_ref.api_version.as_deref().unwrap_or_default();
+        let group = api_version.split_once('/').map_or("", |(group, _)| group);
+        let mappings = self
+            .storage
+            .scale_mappings(group, &target_ref.kind)
+            .await
+            .map_err(|e| {
+                ScaleError::new("unable to determine resource for scale target reference", e)
+            })?;
+        let mut first_error = None;
+        for resource in mappings {
+            match self
+                .storage
+                .get_scale(&resource, namespace, &target_ref.name)
+                .await
+            {
+                Ok(object) => return Ok(TargetScale { resource, object }),
+                Err(e) => {
+                    first_error.get_or_insert(e);
+                }
+            }
+        }
+        let reference = format!("{}/{namespace}/{}", target_ref.kind, target_ref.name);
+        Err(ScaleError::new(
+            &format!("failed to query scale subresource for {reference}"),
+            first_error.map_or_else(|| "unrecognized resource".into(), |e| e.to_string()),
+        ))
+    }
+
+    /// `Scales(ns).Update` of the scale read for this sync, under
+    /// `retry.RetryOnConflict(retry.DefaultRetry)` (horizontal.go:896-922,
+    /// client-go util/retry/util.go): a failed write re-reads the scale, and a
+    /// conflict is tried again, five times in all, 10ms apart.
+    async fn write_scale(
+        &self,
+        namespace: &str,
+        name: &str,
+        scale: &mut TargetScale,
+        desired_replicas: i32,
+    ) -> Result<()> {
+        const STEPS: u32 = 5;
+        let mut step = 1;
+        loop {
+            scale.object["spec"]["replicas"] = desired_replicas.into();
+            let Err(update_error) = self
+                .storage
+                .update_scale(&scale.resource, namespace, name, &scale.object)
+                .await
+            else {
+                return Ok(());
+            };
+            match self
+                .storage
+                .get_scale(&scale.resource, namespace, name)
+                .await
+            {
+                Ok(latest) => scale.object = latest,
+                Err(e) => {
+                    error!("error getting latest scale for {name} during conflict retry: {e}")
+                }
+            }
+            let conflict = matches!(update_error, kubernetes_rs_common::Error::Conflict(_));
+            if !conflict || step >= STEPS {
+                return Err(update_error.into());
+            }
+            step += 1;
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    }
+
+    /// `scale.Spec.Replicas` of the target.
     pub async fn get_current_replicas(
         &self,
         namespace: &str,
         target_ref: &kubernetes_rs_common::resources::CrossVersionObjectReference,
     ) -> Result<i32> {
-        match target_ref.kind.as_str() {
-            "Deployment" => {
-                let key = build_key("deployments", Some(namespace), &target_ref.name);
-                let deployment: Deployment = self.storage.get(&key).await?;
-                Ok(deployment.spec.replicas.unwrap_or(1))
-            }
-            "ReplicaSet" => {
-                let key = build_key("replicasets", Some(namespace), &target_ref.name);
-                let replicaset: ReplicaSet = self.storage.get(&key).await?;
-                Ok(replicaset.spec.replicas)
-            }
-            "StatefulSet" => {
-                let key = build_key("statefulsets", Some(namespace), &target_ref.name);
-                let statefulset: StatefulSet = self.storage.get(&key).await?;
-                Ok(statefulset.spec.replicas.unwrap_or(1))
-            }
-            _ => Err(anyhow::anyhow!(
-                "Unsupported scale target kind: {}",
-                target_ref.kind
-            )),
-        }
-    }
-
-    /// `scale.Status.Replicas` of the target.
-    async fn get_status_replicas(
-        &self,
-        namespace: &str,
-        target_ref: &kubernetes_rs_common::resources::CrossVersionObjectReference,
-    ) -> Result<i32> {
-        let name = &target_ref.name;
-        let replicas = match target_ref.kind.as_str() {
-            "Deployment" => {
-                let key = build_key("deployments", Some(namespace), name);
-                let deployment: Deployment = self.storage.get(&key).await?;
-                deployment.status.and_then(|s| s.replicas)
-            }
-            "ReplicaSet" => {
-                let key = build_key("replicasets", Some(namespace), name);
-                let replicaset: ReplicaSet = self.storage.get(&key).await?;
-                replicaset.status.map(|s| s.replicas)
-            }
-            "StatefulSet" => {
-                let key = build_key("statefulsets", Some(namespace), name);
-                let statefulset: StatefulSet = self.storage.get(&key).await?;
-                statefulset.status.map(|s| s.replicas)
-            }
-            other => anyhow::bail!("Unsupported scale target kind: {other}"),
-        };
-        Ok(replicas.unwrap_or(0))
+        let scale = self.read_scale(namespace, target_ref).await?;
+        // `omitempty`: a Scale with no replicas has zero.
+        Ok(replicas_of(&scale.object["spec"]))
     }
 
     /// Scale the target resource to the desired replica count
@@ -541,19 +582,9 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
         target_ref: &kubernetes_rs_common::resources::CrossVersionObjectReference,
         desired_replicas: i32,
     ) -> Result<()> {
-        let resource = match target_ref.kind.as_str() {
-            "Deployment" => "deployments",
-            "ReplicaSet" => "replicasets",
-            "StatefulSet" => "statefulsets",
-            _ => {
-                return Err(anyhow::anyhow!(
-                    "Unsupported scale target kind: {}",
-                    target_ref.kind
-                ));
-            }
-        };
-        let key = build_key(resource, Some(namespace), &target_ref.name);
-        self.storage.update_scale(&key, desired_replicas).await?;
+        let mut scale = self.read_scale(namespace, target_ref).await?;
+        self.write_scale(namespace, &target_ref.name, &mut scale, desired_replicas)
+            .await?;
         info!(
             "Scaled {} {}/{} to {} replicas",
             target_ref.kind, namespace, target_ref.name, desired_replicas
@@ -562,31 +593,19 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
     }
 
     /// `podLister.Pods(namespace).List(selector)`.
-    async fn list_pods_for_selector(
+    pub(crate) async fn list_pods(
         &self,
         namespace: &str,
-        selector: &kubernetes_rs_common::types::LabelSelector,
+        selector: &LabelSelector,
     ) -> Result<Vec<Pod>> {
-        let unlistable = |e: &dyn std::fmt::Display| {
-            anyhow::anyhow!("unable to get pods while calculating replica count: {e}")
-        };
-        let selector = label_selector_as_selector(Some(selector)).map_err(|e| unlistable(&e))?;
-        self.list_pods(namespace, &selector).await
-    }
-
-    pub(crate) async fn list_pods(&self, namespace: &str, selector: &Selector) -> Result<Vec<Pod>> {
-        let unlistable = |e: &dyn std::fmt::Display| {
-            anyhow::anyhow!("unable to get pods while calculating replica count: {e}")
-        };
         let pods: Vec<Pod> = self
             .storage
             .list(&build_prefix("pods", Some(namespace)))
             .await
-            .map_err(|e| unlistable(&e))?;
-        Ok(pods
-            .into_iter()
-            .filter(|p| selector.matches(p.metadata.labels.as_ref()))
-            .collect())
+            .map_err(|e| {
+                anyhow::anyhow!("unable to get pods while calculating replica count: {e}")
+            })?;
+        Ok(pods.into_iter().filter(|p| selects(selector, p)).collect())
     }
 
     fn readiness_windows(&self) -> calc::ReadinessWindows {
@@ -609,13 +628,13 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
         info: PodMetricsInfo,
         current_replicas: i32,
         namespace: &str,
-        selector: &kubernetes_rs_common::types::LabelSelector,
+        selector: &LabelSelector,
         tolerances: calc::Tolerances,
     ) -> Result<(i32, MetricValueStatus)> {
         let windows = self.readiness_windows();
         if target.average_value.is_some() {
             let target = parse_target_avg(target)?;
-            let pods = self.list_pods_for_selector(namespace, selector).await?;
+            let pods = self.list_pods(namespace, selector).await?;
             let (replicas, usage) = calc::calc_plain_metric_replicas(
                 info,
                 &pods,
@@ -637,7 +656,7 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
                 "invalid resource metric source: neither an average utilization target nor an average value (usage) target was set"
             );
         };
-        let pods = self.list_pods_for_selector(namespace, selector).await?;
+        let pods = self.list_pods(namespace, selector).await?;
         let (replicas, percentage, usage) = calc::get_resource_replicas(
             info,
             &pods,
@@ -656,90 +675,6 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
         Ok((replicas, current))
     }
 
-    /// The target's selector, as the HPA reads it from the target's scale
-    /// (`scale.Status.Selector`). `validateAndParseSelector`
-    /// (podautoscaler/horizontal.go:392-420) refuses an empty selector with
-    /// `SelectorRequired` ("selector is required") rather than going on: a nil
-    /// selector is `labels.Nothing()` and `{}` is `labels.Everything()`, and both
-    /// render as "" in the scale, so neither may select the namespace's pods.
-    async fn target_selector(
-        &self,
-        namespace: &str,
-        target_ref: &kubernetes_rs_common::resources::CrossVersionObjectReference,
-    ) -> Result<kubernetes_rs_common::types::LabelSelector> {
-        let selector = self.scale_selector(namespace, target_ref).await?;
-        let rendered = match &selector {
-            Some(selector) => selector.as_selector_string().map_err(|e| {
-                anyhow::anyhow!(
-                    "couldn't convert selector into a corresponding internal selector object: {e}"
-                )
-            })?,
-            None => String::new(),
-        };
-        match selector {
-            Some(selector) if !rendered.is_empty() => Ok(selector),
-            _ => Err(anyhow::anyhow!("selector is required")),
-        }
-    }
-
-    /// `scale.Status.Selector` of the target.
-    async fn scale_selector(
-        &self,
-        namespace: &str,
-        target_ref: &kubernetes_rs_common::resources::CrossVersionObjectReference,
-    ) -> Result<Option<kubernetes_rs_common::types::LabelSelector>> {
-        use kubernetes_rs_common::types::LabelSelector;
-        // `scaleForResourceMappings` / `GetScale` failing is an error before any
-        // selector is read (podautoscaler/horizontal.go:807-815, "failed to query
-        // scale subresource"): an unreadable target must not become an empty
-        // selector, which would select every pod.
-        let kind = target_ref.kind.as_str();
-        let name = &target_ref.name;
-        let unreadable = |e: &dyn std::fmt::Display| {
-            anyhow::anyhow!("failed to query scale subresource for {kind}/{name}: {e}")
-        };
-        let selector: Option<LabelSelector> = match kind {
-            "Deployment" => {
-                let key = build_key("deployments", Some(namespace), name);
-                self.storage
-                    .get::<Deployment>(&key)
-                    .await
-                    .map_err(|e| unreadable(&e))?
-                    .spec
-                    .selector
-            }
-            "ReplicaSet" => {
-                let key = build_key("replicasets", Some(namespace), name);
-                self.storage
-                    .get::<ReplicaSet>(&key)
-                    .await
-                    .map_err(|e| unreadable(&e))?
-                    .spec
-                    .selector
-            }
-            "StatefulSet" => {
-                let key = build_key("statefulsets", Some(namespace), name);
-                self.storage
-                    .get::<StatefulSet>(&key)
-                    .await
-                    .map_err(|e| unreadable(&e))?
-                    .spec
-                    .selector
-            }
-            // `a.mapper.RESTMappings(targetGK)` failing (horizontal.go:797-805):
-            // the HPA cannot get the target's scale, it does not fall back to
-            // an empty selector, which would select every pod. Only these three
-            // kinds are scalable here (`get_current_replicas` / `scale_target`
-            // refuse the rest too).
-            other => {
-                return Err(anyhow::anyhow!(
-                    "unable to determine resource for scale target reference: unsupported scale target kind: {other}"
-                ))
-            }
-        };
-        Ok(selector)
-    }
-
     /// Calculate desired replica count based on metrics
     /// Implements the HPA algorithm: desiredReplicas = ceil[currentReplicas * (currentMetricValue / targetMetricValue)]
     pub async fn calculate_desired_replicas(
@@ -748,8 +683,17 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
         current_replicas: i32,
         namespace: &str,
     ) -> Result<(i32, Vec<MetricStatus>)> {
+        let scale = self
+            .read_scale(namespace, &hpa.spec.scale_target_ref)
+            .await?;
         let (desired, statuses, _) = self
-            .compute_desired_replicas(hpa, current_replicas, namespace, &mut ErrorKind::None)
+            .compute_desired_replicas(
+                hpa,
+                &scale.object,
+                current_replicas,
+                namespace,
+                &mut ErrorKind::None,
+            )
             .await?;
         Ok((desired, statuses))
     }
@@ -760,6 +704,7 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
     async fn compute_desired_replicas(
         &self,
         hpa: &HorizontalPodAutoscaler,
+        scale: &Value,
         current_replicas: i32,
         namespace: &str,
         partial_error: &mut ErrorKind,
@@ -788,9 +733,7 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
         // `computeReplicasForMetrics` (:316-319) refuses the selector before
         // any metric is read.
         let selector = self
-            .scale_selector(namespace, &hpa.spec.scale_target_ref)
-            .await?;
-        self.validate_selector(hpa, namespace, selector.as_ref())
+            .validate_selector(hpa, namespace, selector_of(scale))
             .await?;
         let metrics = match &hpa.spec.metrics {
             Some(m) if !m.is_empty() => m,
@@ -821,7 +764,7 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
             // `ObserveMetricComputationResult` (horizontal.go:445-463).
             let start = std::time::Instant::now();
             let computed = self
-                .calculate_replicas_for_metric(metric, current_replicas, namespace, hpa)
+                .replicas_for_metric(metric, scale, &selector, current_replicas, namespace, hpa)
                 .await;
             let (action, error) = match &computed {
                 Ok((proposal, _)) => {
@@ -950,9 +893,31 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
         namespace: &str,
         hpa: &HorizontalPodAutoscaler,
     ) -> Result<(i32, MetricStatus)> {
-        let selector = self
-            .target_selector(namespace, &hpa.spec.scale_target_ref)
+        let scale = self
+            .read_scale(namespace, &hpa.spec.scale_target_ref)
             .await?;
+        let selector = parse_scale_selector(selector_of(&scale.object))?;
+        self.replicas_for_metric(
+            metric,
+            &scale.object,
+            &selector,
+            current_replicas,
+            namespace,
+            hpa,
+        )
+        .await
+    }
+
+    /// `computeReplicasForMetric` against the scale read for this sync.
+    async fn replicas_for_metric(
+        &self,
+        metric: &MetricSpec,
+        scale: &Value,
+        selector: &LabelSelector,
+        current_replicas: i32,
+        namespace: &str,
+        hpa: &HorizontalPodAutoscaler,
+    ) -> Result<(i32, MetricStatus)> {
         // horizontal.go tolerancesForHpa (--horizontal-pod-autoscaler-tolerance
         // default 0.1, overridden by spec.behavior.{scaleUp,scaleDown}.tolerance).
         let tolerances = calc::tolerances_for_hpa(hpa.spec.behavior.as_ref(), self.tolerance);
@@ -964,7 +929,7 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
                     .ok_or_else(|| anyhow::anyhow!("Resource metric without resource field"))?;
                 let info = self
                     .metrics_client
-                    .get_resource_metric(&r.name, namespace, &selector)
+                    .get_resource_metric(&r.name, namespace, selector)
                     .await?;
                 let (replicas, current) = self
                     .resource_metric_replicas(
@@ -974,7 +939,7 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
                         info,
                         current_replicas,
                         namespace,
-                        &selector,
+                        selector,
                         tolerances,
                     )
                     .await?;
@@ -997,7 +962,7 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
                 })?;
                 let info = self
                     .metrics_client
-                    .get_container_resource_metric(&cr.name, &cr.container, namespace, &selector)
+                    .get_container_resource_metric(&cr.name, &cr.container, namespace, selector)
                     .await?;
                 let (replicas, current) = self
                     .resource_metric_replicas(
@@ -1007,7 +972,7 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
                         info,
                         current_replicas,
                         namespace,
-                        &selector,
+                        selector,
                         tolerances,
                     )
                     .await?;
@@ -1044,11 +1009,11 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
                     .unwrap_or_default();
                 let (info, _timestamp) = self
                     .metrics_client
-                    .get_raw_metric(&p.metric.name, namespace, &selector, &metric_selector)
+                    .get_raw_metric(&p.metric.name, namespace, selector, &metric_selector)
                     .await
                     // replica_calculator.go:185 `GetMetricReplicas`.
                     .map_err(|e| anyhow::anyhow!("unable to get metric {}: {e}", p.metric.name))?;
-                let pods = self.list_pods_for_selector(namespace, &selector).await?;
+                let pods = self.list_pods(namespace, selector).await?;
                 let (replicas, avg) = calc::calc_plain_metric_replicas(
                     info,
                     &pods,
@@ -1113,7 +1078,7 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
                 let t = &o.target;
                 let (replicas, current) = if t.target_type == "Value" && t.value.is_some() {
                     let target = parse_target_value(t)?;
-                    let pods = self.list_pods_for_selector(namespace, &selector).await?;
+                    let pods = self.list_pods(namespace, selector).await?;
                     let (replicas, usage) = calc::get_object_metric_replicas(
                         value,
                         current_replicas,
@@ -1124,9 +1089,7 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
                     (replicas, milli_value(Some(usage), None))
                 } else if t.target_type == "AverageValue" && t.average_value.is_some() {
                     let target = parse_target_avg(t)?;
-                    let status_replicas = self
-                        .get_status_replicas(namespace, &hpa.spec.scale_target_ref)
-                        .await?;
+                    let status_replicas = replicas_of(&scale["status"]);
                     let (replicas, usage) = calc::get_object_per_pod_metric_replicas(
                         value,
                         status_replicas,
@@ -1183,9 +1146,7 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
                 // `computeStatusForExternalMetric` (horizontal.go:705-748).
                 let (replicas, current) = if e.target.average_value.is_some() {
                     let target = parse_target_avg(&e.target)?;
-                    let status_replicas = self
-                        .get_status_replicas(namespace, &hpa.spec.scale_target_ref)
-                        .await?;
+                    let status_replicas = replicas_of(&scale["status"]);
                     let (replicas, usage) = calc::get_external_per_pod_metric_replicas(
                         &values,
                         status_replicas,
@@ -1195,7 +1156,7 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
                     (replicas, milli_value(None, Some(usage)))
                 } else if e.target.value.is_some() {
                     let target = parse_target_value(&e.target)?;
-                    let pods = self.list_pods_for_selector(namespace, &selector).await?;
+                    let pods = self.list_pods(namespace, selector).await?;
                     let (replicas, usage) = calc::get_external_metric_replicas(
                         &values,
                         current_replicas,
@@ -1487,6 +1448,60 @@ fn with_conditions(
         }
     }
     conditions
+}
+
+/// The scale of a target, and the mapping that served it.
+struct TargetScale {
+    resource: ScaleResource,
+    object: Value,
+}
+
+/// A target whose scale cannot be read: `cause` is the event's message,
+/// `message` the reconcile's error (horizontal.go:797-815).
+#[derive(Debug)]
+struct ScaleError {
+    cause: String,
+    message: String,
+}
+
+impl ScaleError {
+    fn new(context: &str, cause: impl std::fmt::Display) -> Self {
+        let cause = cause.to_string();
+        let message = format!("{context}: {cause}");
+        Self { cause, message }
+    }
+}
+
+impl std::fmt::Display for ScaleError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for ScaleError {}
+
+/// `Replicas` of a Scale's spec or status, an `int32` (`omitempty`, so zero
+/// when absent).
+fn replicas_of(part: &Value) -> i32 {
+    part["replicas"].as_i64().unwrap_or(0) as i32
+}
+
+/// `scale.Status.Selector`.
+fn selector_of(scale: &Value) -> &str {
+    scale["status"]["selector"].as_str().unwrap_or_default()
+}
+
+/// `validateAndParseSelector`'s parse (horizontal.go:398-411), for a caller
+/// with no HPA sync to record the refusal in.
+fn parse_scale_selector(selector: &str) -> Result<LabelSelector> {
+    if selector.is_empty() {
+        anyhow::bail!("selector is required");
+    }
+    LabelSelector::parse(selector).map_err(|e| {
+        anyhow::anyhow!(
+            "couldn't convert selector into a corresponding internal selector object: {e}"
+        )
+    })
 }
 
 /// `fmt.Sprintf("%+v", *metav1.LabelSelector)`: the generated `String()`

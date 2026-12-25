@@ -5,8 +5,8 @@ mod __parent {
     pub use anyhow::Result;
     pub use async_trait::async_trait;
     pub use chrono::{DateTime, Utc};
+    pub use kubernetes_rs_common::label_selector::LabelSelector;
     pub use kubernetes_rs_common::resources::CrossVersionObjectReference;
-    pub use kubernetes_rs_common::types::LabelSelector;
     pub use reqwest::Client;
     pub use std::collections::HashMap;
 }
@@ -199,10 +199,7 @@ mod tests {
         )])
         .await;
         let client = client_for(url);
-        let selector = LabelSelector {
-            match_labels: Some(HashMap::from([("app".to_string(), "web".to_string())])),
-            match_expressions: None,
-        };
+        let selector = LabelSelector::parse("app=web").unwrap();
         let info = client
             .get_resource_metric("cpu", "ns", &selector)
             .await
@@ -284,10 +281,7 @@ mod tests {
     }
 
     fn pod_selector(app: &str) -> LabelSelector {
-        LabelSelector {
-            match_labels: Some(HashMap::from([("app".to_string(), app.to_string())])),
-            match_expressions: None,
-        }
+        LabelSelector::parse(&format!("app={app}")).unwrap()
     }
 
     fn metric_item(name: &str, value: &str, ts: &str, window: Option<i64>) -> serde_json::Value {

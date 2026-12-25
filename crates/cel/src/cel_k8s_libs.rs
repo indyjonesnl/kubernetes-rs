@@ -19,16 +19,17 @@ use cel::extractors::This;
 use cel::objects::{Key, Opaque};
 use cel::{Context, ExecutionError, Value};
 
-use kubernetes_rs_types::quantity::{Format, Quantity};
+use crate::quantity_dec::Dec;
 
 const QUANTITY_TYPE: &str = "kubernetes.Quantity";
 const URL_TYPE: &str = "kubernetes.URL";
 
 type R = Result<Value, ExecutionError>;
 
-/// `apiservercel.Quantity`: equal when `Cmp == 0`.
+/// `apiservercel.Quantity`: equal when `Cmp == 0`. The flag says whether
+/// upstream holds it as an `int64Amount`.
 #[derive(Clone, Debug)]
-struct QuantityVal(Quantity, bool);
+struct QuantityVal(Dec, bool);
 
 impl PartialEq for QuantityVal {
     fn eq(&self, other: &Self) -> bool {
@@ -74,7 +75,7 @@ fn fail(function: &str, msg: impl Into<String>) -> ExecutionError {
 /// An `apiservercel.Quantity` value, for a host that binds one as a variable
 /// (DRA device capacity, `cel/compile.go:264`).
 pub fn quantity_value(s: &str) -> Result<Value, String> {
-    let (q, i) = Quantity::parse_go(s).map_err(|e| e.to_string())?;
+    let (q, i) = Dec::parse(s).map_err(|e| e.to_string())?;
     Ok(opaque(QuantityVal(q, i)))
 }
 
@@ -107,22 +108,18 @@ pub fn register(ctx: &mut Context<'_, '_>) {
 
     // --- kubernetes.quantity (quantity.go:150-190, bindings :200-386)
     add_function(ctx, "quantity", |s: Arc<String>| -> R {
-        match Quantity::parse_go(&s) {
+        match Dec::parse(&s) {
             Ok((q, i)) => Ok(opaque(QuantityVal(q, i))),
             Err(e) => Err(fail("quantity", e.to_string())),
         }
     });
     add_function(ctx, "isQuantity", |s: Arc<String>| -> R {
-        Ok(Value::Bool(Quantity::parse(&s).is_ok()))
+        Ok(Value::Bool(Dec::parse(&s).is_ok()))
     });
     // `sign` is a plain (non-member) overload upstream: `sign(q)`.
     add_function(ctx, "sign", |q: Value| -> R {
         let q = quantity_arg(&q, "sign")?;
-        Ok(Value::Int(match q.0.mantissa.signum() {
-            1 => 1,
-            -1 => -1,
-            _ => 0,
-        }))
+        Ok(Value::Int(q.0.signum()))
     });
     // `isGreaterThan`/`isLessThan`/`compareTo` are registered by
     // `cel_semver::register`, which dispatches to [`compare`] for quantities
@@ -133,38 +130,33 @@ pub fn register(ctx: &mut Context<'_, '_>) {
     });
     add_function(ctx, "asInteger", |This(this): This<Value>| -> R {
         let q = quantity_arg(&this, "asInteger")?;
-        match q.0.as_int64(q.1) {
+        match q.0.as_int64().filter(|_| q.1) {
             Some(v) => Ok(Value::Int(v)),
             None => Err(fail("asInteger", "cannot convert value to integer")),
         }
     });
     add_function(ctx, "isInteger", |This(this): This<Value>| -> R {
         let q = quantity_arg(&this, "isInteger")?;
-        Ok(Value::Bool(q.0.as_int64(q.1).is_some()))
+        Ok(Value::Bool(q.1 && q.0.as_int64().is_some()))
     });
     // `add` / `sub`: (Quantity) and (int) overloads, applied to a copy.
-    fn combine(
-        name: &str,
-        this: &Value,
-        other: &Value,
-        f: impl Fn(&Quantity, &Quantity) -> Option<Quantity>,
-    ) -> R {
+    fn combine(name: &str, this: &Value, other: &Value, f: impl Fn(&Dec, &Dec) -> Dec) -> R {
         let a = quantity_arg(this, name)?;
         let b = match other {
-            Value::Int(i) => QuantityVal(Quantity::from_value(*i, Format::DecimalExponent), true),
+            Value::Int(i) => QuantityVal(Dec::from(*i), true),
             v => quantity_arg(v, name)?.clone(),
         };
-        let q = f(&a.0, &b.0).ok_or_else(|| fail(name, "quantity overflow"))?;
+        let q = f(&a.0, &b.0);
         // `int64Amount.Add` keeps the int64 form unless it overflows
         // (`amount.go:42-76`); any `inf.Dec` operand makes the sum a Dec.
-        let int64 = a.1 && b.1 && i64::try_from(q.mantissa).is_ok();
+        let int64 = a.1 && b.1 && q.as_int64().is_some();
         Ok(opaque(QuantityVal(q, int64)))
     }
     add_function(ctx, "add", |This(this): This<Value>, other: Value| -> R {
-        combine("add", &this, &other, Quantity::add)
+        combine("add", &this, &other, Dec::add)
     });
     add_function(ctx, "sub", |This(this): This<Value>, other: Value| -> R {
-        combine("sub", &this, &other, Quantity::sub)
+        combine("sub", &this, &other, Dec::sub)
     });
 
     // --- kubernetes.urls (urls.go:60-100, bindings :105-248)

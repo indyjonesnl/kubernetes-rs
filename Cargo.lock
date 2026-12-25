@@ -3442,6 +3442,7 @@ dependencies = [
  "kubernetes-rs-resources",
  "kubernetes-rs-types",
  "kubernetes-rs-validation-base",
+ "num-bigint",
  "prometheus",
  "regex",
  "serde_json",

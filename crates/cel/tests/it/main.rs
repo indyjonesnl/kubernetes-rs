@@ -14,6 +14,7 @@ mod cel_openapi_resolver;
 mod cel_output_types;
 mod cel_policy_types;
 mod cel_quantity;
+mod cel_quantity_big;
 mod cel_regex_lib;
 mod cel_schema_types;
 mod cel_schema_values;

@@ -22,6 +22,7 @@ pub mod aes_extended_nonce;
 pub mod aescbc;
 pub mod identity;
 mod metrics;
+pub use metrics::record_cache_miss;
 pub mod secretbox;
 
 use std::fmt;
@@ -31,21 +32,49 @@ use std::time::Instant;
 /// values; only their message is observable, so a message-carrying type is the
 /// equivalent.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Error(String);
+pub struct Error {
+    message: String,
+    /// The gRPC code name of a KMS plugin failure (Go's `status.FromError`).
+    grpc_code: Option<&'static str>,
+}
 
 impl Error {
     pub fn new(message: impl Into<String>) -> Self {
-        Error(message.into())
+        Error {
+            message: message.into(),
+            grpc_code: None,
+        }
+    }
+
+    /// An error returned by a gRPC call, `code` being `codes.Code.String()`.
+    pub fn with_grpc_code(message: impl Into<String>, code: &'static str) -> Self {
+        Error {
+            message: message.into(),
+            grpc_code: Some(code),
+        }
+    }
+
+    /// `fmt.Errorf("<context>: %w", err)`: the gRPC code survives wrapping.
+    pub fn wrap(self, context: &str) -> Self {
+        Error {
+            message: format!("{context}: {}", self.message),
+            grpc_code: self.grpc_code,
+        }
     }
 
     pub fn message(&self) -> &str {
-        &self.0
+        &self.message
+    }
+
+    /// `getErrorCode` for a failed operation.
+    pub fn code_label(&self) -> &'static str {
+        self.grpc_code.unwrap_or("unknown-non-grpc")
     }
 }
 
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
+        f.write_str(&self.message)
     }
 }
 
@@ -162,11 +191,14 @@ fn reduce_aggregate(errs: Vec<Error>) -> Option<Error> {
                 }
             }
             let joined = seen.join(", ");
-            Some(Error::new(if seen.len() == 1 {
-                joined
-            } else {
-                format!("[{joined}]")
-            }))
+            Some(Error {
+                grpc_code: errs.iter().find_map(|e| e.grpc_code),
+                message: if seen.len() == 1 {
+                    joined
+                } else {
+                    format!("[{joined}]")
+                },
+            })
         }
     }
 }
@@ -182,13 +214,13 @@ impl Read for PrefixTransformers {
         data_ctx: &dyn Context,
     ) -> Result<(Vec<u8>, bool), Error> {
         let start = Instant::now();
-        let record = |prefix: &[u8], failed: bool| {
+        let record = |prefix: &[u8], error: Option<&Error>| {
             metrics::record_transformation(
                 data_ctx.group_resource(),
                 "from_storage",
                 prefix,
                 start.elapsed(),
-                failed,
+                error,
             );
         };
         let mut errs: Vec<Error> = Vec::new();
@@ -205,9 +237,9 @@ impl Read for PrefixTransformers {
                     continue;
                 }
                 if transformer.prefix.is_empty() {
-                    record(b"identity", result.is_err());
+                    record(b"identity", result.as_ref().err());
                 } else {
-                    record(&transformer.prefix, result.is_err());
+                    record(&transformer.prefix, result.as_ref().err());
                 }
                 // It is valid to have overlapping prefixes when the same encryption provider
                 // is specified multiple times but with different keys (the first provider is
@@ -228,7 +260,7 @@ impl Read for PrefixTransformers {
             log_transform_err(&err, "failed to decrypt data");
             return Err(err);
         }
-        record(b"unknown", true);
+        record(b"unknown", Some(&self.err));
         Err(self.err.clone())
     }
 }
@@ -245,7 +277,7 @@ impl Write for PrefixTransformers {
             "to_storage",
             &transformer.prefix,
             start.elapsed(),
-            result.is_err(),
+            result.as_ref().err(),
         );
         let result = match result {
             Ok(r) => r,

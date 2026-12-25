@@ -8,39 +8,13 @@
 //! `IsResourceQuotaScopeValidForResource` (:116-164) and
 //! `IsAttachableVolumeResourceName` (`pkg/apis/core/v1/helper/helpers.go:136`).
 
-use crate::field::{Error, ErrorList, Path};
-use crate::metav1::{is_dns1123_label, is_dns1123_subdomain, is_valid_label_value};
+use crate::metav1::is_valid_label_value;
 use kubernetes_rs_types::types::LabelSelector;
 
 /// `v1.ResourceAttachableVolumesPrefix`.
 pub const RESOURCE_ATTACHABLE_VOLUMES_PREFIX: &str = "attachable-volumes-";
 
-/// `IsFullyQualifiedDomainName`: like `IsFullyQualifiedName` but needs at
-/// least two segments and accepts one trailing dot.
-pub fn is_fully_qualified_domain_name(fld_path: &Path, name: &str) -> ErrorList {
-    if name.is_empty() {
-        return vec![Error::required(fld_path, "")];
-    }
-    let name = name.strip_suffix('.').unwrap_or(name);
-    let errs = is_dns1123_subdomain(name);
-    if !errs.is_empty() {
-        return vec![Error::invalid(fld_path, name.to_string(), errs.join(","))];
-    }
-    if name.split('.').count() < 2 {
-        return vec![Error::invalid(
-            fld_path,
-            name.to_string(),
-            "should be a domain with at least two segments separated by dots",
-        )];
-    }
-    for label in name.split('.') {
-        let errs = is_dns1123_label(label);
-        if !errs.is_empty() {
-            return vec![Error::invalid(fld_path, label.to_string(), errs.join(","))];
-        }
-    }
-    Vec::new()
-}
+pub use kubernetes_rs_validation_base::metav1::is_fully_qualified_domain_name;
 
 /// `LabelSelectorHasInvalidLabelValue`: whether any `matchExpressions` value
 /// is not a valid label value.

@@ -1,7 +1,5 @@
 //! Port of `apiserver/pkg/storage/value/metrics.go`: the value transformation
-//! and data encryption key generation metrics. The
-//! `envelope_transformation_cache_misses_total` counter belongs to the KMS
-//! envelope transformer, which is not ported.
+//! and data encryption key generation metrics.
 
 use std::sync::LazyLock;
 use std::time::Duration;
@@ -64,30 +62,45 @@ static DATA_KEY_GENERATION_FAILURES_TOTAL: LazyLock<IntCounter> = LazyLock::new(
     c
 });
 
+static CACHE_MISSES_TOTAL: LazyLock<IntCounter> = LazyLock::new(|| {
+    let c = IntCounter::new(
+        "apiserver_storage_envelope_transformation_cache_misses_total",
+        "[ALPHA] Total number of cache misses while accessing key decryption key(KEK).",
+    )
+    .expect("valid metric");
+    let _ = prometheus::default_registry().register(Box::new(c.clone()));
+    c
+});
+
+/// `RecordCacheMiss`.
+pub fn record_cache_miss() {
+    CACHE_MISSES_TOTAL.inc();
+}
+
 /// `RegisterMetrics`: every family at once, not at its first record.
 pub(super) fn register_metrics() {
     LazyLock::force(&TRANSFORMER_LATENCIES);
     LazyLock::force(&TRANSFORMER_OPERATIONS_TOTAL);
     LazyLock::force(&DATA_KEY_GENERATION_LATENCIES);
     LazyLock::force(&DATA_KEY_GENERATION_FAILURES_TOTAL);
+    LazyLock::force(&CACHE_MISSES_TOTAL);
 }
 
-/// `RecordTransformation`. `error` is the failed operation's; every error here
-/// is a non-gRPC one (`getErrorCode`), as only the KMS plugins speak gRPC.
+/// `RecordTransformation`. `error` is the failed operation's.
 pub(super) fn record_transformation(
     resource: &str,
     transformation_type: &str,
     transformer_prefix: &[u8],
     elapsed: Duration,
-    failed: bool,
+    error: Option<&super::Error>,
 ) {
     register_metrics();
     let prefix = String::from_utf8_lossy(transformer_prefix);
-    let status = if failed { "unknown-non-grpc" } else { "OK" };
+    let status = error.map_or("OK", super::Error::code_label);
     TRANSFORMER_OPERATIONS_TOTAL
         .with_label_values(&[resource, transformation_type, &prefix, status])
         .inc();
-    if !failed {
+    if error.is_none() {
         TRANSFORMER_LATENCIES
             .with_label_values(&[transformation_type, &prefix])
             .observe(elapsed.as_secs_f64());

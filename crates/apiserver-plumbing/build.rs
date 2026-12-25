@@ -8,6 +8,8 @@ fn main() {
     println!("cargo:rerun-if-changed=proto/openapiv2.proto");
     println!("cargo:rerun-if-changed=proto/openapiv3.proto");
     println!("cargo:rerun-if-changed=proto/konnectivity.proto");
+    println!("cargo:rerun-if-changed=proto/kmsv2_api.proto");
+    println!("cargo:rerun-if-changed=proto/kmsv2_encrypted_object.proto");
 
     // Compile the gnostic OpenAPI v2 protobuf definition.
     // This generates Rust types matching the gnostic openapi_v2 proto used by
@@ -35,4 +37,15 @@ fn main() {
     prost_build::Config::new()
         .compile_protos(&["proto/konnectivity.proto"], &["proto/"])
         .expect("Failed to compile konnectivity.proto");
+
+    // KMS v2 plugin API (`staging/src/k8s.io/kms/apis/v2/api.proto`); the
+    // server half serves the fake plugin of the tests.
+    tonic_build::configure()
+        .compile_protos(&["proto/kmsv2_api.proto"], &["proto/"])
+        .expect("Failed to compile kmsv2_api.proto");
+
+    // The stored envelope (`apiserver/pkg/storage/value/encrypt/envelope/kmsv2/v2`).
+    prost_build::Config::new()
+        .compile_protos(&["proto/kmsv2_encrypted_object.proto"], &["proto/"])
+        .expect("Failed to compile kmsv2_encrypted_object.proto");
 }

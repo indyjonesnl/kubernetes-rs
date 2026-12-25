@@ -1823,6 +1823,38 @@ enum ConfigCommands {
 }
 */
 
+/// cobra: the leaf command parses every flag, and its own `--user` shadows the
+/// persistent one (`AddFlagSet` skips a defined name). So `set subject` and
+/// `create (cluster)rolebinding` take every `--user` of the command line, and
+/// none of them names the kubeconfig user.
+fn shadow_user_flag(cli: &mut Cli, argv: &[String]) {
+    let user = match &mut cli.command {
+        Commands::Set {
+            command: SetCommands::Subject { user, .. },
+        }
+        | Commands::Create {
+            subcommand:
+                Some(
+                    CreateCommands::RoleBinding { user, .. }
+                    | CreateCommands::ClusterRoleBinding { user, .. },
+                ),
+            ..
+        } => user,
+        _ => return,
+    };
+    let mut values = Vec::new();
+    let mut args = argv.iter().take_while(|a| *a != "--");
+    while let Some(arg) = args.next() {
+        if arg == "--user" {
+            values.extend(args.next().cloned());
+        } else if let Some(value) = arg.strip_prefix("--user=") {
+            values.push(value.to_string());
+        }
+    }
+    *user = values;
+    cli.config_flags.user = None;
+}
+
 /// `NewDefaultKubectlCommandWithArgs` (cmd.go:107-163): before executing a
 /// built-in command, look for a `kubectl-<name>` plugin on PATH. An unknown
 /// subcommand is cobra's `Find` error (plugin lookup, else the parse error);
@@ -1862,7 +1894,8 @@ fn parse_cli_or_plugin() -> (Cli, kubernetes_rs_kubectl::kuberc::Applied) {
             Cli::from_arg_matches(&matches)
         });
     match parsed {
-        Ok(cli) => {
+        Ok(mut cli) => {
+            shadow_user_flag(&mut cli, &arguments);
             if let Commands::Create {
                 file,
                 kustomize: None,

@@ -1,10 +1,189 @@
-use super::set_env::EnvOptions;
-use crate::discovery::ResourceMapping;
-use crate::record::{Recorder, CHANGE_CAUSE_ANNOTATION};
-use crate::types::SetCommands;
-use anyhow::{Context, Result};
+//! `kubectl set`: `kubectl/pkg/cmd/set/set_{image,resources,selector,
+//! serviceaccount,subject}.go` (release-1.35), and the helpers `set env` uses.
+
+use super::pair_command::{infos, Info, Infos, PairArgs};
+use super::patch::{print_object, printer};
+use super::set_env::{pod_spec_pointer, strategic_patch, EnvOptions};
+use crate::record::Recorder;
+use crate::resource_builder::aggregate;
+use crate::types::{SetCommands, SetFileArgs, SetFlags};
+use anyhow::{anyhow, bail, Result};
 use kubernetes_rs_client::http::ApiClient;
+use kubernetes_rs_common::label_selector::{LabelOperator, LabelSelector};
 use serde_json::{json, Value};
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::Write;
+
+/// `resource.LocalResourceError` (cli-runtime/pkg/resource/builder.go:125).
+const LOCAL_RESOURCE_ERROR: &str =
+    "error: you must specify resources by --filename when --local is set.
+Example resource specifications include:
+   '-f rsrc.yaml'
+   '--filename=rsrc.json'";
+
+/// Which objects a `set` subcommand changes, and what it does with them.
+#[derive(Debug, Clone, Default)]
+pub struct SetOptions {
+    pub flags: SetFlags,
+    pub files: SetFileArgs,
+    pub selector: Option<String>,
+    pub namespace: String,
+    pub enforce_namespace: bool,
+}
+
+impl SetOptions {
+    fn has_files(&self) -> bool {
+        !self.flags.filename.is_empty() || self.files.kustomize.is_some()
+    }
+
+    fn all_and_selector(&self) -> bool {
+        self.flags.all && self.selector.as_deref().is_some_and(|s| !s.is_empty())
+    }
+
+    /// `cmdutil.GetDryRunStrategy`.
+    fn dry_run(&self) -> Result<&'static str> {
+        super::label::validate_dry_run(&self.flags.dry_run).map_err(anyhow::Error::msg)
+    }
+
+    /// The `Validate` checks `resources`, `serviceaccount` and `subject` share.
+    fn validate(&self) -> Result<&'static str> {
+        let dry_run = self.dry_run()?;
+        if self.flags.local && dry_run == "server" {
+            bail!("{LOCAL_AND_SERVER}");
+        }
+        if self.all_and_selector() {
+            bail!("{ALL_AND_SELECTOR}");
+        }
+        Ok(dry_run)
+    }
+
+    /// The builder chain of `Complete`.
+    async fn find(&self, client: &ApiClient, resources: &[String]) -> Result<Infos> {
+        if !self.has_files() && resources.is_empty() {
+            bail!("{NO_RESOURCES}");
+        }
+        let builder = PairArgs {
+            namespace: self.namespace.clone(),
+            enforce_namespace: self.enforce_namespace,
+            filenames: self.flags.filename.clone(),
+            recursive: self.files.recursive,
+            kustomize: self.files.kustomize.clone(),
+            selector: self.selector.clone(),
+            all: self.flags.all,
+            local: self.flags.local,
+            ..Default::default()
+        };
+        infos(client, &builder, resources).await
+    }
+}
+
+const LOCAL_AND_SERVER: &str =
+    "cannot specify --local and --dry-run=server - did you mean --dry-run=client?";
+const ALL_AND_SELECTOR: &str = "cannot set --all and --selector at the same time";
+const NO_RESOURCES: &str =
+    "one or more resources must be specified as <resource> <name> or <resource>/<name>";
+
+/// What the subcommands do differently in `Run`.
+struct Patching {
+    /// The printer's operation, e.g. `image updated`.
+    operation: &'static str,
+    /// Precedes the server's error.
+    patch_failed: &'static str,
+    /// `set selector` sends and prints an empty patch, and reports errors
+    /// without the object's name.
+    selector: bool,
+    /// `--resource-version`: taken out of the original, so it is in the patch.
+    resource_version: Option<String>,
+}
+
+/// `CalculatePatches` and the loop over them. `mutate` returns false for an
+/// object it leaves out (`patch.After == nil`); errors it reports without
+/// failing go into its second argument.
+async fn run_patches(
+    client: &ApiClient,
+    o: &SetOptions,
+    found: Vec<Info>,
+    how: Patching,
+    mut errors: Vec<anyhow::Error>,
+    mut mutate: impl FnMut(&mut Value, &mut Vec<anyhow::Error>) -> Result<bool>,
+) -> Result<()> {
+    let dry_run = o.dry_run()?;
+    let format = printer(o.flags.output.as_deref())?;
+    let mut out = std::io::stdout();
+    for Info { path, mut object } in found {
+        let mut original = object.clone();
+        if let Some(version) = &how.resource_version {
+            if let Some(meta) = original["metadata"].as_object_mut() {
+                meta.remove("resourceVersion");
+            }
+            object["metadata"]["resourceVersion"] = json!(version);
+        }
+        let patch = match mutate(&mut object, &mut errors) {
+            Ok(false) => continue,
+            Ok(true) => strategic_patch(&original, &object),
+            Err(e) => Err(e),
+        };
+        let patch = match patch {
+            Ok(patch) => patch,
+            Err(e) if how.selector => {
+                errors.push(e);
+                continue;
+            }
+            Err(e) => {
+                errors.push(anyhow!(
+                    "error: {} {e}",
+                    object_name(path.as_deref(), &object)
+                ));
+                continue;
+            }
+        };
+        // no changes
+        if patch == json!({}) && !how.selector {
+            continue;
+        }
+        if let Some(path) = path.filter(|_| dry_run != "client") {
+            let url = super::label::patch_url(&path, dry_run == "server", &o.flags.field_manager);
+            match client
+                .patch::<_, Value>(&url, &patch, "application/strategic-merge-patch+json")
+                .await
+            {
+                Ok(patched) => object = patched,
+                Err(e) => {
+                    errors.push(anyhow!("{}{e}", how.patch_failed));
+                    continue;
+                }
+            }
+        }
+        print_object(
+            &mut out,
+            format.as_ref(),
+            object,
+            how.operation,
+            dry_run,
+            o.flags.show_managed_fields,
+        )?;
+    }
+    out.flush()?;
+    aggregate(errors).map_or(Ok(()), Err)
+}
+
+/// `Info.ObjectName` (cli-runtime/pkg/resource/visitor.go:149).
+fn object_name(path: Option<&str>, object: &Value) -> String {
+    let resource = match path {
+        Some(path) => path.rsplit('/').nth(1).unwrap_or_default().to_string(),
+        None => object["kind"].as_str().unwrap_or_default().to_lowercase(),
+    };
+    let name = object
+        .pointer("/metadata/name")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    format!("{resource}/{name}")
+}
+
+/// Fails as `builder.Do().Infos()` does under `ContinueOnError`.
+fn all_found(found: Infos) -> Result<Vec<Info>> {
+    aggregate(found.errors).map_or(Ok(found.infos), Err)
+}
 
 /// Dispatch set subcommands.
 pub async fn execute_set(
@@ -14,22 +193,24 @@ pub async fn execute_set(
     enforce_namespace: bool,
     recorder: &Recorder,
 ) -> Result<()> {
+    let options = |flags: SetFlags, files: SetFileArgs, selector: Option<String>| SetOptions {
+        namespace: flags
+            .namespace
+            .clone()
+            .unwrap_or_else(|| default_namespace.to_string()),
+        enforce_namespace: enforce_namespace || flags.namespace.is_some(),
+        flags,
+        files,
+        selector,
+    };
     match command {
         SetCommands::Image {
-            resource,
-            container_images,
-            namespace,
+            args,
+            flags,
+            files,
+            selector,
             record: _,
-        } => {
-            execute_image(
-                client,
-                &resource,
-                &container_images,
-                namespace.as_deref().unwrap_or(default_namespace),
-                recorder,
-            )
-            .await
-        }
+        } => execute_image(client, &options(flags, files, selector), &args, recorder).await,
         SetCommands::Env {
             args,
             env,
@@ -78,189 +259,101 @@ pub async fn execute_set(
             super::set_env::run(client, &options, &mut std::io::stdout()).await
         }
         SetCommands::Resources {
-            resource,
-            namespace,
-            container,
+            args,
+            flags,
+            files,
+            selector,
+            containers,
             limits,
             requests,
             record: _,
         } => {
             execute_resources(
                 client,
-                &resource,
-                namespace.as_deref().unwrap_or(default_namespace),
-                container.as_deref(),
-                limits.as_deref(),
-                requests.as_deref(),
+                &options(flags, files, selector),
+                &args,
+                &containers,
+                limits.as_deref().unwrap_or(""),
+                requests.as_deref().unwrap_or(""),
                 recorder,
             )
             .await
         }
         SetCommands::Selector {
-            resource,
-            expressions,
-            namespace,
-            all: _,
-            resource_version: _,
+            args,
+            flags,
+            recursive,
+            resource_version,
             record: _,
         } => {
+            let files = SetFileArgs {
+                recursive,
+                kustomize: None,
+            };
             execute_selector(
                 client,
-                &resource,
-                &expressions,
-                namespace.as_deref().unwrap_or(default_namespace),
+                &options(flags, files, None),
+                &args,
+                resource_version.filter(|v| !v.is_empty()),
                 recorder,
             )
             .await
         }
         SetCommands::ServiceAccount {
-            resource,
-            service_account_name,
-            namespace,
+            args,
+            flags,
+            files,
             record: _,
-        } => {
-            execute_serviceaccount(
-                client,
-                &resource,
-                &service_account_name,
-                namespace.as_deref().unwrap_or(default_namespace),
-                recorder,
-            )
-            .await
-        }
+        } => execute_serviceaccount(client, &options(flags, files, None), &args, recorder).await,
         SetCommands::Subject {
-            resource,
-            namespace,
+            args,
+            flags,
+            files,
+            selector,
             serviceaccount,
             user,
             group,
         } => {
-            execute_subject(
-                client,
-                &resource,
-                namespace.as_deref().unwrap_or(default_namespace),
-                serviceaccount.as_deref(),
-                user.as_deref(),
-                group.as_deref(),
-            )
-            .await
+            let subjects = Subjects {
+                users: user,
+                groups: group,
+                service_accounts: serviceaccount,
+            };
+            execute_subject(client, &options(flags, files, selector), &args, &subjects).await
         }
     }
 }
 
-/// Resolve the API path and mapping for a resource type/name via server
-/// discovery.
-///
-/// Uses `RestMapper` so any kind the server exposes (plural, singular, short
-/// name, or Kind) is addressable, rather than a hardcoded alias table. Returns
-/// the item path plus the resolved `ResourceMapping`, so callers can build a
-/// group-qualified label (via `ops::resource_label`) and apply kind guards
-/// without a second `RestMapper::from_server` round-trip. This is the single
-/// discovery call site shared by every `set` subcommand.
-async fn resolve_resource(
-    client: &ApiClient,
-    resource_type: &str,
-    name: &str,
-    namespace: &str,
-) -> Result<(String, ResourceMapping)> {
-    let mut mapper = crate::discovery::RestMapper::from_server(client).await?;
-    let mapping = mapper
-        .resolve_or_refresh(client, resource_type)
-        .await
-        .ok_or_else(|| {
-            anyhow::anyhow!("error: the server doesn't have a resource type \"{resource_type}\"")
-        })?;
-    let ns = if mapping.namespaced {
-        Some(namespace)
-    } else {
-        None
-    };
-    let path = crate::ops::build_path(mapping, ns, Some(name));
-    Ok((path, mapping.clone()))
-}
-
-/// Parse "resource_type/name" format into (type, name).
-pub fn parse_resource_arg(arg: &str) -> Result<(String, String)> {
-    if let Some((rt, name)) = arg.split_once('/') {
-        Ok((rt.to_string(), name.to_string()))
-    } else {
-        anyhow::bail!(
-            "Invalid resource format: '{}'. Expected TYPE/NAME (e.g., deployment/nginx)",
-            arg
-        );
-    }
-}
-
-/// `ChangeCauseRecorder.Record` as a JSON-patch op against `current`; `None`
-/// when not recording or the annotation already has this value.
-fn record_op(recorder: &Recorder, current: &Value) -> Option<Value> {
-    let patch = recorder.merge_patch(current)?;
-    let cause = patch
-        .pointer("/metadata/annotations")?
-        .get(CHANGE_CAUSE_ANNOTATION)?;
-    let annotations = current.pointer("/metadata/annotations");
-    Some(if annotations.is_some_and(Value::is_object) {
-        let key = CHANGE_CAUSE_ANNOTATION
-            .replace('~', "~0")
-            .replace('/', "~1");
-        json!({"op": "add", "path": format!("/metadata/annotations/{key}"), "value": cause})
-    } else {
-        json!({"op": "add", "path": "/metadata/annotations",
-            "value": {CHANGE_CAUSE_ANNOTATION: cause}})
-    })
-}
-
-/// Update the image of a pod template.
-///
-/// Usage: `kubectl set image deployment/nginx busybox=busybox nginx=nginx:1.9.1`
-///
-/// Ports `SetImageOptions.Complete/Validate/Run` (set_image.go:130-290):
-/// `getResourcesAndImages`, the wildcard check, `setImage` over init containers
-/// and containers, and "no changes" being a no-op.
+/// `SetImageOptions.Complete`, `Validate` and `Run` (set_image.go).
 pub async fn execute_image(
     client: &ApiClient,
-    resource: &str,
-    container_images: &[String],
-    namespace: &str,
+    o: &SetOptions,
+    args: &[String],
     recorder: &Recorder,
 ) -> Result<()> {
-    // getResourcesAndImages(args) (set_image.go:296)
-    let mut args = vec![resource.to_string()];
-    args.extend(container_images.iter().cloned());
-    let (resources, image_args) = get_resources_and_pairs(&args, "image")?;
+    o.dry_run()?;
+    let (resources, image_args) = get_resources_and_pairs(args, "image")?;
     let images = parse_pairs(&image_args, "image")?;
-    validate_image_args(&resources, &images)?;
-
-    let (resource_type, name) = parse_resource_arg(&resources[0])?;
-    let (path, mapping) = resolve_resource(client, &resource_type, &name, namespace).await?;
-
-    let current: Value = client
-        .get(&path)
-        .await
-        .map_err(|e| anyhow::anyhow!("{}", e))
-        .context("Failed to get resource")?;
-
-    let spec_ptr = pod_spec_pointer(&current);
-    let pod_spec = current.pointer(&spec_ptr).cloned().unwrap_or(Value::Null);
-    let (mut ops, errs) = image_patch_ops(&spec_ptr, &pod_spec, &images);
-    // set_image.go:258 records inside the patch function, so the annotation
-    // alone is a change.
-    ops.extend(record_op(recorder, &current));
-    if !ops.is_empty() {
-        // patch the change
-        let _result: Value = client
-            .patch(&path, &Value::Array(ops), "application/json-patch+json")
-            .await
-            .context("failed to patch image update to pod template")?;
-        println!(
-            "{} image updated",
-            crate::ops::resource_label(&mapping, &name)
-        );
+    if o.flags.local && !resources.is_empty() {
+        bail!("{LOCAL_RESOURCE_ERROR}");
     }
-    if !errs.is_empty() {
-        anyhow::bail!("{}", errs.join("\n"));
-    }
-    Ok(())
+    validate_image_args(o, &resources, &images)?;
+    let found = all_found(o.find(client, &resources).await?)?;
+    let how = Patching {
+        operation: "image updated",
+        patch_failed: "failed to patch image update to pod template: ",
+        selector: false,
+        resource_version: None,
+    };
+    run_patches(client, o, found, how, Vec::new(), |object, errors| {
+        let pointer = pod_spec_pointer(object)?;
+        if let Some(spec) = object.pointer_mut(pointer) {
+            errors.extend(update_images(spec, &images));
+        }
+        recorder.record(object);
+        Ok(true)
+    })
+    .await
 }
 
 /// `cmdutil.GetResourcesAndPairs` (cmd/util/helpers.go:757): resources come
@@ -325,31 +418,33 @@ pub fn parse_pairs_with_removals(
     Ok((parse_pairs(&pairs, pair_type)?, removals.collect()))
 }
 
-/// `SetImageOptions.Validate` (set_image.go:177), for the checks that apply
-/// without `--all`, `-f` and `--local`.
+/// `SetImageOptions.Validate` (set_image.go:177).
 pub fn validate_image_args(
+    o: &SetOptions,
     resources: &[String],
-    images: &std::collections::BTreeMap<String, String>,
+    images: &BTreeMap<String, String>,
 ) -> Result<()> {
     let mut errors: Vec<&str> = Vec::new();
-    if resources.is_empty() {
-        errors.push(
-            "one or more resources must be specified as <resource> <name> or <resource>/<name>",
-        );
+    if o.all_and_selector() {
+        errors.push(ALL_AND_SELECTOR);
+    }
+    if resources.is_empty() && !o.has_files() {
+        errors.push(NO_RESOURCES);
     }
     if images.is_empty() {
         errors.push("at least one image update is required");
     } else if images.len() > 1 && images.contains_key("*") {
         errors.push("all containers are already specified by *, but saw more than one container_name=container_image pairs");
     }
-    if errors.is_empty() {
-        return Ok(());
+    if o.flags.local && o.dry_run()? == "server" {
+        errors.push(LOCAL_AND_SERVER);
     }
     // utilerrors.NewAggregate: one error prints as is, several as "[a, b]".
-    if errors.len() == 1 {
-        anyhow::bail!("{}", errors[0]);
+    match errors.as_slice() {
+        [] => Ok(()),
+        [one] => bail!("{one}"),
+        _ => bail!("[{}]", errors.join(", ")),
     }
-    anyhow::bail!("[{}]", errors.join(", "));
 }
 
 /// `setImage` (set_image.go:277): set `image` on every container of
@@ -366,46 +461,22 @@ pub fn set_image(containers: &mut [Value], name: &str, image: &str) -> bool {
 }
 
 /// The body of `SetImageOptions.Run`'s patch function (set_image.go:211-232)
-/// against one pod spec: the JSON-patch ops that change an image, and the
-/// `unable to find container named` errors. `ResolveImage` is the identity
-/// (`resolveImageFunc`, :334).
-pub fn image_patch_ops(
-    spec_ptr: &str,
-    pod_spec: &Value,
-    images: &std::collections::BTreeMap<String, String>,
-) -> (Vec<Value>, Vec<String>) {
-    let list = |f: &str| -> Vec<Value> {
-        pod_spec
-            .get(f)
-            .and_then(|c| c.as_array())
-            .cloned()
-            .unwrap_or_default()
-    };
-    let (mut init, mut main) = (list("initContainers"), list("containers"));
-    let mut errs = Vec::new();
+/// against one pod spec: the `unable to find container named` errors.
+/// `ResolveImage` is the identity (`resolveImageFunc`, :334).
+pub fn update_images(spec: &mut Value, images: &BTreeMap<String, String>) -> Vec<anyhow::Error> {
+    let mut errors = Vec::new();
     for (name, image) in images {
-        let init_found = set_image(&mut init, name, image);
-        let found = set_image(&mut main, name, image);
-        if !found && !init_found {
-            errs.push(format!("error: unable to find container named {name:?}"));
-        }
-    }
-    let mut ops = Vec::new();
-    for (field, before, after) in [
-        ("initContainers", list("initContainers"), &init),
-        ("containers", list("containers"), &main),
-    ] {
-        for (i, (b, a)) in before.iter().zip(after.iter()).enumerate() {
-            if b["image"] != a["image"] {
-                ops.push(json!({
-                    "op": "add",
-                    "path": format!("{spec_ptr}/{field}/{i}/image"),
-                    "value": a["image"],
-                }));
+        let mut found = false;
+        for field in ["initContainers", "containers"] {
+            if let Some(list) = spec.get_mut(field).and_then(Value::as_array_mut) {
+                found |= set_image(list, name, image);
             }
         }
+        if !found {
+            errors.push(anyhow!("error: unable to find container named {name:?}"));
+        }
     }
-    (ops, errs)
+    errors
 }
 
 /// Update environment variables on a resource.
@@ -431,21 +502,6 @@ pub async fn execute_env(
         ..Default::default()
     };
     super::set_env::run(client, &options, &mut std::io::stdout()).await
-}
-
-/// JSON pointer to the pod spec of a pod or of an object with a pod template
-/// (`polymorphichelpers.UpdatePodSpecForObject`).
-fn pod_spec_pointer(obj: &Value) -> String {
-    if obj
-        .pointer("/spec/jobTemplate/spec/template/spec")
-        .is_some()
-    {
-        "/spec/jobTemplate/spec/template/spec".to_string()
-    } else if obj.pointer("/spec/template/spec").is_some() {
-        "/spec/template/spec".to_string()
-    } else {
-        "/spec".to_string()
-    }
 }
 
 /// `IsEnvironmentArgument` (cmd/set/env/env_parse.go:35): the regexp
@@ -637,344 +693,285 @@ pub fn select_string(s: &str, spec: &str) -> bool {
     true
 }
 
-/// Update resource requests/limits on a resource.
-///
-/// Usage: `kubectl set resources deployment nginx --limits=cpu=200m,memory=512Mi`
-///
-/// Ports `SetResourcesOptions.Validate/Run` (set_resources.go:176-262):
-/// `HandleResourceRequirementsV1`, `ContainerSelector` (default `*`) over init
-/// containers and containers, limits/requests merged key by key.
-pub async fn execute_resources(
+/// `SetResourcesOptions.Complete`, `Validate` and `Run` (set_resources.go).
+async fn execute_resources(
     client: &ApiClient,
-    resource: &str,
-    namespace: &str,
-    container_name: Option<&str>,
-    limits: Option<&str>,
-    requests: Option<&str>,
+    o: &SetOptions,
+    args: &[String],
+    containers: &str,
+    limits: &str,
+    requests: &str,
     recorder: &Recorder,
 ) -> Result<()> {
-    // Validate (set_resources.go:176)
-    let (limits, requests) = (limits.unwrap_or(""), requests.unwrap_or(""));
+    o.dry_run()?;
+    if o.flags.local && !args.is_empty() {
+        bail!("{LOCAL_RESOURCE_ERROR}");
+    }
+    o.validate()?;
     if limits.is_empty() && requests.is_empty() {
-        anyhow::bail!(
+        bail!(
             "you must specify an update to requests or limits (in the form of --requests/--limits)"
         );
     }
-    let limits_map = parse_resource_spec(Some(limits))?;
-    let requests_map = parse_resource_spec(Some(requests))?;
-
-    let (resource_type, name) = parse_resource_arg(resource)?;
-    let (path, mapping) = resolve_resource(client, &resource_type, &name, namespace).await?;
-
-    let current: Value = client
-        .get(&path)
-        .await
-        .map_err(|e| anyhow::anyhow!("{}", e))
-        .context("Failed to get resource")?;
-
-    let selector = container_name.unwrap_or("*");
-    let spec_ptr = pod_spec_pointer(&current);
-    let pod_spec = current.pointer(&spec_ptr).cloned().unwrap_or(Value::Null);
-    let (mut ops, errs) = resources_patch_ops(
-        &spec_ptr,
-        &pod_spec,
-        selector,
-        (!limits.is_empty()).then_some(&limits_map),
-        (!requests.is_empty()).then_some(&requests_map),
-    );
-    // set_resources.go:252: nothing is recorded when no container matched.
-    if errs.is_empty() {
-        ops.extend(record_op(recorder, &current));
-    }
-    if !ops.is_empty() {
-        let _result: Value = client
-            .patch(&path, &Value::Array(ops), "application/json-patch+json")
-            .await
-            .context("failed to patch resources update to pod template")?;
-        println!(
-            "{} resource requirements updated",
-            crate::ops::resource_label(&mapping, &name)
-        );
-    }
-    if !errs.is_empty() {
-        anyhow::bail!("{}", errs.join("\n"));
-    }
-    Ok(())
+    let limits = parse_resource_spec(Some(limits))?;
+    let requests = parse_resource_spec(Some(requests))?;
+    let found = all_found(o.find(client, args).await?)?;
+    let how = Patching {
+        operation: "resource requirements updated",
+        patch_failed: "failed to patch resources update to pod template ",
+        selector: false,
+        resource_version: None,
+    };
+    run_patches(client, o, found, how, Vec::new(), |object, errors| {
+        let pointer = pod_spec_pointer(object)?;
+        let matched = object
+            .pointer_mut(pointer)
+            .is_some_and(|spec| update_resources(spec, containers, &limits, &requests));
+        if !matched {
+            errors.push(anyhow!(
+                "error: unable to find container named {containers}"
+            ));
+            return Ok(false);
+        }
+        recorder.record(object);
+        Ok(true)
+    })
+    .await
 }
 
 /// The body of `SetResourcesOptions.Run`'s patch function (set_resources.go:
-/// 214-238) against one pod spec: JSON-patch ops that set the given limits and
-/// requests on every selected container (init containers included), and the
-/// `unable to find container named` error when none matches.
-pub fn resources_patch_ops(
-    spec_ptr: &str,
-    pod_spec: &Value,
+/// 214-238): set the limits and requests on every selected container, init
+/// containers included; whether any container was selected.
+pub fn update_resources(
+    spec: &mut Value,
     selector: &str,
-    limits: Option<&std::collections::BTreeMap<String, String>>,
-    requests: Option<&std::collections::BTreeMap<String, String>>,
-) -> (Vec<Value>, Vec<String>) {
-    let mut ops = Vec::new();
+    limits: &BTreeMap<String, String>,
+    requests: &BTreeMap<String, String>,
+) -> bool {
     let mut matched = false;
-    // containers = selectContainers(Containers) + selectContainers(InitContainers),
-    // each patched in place, so the order does not matter for the result.
     for field in ["containers", "initContainers"] {
-        let list = pod_spec.get(field).and_then(|c| c.as_array());
-        for (i, c) in list.into_iter().flatten().enumerate() {
-            let cname = c.get("name").and_then(|n| n.as_str()).unwrap_or("");
-            if !select_string(cname, selector) {
+        let list = spec.get_mut(field).and_then(Value::as_array_mut);
+        for c in list.into_iter().flatten() {
+            if !select_string(c["name"].as_str().unwrap_or(""), selector) {
                 continue;
             }
             matched = true;
-            let mut res = c.get("resources").cloned().unwrap_or_else(|| json!({}));
-            if !res.is_object() {
-                res = json!({});
-            }
             for (key, want) in [("limits", limits), ("requests", requests)] {
-                let Some(want) = want else { continue };
-                // make(v1.ResourceList) when empty, then set each key
-                let slot = res[key].take();
-                let mut list = match slot {
-                    Value::Object(m) => m,
-                    _ => serde_json::Map::new(),
-                };
                 for (k, v) in want {
-                    list.insert(k.clone(), Value::String(v.clone()));
-                }
-                res[key] = Value::Object(list);
-            }
-            if Some(&res) != c.get("resources") {
-                ops.push(json!({
-                    "op": "add",
-                    "path": format!("{spec_ptr}/{field}/{i}/resources"),
-                    "value": res,
-                }));
-            }
-        }
-    }
-    let errs = if matched {
-        Vec::new()
-    } else {
-        vec![format!("error: unable to find container named {selector}")]
-    };
-    (ops, errs)
-}
-
-/// Set the selector on a resource (e.g., a Service).
-///
-/// Usage: `kubectl set selector service/myapp app=myapp`
-pub async fn execute_selector(
-    client: &ApiClient,
-    resource: &str,
-    expressions: &[String],
-    namespace: &str,
-    recorder: &Recorder,
-) -> Result<()> {
-    let (resource_type, name) = parse_resource_arg(resource)?;
-
-    // Build selector map from key=value expressions
-    let mut selector = serde_json::Map::new();
-    for expr in expressions {
-        if let Some((key, value)) = expr.split_once('=') {
-            selector.insert(key.to_string(), json!(value));
-        } else {
-            anyhow::bail!(
-                "Invalid selector expression: '{}'. Expected key=value",
-                expr
-            );
-        }
-    }
-
-    if selector.is_empty() {
-        anyhow::bail!("At least one selector expression (key=value) is required");
-    }
-
-    // Resolve the API path via server discovery (handles services and any
-    // other selector-bearing kind).
-    let (path, mapping) = resolve_resource(client, &resource_type, &name, namespace).await?;
-
-    let mut patch_body = json!({
-        "spec": {
-            "selector": selector,
-        }
-    });
-    recorder.record(&mut patch_body);
-
-    let _result: Value = client
-        .patch(&path, &patch_body, "application/strategic-merge-patch+json")
-        .await
-        .context("Failed to update selector")?;
-
-    println!(
-        "{} selector updated",
-        crate::ops::resource_label(&mapping, &name)
-    );
-
-    Ok(())
-}
-
-/// Set serviceAccountName on pod templates in a resource.
-///
-/// Usage: `kubectl set serviceaccount deployment/nginx my-service-account`
-pub async fn execute_serviceaccount(
-    client: &ApiClient,
-    resource: &str,
-    service_account_name: &str,
-    namespace: &str,
-    recorder: &Recorder,
-) -> Result<()> {
-    let (resource_type, name) = parse_resource_arg(resource)?;
-    let (path, mapping) = resolve_resource(client, &resource_type, &name, namespace).await?;
-
-    // Get current resource to determine if it has a template
-    let current: Value = client
-        .get(&path)
-        .await
-        .map_err(|e| anyhow::anyhow!("{}", e))
-        .context("Failed to get resource")?;
-
-    let mut patch_body = if current
-        .get("spec")
-        .and_then(|s| s.get("template"))
-        .is_some()
-    {
-        json!({
-            "spec": {
-                "template": {
-                    "spec": {
-                        "serviceAccountName": service_account_name,
-                    }
+                    c["resources"][key][k] = json!(v);
                 }
             }
-        })
-    } else {
-        json!({
-            "spec": {
-                "serviceAccountName": service_account_name,
-            }
-        })
-    };
-
-    recorder.record(&mut patch_body);
-
-    let _result: Value = client
-        .patch(&path, &patch_body, "application/strategic-merge-patch+json")
-        .await
-        .context("Failed to update serviceAccountName")?;
-
-    println!(
-        "{} serviceaccount updated to {}",
-        crate::ops::resource_label(&mapping, &name),
-        service_account_name
-    );
-
-    Ok(())
+        }
+    }
+    matched
 }
 
-/// Update subjects in a RoleBinding or ClusterRoleBinding.
-///
-/// Usage: `kubectl set subject clusterrolebinding/admin --user=admin --group=devs`
-pub async fn execute_subject(
-    client: &ApiClient,
-    resource: &str,
-    namespace: &str,
-    serviceaccount: Option<&str>,
-    user: Option<&str>,
-    group: Option<&str>,
-) -> Result<()> {
-    let (resource_type, name) = parse_resource_arg(resource)?;
-
-    // set subject only operates on (Cluster)RoleBindings. Resolve the type via
-    // the shared discovery resolver, then guard on the resolved Kind so the
-    // path is built by the shared RestMapper rather than a hardcoded
-    // group/version literal.
-    let (path, mapping) = resolve_resource(client, &resource_type, &name, namespace).await?;
-    // Guard runs after discovery (we need the resolved Kind); a wrong kind costs one discovery round-trip before rejection.
-    if mapping.kind != "RoleBinding" && mapping.kind != "ClusterRoleBinding" {
-        anyhow::bail!(
-            "set subject only supports rolebinding and clusterrolebinding, got: {}",
-            resource_type
-        );
-    }
-
-    // Get current binding
-    let mut current: Value = client
-        .get(&path)
-        .await
-        .map_err(|e| anyhow::anyhow!("{}", e))
-        .context("Failed to get resource")?;
-
-    let subjects = current
-        .get_mut("subjects")
-        .and_then(|s| s.as_array_mut())
-        .map(|a| a.clone())
-        .unwrap_or_default();
-
-    let mut new_subjects = subjects;
-
-    if let Some(sa) = serviceaccount {
-        let (sa_namespace, sa_name) = if let Some((ns, n)) = sa.split_once(':') {
-            (ns.to_string(), n.to_string())
-        } else {
-            (namespace.to_string(), sa.to_string())
+/// `getResourcesAndSelector` (set_selector.go) and `ParseToLabelSelector`:
+/// the `matchLabels`, or the `%v` of the match expressions.
+fn parse_selector(selector: &str) -> Result<Result<BTreeMap<String, String>, String>> {
+    let parsed = LabelSelector::parse(selector)
+        .map_err(|e| anyhow!("couldn't parse the selector string \"{selector}\": {e}"))?;
+    let (mut labels, mut expressions) = (BTreeMap::new(), Vec::new());
+    for r in parsed.requirements {
+        let mut values = r.values.unwrap_or_default();
+        values.sort();
+        let operator = match r.operator {
+            LabelOperator::Equals | LabelOperator::DoubleEquals => {
+                let [value] = values.as_slice() else {
+                    bail!("equals operator must have exactly one value");
+                };
+                labels.insert(r.key, value.clone());
+                continue;
+            }
+            LabelOperator::In => "In",
+            LabelOperator::NotIn => "NotIn",
+            LabelOperator::Exists => "Exists",
+            LabelOperator::DoesNotExist => "DoesNotExist",
+            LabelOperator::NotEquals => bail!("\"!=\" is not a valid label selector operator"),
+            LabelOperator::GreaterThan => bail!("\"gt\" is not a valid label selector operator"),
+            LabelOperator::LessThan => bail!("\"lt\" is not a valid label selector operator"),
         };
-        // Check if subject already exists
-        let exists = new_subjects.iter().any(|s| {
-            s.get("kind").and_then(|k| k.as_str()) == Some("ServiceAccount")
-                && s.get("name").and_then(|n| n.as_str()) == Some(&sa_name)
-                && s.get("namespace").and_then(|n| n.as_str()) == Some(&sa_namespace)
-        });
-        if !exists {
-            new_subjects.push(json!({
-                "kind": "ServiceAccount",
-                "name": sa_name,
-                "namespace": sa_namespace,
-            }));
+        expressions.push(format!("{{{} {operator} [{}]}}", r.key, values.join(" ")));
+    }
+    Ok(if expressions.is_empty() {
+        Ok(labels)
+    } else {
+        Err(format!("[{}]", expressions.join(" ")))
+    })
+}
+
+/// `SetSelectorOptions.Complete`, `Validate` and `RunSelector`
+/// (set_selector.go).
+async fn execute_selector(
+    client: &ApiClient,
+    o: &SetOptions,
+    args: &[String],
+    resource_version: Option<String>,
+    recorder: &Recorder,
+) -> Result<()> {
+    o.dry_run()?;
+    let Some((selector, resources)) = args.split_last() else {
+        bail!("one selector is required");
+    };
+    let selector = parse_selector(selector)?;
+    if o.flags.local && !resources.is_empty() {
+        bail!("{LOCAL_RESOURCE_ERROR}");
+    }
+    // `--local` only changes what it prints; a server dry run has no server.
+    let found = o.find(client, resources).await?;
+    let how = Patching {
+        operation: "selector updated",
+        patch_failed: "",
+        selector: true,
+        resource_version,
+    };
+    // `RunSelector` visits with `ContinueOnError`: the others are still set.
+    run_patches(client, o, found.infos, how, found.errors, |object, _| {
+        if object["apiVersion"] != "v1" || object["kind"] != "Service" {
+            bail!("setting a selector is only supported for Services");
+        }
+        let labels = selector.as_ref().map_err(|expressions| {
+            anyhow!("match expression {expressions} not supported on this object")
+        })?;
+        if let Some(spec) = object["spec"].as_object_mut() {
+            if labels.is_empty() {
+                spec.remove("selector");
+            } else {
+                spec.insert("selector".into(), json!(labels));
+            }
+        } else {
+            object["spec"]["selector"] = json!(labels);
+        }
+        recorder.record(object);
+        Ok(true)
+    })
+    .await
+}
+
+/// `SetServiceAccountOptions.Complete` and `Run` (set_serviceaccount.go).
+async fn execute_serviceaccount(
+    client: &ApiClient,
+    o: &SetOptions,
+    args: &[String],
+    recorder: &Recorder,
+) -> Result<()> {
+    o.validate()?;
+    let Some((name, resources)) = args.split_last() else {
+        bail!("serviceaccount is required");
+    };
+    // `--local` does not look at the resource arguments.
+    let resources = if o.flags.local { &[] } else { resources };
+    let found = all_found(o.find(client, resources).await?)?;
+    let how = Patching {
+        operation: "serviceaccount updated",
+        patch_failed: "failed to patch ServiceAccountName ",
+        selector: false,
+        resource_version: None,
+    };
+    run_patches(client, o, found, how, Vec::new(), |object, _| {
+        let pointer = pod_spec_pointer(object)?;
+        if let Some(spec) = object.pointer_mut(pointer) {
+            spec["serviceAccountName"] = json!(name);
+        }
+        recorder.record(object);
+        Ok(true)
+    })
+    .await
+}
+
+/// `--user`, `--group` and `--serviceaccount` of `set subject`.
+struct Subjects {
+    users: Vec<String>,
+    groups: Vec<String>,
+    service_accounts: Vec<String>,
+}
+
+impl Subjects {
+    /// The subjects to add, each list sorted and without duplicates
+    /// (set_subject.go `Run`).
+    fn targets(&self, namespace: &str) -> Vec<Value> {
+        let set = |v: &[String]| v.iter().cloned().collect::<BTreeSet<_>>();
+        let mut out = Vec::new();
+        for (kind, names) in [("User", &self.users), ("Group", &self.groups)] {
+            out.extend(set(names).into_iter().map(
+                |name| json!({"kind": kind, "apiGroup": "rbac.authorization.k8s.io", "name": name}),
+            ));
+        }
+        for account in set(&self.service_accounts) {
+            let (ns, name) = account.split_once(':').unwrap_or(("", &account));
+            let ns = if ns.is_empty() { namespace } else { ns };
+            out.push(json!({"kind": "ServiceAccount", "namespace": ns, "name": name}));
+        }
+        out
+    }
+}
+
+/// `rbacv1.Subject` equality, absent fields being empty.
+fn same_subject(a: &Value, b: &Value) -> bool {
+    ["kind", "apiGroup", "name", "namespace"]
+        .iter()
+        .all(|f| a[*f].as_str().unwrap_or("") == b[*f].as_str().unwrap_or(""))
+}
+
+/// `SubjectOptions.Complete`, `Validate` and `Run` (set_subject.go).
+async fn execute_subject(
+    client: &ApiClient,
+    o: &SetOptions,
+    args: &[String],
+    subjects: &Subjects,
+) -> Result<()> {
+    o.dry_run()?;
+    if o.flags.local && !args.is_empty() {
+        bail!("{LOCAL_RESOURCE_ERROR}");
+    }
+    let found = all_found(o.find(client, args).await?)?;
+    o.validate()?;
+    if subjects.users.is_empty()
+        && subjects.groups.is_empty()
+        && subjects.service_accounts.is_empty()
+    {
+        bail!("you must specify at least one value of user, group or serviceaccount");
+    }
+    for account in &subjects.service_accounts {
+        let tokens: Vec<&str> = account.split(':').collect();
+        if tokens.len() != 2 || tokens[1].is_empty() {
+            bail!("serviceaccount must be <namespace>:<name>");
+        }
+        if tokens[0].is_empty()
+            && found
+                .iter()
+                .any(|i| i.object["kind"] == "ClusterRoleBinding")
+        {
+            bail!("serviceaccount must be <namespace>:<name>, namespace must be specified");
         }
     }
-
-    if let Some(u) = user {
-        let exists = new_subjects.iter().any(|s| {
-            s.get("kind").and_then(|k| k.as_str()) == Some("User")
-                && s.get("name").and_then(|n| n.as_str()) == Some(u)
-        });
-        if !exists {
-            new_subjects.push(json!({
-                "apiGroup": "rbac.authorization.k8s.io",
-                "kind": "User",
-                "name": u,
-            }));
+    let targets = subjects.targets(&o.namespace);
+    let how = Patching {
+        operation: "subjects updated",
+        patch_failed: "failed to patch subjects to rolebinding: ",
+        selector: false,
+        resource_version: None,
+    };
+    run_patches(client, o, found, how, Vec::new(), |object, _| {
+        if !matches!(
+            object["kind"].as_str(),
+            Some("RoleBinding" | "ClusterRoleBinding")
+        ) {
+            bail!("setting subjects is only supported for RoleBinding/ClusterRoleBinding");
         }
-    }
-
-    if let Some(g) = group {
-        let exists = new_subjects.iter().any(|s| {
-            s.get("kind").and_then(|k| k.as_str()) == Some("Group")
-                && s.get("name").and_then(|n| n.as_str()) == Some(g)
-        });
-        if !exists {
-            new_subjects.push(json!({
-                "apiGroup": "rbac.authorization.k8s.io",
-                "kind": "Group",
-                "name": g,
-            }));
+        let existing = object["subjects"].as_array().cloned().unwrap_or_default();
+        let added: Vec<Value> = targets
+            .iter()
+            .filter(|t| !existing.iter().any(|e| same_subject(e, t)))
+            .cloned()
+            .collect();
+        if added.is_empty() {
+            return Ok(false);
         }
-    }
-
-    let patch_body = json!({
-        "subjects": new_subjects,
-    });
-
-    let _result: Value = client
-        .patch(&path, &patch_body, "application/strategic-merge-patch+json")
-        .await
-        .context("Failed to update subjects")?;
-
-    println!(
-        "{} subjects updated",
-        crate::ops::resource_label(&mapping, &name)
-    );
-
-    Ok(())
+        object["subjects"] = Value::Array([existing, added].concat());
+        Ok(true)
+    })
+    .await
 }
 
 /// `populateResourceListV1` (cmd/util/../generate/versioned/run.go:133):

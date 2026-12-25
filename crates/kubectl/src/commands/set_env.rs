@@ -85,7 +85,7 @@ fn text<'a>(obj: &'a Value, pointer: &str) -> &'a str {
 
 /// `UpdatePodSpecForObject` (`polymorphichelpers/updatepodspec.go`): where the
 /// pod spec of `obj` is.
-fn pod_spec_pointer(obj: &Value) -> Result<&'static str> {
+pub(crate) fn pod_spec_pointer(obj: &Value) -> Result<&'static str> {
     Ok(match text(obj, "/kind") {
         "Pod" => "/spec",
         "CronJob" => "/spec/jobTemplate/spec/template/spec",
@@ -114,7 +114,7 @@ fn merge_list_key(path: &str) -> Option<Option<&'static str>> {
 }
 
 /// `CalculatePatch`: the strategic merge patch from `original` to `modified`.
-fn strategic_patch(original: &Value, modified: &Value) -> Result<Value> {
+pub(crate) fn strategic_patch(original: &Value, modified: &Value) -> Result<Value> {
     let (Value::Object(original), Value::Object(modified)) = (original, modified) else {
         bail!("the object is not a JSON object");
     };

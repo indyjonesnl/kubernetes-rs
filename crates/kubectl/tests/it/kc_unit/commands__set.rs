@@ -14,18 +14,6 @@ mod tests {
     use kubernetes_rs_kubectl::commands::set::*;
 
     #[test]
-    fn test_parse_resource_arg() {
-        let (rt, name) = parse_resource_arg("deployment/nginx").unwrap();
-        assert_eq!(rt, "deployment");
-        assert_eq!(name, "nginx");
-    }
-
-    #[test]
-    fn test_parse_resource_arg_invalid() {
-        assert!(parse_resource_arg("nginx").is_err());
-    }
-
-    #[test]
     fn test_parse_resource_spec() {
         let map = parse_resource_spec(Some("cpu=200m,memory=512Mi")).unwrap();
         assert_eq!(map.get("cpu").unwrap(), "200m");
@@ -222,21 +210,6 @@ mod tests {
     }
 
     #[test]
-    fn test_parse_resource_arg_with_slash_in_name() {
-        // splitn(2, '/') means only first slash is used
-        let (rt, name) = parse_resource_arg("deployment/my-app").unwrap();
-        assert_eq!(rt, "deployment");
-        assert_eq!(name, "my-app");
-    }
-
-    #[test]
-    fn test_parse_resource_arg_empty_name() {
-        let (rt, name) = parse_resource_arg("deployment/").unwrap();
-        assert_eq!(rt, "deployment");
-        assert_eq!(name, "");
-    }
-
-    #[test]
     fn test_parse_resource_spec_empty_string() {
         let map = parse_resource_spec(Some("")).unwrap();
         assert!(map.is_empty());
@@ -397,38 +370,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_execute_image_returns_err_on_unreachable() {
-        let client = make_test_client();
-        let result = execute_image(
-            &client,
-            "deployment/nginx",
-            &["nginx=nginx:1.21".to_string()],
-            "default",
-            &Default::default(),
-        )
-        .await;
-        assert!(result.is_err());
-    }
-
-    #[tokio::test]
-    async fn test_execute_image_invalid_resource_format() {
-        let client = make_test_client();
-        let result = execute_image(
-            &client,
-            "nginx",
-            &["nginx=nginx:1.21".to_string()],
-            "default",
-            &Default::default(),
-        )
-        .await;
-        assert!(result.is_err());
-        assert!(result
-            .unwrap_err()
-            .to_string()
-            .contains("Invalid resource format"));
-    }
-
-    #[tokio::test]
     async fn test_execute_env_returns_err_on_unreachable() {
         let client = make_test_client();
         let result = execute_env(
@@ -444,124 +385,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_execute_resources_returns_err_on_unreachable() {
-        let client = make_test_client();
-        let result = execute_resources(
-            &client,
-            "deployment/web",
-            "default",
-            None,
-            Some("cpu=200m"),
-            None,
-            &Default::default(),
-        )
-        .await;
-        assert!(result.is_err());
-    }
-
-    #[tokio::test]
-    async fn test_execute_selector_returns_err_on_unreachable() {
-        let client = make_test_client();
-        let result = execute_selector(
-            &client,
-            "service/web",
-            &["app=web".to_string()],
-            "default",
-            &Default::default(),
-        )
-        .await;
-        assert!(result.is_err());
-    }
-
-    #[tokio::test]
-    async fn test_execute_serviceaccount_returns_err_on_unreachable() {
-        let client = make_test_client();
-        let result = execute_serviceaccount(
-            &client,
-            "deployment/web",
-            "my-sa",
-            "default",
-            &Default::default(),
-        )
-        .await;
-        assert!(result.is_err());
-    }
-
-    #[tokio::test]
-    async fn test_execute_subject_returns_err_on_unreachable() {
-        let client = make_test_client();
-        let result = execute_subject(
-            &client,
-            "clusterrolebinding/admin",
-            "default",
-            None,
-            Some("admin-user"),
-            None,
-        )
-        .await;
-        assert!(result.is_err());
-    }
-
-    #[tokio::test]
-    async fn test_execute_subject_unsupported_resource_type() {
-        // The "only supports rolebinding/clusterrolebinding" guard now runs
-        // after server discovery, so against an unreachable server the error is
-        // a connection/discovery failure rather than the guard message. The
-        // contract preserved here is simply that a non-binding kind fails.
-        let client = make_test_client();
-        let result = execute_subject(
-            &client,
-            "deployment/web",
-            "default",
-            None,
-            Some("user1"),
-            None,
-        )
-        .await;
-        assert!(result.is_err());
-    }
-
-    #[test]
-    fn test_subject_guard_rejects_non_binding_kind() {
-        use kubernetes_rs_kubectl::discovery::{parse_aggregated_discovery, RestMapper};
-        let raw = include_str!("../../fixtures/aggregated-discovery.json");
-        let doc: serde_json::Value = serde_json::from_str(raw).unwrap();
-        let mapper = RestMapper::new(parse_aggregated_discovery(&doc).unwrap());
-        let mapping = mapper.resolve("deployment").unwrap();
-        // The same predicate execute_subject's guard uses:
-        let allowed = mapping.kind == "RoleBinding" || mapping.kind == "ClusterRoleBinding";
-        assert!(
-            !allowed,
-            "deployment must be rejected by the set-subject kind guard"
-        );
-        // and a positive case if rolebindings is in the fixture:
-        if let Some(rb) = mapper.resolve("rolebindings") {
-            assert!(rb.kind == "RoleBinding" || rb.kind == "ClusterRoleBinding");
-        }
-    }
-
-    #[tokio::test]
-    async fn test_execute_image_no_container_images_returns_err() {
-        let client = make_test_client();
-        let result = execute_image(
-            &client,
-            "deployment/nginx",
-            &[],
-            "default",
-            &Default::default(),
-        )
-        .await;
-        // Empty container_images should fail (after fetching, but resource fetch fails first)
-        assert!(result.is_err());
-    }
-
-    #[tokio::test]
     async fn test_execute_set_dispatches_image_command() {
         let client = make_test_client();
         let cmd = SetCommands::Image {
-            resource: "deployment/nginx".to_string(),
-            container_images: vec!["nginx=nginx:1.21".to_string()],
-            namespace: Some("test-ns".to_string()),
+            args: vec![
+                "deployment/nginx".to_string(),
+                "nginx=nginx:1.21".to_string(),
+            ],
+            flags: Default::default(),
+            files: Default::default(),
+            selector: None,
             record: None,
         };
         let result = execute_set(&client, cmd, "default", false, &Default::default()).await;
@@ -788,11 +621,12 @@ mod set_image_logic {
 
     #[test]
     fn set_image_validate() {
+        let o = SetOptions::default();
         let one: BTreeMap<String, String> = [("a".to_string(), "i".to_string())].into();
         let res = s(&["deployment/x"]);
-        assert!(validate_image_args(&res, &one).is_ok());
+        assert!(validate_image_args(&o, &res, &one).is_ok());
         assert_eq!(
-            validate_image_args(&res, &BTreeMap::new())
+            validate_image_args(&o, &res, &BTreeMap::new())
                 .unwrap_err()
                 .to_string(),
             "at least one image update is required"
@@ -803,17 +637,17 @@ mod set_image_logic {
         ]
         .into();
         assert_eq!(
-            validate_image_args(&res, &wild).unwrap_err().to_string(),
+            validate_image_args(&o, &res, &wild).unwrap_err().to_string(),
             "all containers are already specified by *, but saw more than one container_name=container_image pairs"
         );
         assert_eq!(
-            validate_image_args(&[], &BTreeMap::new()).unwrap_err().to_string(),
+            validate_image_args(&o, &[], &BTreeMap::new()).unwrap_err().to_string(),
             "[one or more resources must be specified as <resource> <name> or <resource>/<name>, at least one image update is required]"
         );
     }
 
     #[test]
-    fn set_image_patch_ops_init_containers_wildcard_and_missing() {
+    fn set_image_updates_init_containers_wildcard_and_missing() {
         let spec = json!({
             "initContainers": [{"name": "init", "image": "busybox"}],
             "containers": [
@@ -825,26 +659,23 @@ mod set_image_logic {
             [(k.to_string(), v.to_string())].into()
         };
 
-        let (ops, errs) = image_patch_ops("/spec/template/spec", &spec, &img("*", "x:1"));
-        assert!(errs.is_empty());
-        assert_eq!(ops.len(), 3);
-        assert_eq!(ops[0]["path"], "/spec/template/spec/initContainers/0/image");
-        assert_eq!(ops[2]["path"], "/spec/template/spec/containers/1/image");
+        let mut all = spec.clone();
+        assert!(update_images(&mut all, &img("*", "x:1")).is_empty());
+        assert_eq!(all["initContainers"][0]["image"], "x:1");
+        assert_eq!(all["containers"][1]["image"], "x:1");
 
-        let (ops, errs) = image_patch_ops("/spec", &spec, &img("web", "nginx:1.21"));
-        assert!(errs.is_empty());
+        let mut web = spec.clone();
+        assert!(update_images(&mut web, &img("web", "nginx:1.21")).is_empty());
+        assert_eq!(web["containers"][0]["image"], "nginx:1.21");
+        assert_eq!(web["containers"][1], spec["containers"][1]);
+
+        let mut missing = spec.clone();
+        let errors = update_images(&mut missing, &img("nope", "x"));
         assert_eq!(
-            ops,
-            [json!({"op": "add", "path": "/spec/containers/0/image", "value": "nginx:1.21"})]
+            errors[0].to_string(),
+            "error: unable to find container named \"nope\""
         );
-
-        // Same image: no change, no ops.
-        let (ops, _) = image_patch_ops("/spec", &spec, &img("web", "nginx:1.19"));
-        assert!(ops.is_empty());
-
-        let (ops, errs) = image_patch_ops("/spec", &spec, &img("nope", "x"));
-        assert!(ops.is_empty());
-        assert_eq!(errs, ["error: unable to find container named \"nope\""]);
+        assert_eq!(missing, spec);
     }
 }
 
@@ -853,6 +684,7 @@ mod set_image_logic {
 mod set_resources_logic {
     use kubernetes_rs_kubectl::commands::set::*;
     use serde_json::json;
+    use std::collections::BTreeMap;
 
     #[test]
     fn set_resources_parse_spec_is_strict_and_canonical() {
@@ -872,7 +704,7 @@ mod set_resources_logic {
     }
 
     #[test]
-    fn set_resources_patch_ops_select_containers_and_merge() {
+    fn set_resources_selects_containers_and_merges() {
         let spec = json!({
             "initContainers": [{"name": "init"}],
             "containers": [
@@ -882,35 +714,37 @@ mod set_resources_logic {
         });
         let lim = parse_resource_spec(Some("cpu=200m")).unwrap();
         let req = parse_resource_spec(Some("cpu=100m")).unwrap();
+        let none = BTreeMap::new();
 
         // `*` selects every container, init containers included; limits merge key by key.
-        let (ops, errs) = resources_patch_ops("/spec", &spec, "*", Some(&lim), Some(&req));
-        assert!(errs.is_empty());
-        assert_eq!(ops.len(), 3);
-        let by_path = |p: &str| ops.iter().find(|o| o["path"] == p).unwrap()["value"].clone();
+        let mut all = spec.clone();
+        assert!(update_resources(&mut all, "*", &lim, &req));
         assert_eq!(
-            by_path("/spec/containers/0/resources"),
+            all["containers"][0]["resources"],
             json!({"limits": {"cpu": "200m", "memory": "1Gi"}, "requests": {"cpu": "100m"}})
         );
         assert_eq!(
-            by_path("/spec/initContainers/0/resources"),
+            all["initContainers"][0]["resources"],
             json!({"limits": {"cpu": "200m"}, "requests": {"cpu": "100m"}})
         );
 
         // Only the named container; requests untouched when not given.
-        let (ops, _) = resources_patch_ops("/spec", &spec, "side", Some(&lim), None);
-        assert_eq!(ops.len(), 1);
-        assert_eq!(ops[0]["value"], json!({"limits": {"cpu": "200m"}}));
+        let mut side = spec.clone();
+        assert!(update_resources(&mut side, "side", &lim, &none));
+        assert_eq!(
+            side["containers"][1]["resources"],
+            json!({"limits": {"cpu": "200m"}})
+        );
+        assert_eq!(side["containers"][0], spec["containers"][0]);
 
         // Wildcard prefix.
-        let (ops, _) = resources_patch_ops("/spec", &spec, "ng*", Some(&lim), None);
-        assert_eq!(ops.len(), 1); // "ng*" matches "nginx" only
+        let mut ng = spec.clone();
+        assert!(update_resources(&mut ng, "ng*", &lim, &none));
+        assert_eq!(ng["containers"][1], spec["containers"][1]);
 
-        // Unchanged values produce no op; no match is an error.
-        let same = parse_resource_spec(Some("cpu=1,memory=1Gi")).unwrap();
-        let (ops, errs) = resources_patch_ops("/spec", &spec, "nginx", Some(&same), None);
-        assert!(ops.is_empty() && errs.is_empty());
-        let (_, errs) = resources_patch_ops("/spec", &spec, "zzz", Some(&lim), None);
-        assert_eq!(errs, ["error: unable to find container named zzz"]);
+        // No match changes nothing.
+        let mut zzz = spec.clone();
+        assert!(!update_resources(&mut zzz, "zzz", &lim, &none));
+        assert_eq!(zzz, spec);
     }
 }

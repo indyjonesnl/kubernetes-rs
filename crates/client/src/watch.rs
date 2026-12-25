@@ -15,6 +15,7 @@ use futures::StreamExt;
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
 
+use crate::dynamic::query_escape;
 use crate::http::ApiClient;
 
 /// A typed watch event, one per JSON line of a `?watch=true` response.
@@ -94,7 +95,9 @@ pub async fn watch_stream<T: DeserializeOwned>(
     let separator = if path.contains('?') { "&" } else { "?" };
     let mut watch_path = format!("{path}{separator}watch=true");
     if let Some(rv) = resource_version {
-        watch_path.push_str(&format!("&resourceVersion={rv}"));
+        // Opaque to clients, so encoded as every parameter is (`Request.URL`,
+        // rest/request.go:581: `query.Encode()`).
+        watch_path.push_str(&format!("&resourceVersion={}", query_escape(rv)));
     }
 
     // `Request.Watch` returns the typed `StatusError` of a non-200 response

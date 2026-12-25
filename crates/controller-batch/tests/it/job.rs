@@ -5076,6 +5076,49 @@ mod tests {
             .collect()
     }
 
+    /// `syncJob` (job_controller.go:886-889): a Job of a completion mode this
+    /// controller does not know is left alone, with a Warning.
+    #[tokio::test]
+    async fn unknown_completion_mode_is_skipped_with_an_event() {
+        let storage = Arc::new(MemoryStorage::new());
+        let mut job = make_job("um", "default", 1, 1);
+        job.spec.completion_mode = Some("Unknown".to_string());
+        let key = "/registry/jobs/default/um";
+        storage.create(key, &job).await.unwrap();
+        let c = JobController::new(storage.clone());
+        reconcile_settled(&c, &storage, key).await;
+
+        // The sync returns before its deferred observation.
+        for completion_mode in ["NonIndexed", "Indexed", "Unknown"] {
+            let labels = [
+                ("completion_mode", completion_mode),
+                ("result", "success"),
+                ("action", "reconciling"),
+            ];
+            assert_eq!(
+                job_metric("job_syncs_total", &labels),
+                0,
+                "{completion_mode}"
+            );
+        }
+        let pods: Vec<Pod> = storage.list("/registry/pods/default/").await.unwrap();
+        assert!(pods.is_empty(), "{} pods created", pods.len());
+        let got: Job = storage.get(key).await.unwrap();
+        assert!(
+            got.status.as_ref().is_none_or(|s| s.start_time.is_none()),
+            "{:?}",
+            got.status
+        );
+        let events = job_events(&storage).await;
+        assert!(
+            !events.is_empty()
+                && events
+                    .iter()
+                    .all(|e| *e == reasons(&[("UnknownCompletionMode", "Warning")])[0]),
+            "{events:?}"
+        );
+    }
+
     /// `syncJob` (job_controller.go:1056, :1067) and the pod control events.
     #[tokio::test]
     async fn suspend_and_resume_record_events() {

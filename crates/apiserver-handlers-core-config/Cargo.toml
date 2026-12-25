@@ -21,6 +21,8 @@ kubernetes-rs-apiserver-handlers-core = { path = "../apiserver-handlers-core" }
 kubernetes-rs-common = { path = "../common", features = ["axum-support", "clap-support"] }
 kubernetes-rs-middleware = { path = "../middleware" }
 kubernetes-rs-storage = { path = "../storage" }
+futures.workspace = true
+reqwest.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 tracing.workspace = true

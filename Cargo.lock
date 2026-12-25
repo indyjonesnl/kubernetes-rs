@@ -3080,6 +3080,7 @@ name = "kubernetes-rs-apiserver-handlers-core-config"
 version = "0.1.0"
 dependencies = [
  "axum 0.7.9",
+ "futures",
  "kubernetes-rs-apiserver-core",
  "kubernetes-rs-apiserver-defaults",
  "kubernetes-rs-apiserver-endpoints",
@@ -3089,6 +3090,7 @@ dependencies = [
  "kubernetes-rs-common",
  "kubernetes-rs-middleware",
  "kubernetes-rs-storage",
+ "reqwest",
  "serde_json",
  "tokio",
  "tracing",

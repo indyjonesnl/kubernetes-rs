@@ -593,3 +593,91 @@ async fn probe_kill_of_a_pod_without_a_grace_period_uses_the_minimum() {
     rt.check_liveness(&pod).await.unwrap();
     assert_eq!(fake.stop_timeouts(), vec![2]);
 }
+
+/// A new runtime on the same CRI: the kubelet after a restart, with no probe
+/// results.
+async fn restarted_kubelet(fake: &FakeCri) -> (CriContainerRuntime, tempfile::TempDir) {
+    let tmp = tempfile::tempdir().unwrap();
+    let sock = tmp.path().join("fake-cri.sock");
+    fake.serve(&sock);
+    let rt = CriContainerRuntime::connect(&sock, tmp.path().to_str().unwrap())
+        .await
+        .unwrap();
+    (rt, tmp)
+}
+
+async fn started_and_ready(rt: &CriContainerRuntime, pod: &Pod) -> (Option<bool>, bool) {
+    let st = rt.get_init_container_statuses(pod).await.unwrap();
+    (st[0].started, st[0].ready)
+}
+
+fn set_pod_ready(pod: &mut Pod, status: &str) {
+    pod.status.as_mut().unwrap().conditions = Some(
+        serde_json::from_value(serde_json::json!([{"type": "Ready", "status": status}])).unwrap(),
+    );
+}
+
+/// `UpdatePodStatus` (prober_manager.go) runs on every status the kubelet
+/// generates: before the startup probe has a result, a container that has one
+/// is neither started nor ready.
+#[tokio::test]
+async fn generated_status_is_not_started_before_the_startup_probe() {
+    let mut pod = sidecar_pod(Some(exec_probe(&["/bin/true"])), None, None);
+    let (_fake, rt, _tmp) = runtime_with_sidecar(&mut pod, 60).await;
+    assert_eq!(started_and_ready(&rt, &pod).await, (Some(false), false));
+    rt.check_liveness(&pod).await.unwrap();
+    assert_eq!(started_and_ready(&rt, &pod).await, (Some(true), true));
+}
+
+/// `isContainerStarted` / `doProbe`: the published `Started` survives a kubelet
+/// restart, so the startup probe does not run again and liveness stays enabled.
+#[tokio::test]
+async fn published_started_is_kept_across_a_kubelet_restart() {
+    let startup = exec_probe_with(
+        &["/bin/startup"],
+        serde_json::json!({"failureThreshold": 1}),
+    );
+    let liveness = exec_probe(&["/bin/live"]);
+    let mut pod = sidecar_pod(Some(startup), None, Some(liveness));
+    let (fake, rt, _tmp) = runtime_with_sidecar(&mut pod, 60).await;
+    rt.check_liveness(&pod).await.unwrap();
+    publish(&rt, &mut pod).await;
+
+    let (rt, _tmp2) = restarted_kubelet(&fake).await;
+    fake.set_exec_exit_code("/bin/startup", 1);
+    assert_eq!(started_and_ready(&rt, &pod).await, (Some(true), true));
+    rt.check_liveness(&pod).await.unwrap();
+
+    assert_eq!(sidecar_state(&fake), ContainerState::ContainerRunning);
+    assert_eq!(
+        fake.exec_calls(),
+        vec![
+            (SIDECAR_ID.to_string(), "/bin/startup".to_string()),
+            (SIDECAR_ID.to_string(), "/bin/live".to_string()),
+        ]
+    );
+}
+
+/// `setReadyStateOnKubeletRestart` (prober_manager.go): a container that was
+/// running before the kubelet stays ready while the pod was Ready and the
+/// readiness probe has no result yet.
+#[tokio::test]
+async fn readiness_is_kept_across_a_kubelet_restart_only_for_a_ready_pod() {
+    let readiness = exec_probe(&["/bin/cat", "/tmp/health"]);
+    for (age, pod_ready, ready) in [
+        (60, "True", true),
+        (60, "False", false),
+        // Started after the kubelet: not a restart.
+        (1, "True", false),
+    ] {
+        let mut pod = sidecar_pod(None, Some(readiness.clone()), None);
+        let (fake, _rt, _tmp) = runtime_with_sidecar(&mut pod, age).await;
+        set_pod_ready(&mut pod, pod_ready);
+        let (rt, _tmp2) = restarted_kubelet(&fake).await;
+        assert_eq!(
+            started_and_ready(&rt, &pod).await,
+            (Some(true), ready),
+            "age={age} pod Ready={pod_ready}"
+        );
+    }
+}

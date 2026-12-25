@@ -26,7 +26,7 @@ use chrono::Utc;
 use kubernetes_rs_common::resources::pod::HTTPHeader;
 use kubernetes_rs_common::resources::pod::{
     Container, ContainerState, ContainerStateRunning, ContainerStateTerminated,
-    ContainerStateWaiting, ContainerStatus, Pod, Probe,
+    ContainerStateWaiting, ContainerStatus, Pod, PodSpec, Probe,
 };
 use kubernetes_rs_common::resources::{ConfigMap, Secret, Service};
 use kubernetes_rs_common::types::Phase;
@@ -355,6 +355,9 @@ pub struct ProbeState {
     /// Starts `false` — a container is not ready until its readiness probe
     /// first passes.
     pub ready: bool,
+    /// Whether a readiness threshold has been crossed, so `ready` is a result
+    /// (`readinessManager.Get` finds one) and not the initial latch.
+    pub ready_known: bool,
     /// The CRI container id this state belongs to (upstream `worker.containerID`,
     /// pkg/kubelet/prober/worker.go `doProbe`): a different id means a new
     /// container incarnation, so every counter and latch restarts from scratch.
@@ -434,6 +437,22 @@ fn probe_target(pod: &Pod, container_name: &str) -> Option<ProbeTarget> {
     })
 }
 
+/// The `Started` the pod's published status has for this container instance.
+fn published_started(pod: &Pod, container_name: &str, id: &str) -> bool {
+    let Some(status) = pod.status.as_ref() else {
+        return false;
+    };
+    [&status.container_statuses, &status.init_container_statuses]
+        .into_iter()
+        .flatten()
+        .flatten()
+        .any(|s| {
+            s.name == container_name
+                && s.started == Some(true)
+                && s.container_id.as_deref().map(cri_container_id) == Some(id)
+        })
+}
+
 /// `status.PodIP`, which `runProbe` (prober.go) passes to the network probers
 /// as published: empty while the status has none.
 fn published_pod_ip(pod: &Pod) -> String {
@@ -475,12 +494,14 @@ pub fn readiness_after_observation(
         st.consecutive_failures = 0;
         if st.consecutive_successes >= success_threshold.max(1) {
             st.ready = true;
+            st.ready_known = true;
         }
     } else {
         st.consecutive_failures += 1;
         st.consecutive_successes = 0;
         if st.consecutive_failures >= failure_threshold.max(1) {
             st.ready = false;
+            st.ready_known = true;
         }
     }
     st.ready
@@ -519,6 +540,21 @@ pub enum CriRuntimeError {
 }
 
 type Result<T> = std::result::Result<T, CriRuntimeError>;
+
+/// The app or restartable init container `name`, if it has a startup or
+/// readiness probe.
+fn probed_container<'a>(spec: &'a PodSpec, name: &str) -> Option<&'a Container> {
+    spec.containers
+        .iter()
+        .find(|c| c.name == name)
+        .or_else(|| {
+            spec.init_containers
+                .iter()
+                .flatten()
+                .find(|c| c.name == name && c.restart_policy.as_deref() == Some("Always"))
+        })
+        .filter(|c| c.startup_probe.is_some() || c.readiness_probe.is_some())
+}
 
 /// Status for a spec container the runtime has not created yet.
 pub fn waiting_status(name: &str) -> ContainerStatus {
@@ -897,6 +933,8 @@ pub struct CriContainerRuntime {
     /// Threshold-tracking state for liveness/startup probes, keyed
     /// `<pod>/<container>/<liveness|startup>`. `Arc` so clones share it.
     pub probe_states: Arc<Mutex<std::collections::HashMap<String, ProbeState>>>,
+    /// When the kubelet started (the prober manager's `start`).
+    start_time: chrono::DateTime<Utc>,
     /// `NewDefaultDockerKeyring()` (`kuberuntime_manager.go:348`): node-level
     /// docker config credentials for image pulls. `Arc` so clones share the cache.
     pub node_keyring: Arc<crate::credentialprovider::NodeKeyring>,
@@ -1098,6 +1136,7 @@ impl CriContainerRuntime {
             container_logs_dir: None,
             volumes: None,
             probe_states: Arc::new(Mutex::new(std::collections::HashMap::new())),
+            start_time: Utc::now(),
             node_keyring: Arc::new(crate::credentialprovider::NodeKeyring::default()),
             event_recorder: None,
             service_host: "10.96.0.1".to_string(),
@@ -3451,7 +3490,7 @@ impl CriContainerRuntime {
                     }
                 };
                 if is_restartable_init_container(container) {
-                    if !initialized && !self.sidecar_started(pod, container, &id) {
+                    if !initialized && !self.is_container_started(pod, container, &id) {
                         return Ok(());
                     }
                     continue;
@@ -3584,18 +3623,22 @@ impl CriContainerRuntime {
         false
     }
 
-    /// Whether the startup probe has succeeded for this incarnation
-    /// (`m.startupManager.Get(status.ID)`); true without a startup probe.
-    fn sidecar_started(&self, pod: &Pod, container: &Container, id: &str) -> bool {
+    /// `isContainerStarted` (prober_manager.go) for a running instance: the
+    /// startup probe's result, else the published `Started`, which keeps it
+    /// across a kubelet restart; true without a startup probe.
+    fn is_container_started(&self, pod: &Pod, container: &Container, id: &str) -> bool {
         if container.startup_probe.is_none() {
             return true;
         }
         let key = self.probe_key(pod, &container.name, "startup");
-        self.probe_states
+        let result = self
+            .probe_states
             .lock()
             .unwrap()
             .get(&key)
-            .is_some_and(|s| s.started && s.container_id == id)
+            .filter(|s| s.container_id == id && (s.started || s.on_hold))
+            .map(|s| s.started);
+        result.unwrap_or_else(|| published_started(pod, &container.name, id))
     }
 
     /// A sidecar with a startup probe that has not succeeded for its newest
@@ -3607,7 +3650,7 @@ impl CriContainerRuntime {
         Ok(self
             .newest_container(&self.pod_uid(pod), &container.name)
             .await?
-            .is_some_and(|c| !self.sidecar_started(pod, container, &c.id)))
+            .is_some_and(|c| !self.is_container_started(pod, container, &c.id)))
     }
 
     /// Find the sandbox id for a pod, if one exists. Keyed on the pod UID, so a
@@ -3762,6 +3805,7 @@ impl CriContainerRuntime {
         let old = old_container_status(pod, name);
         let mut mapped = status::map_container_status(&full, runtime_name, allocated, old);
         self.apply_termination_message(pod, name, &full, &mut mapped);
+        mapped.name = name.to_string();
         Ok(mapped)
     }
 
@@ -3805,6 +3849,7 @@ impl CriContainerRuntime {
         {
             fix_not_started_init_waiting_reason(&mut statuses);
         }
+        self.update_probed_statuses(pod, &mut statuses);
         Ok(statuses)
     }
 
@@ -3852,6 +3897,7 @@ impl CriContainerRuntime {
         // should not start app containers if init containers fail on a
         // RestartAlways pod" gets the expected `waiting.reason`.
         fix_not_started_init_waiting_reason(&mut statuses);
+        self.update_probed_statuses(pod, &mut statuses);
         Ok(Some(statuses))
     }
 
@@ -3918,7 +3964,7 @@ impl CriContainerRuntime {
             if !initialized && is_restartable_init_container(ic) && ic.startup_probe.is_some() {
                 use crate::runtime::InitContainerObserved as Observed;
                 observed.push(match newest {
-                    Some(c) if self.sidecar_started(pod, ic, &c.id) => Observed::Running,
+                    Some(c) if self.is_container_started(pod, ic, &c.id) => Observed::Running,
                     Some(c) if c.state == running => Observed::SidecarStarting,
                     Some(c) if c.state == exited => Observed::SidecarExited,
                     _ => Observed::SidecarPending,
@@ -4643,7 +4689,8 @@ impl CriContainerRuntime {
             if on_hold {
                 return;
             }
-            if !already_started {
+            // `doProbe` stops startup probing on a published `Started`.
+            if !already_started && !published_started(pod, &container.name, &id) {
                 if !delay_elapsed(startup) {
                     return;
                 }
@@ -4743,29 +4790,14 @@ impl CriContainerRuntime {
             return;
         };
         for st in statuses.iter_mut() {
-            let container = spec
-                .containers
-                .iter()
-                .find(|c| c.name == st.name)
-                .or_else(|| {
-                    spec.init_containers.iter().flatten().find(|c| {
-                        c.name == st.name && c.restart_policy.as_deref() == Some("Always")
-                    })
-                });
-            let Some(container) = container else { continue };
-            if container.startup_probe.is_none() && container.readiness_probe.is_none() {
+            let Some(container) = probed_container(spec, &st.name) else {
                 continue;
-            }
+            };
             // The readiness worker probes the published container; the result is
             // then stamped on the new status.
             if let Some(probe) = container.readiness_probe.as_ref() {
                 if let Some(target) = probe_target(pod, &container.name).filter(|t| t.running) {
-                    let started = container.startup_probe.is_none() || {
-                        let key = self.probe_key(pod, &container.name, "startup");
-                        let mut states = self.probe_states.lock().unwrap();
-                        probe_state_for(&mut states, key, &target.id).started
-                    };
-                    if started {
+                    if self.is_container_started(pod, container, &target.id) {
                         self.evaluate_container_readiness(pod, container, probe, &target)
                             .await;
                     }
@@ -4775,36 +4807,74 @@ impl CriContainerRuntime {
         }
     }
 
-    /// `UpdatePodStatus`: `started`/`ready` of a new status from the results
-    /// stored for its container id.
+    /// `UpdatePodStatus` (prober_manager.go): `started`/`ready` of a new
+    /// status from the results stored for its container id, falling back to
+    /// what `pod`'s published status says.
     fn apply_stored_probe_results(
         &self,
         pod: &Pod,
         container: &Container,
         st: &mut ContainerStatus,
     ) {
-        let running = matches!(
-            st.state,
+        let started_at = match &st.state {
             Some(ContainerState {
-                running: Some(ContainerStateRunning { .. }),
+                running: Some(ContainerStateRunning { started_at }),
                 ..
-            })
-        );
-        let id = st.container_id.as_deref().map(cri_container_id);
-        let states = self.probe_states.lock().unwrap();
-        let stored = |probe: &str| {
-            states
-                .get(&self.probe_key(pod, &container.name, probe))
-                .filter(|s| Some(s.container_id.as_str()) == id)
+            }) => Some(started_at.clone()),
+            _ => None,
         };
-        let started = running
-            && (container.startup_probe.is_none() || stored("startup").is_some_and(|s| s.started));
+        let id = st.container_id.as_deref().map(cri_container_id);
+        let started = started_at.is_some()
+            && id.is_some_and(|id| self.is_container_started(pod, container, id));
         if container.startup_probe.is_some() {
             st.started = Some(started);
         }
-        st.ready = started
-            && (container.readiness_probe.is_none()
-                || stored("readiness").is_some_and(|s| s.ready));
+        if !started || container.readiness_probe.is_none() {
+            st.ready = started;
+            return;
+        }
+        let result = self
+            .probe_states
+            .lock()
+            .unwrap()
+            .get(&self.probe_key(pod, &container.name, "readiness"))
+            .filter(|s| Some(s.container_id.as_str()) == id && s.ready_known)
+            .map(|s| s.ready);
+        st.ready =
+            result.unwrap_or_else(|| self.ready_since_before_restart(pod, started_at.flatten()));
+    }
+
+    /// `setReadyStateOnKubeletRestart` (prober_manager.go), for a readiness
+    /// probe without a result: a container that ran before the kubelet
+    /// started stays ready while the published pod is `Ready`.
+    fn ready_since_before_restart(&self, pod: &Pod, started_at: Option<String>) -> bool {
+        // `kubeletRestartGracePeriod`.
+        let restart = self.start_time - chrono::Duration::seconds(10);
+        let before_restart = started_at
+            .and_then(|t| chrono::DateTime::parse_from_rfc3339(&t).ok())
+            .is_some_and(|t| t.with_timezone(&Utc) < restart);
+        before_restart
+            && pod
+                .status
+                .as_ref()
+                .and_then(|s| s.conditions.as_ref())
+                .is_some_and(|c| {
+                    c.iter()
+                        .any(|c| c.condition_type == "Ready" && c.status == "True")
+                })
+    }
+
+    /// `probeManager.UpdatePodStatus`, run on every generated status: the
+    /// containers with a startup or readiness probe.
+    fn update_probed_statuses(&self, pod: &Pod, statuses: &mut [ContainerStatus]) {
+        let Some(spec) = pod.spec.as_ref() else {
+            return;
+        };
+        for st in statuses.iter_mut() {
+            if let Some(container) = probed_container(spec, &st.name) {
+                self.apply_stored_probe_results(pod, container, st);
+            }
+        }
     }
 
     /// Evaluate one container's readiness probe, returning the current readiness

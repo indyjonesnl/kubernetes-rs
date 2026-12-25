@@ -234,8 +234,11 @@ mod tests {
             c.effective_cpu_cfs_quota_period(),
             std::time::Duration::from_millis(50)
         );
-        assert_eq!(c.shutdown_grace_period, Some(s(30)));
-        assert_eq!(c.shutdown_grace_period_critical_pods, Some(s(10)));
+        assert_eq!(c.effective_shutdown_grace_period(), Some(s(30)));
+        assert_eq!(
+            c.effective_shutdown_grace_period_critical_pods(),
+            Some(s(10))
+        );
         assert!(serde_yaml::from_str::<KubeletConfiguration>("fileCheckFrequency: 5\n").is_err());
     }
 

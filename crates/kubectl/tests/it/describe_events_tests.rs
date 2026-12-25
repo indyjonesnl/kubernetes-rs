@@ -55,7 +55,7 @@ mod describe_events {
              "lastTimestamp":"2014-01-14T00:00:00Z","count":1,
              "involvedObject":{"fieldPath":"spec.containers{c}"}},
             {"metadata":{"name":"event-3","namespace":"foo"},
-             "reportingController":"ctrl","message":"Item 3","type":"Normal",
+             "reportingComponent":"ctrl","message":"Item 3","type":"Normal",
              "reason":"Scheduled","firstTimestamp":"2014-01-15T00:00:00Z",
              "lastTimestamp":"2014-01-15T00:08:00Z","count":4}
         ]))

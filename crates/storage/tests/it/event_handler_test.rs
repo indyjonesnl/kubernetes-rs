@@ -43,9 +43,6 @@ fn create_test_event(name: &str, namespace: &str) -> Event {
         event_time: None,
         reporting_component: None,
         reporting_instance: None,
-        note: None,
-        regarding: None,
-        extra: None,
     }
 }
 

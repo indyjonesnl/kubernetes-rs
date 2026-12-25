@@ -186,17 +186,6 @@ fn time_value(t: &Option<DateTime<Utc>>, format: SecondsFormat) -> BadValue {
     }
 }
 
-/// The effective message body: events.k8s.io/v1 calls it `note`, core/v1
-/// calls it `message`. We model both and prefer `note` when set.
-fn effective_message(event: &Event) -> &str {
-    if let Some(note) = &event.note {
-        if !note.is_empty() {
-            return note;
-        }
-    }
-    &event.message
-}
-
 /// The effective involved-object namespace. events.k8s.io/v1 uses `regarding`,
 /// core/v1 uses `involvedObject`; handlers map `regarding` → `involvedObject`
 /// before storage, so reading `involved_object` here covers both.
@@ -307,7 +296,7 @@ pub fn legacy_validate_event(event: &Event, request_version: RequestVersion) -> 
                 format!("can have at most {REASON_LENGTH_LIMIT} characters"),
             ));
         }
-        if effective_message(event).len() > NOTE_LENGTH_LIMIT {
+        if event.message.len() > NOTE_LENGTH_LIMIT {
             errs.push(Error::invalid(
                 &Path::new("message"),
                 "",
@@ -430,9 +419,9 @@ pub fn validate_event_update(
         &Path::new("reason"),
     ));
     errs.extend(validate_immutable(
-        effective_message(new_event),
-        effective_message(old_event),
-        || effective_message(new_event).into(),
+        &new_event.message,
+        &old_event.message,
+        || new_event.message.as_str().into(),
         &Path::new("message"),
     ));
     errs.extend(validate_immutable(

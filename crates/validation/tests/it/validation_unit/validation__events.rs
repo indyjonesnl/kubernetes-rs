@@ -54,9 +54,6 @@ mod tests {
             event_time: None,
             reporting_component: None,
             reporting_instance: None,
-            note: None,
-            regarding: None,
-            extra: None,
         }
     }
 

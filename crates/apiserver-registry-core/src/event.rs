@@ -167,7 +167,7 @@ pub fn core_event_json_to_events_v1(value: &serde_json::Value) -> serde_json::Va
 /// [`EventV1::into_core`] -- the same conversion a create or update body goes
 /// through, so PATCH cannot drift from them.
 pub fn events_v1_json_onto_core_event(
-    stored: &serde_json::Value,
+    _stored: &serde_json::Value,
     patched: serde_json::Value,
 ) -> serde_json::Value {
     let Ok(v1) = serde_json::from_value::<EventV1>(patched.clone()) else {
@@ -176,23 +176,7 @@ pub fn events_v1_json_onto_core_event(
         // conversion swallowing it.
         return patched;
     };
-    let Ok(mut core) = serde_json::to_value(v1.into_core()) else {
-        return patched;
-    };
-    // Carry over whatever `Event::extra` was holding -- keys neither schema
-    // names, kept only so a stored object survives a round trip unchanged. The
-    // patch was written against the v1 shape, so it cannot have named them.
-    if let Some(extra) = serde_json::from_value::<Event>(stored.clone())
-        .ok()
-        .and_then(|event| event.extra)
-    {
-        if let Some(obj) = core.as_object_mut() {
-            for (key, value) in extra {
-                obj.entry(key).or_insert(value);
-            }
-        }
-    }
-    core
+    serde_json::to_value(v1.into_core()).unwrap_or(patched)
 }
 
 /// The conversion a PATCH to the `events.k8s.io/v1` endpoint applies around

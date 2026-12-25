@@ -148,7 +148,7 @@ fn delete(respond: fn(&str, &str) -> Reply, extra: &[&str]) -> (bool, String, St
 fn waits_on_a_watch_selected_by_name_until_the_delete_event() {
     let (ok, out, err, requests) = delete(deleted_by_the_watch, &["--timeout=20s"]);
     assert!(ok, "{err}{requests:?}");
-    assert_eq!(out, "pod \"web\" deleted\n");
+    assert_eq!(out, "pod \"web\" deleted from default namespace\n");
     // The mock's watch closes after the event, so the reflector may reconnect
     // before the store is seen to be synced.
     assert!(requests.len() >= 4, "{requests:?}");

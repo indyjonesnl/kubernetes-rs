@@ -153,7 +153,7 @@ fn delete(respond: fn(&str, &str) -> Reply, extra: &[&str]) -> (bool, String, St
 fn wait_checks_that_the_object_from_the_file_is_gone() {
     let (ok, out, err, requests) = delete(deleted_at_once, &["--wait", "--timeout=20s"]);
     assert!(ok, "{err}{requests:?}");
-    assert_eq!(out, "pod \"web\" deleted\n");
+    assert_eq!(out, "pod \"web\" deleted from default namespace\n");
     assert_eq!(requests.len(), 2, "{requests:?}");
     assert!(requests[0].starts_with("DELETE "), "{requests:?}");
     assert!(requests[1].starts_with("GET "), "{requests:?}");

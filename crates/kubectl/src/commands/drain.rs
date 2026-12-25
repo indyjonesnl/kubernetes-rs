@@ -87,17 +87,11 @@ impl DryRunStrategy {
     /// `cmdutil.GetDryRunStrategy` (helpers.go). `unchanged` is the
     /// flag's `NoOptDefVal` (bare `--dry-run`).
     pub fn parse(flag: &str) -> Result<Self> {
-        match flag.parse::<bool>() {
-            Err(_) => match flag {
-                "unchanged" | "client" => Ok(Self::Client),
-                "server" => Ok(Self::Server),
-                "none" => Ok(Self::None),
-                _ => Err(anyhow!(
-                    "Invalid dry-run value ({flag}). Must be \"none\", \"server\", or \"client\"."
-                )),
-            },
-            Ok(true) => Ok(Self::Client),
-            Ok(false) => Ok(Self::None),
+        // `strconv.ParseBool`'s spellings included.
+        match super::label::validate_dry_run(flag).map_err(anyhow::Error::msg)? {
+            "client" => Ok(Self::Client),
+            "server" => Ok(Self::Server),
+            _ => Ok(Self::None),
         }
     }
 

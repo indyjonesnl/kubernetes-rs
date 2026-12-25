@@ -63,6 +63,8 @@ pub struct DeleteOptions {
     pub cascade: CascadeStrategy,
     /// Server-side dry run — no changes are persisted.
     pub dry_run: bool,
+    /// `--dry-run=client`: print what would be deleted, send nothing.
+    pub client_dry_run: bool,
     /// Wait for resources to be fully deleted before returning.
     pub wait: bool,
     /// Output format. When "name", prints `resource/name` only.
@@ -80,6 +82,7 @@ impl Default for DeleteOptions {
             force: false,
             cascade: CascadeStrategy::Background,
             dry_run: false,
+            client_dry_run: false,
             wait: false,
             output: None,
             ignore_not_found: false,
@@ -160,6 +163,17 @@ impl DeleteOptions {
 
     /// Format the output message for a deleted resource.
     pub fn format_output(&self, resource_type: &str, name: &str) -> String {
+        self.format_output_in(resource_type, name, None)
+    }
+
+    /// `PrintObj` (delete.go): a namespaced object's operation names its
+    /// namespace.
+    pub fn format_output_in(
+        &self,
+        resource_type: &str,
+        name: &str,
+        namespace: Option<&str>,
+    ) -> String {
         if self.output.as_deref() == Some("name") {
             format!("{}/{}", resource_type_to_kind(resource_type), name)
         } else {
@@ -168,16 +182,22 @@ impl DeleteOptions {
             } else {
                 "deleted"
             };
-            let dry_run_suffix = if self.dry_run {
+            let from = namespace
+                .map(|ns| format!(" from {ns} namespace"))
+                .unwrap_or_default();
+            let dry_run_suffix = if self.client_dry_run {
+                " (dry run)"
+            } else if self.dry_run {
                 " (server dry run)"
             } else {
                 ""
             };
             format!(
-                "{} \"{}\" {}{}",
+                "{} \"{}\" {}{}{}",
                 resource_type_to_kind(resource_type),
                 name,
                 operation,
+                from,
                 dry_run_suffix,
             )
         }
@@ -359,7 +379,8 @@ async fn delete_single_resource_with_mapping(
 
     // Use mapping.singular as the resource_type for format_output so the
     // display is consistent with the RestMapper-resolved kind.
-    println!("{}", opts.format_output(&mapping.singular, name));
+    let ns = mapping.namespaced.then(|| namespace.unwrap_or("default"));
+    println!("{}", opts.format_output_in(&mapping.singular, name, ns));
 
     // --wait: poll until the resource is gone
     if opts.wait && !opts.dry_run {
@@ -619,6 +640,14 @@ pub async fn run(client: &ApiClient, a: &DeleteArgs, opts: &DeleteOptions) -> Re
     let mut found = 0;
     let mut deleted: Vec<(String, Option<String>)> = Vec::new();
     for (m, ns, name) in &targets {
+        // `DeleteResult`: a client dry run prints and returns before the
+        // request, so there is nothing to wait for either.
+        if opts.client_dry_run {
+            let ns = m.namespaced.then(|| ns.as_deref().unwrap_or("default"));
+            println!("{}", opts.format_output_in(&m.singular, name, ns));
+            found += 1;
+            continue;
+        }
         if let Some(d) = delete_one(client, m, name, ns.as_deref(), &opts).await? {
             found += 1;
             deleted.push(d);
@@ -697,12 +726,15 @@ async fn delete_one(
         }
         anyhow::bail!("{} \"{}\" not found", mapping.singular, name);
     }
-    println!("{}", opts.format_output(&mapping.singular, name));
     let ns = if mapping.namespaced {
         Some(namespace.unwrap_or("default").to_string())
     } else {
         None
     };
+    println!(
+        "{}",
+        opts.format_output_in(&mapping.singular, name, ns.as_deref())
+    );
     // `uidMap[resourceLocation] = metadata.uid` from the delete response.
     let uid = response.as_ref().and_then(delete_response_uid);
     Ok(Some((

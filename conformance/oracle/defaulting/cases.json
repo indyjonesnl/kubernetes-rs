@@ -2152,6 +2152,330 @@
   }
  },
  {
+  "apiVersion": "v1",
+  "id": "resourcequota/round-neg-sub-milli",
+  "kind": "ResourceQuota",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "ResourceQuota",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "hard": {
+     "cpu": "-0.0001"
+    }
+   }
+  }
+ },
+ {
+  "apiVersion": "v1",
+  "id": "resourcequota/round-neg-milli",
+  "kind": "ResourceQuota",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "ResourceQuota",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "hard": {
+     "cpu": "-0.001"
+    }
+   }
+  }
+ },
+ {
+  "apiVersion": "v1",
+  "id": "resourcequota/round-neg-over-milli",
+  "kind": "ResourceQuota",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "ResourceQuota",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "hard": {
+     "cpu": "-1.0005"
+    }
+   }
+  }
+ },
+ {
+  "apiVersion": "v1",
+  "id": "resourcequota/round-zero",
+  "kind": "ResourceQuota",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "ResourceQuota",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "hard": {
+     "cpu": "0"
+    }
+   }
+  }
+ },
+ {
+  "apiVersion": "v1",
+  "id": "resourcequota/round-zero-decimal",
+  "kind": "ResourceQuota",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "ResourceQuota",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "hard": {
+     "cpu": "0.0"
+    }
+   }
+  }
+ },
+ {
+  "apiVersion": "v1",
+  "id": "resourcequota/round-zero-milli",
+  "kind": "ResourceQuota",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "ResourceQuota",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "hard": {
+     "cpu": "0m"
+    }
+   }
+  }
+ },
+ {
+  "apiVersion": "v1",
+  "id": "resourcequota/round-zero-binary",
+  "kind": "ResourceQuota",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "ResourceQuota",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "hard": {
+     "cpu": "0Ki"
+    }
+   }
+  }
+ },
+ {
+  "apiVersion": "v1",
+  "id": "resourcequota/round-milli",
+  "kind": "ResourceQuota",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "ResourceQuota",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "hard": {
+     "cpu": "0.001"
+    }
+   }
+  }
+ },
+ {
+  "apiVersion": "v1",
+  "id": "resourcequota/round-milli-trailing-zero",
+  "kind": "ResourceQuota",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "ResourceQuota",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "hard": {
+     "cpu": "0.0010"
+    }
+   }
+  }
+ },
+ {
+  "apiVersion": "v1",
+  "id": "resourcequota/round-over-milli",
+  "kind": "ResourceQuota",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "ResourceQuota",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "hard": {
+     "cpu": "0.0011"
+    }
+   }
+  }
+ },
+ {
+  "apiVersion": "v1",
+  "id": "resourcequota/round-nano",
+  "kind": "ResourceQuota",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "ResourceQuota",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "hard": {
+     "cpu": "1n"
+    }
+   }
+  }
+ },
+ {
+  "apiVersion": "v1",
+  "id": "resourcequota/round-micro",
+  "kind": "ResourceQuota",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "ResourceQuota",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "hard": {
+     "cpu": "999u"
+    }
+   }
+  }
+ },
+ {
+  "apiVersion": "v1",
+  "id": "resourcequota/round-huge-exp",
+  "kind": "ResourceQuota",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "ResourceQuota",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "hard": {
+     "cpu": "1e30"
+    }
+   }
+  }
+ },
+ {
+  "apiVersion": "v1",
+  "id": "resourcequota/round-huge-digits",
+  "kind": "ResourceQuota",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "ResourceQuota",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "hard": {
+     "cpu": "9999999999999999999"
+    }
+   }
+  }
+ },
+ {
+  "apiVersion": "v1",
+  "id": "resourcequota/round-huge-fraction",
+  "kind": "ResourceQuota",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "ResourceQuota",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "hard": {
+     "cpu": "9999999999999999999.0001"
+    }
+   }
+  }
+ },
+ {
+  "apiVersion": "v1",
+  "id": "resourcequota/round-binary",
+  "kind": "ResourceQuota",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "ResourceQuota",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "hard": {
+     "cpu": "1.5Gi"
+    }
+   }
+  }
+ },
+ {
+  "apiVersion": "v1",
+  "id": "resourcequota/round-binary-small",
+  "kind": "ResourceQuota",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "ResourceQuota",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "hard": {
+     "cpu": "0.0001Ki"
+    }
+   }
+  }
+ },
+ {
+  "apiVersion": "v1",
+  "id": "resourcequota/round-binary-large",
+  "kind": "ResourceQuota",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "ResourceQuota",
+   "metadata": {
+    "name": "x",
+    "namespace": "default"
+   },
+   "spec": {
+    "hard": {
+     "cpu": "8Ei"
+    }
+   }
+  }
+ },
+ {
   "apiVersion": "apps/v1",
   "id": "deployment/minimal",
   "kind": "Deployment",

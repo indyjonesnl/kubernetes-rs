@@ -165,6 +165,22 @@ add("statefulset/round-claim-template", "apps/v1", "StatefulSet", {"spec": {
     "volumeClaimTemplates": [dict(ROUND_CLAIM, metadata={"name": "d"}, status={
         "capacity": {"storage": "0.0002"}, "allocatedResources": {"storage": "0.0003"}})]}})
 
+
+# RoundUp(-3) boundaries: negative sub-milli (away from zero), zero, exact and
+# just-over milli values, very large and binary-SI (Quantity.RoundUp,
+# apimachinery api/resource/quantity.go).
+EDGE_QUANTITIES = {
+    "neg-sub-milli": "-0.0001", "neg-milli": "-0.001", "neg-over-milli": "-1.0005",
+    "zero": "0", "zero-decimal": "0.0", "zero-milli": "0m", "zero-binary": "0Ki",
+    "milli": "0.001", "milli-trailing-zero": "0.0010", "over-milli": "0.0011",
+    "nano": "1n", "micro": "999u",
+    "huge-exp": "1e30", "huge-digits": "9999999999999999999",
+    "huge-fraction": "9999999999999999999.0001",
+    "binary": "1.5Gi", "binary-small": "0.0001Ki", "binary-large": "8Ei",
+}
+for label, q in EDGE_QUANTITIES.items():
+    add(f"resourcequota/round-{label}", "v1", "ResourceQuota", {"spec": {"hard": {"cpu": q}}})
+
 for api in ("apps/v1",):
     add("deployment/minimal", api, "Deployment", {"spec": {"selector": SEL, "template": tmpl(podspec())}})
     add("deployment/strategy-rolling", api, "Deployment", {"spec": {"selector": SEL, "template": tmpl(podspec()),

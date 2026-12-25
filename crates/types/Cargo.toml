@@ -13,4 +13,5 @@ chrono.workspace = true
 uuid.workspace = true
 thiserror.workspace = true
 base64 = "0.22"
+num-bigint = "0.4"
 kubernetes-rs-validation-base = { path = "../validation-base" }

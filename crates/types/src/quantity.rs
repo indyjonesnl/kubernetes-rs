@@ -9,6 +9,7 @@
 //! parse (multiplying mantissa by `2^suffix_exp`) and re-encoded by
 //! factoring out powers of 1024 on canonicalisation.
 
+use num_bigint::BigInt;
 use std::fmt;
 
 /// The chosen output format for a [`Quantity`]. Mirrors upstream
@@ -171,10 +172,6 @@ impl Quantity {
         let binary = format == Format::BinarySI;
         let numeric = || ParseQuantityError::new("unable to parse numeric part of quantity");
         let shifted = format!("{num}{denom}");
-        let mut mantissa: i128 = shifted.parse::<i128>().map_err(|_| numeric())?;
-        if !positive {
-            mantissa = -mantissa;
-        }
         let mut scale = -(denom.len() as i32);
         // Whether upstream keeps this as an int64Amount.
         let precision: i32 = if !binary {
@@ -184,16 +181,68 @@ impl Quantity {
         } else {
             -1
         };
-        if binary {
+        let mantissa: i128 = if binary {
             if !(0..=120).contains(&exponent) {
                 return Err(numeric());
             }
-            mantissa = mantissa
-                .checked_mul(1i128.checked_shl(exponent as u32).ok_or_else(numeric)?)
-                .ok_or_else(numeric)?;
+            // `inf.Dec` is arbitrary precision: the product may exceed any
+            // fixed width while the value stays small or is capped below.
+            let mut amount = shifted.parse::<BigInt>().map_err(|_| numeric())? << exponent as u32;
+            // `inf.Dec` path (`quantity.go:362-381`): round away from zero to
+            // `Nano`, then cap at `maxAllowed` (MaxInt64).
+            // Zero is not rounded and keeps its scale (`Unscaled()`).
+            if scale < -9 && amount != BigInt::ZERO {
+                let divisor = BigInt::from(10).pow((-9i32).abs_diff(scale));
+                amount = (amount + &divisor - 1u32) / divisor;
+                scale = -9;
+            }
+            let max = BigInt::from(i64::MAX);
+            if amount > &max * BigInt::from(10).pow(scale.unsigned_abs()) {
+                amount = max;
+                scale = 0;
+            }
+            // At most MaxInt64 * 10^9.
+            let amount = i128::try_from(amount).map_err(|_| numeric())?;
+            if positive {
+                amount
+            } else {
+                -amount
+            }
         } else {
+            let mut mantissa = shifted.parse::<i128>().map_err(|_| numeric())?;
+            if !positive {
+                mantissa = -mantissa;
+            }
             scale = scale.checked_add(exponent).ok_or_else(numeric)?;
-        }
+            // Round away from zero to `Nano`, so a non-zero amount never
+            // becomes zero (`quantity.go:362-376`).
+            if scale < -9 && mantissa != 0 {
+                let divisor = 10i128.checked_pow((-9i32).abs_diff(scale));
+                mantissa = match divisor {
+                    Some(d) => {
+                        mantissa / d
+                            + if mantissa % d != 0 {
+                                mantissa.signum()
+                            } else {
+                                0
+                            }
+                    }
+                    None => mantissa.signum(),
+                };
+                scale = -9;
+            }
+            mantissa
+        };
+        // A BinarySI amount between zero and one becomes DecimalSI
+        // (`quantity.go:383-386`). A non-zero amount has a scale of -9 or more.
+        let format = if binary
+            && mantissa != 0
+            && mantissa.unsigned_abs() < 10u128.pow(scale.unsigned_abs())
+        {
+            Format::DecimalSI
+        } else {
+            format
+        };
         let int64_amount = precision >= 0
             && scale >= -9
             && shifted.parse::<i64>().is_ok()

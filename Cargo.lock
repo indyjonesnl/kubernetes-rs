@@ -4451,6 +4451,7 @@ dependencies = [
  "base64",
  "chrono",
  "kubernetes-rs-validation-base",
+ "num-bigint",
  "serde",
  "serde_json",
  "thiserror 1.0.69",

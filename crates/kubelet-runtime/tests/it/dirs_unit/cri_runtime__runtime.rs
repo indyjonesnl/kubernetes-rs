@@ -815,6 +815,51 @@ mod tests {
         );
     }
 
+    /// `grpcProber.Probe` over `ProbeDialer` (pkg/probe/grpc/grpc.go:61).
+    #[tokio::test]
+    async fn grpc_probe_reaches_a_health_server() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (_reporter, health) = tonic_health::server::health_reporter();
+        tokio::spawn(
+            tonic::transport::Server::builder()
+                .add_service(health)
+                .serve_with_incoming(tokio_stream::wrappers::TcpListenerStream::new(listener)),
+        );
+        let fake = kubernetes_rs_cri::fake::FakeCri::new();
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("cri.sock");
+        fake.serve(&sock);
+        let runtime = CriContainerRuntime::connect(&sock, dir.path().to_str().unwrap())
+            .await
+            .expect("connect to fake CRI");
+        let probe: Probe =
+            serde_json::from_value(serde_json::json!({"grpc": {"port": port}})).unwrap();
+        let container = Container {
+            name: "app".to_string(),
+            image: "busybox".to_string(),
+            ..Default::default()
+        };
+        let mut pod = Pod::new(
+            "g",
+            PodSpec {
+                containers: vec![container.clone()],
+                ..Default::default()
+            },
+        );
+        pod.status = Some(PodStatus {
+            pod_ip: Some("127.0.0.1".to_string()),
+            ..Default::default()
+        });
+
+        let healthy = runtime
+            .probe_container(&pod, &container, "unused", &probe)
+            .await
+            .unwrap();
+
+        assert!(healthy);
+    }
+
     async fn spawn_http_probe_redirect_server() -> u16 {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 

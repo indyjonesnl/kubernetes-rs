@@ -56,7 +56,7 @@ pub async fn get(
     configured: &[HTTPHeader],
 ) -> Result<ProbeResponse, Error> {
     let headers = probe_headers(configured, "probe")?;
-    follow(url, authority, headers).await
+    follow(url, authority, headers, Dialer::Probe).await
 }
 
 /// The request of an `httpGet` lifecycle handler (`runHTTPHandler`,
@@ -68,13 +68,22 @@ pub async fn lifecycle_get(
     configured: &[HTTPHeader],
 ) -> Result<ProbeResponse, Error> {
     let headers = probe_headers(configured, "lifecycle")?;
-    follow(url, authority, headers).await
+    follow(url, authority, headers, Dialer::Lifecycle).await
+}
+
+/// The prober's client dials with `ProbeDialer` (pkg/probe/http/http.go:58),
+/// the lifecycle handlers' client with the default dialer (kubelet.go:591).
+#[derive(Clone, Copy)]
+enum Dialer {
+    Probe,
+    Lifecycle,
 }
 
 async fn follow(
     mut url: Url,
     authority: String,
     mut headers: HeaderMap,
+    dialer: Dialer,
 ) -> Result<ProbeResponse, Error> {
     let mut host = match headers.remove(HOST) {
         Some(v) if !v.is_empty() => v,
@@ -85,7 +94,7 @@ async fn follow(
         let mut request_headers = headers.clone();
         request_headers.insert(HOST, host.clone());
         request_headers.insert(CONNECTION, HeaderValue::from_static("close"));
-        let response = send(&url, request_headers).await?;
+        let response = send(&url, request_headers, dialer).await?;
         let status = response.status().as_u16();
         let next = match response.headers().get(LOCATION) {
             Some(location) if matches!(status, 301 | 302 | 303 | 307 | 308) => {
@@ -134,15 +143,37 @@ async fn follow(
 async fn send(
     url: &Url,
     headers: HeaderMap,
+    dialer: Dialer,
 ) -> Result<http::Response<hyper::body::Incoming>, Error> {
     let host = url.host_str().ok_or("no host in probe URL")?;
     let host = host.trim_start_matches('[').trim_end_matches(']');
     let port = url.port_or_known_default().ok_or("no port in probe URL")?;
-    let tcp = tokio::net::TcpStream::connect((host, port)).await?;
     let target = &url[url::Position::BeforePath..url::Position::AfterQuery];
     let mut request = http::Request::get(target).body(Empty::<bytes::Bytes>::new())?;
     *request.headers_mut() = headers;
-    match url.scheme() {
+    match dialer {
+        Dialer::Probe => {
+            let tcp = super::probe_dialer::dial((host, port)).await?;
+            connect(url.scheme(), host, tcp, request).await
+        }
+        Dialer::Lifecycle => {
+            let tcp = tokio::net::TcpStream::connect((host, port)).await?;
+            connect(url.scheme(), host, tcp, request).await
+        }
+    }
+}
+
+/// TLS for `https`, then the exchange.
+async fn connect<S>(
+    scheme: &str,
+    host: &str,
+    tcp: S,
+    request: http::Request<Empty<bytes::Bytes>>,
+) -> Result<http::Response<hyper::body::Incoming>, Error>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    match scheme {
         "https" => {
             let name = rustls::pki_types::ServerName::try_from(host.to_string())?;
             let tls = tokio_rustls::TlsConnector::from(insecure_tls_config()?)

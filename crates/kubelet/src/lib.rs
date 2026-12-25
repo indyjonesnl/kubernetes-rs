@@ -13,6 +13,7 @@ pub mod dra_plugin;
 pub mod eviction_notifier;
 pub mod healthz;
 pub mod host_port;
+pub mod host_stats_provider;
 pub mod image_gc_cri;
 pub mod kubelet;
 pub mod node_log_query;

@@ -85,6 +85,7 @@ mod set_env_from;
 mod set_record;
 mod taint_selection;
 mod top_tests;
+mod verbosity;
 mod version_command;
 mod wait_tests;
 mod warnings_as_errors;

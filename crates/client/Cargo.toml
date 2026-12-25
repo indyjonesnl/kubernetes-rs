@@ -29,6 +29,8 @@ tokio = { workspace = true, features = [
 tracing = "0.1"
 # EventCorrelator (client-go tools/record/events_cache.go) for the event recorder
 kubernetes-rs-common = { path = "../common" }
+# strconv.Quote for the klog text format of -v request logs
+kubernetes-rs-validation-base = { path = "../validation-base" }
 # runtime.Unknown envelope: one shared generated-Unmarshal walker (no cycle:
 # the protobuf crate depends only on common).
 kubernetes-rs-protobuf = { path = "../protobuf" }

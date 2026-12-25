@@ -132,6 +132,8 @@ pub struct ApiClient {
     /// [`crate::content`]); JSON unless [`Self::with_content_config`] says
     /// otherwise.
     content: crate::content::ContentConfig,
+    /// [`Self::with_debugging`].
+    debugger: Option<Arc<crate::debugging::Debugger>>,
 }
 
 /// Server-trust half of the TLS settings (`insecure_skip_tls_verify`, CA),
@@ -158,6 +160,9 @@ struct BaseTls {
     proxy: Option<reqwest::Url>,
     /// `http.ProxyFromEnvironment`, which applies without one.
     env_proxy: crate::env_proxy::EnvProxy,
+    /// Redirects are followed by [`ApiClient::round_trip`], so that each hop
+    /// passes the debugging round tripper.
+    manual_redirects: std::sync::atomic::AtomicBool,
 }
 
 impl BaseTls {
@@ -247,6 +252,10 @@ impl BaseTls {
             server_name_set: self.server_name_set,
             proxy: self.proxy.clone(),
             env_proxy: self.env_proxy.clone(),
+            manual_redirects: std::sync::atomic::AtomicBool::new(
+                self.manual_redirects
+                    .load(std::sync::atomic::Ordering::Relaxed),
+            ),
         })
     }
 }
@@ -482,6 +491,22 @@ enum ClientKind {
 
 /// A reqwest client: `with_tls`'s connect timeout and keepalive, the trust
 /// settings, an optional client identity and, for CRUD, a total timeout.
+/// What `Client.do` reads of a redirect response before dropping it, so that
+/// its connection can be reused (`maxBodySlurpSize`).
+async fn slurp(mut response: reqwest::Response) {
+    const MAX: u64 = 2 << 10;
+    if response.content_length().is_some_and(|l| l > MAX) {
+        return;
+    }
+    let mut read = 0;
+    while read < MAX {
+        match response.chunk().await {
+            Ok(Some(chunk)) => read += chunk.len() as u64,
+            _ => return,
+        }
+    }
+}
+
 fn build_reqwest_client(
     tls: &BaseTls,
     identity: Option<&ClientIdentity>,
@@ -529,6 +554,12 @@ fn build_reqwest_client_with(
         builder = builder.proxy(reqwest::Proxy::custom(move |url| {
             env.proxy_for(url).ok().flatten()
         }));
+    }
+    if tls
+        .manual_redirects
+        .load(std::sync::atomic::Ordering::Relaxed)
+    {
+        builder = builder.redirect(reqwest::redirect::Policy::none());
     }
     if let Some(name) = tls.verify_name.clone() {
         builder = builder.use_preconfigured_tls(name_override_tls_config(
@@ -1318,6 +1349,7 @@ impl ApiClient {
             server_name_set: tls_server_name.is_some_and(|n| !n.is_empty()),
             proxy,
             env_proxy,
+            manual_redirects: Default::default(),
         });
         let build_client = |total_timeout: Option<std::time::Duration>| -> Result<Client> {
             build_reqwest_client(&base_tls, base_tls.identity.as_ref(), total_timeout)
@@ -1351,6 +1383,7 @@ impl ApiClient {
             request_timeout: Some(DEFAULT_REQUEST_TIMEOUT),
             stream_timeout: None,
             content: crate::content::ContentConfig::default(),
+            debugger: None,
         })
     }
 
@@ -1450,6 +1483,7 @@ impl ApiClient {
             request_timeout: self.request_timeout,
             stream_timeout: self.stream_timeout,
             content: self.content.clone(),
+            debugger: self.debugger.clone(),
         }
     }
 
@@ -1542,6 +1576,73 @@ impl ApiClient {
         // Extend: the `tls-server-name` `Host` header must survive.
         self.extra_headers.extend(headers);
         self
+    }
+
+    /// klog's `-v` for this client's requests: the URL, status and duration at
+    /// 6, headers from 7, bodies and response headers from 8, a `curl` command
+    /// at 9 (`DebugWrappers`, transport/round_trippers.go, and `logBody`,
+    /// rest/request.go). Lines go to `out`; below 6 nothing is logged.
+    pub fn with_debugging(
+        mut self,
+        verbosity: i32,
+        out: Box<dyn std::io::Write + Send>,
+    ) -> Result<Self> {
+        self.debugger = crate::debugging::Debugger::new(verbosity, out).map(Arc::new);
+        if self.debugger.is_some() {
+            self.base_tls
+                .manual_redirects
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+            let identity = self.base_tls.identity.as_ref();
+            self.client = build_reqwest_client(&self.base_tls, identity, self.request_timeout)?;
+            self.stream_client =
+                build_reqwest_client(&self.base_tls, identity, self.stream_timeout)?;
+            *self.exec_identity.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        }
+        Ok(self)
+    }
+
+    /// The request, through the debugging round tripper when `-v` asks for it.
+    /// `timeout` is the sending client's: like `http.Client.Timeout` it bounds
+    /// the whole redirect chain.
+    async fn round_trip(
+        &self,
+        request: reqwest::RequestBuilder,
+        timeout: Option<std::time::Duration>,
+    ) -> Result<reqwest::Response> {
+        let Some(debugger) = &self.debugger else {
+            return Ok(request.send().await?);
+        };
+        let (client, request) = request.build_split();
+        let mut request = request?;
+        let mut redirects = crate::redirect::Redirects::new(&request);
+        let began = std::time::Instant::now();
+        loop {
+            debugger.request(&request);
+            let method = request.method().clone();
+            let url = request.url().clone();
+            let start = std::time::Instant::now();
+            let result = client.execute(request).await;
+            debugger.response(
+                method.as_str(),
+                url.as_str(),
+                result.as_ref().ok(),
+                start.elapsed(),
+            );
+            let response = result?;
+            let location = response
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .and_then(|l| l.to_str().ok());
+            let next = redirects
+                .next(response.status().as_u16(), location, &method, &url)
+                .map_err(|e| anyhow::anyhow!("{method} {url:?}: {e}"))?;
+            let Some(next) = next else {
+                return Ok(response);
+            };
+            slurp(response).await;
+            request = next;
+            *request.timeout_mut() = timeout.map(|t| t.saturating_sub(began.elapsed()));
+        }
     }
 
     /// `rest.Config.Timeout` (`--request-timeout`, rest/config.go `Timeout`,
@@ -2095,6 +2196,9 @@ impl ApiClient {
         let success = response.status().is_success();
         let body = match response.bytes().await {
             Ok(bytes) => {
+                if let Some(debugger) = &self.debugger {
+                    debugger.body("Response Body", &bytes);
+                }
                 if success || !bytes.is_empty() {
                     let host = crate::metrics::host_label(&self.base_url);
                     crate::metrics::response_size(method, host, bytes.len());
@@ -2115,7 +2219,6 @@ impl ApiClient {
         stream: bool,
     ) -> Result<reqwest::Response> {
         use crate::with_retry::{AttemptError, RetryResponse, WithRetry, Wrapped};
-        use std::error::Error as _;
 
         // Only requests with a replayable body can be retried (bytes/JSON
         // bodies always are; a streaming body would make try_clone fail).
@@ -2128,6 +2231,11 @@ impl ApiClient {
             .and_then(|r| r.build().ok())
             .map(|r| r.url().clone());
         let (request, exec_creds) = self.with_exec_creds(request, stream).await?;
+        if let Some(debugger) = &self.debugger {
+            if let Some(body) = crate::debugging::loggable_body(&request) {
+                debugger.body("Request Body", &body);
+            }
+        }
         let verb = method.as_ref().map_or("", reqwest::Method::as_str);
         let host = crate::metrics::host_label(&self.base_url);
         let mut is_retry = false;
@@ -2143,7 +2251,12 @@ impl ApiClient {
             // `Request.Watch`/`Stream` observe no sizes.
             let size = if stream { None } else { request_size(&current) };
             let sent = std::time::Instant::now();
-            let result = current.send().await;
+            let timeout = if stream {
+                self.stream_timeout
+            } else {
+                self.request_timeout
+            };
+            let result = self.round_trip(current, timeout).await;
             if let Some(size) = size {
                 crate::metrics::request_size(verb, host, size);
             }
@@ -2201,14 +2314,11 @@ impl ApiClient {
                             self.observe_response_size(verb, r).await
                         }
                     }
-                    Err(e) => {
-                        let cur = anyhow::Error::from(e);
-                        match retry.wrap_previous_error(Some(cur)) {
-                            Some(Wrapped::Wrapped(w)) => Err(anyhow::anyhow!("{w}")),
-                            Some(Wrapped::Same(c)) => Err(c),
-                            None => unreachable!("current error is set"),
-                        }
-                    }
+                    Err(e) => match retry.wrap_previous_error(Some(e)) {
+                        Some(Wrapped::Wrapped(w)) => Err(anyhow::anyhow!("{w}")),
+                        Some(Wrapped::Same(c)) => Err(c),
+                        None => unreachable!("current error is set"),
+                    },
                 };
             }
             // `Before` for a retry (with_retry.go:214-223): sleep
@@ -2379,8 +2489,8 @@ impl ApiClient {
             .with_exec_creds_on(request, ClientKind::Upgrade)
             .await?;
         let sent = std::time::Instant::now();
-        let resp = request
-            .send()
+        let resp = self
+            .round_trip(request, None)
             .await
             .context("sending the websocket upgrade request")?;
         // `roundTripper.RoundTrip` (exec.go:356-374): a 401 makes

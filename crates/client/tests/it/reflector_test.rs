@@ -909,7 +909,9 @@ async fn watch_backoff_resets_after_the_reset_duration() {
     assert_eq!(calls.len(), 5, "calls: {calls:?}");
     let gap = |i: usize| calls[i + 1] - calls[i];
     // `wait.Jitter(d, 1.0)` adds [0, d): each delay is in [base, 2*base).
-    let in_range = |g: Duration, base: Duration| g >= base && g < base * 2;
+    // tokio's timer rounds it up to a whole millisecond, so a draw close to 1
+    // is seen as exactly 2*base.
+    let in_range = |g: Duration, base: Duration| g >= base && g <= base * 2;
     assert!(in_range(gap(0), Duration::from_millis(800)), "{:?}", gap(0));
     assert!(
         in_range(gap(1), Duration::from_millis(1600)),
@@ -974,10 +976,11 @@ async fn run_and_watch_paths_share_one_backoff_manager() {
     assert_eq!(calls.len(), 3, "calls: {calls:?}");
     let g0 = calls[1] - calls[0];
     let g1 = calls[2] - calls[1];
-    assert!(g0 >= Duration::from_millis(800) && g0 < Duration::from_millis(1600));
+    assert!(g0 >= Duration::from_millis(800) && g0 <= Duration::from_millis(1600));
     // Shared state: the second backoff is the 1.6s step, not a fresh 800ms.
+    // The upper bounds are inclusive for the timer's rounding, see above.
     assert!(
-        g1 >= Duration::from_millis(1600) && g1 < Duration::from_millis(3200),
+        g1 >= Duration::from_millis(1600) && g1 <= Duration::from_millis(3200),
         "{g1:?}"
     );
 }

@@ -416,11 +416,13 @@ mod tests {
         assert_eq!(json, r#""Unknown""#);
     }
 
-    /// Genuinely invalid variants must still fail loudly — the alias is only
-    /// for the empty string, not a catch-all.
+    /// `PodPhase` and `NamespacePhase` are strings upstream
+    /// (staging/src/k8s.io/api/core/v1/types.go): another value decodes and is
+    /// written back as it came.
     #[test]
-    fn phase_rejects_unknown_non_empty_variants() {
-        let r: Result<Phase, _> = serde_json::from_str(r#""NotAPhase""#);
-        assert!(r.is_err(), "unknown non-empty variant must error");
+    fn phase_keeps_another_value() {
+        let p: Phase = serde_json::from_str(r#""NotAPhase""#).unwrap();
+        assert_eq!(p, Phase::Other("NotAPhase".to_string()));
+        assert_eq!(serde_json::to_string(&p).unwrap(), r#""NotAPhase""#);
     }
 }

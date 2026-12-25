@@ -189,14 +189,12 @@ pub fn pod_key(pod: &Pod) -> String {
 
 /// `maxContainerRestarts` (`controller_utils.go:948`): `(regularRestarts,
 /// sidecarRestarts)`.
-pub fn max_container_restarts(pod: &Pod) -> (u32, u32) {
+pub fn max_container_restarts(pod: &Pod) -> (i32, i32) {
     let regular = pod
         .status
         .as_ref()
         .and_then(|s| s.container_statuses.as_ref())
-        .map_or(0, |cs| {
-            cs.iter().map(|c| c.restart_count).max().unwrap_or(0)
-        });
+        .map_or(0, |cs| cs.iter().map(|c| c.restart_count).fold(0, i32::max));
     let sidecars: HashSet<&str> = pod
         .spec
         .as_ref()
@@ -216,8 +214,7 @@ pub fn max_container_restarts(pod: &Pod) -> (u32, u32) {
             cs.iter()
                 .filter(|c| sidecars.contains(c.name.as_str()))
                 .map(|c| c.restart_count)
-                .max()
-                .unwrap_or(0)
+                .fold(0, i32::max)
         });
     (regular, sidecar)
 }

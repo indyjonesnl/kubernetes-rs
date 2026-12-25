@@ -1308,6 +1308,7 @@ fn phase_str(phase: &kubernetes_rs_common::types::Phase) -> String {
         Phase::Unknown => "Unknown",
         Phase::Active => "Active",
         Phase::Terminating => "Terminating",
+        Phase::Other(other) => other,
     }
     .to_string()
 }

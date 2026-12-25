@@ -389,7 +389,7 @@ pub fn map_container_status(
         .as_ref()
         .map(|m| m.name.clone())
         .unwrap_or_default();
-    let restart_count = cri.metadata.as_ref().map(|m| m.attempt).unwrap_or(0);
+    let restart_count = cri.metadata.as_ref().map(|m| m.attempt).unwrap_or(0) as i32;
 
     ContainerStatus {
         name,

@@ -1249,6 +1249,8 @@ COND = {
 STATUS = {
     "Pod": {
         "phase": ST(phase="Running"),
+        "phase-unknown-value": ST(phase="Bogus"),
+        "restart-count-negative": ST(containerStatuses=[{**CS, "restartCount": -1}]),
         "conditions": ST(conditions=[C("Ready")]),
         "condition-custom-bad": ST(conditions=[C("bad type!")]),
         "podip": ST(podIP="1.2.3.4", podIPs=[{"ip": "1.2.3.4"}]),
@@ -1270,14 +1272,19 @@ STATUS = {
     "Namespace": {
         "phase-active": ST(phase="Active"),
         "phase-terminating": ST(phase="Terminating"),
+        "phase-unknown-value": ST(phase="Bogus"),
     },
     "PersistentVolume": {
         "phase": ST(phase="Available"),
         "message": ST(message="m", reason="R"),
+        "phase-unknown-value": ST(
+            phase="Bogus", lastPhaseTransitionTime="2026-01-01T00:00:00Z"
+        ),
     },
     "PersistentVolumeClaim": {
         "bound": ST(phase="Bound", accessModes=["ReadWriteOnce"], capacity={"storage": "1Gi"}),
         "capacity-negative": ST(capacity={"storage": "-1"}),
+        "phase-unknown-value": ST(phase="Bogus"),
         "allocated": ST(allocatedResources={"storage": "1Gi"}),
         "allocated-unknown": ST(allocatedResources={"example.com/x": "1"}),
         "allocated-bad-name": ST(allocatedResources={"cpu": "1"}),

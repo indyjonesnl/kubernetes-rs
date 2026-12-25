@@ -1539,7 +1539,7 @@ pub struct ContainerStatus {
     #[serde(default)]
     pub ready: bool,
     #[serde(default)]
-    pub restart_count: u32,
+    pub restart_count: i32,
 
     #[serde(
         skip_serializing_if = "Option::is_none",

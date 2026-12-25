@@ -660,7 +660,7 @@ pub struct StatusReportState {
 pub struct RestartBackoff {
     /// Number of times the kubelet has actually (re)started the container.
     /// Reported verbatim as `restartCount`.
-    restart_count: u32,
+    restart_count: i32,
     /// Wall-clock instant of the most recent restart.
     last_restart: Instant,
     /// Current backoff delay; the container may not be restarted again until

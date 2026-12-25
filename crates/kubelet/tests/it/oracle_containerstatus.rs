@@ -60,7 +60,7 @@ fn runtime_status(s: &Value) -> RuntimeStatus {
         exit_code: s["exit_code"].as_i64().unwrap() as i32,
         image: s["image"].as_str().unwrap().to_string(),
         image_ref: s["image_ref"].as_str().unwrap().to_string(),
-        restart_count: s["restart_count"].as_u64().unwrap() as u32,
+        restart_count: s["restart_count"].as_i64().unwrap() as i32,
         reason: s["reason"].as_str().unwrap().to_string(),
         message: s["message"].as_str().unwrap().to_string(),
         resources: s

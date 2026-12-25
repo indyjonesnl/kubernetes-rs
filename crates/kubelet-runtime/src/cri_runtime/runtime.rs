@@ -861,7 +861,9 @@ pub fn next_restart_attempt(pod: &Pod, container_name: &str) -> u32 {
         .chain(status.init_container_statuses.iter().flatten())
         .find(|cs| cs.name == container_name)
         .filter(|cs| container_has_run(cs))
-        .map(|cs| cs.restart_count + 1)
+        // `uint32(containerStatus.RestartCount + 1)`, as Go converts it
+        // (kuberuntime_container.go).
+        .map(|cs| cs.restart_count.wrapping_add(1) as u32)
         .unwrap_or(0)
 }
 

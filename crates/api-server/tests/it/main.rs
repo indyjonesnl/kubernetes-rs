@@ -31,6 +31,7 @@ mod chunking_podtemplate_ordering_test;
 mod cli_flags;
 mod cluster_authentication_trust_test;
 mod cluster_trust_bundle_test;
+mod componentstatus_probe_test;
 mod condition_decodes_when_absent_test;
 mod configmap_consumption_test;
 mod configmap_generic_store_test;

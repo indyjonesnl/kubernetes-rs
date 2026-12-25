@@ -20,6 +20,7 @@ pub mod gojson;
 pub mod jsonpatch;
 pub mod mergepatch;
 pub mod meta;
+pub mod three_way;
 
 use mergepatch::{err_bad_arg_type, err_bad_patch_type, err_no_merge_key, go_fmt_v, GO_SLICE};
 pub use meta::PatchSchema;

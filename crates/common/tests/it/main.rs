@@ -58,6 +58,7 @@ mod oracle_authznode;
 mod oracle_imagename;
 mod oracle_selectable_fields;
 mod oracle_selectors;
+mod patch_three_way;
 mod robfig_cron;
 mod service_test;
 mod taints;

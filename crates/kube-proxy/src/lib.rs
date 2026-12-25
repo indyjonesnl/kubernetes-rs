@@ -17,6 +17,7 @@ pub mod nftables;
 pub mod node_ips;
 pub mod node_manager;
 pub mod node_net;
+mod node_topology;
 pub mod nodeport_addresses;
 pub mod platform;
 pub mod proxier_rules;
@@ -28,7 +29,8 @@ pub mod service_map;
 pub mod topology;
 
 use kubernetes_rs_client::http::ApiClient;
-use kubernetes_rs_common::resources::{EndpointSlice, Service};
+use kubernetes_rs_client::reflector::{ApiListWatch, ListWatch};
+use kubernetes_rs_common::resources::{EndpointSlice, Node, Service};
 use kubernetes_rs_storage::api_storage::ApiStorage;
 use kubernetes_rs_storage::{Storage, StorageBackend};
 use proxy::KubeProxy;
@@ -473,10 +475,7 @@ async fn run_loop<S: Storage + Send + Sync + 'static>(
         );
         tokio::spawn(async move {
             loop {
-                match node_storage
-                    .list::<kubernetes_rs_common::resources::Node>("/registry/nodes/")
-                    .await
-                {
+                match node_storage.list::<Node>("/registry/nodes/").await {
                     Ok(nodes) => {
                         let cfg = node_net_cfg.clone();
                         // iptables / ip route are blocking syscalls.
@@ -513,6 +512,20 @@ async fn run_loop<S: Storage + Send + Sync + 'static>(
     let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
         .expect("install SIGTERM handler");
 
+    // `NewNodeTopologyConfig` (cmd/kube-proxy/app/server.go:616) on the
+    // `NodeManager`'s informer, which holds this Node only
+    // (pkg/proxy/node.go:75-78).
+    let topology = node_topology::NodeTopologyHandler::new(request_sync.clone());
+    let nodes: Arc<dyn ListWatch<Node>> = match &api {
+        Some(client) => Arc::new(ApiListWatch::new(
+            Arc::clone(client),
+            node_topology::node_list_path(&config.node_name),
+        )),
+        None => Arc::new(node_topology::NodeListWatch::new(
+            Arc::clone(&storage),
+            &config.node_name,
+        )),
+    };
     let handler = ProxierHandler {
         proxy: kube_proxy,
         request_sync,
@@ -530,12 +543,13 @@ async fn run_loop<S: Storage + Send + Sync + 'static>(
         "/registry/endpointslices/",
         "/apis/discovery.k8s.io/v1/endpointslices",
     );
-    let informers = futures::future::join(
+    let informers = futures::future::join3(
         informers::run_informer(services, informers::service_key, &handler),
         informers::run_informer(slices, informers::endpoint_slice_key, &handler),
+        informers::run_informer(nodes, |n: &Node| n.metadata.name.clone(), &topology),
     );
     tokio::select! {
-        (never, _) = informers => match never {},
+        (never, _, _) = informers => match never {},
         _ = tokio::signal::ctrl_c() => info!("Received SIGINT — shutting down"),
         _ = sigterm.recv() => info!("Received SIGTERM — shutting down"),
     }

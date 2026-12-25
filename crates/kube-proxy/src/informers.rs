@@ -1,7 +1,7 @@
 //! The Service and EndpointSlice informers that drive kube-proxy.
 //!
-//! Upstream's informers cover those two resources only
-//! (`cmd/kube-proxy/app/server.go:563-610`), and so do these: each must be
+//! Upstream's informers cover Services, EndpointSlices and the Node
+//! (`cmd/kube-proxy/app/server.go:563-620`), and so do these: each must be
 //! readable by `system:node-proxier` (`plugin/pkg/auth/authorizer/rbac/
 //! bootstrappolicy/policy.go:588-598`), which grants no access to pods.
 

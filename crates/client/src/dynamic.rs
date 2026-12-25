@@ -217,7 +217,7 @@ fn path_escape(s: &str) -> String {
 /// `url.QueryEscape` (net/url/url.go `escape(s, encodeQueryComponent)`): only
 /// ASCII letters, digits and `-_.~` stay; a space is `+`; every other byte is
 /// `%XX`. (`form_urlencoded` differs: it escapes `~` and keeps `*`.)
-fn query_escape(s: &str) -> String {
+pub(crate) fn query_escape(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for b in s.bytes() {
         match b {

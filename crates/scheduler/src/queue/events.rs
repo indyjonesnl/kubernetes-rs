@@ -23,9 +23,10 @@
 //! and locked on (`pkg/features/kube_features.go:1762-1766`);
 //! `DynamicResourceAllocation` is GA (default on) so its
 //! `UpdatePodGeneratedResourceClaim` extractor is always active;
-//! `NodeDeclaredFeatures`' `extractNodeFeaturesChange` is omitted (that gate is
-//! off / the resource is not scheduled here yet).
+//! `extractNodeFeaturesChange` runs behind the `NodeDeclaredFeatures` gate
+//! (`events.go:174-176`).
 
+use kubernetes_rs_common::feature_gates::{self, Feature};
 use kubernetes_rs_common::resources::{Node, Pod};
 use std::any::Any;
 use std::collections::HashMap;
@@ -584,14 +585,31 @@ pub fn node_scheduling_properties_change(new_node: &Node, old_node: &Node) -> Ve
         extract_node_conditions_change,
         extract_node_annotations_change,
     ];
+    // `events.go:174-176`.
+    let declared_features = feature_gates::enabled(Feature::NodeDeclaredFeatures)
+        .then_some(extract_node_features_change as fn(&Node, &Node) -> ActionType);
     let mut events = Vec::new();
-    for f in extractors {
+    for f in extractors.into_iter().chain(declared_features) {
         let event = f(new_node, old_node);
         if event != ActionType::NONE {
             events.push(ClusterEvent::new(EventResource::Node, event));
         }
     }
     events
+}
+
+/// `extractNodeFeaturesChange` (`events.go`).
+fn extract_node_features_change(new_node: &Node, old_node: &Node) -> ActionType {
+    let features = |n: &Node| {
+        n.status
+            .as_ref()
+            .and_then(|s| s.declared_features.clone())
+            .unwrap_or_default()
+    };
+    if features(old_node) != features(new_node) {
+        return ActionType::UPDATE_NODE_DECLARED_FEATURE;
+    }
+    ActionType::NONE
 }
 
 /// `extractNodeAllocatableChange` (`events.go:188-193`).

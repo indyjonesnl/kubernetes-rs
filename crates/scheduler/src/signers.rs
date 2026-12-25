@@ -12,6 +12,8 @@ use kubernetes_rs_common::resources::pod::{
 use kubernetes_rs_common::resources::Pod;
 use serde_json::{json, Value};
 
+/// `FeaturesSignerName` (kube-scheduler/framework/signers.go).
+pub const FEATURES_SIGNER_NAME: &str = "v1.Pod.Spec.RequiredFeatures()";
 pub const DYNAMIC_RESOURCES_SIGNER_NAME: &str = "v1.Pod.Spec.DynamicResources";
 pub const IMAGE_NAMES_SIGNER_NAME: &str = "v1.Pod.Spec.CanonicalImageNames()";
 pub const LABELS_SIGNER_NAME: &str = "v1.Pod.Labels";

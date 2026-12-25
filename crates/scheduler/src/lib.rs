@@ -39,6 +39,7 @@ pub mod inter_pod_affinity_filter;
 pub mod inter_pod_affinity_score;
 pub mod metrics;
 pub mod metrics_resources;
+pub mod node_declared_features;
 pub mod node_volume_limits;
 pub mod parallelize;
 pub mod plugins;

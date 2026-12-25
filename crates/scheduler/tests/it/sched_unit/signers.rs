@@ -267,13 +267,12 @@ fn resource_signers_refuse_while_dra_extended_resource_is_on() {
 
 #[test]
 #[serial_test::serial]
-fn signatures_stay_disabled_while_node_declared_features_cannot_sign() {
+fn signatures_include_the_node_declared_features() {
     // NodeDeclaredFeatures (Alpha, off in 1.35) joins the default profile
-    // when its gate is on; it has no plugin object yet, so signatures turn
-    // off rather than ignore it (`computeBatchablePlugins`).
+    // when its gate is on, and signs the pod's required features.
     use kubernetes_rs_common::feature_gates::{with_feature, Feature};
     let _g = with_feature(Feature::NodeDeclaredFeatures, true);
     let fw = Profile::named("default-scheduler").framework;
-    assert!(!fw.signatures_enabled());
-    assert_eq!(fw.sign_pod(&pod(json!({"containers": []}))), None);
+    assert!(fw.signatures_enabled());
+    assert!(fw.sign_pod(&pod(json!({"containers": []}))).is_some());
 }

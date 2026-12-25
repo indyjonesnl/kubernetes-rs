@@ -1325,6 +1325,10 @@ enum Commands {
         /// Show recursive schema
         #[arg(long)]
         recursive: bool,
+
+        /// Format in which to render the schema: plaintext or plaintext-openapiv2
+        #[arg(short = 'o', long, default_value = "plaintext")]
+        output: String,
     },
 
     /// Wait for a specific condition on resources
@@ -3087,12 +3091,19 @@ async fn main() -> Result<()> {
             commands::annotate::execute(&client, &a, &mut std::io::stdout()).await?;
         }
         Commands::Explain {
+            output,
             resource,
             api_version,
             recursive,
         } => {
-            commands::explain::run_explain(&client, &resource, api_version.as_deref(), recursive)
-                .await?;
+            commands::explain::run_explain(
+                &client,
+                &resource,
+                api_version.as_deref(),
+                recursive,
+                &output,
+            )
+            .await?;
         }
         Commands::Wait {
             resource,

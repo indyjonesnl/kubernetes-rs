@@ -1,11 +1,12 @@
 #[path = "explain_openapi.rs"]
 pub mod openapi;
+#[path = "explain_openapiv2.rs"]
+pub mod openapiv2;
 
 use anyhow::Result;
 use kubernetes_rs_client::http::ApiClient;
-use std::collections::HashMap;
 
-use crate::discovery::RestMapper;
+use crate::discovery::{ResourceMapping, RestMapper};
 use crate::discovery_cache::OpenApiV3Client;
 use openapi::Gvr;
 
@@ -221,37 +222,84 @@ pub fn split_and_parse_resource_request_with_matching_prefix(
     Ok((gvr_of(first), fields))
 }
 
-/// `ExplainOptions.Run` (kubectl/pkg/cmd/explain/explain.go:180-228) for the
-/// default `plaintext` output: parse the resource request through the mapper,
-/// then render from the factory's cached `OpenAPIV3Client()`
-/// (`cached.NewClient(discovery.OpenAPIV3())`, factory_client_access.go:211-218).
+/// `plaintextTemplateName` and `plaintextOpenAPIV2TemplateName`.
+const PLAINTEXT: &str = "plaintext";
+const PLAINTEXT_OPENAPIV2: &str = "plaintext-openapiv2";
+
+/// `ExplainOptions.Run` (kubectl/pkg/cmd/explain/explain.go:180-228): render
+/// from the factory's cached `OpenAPIV3Client()`
+/// (factory_client_access.go:211-218), or from OpenAPI v2 when asked for or
+/// when the server has no v3.
 pub async fn run_explain(
     client: &ApiClient,
     resource: &str,
     api_version: Option<&str>,
     recursive: bool,
+    output: &str,
 ) -> Result<()> {
-    let openapi = crate::discovery_cache::global_openapi_v3();
-    match explain_with(client, &openapi, resource, api_version, recursive).await? {
-        Some(out) => {
+    // `len(o.APIVersion) == 0`: an empty value is no value.
+    let api_version = api_version.filter(|v| !v.is_empty());
+    // Any other name goes to the v3 generator, which knows no such template.
+    if output != PLAINTEXT_OPENAPIV2 {
+        let openapi = crate::discovery_cache::global_openapi_v3();
+        if let Some(out) =
+            explain_v3(client, &openapi, resource, api_version, recursive, output).await?
+        {
             print!("{out}");
-            Ok(())
+            return Ok(());
         }
-        // `o.OpenAPIV3Client.Paths()` failed: upstream falls back to the
-        // openapi v2 renderer (not ported here); keep the built-in docs.
-        None => execute(resource, api_version, recursive).await,
+    }
+    render_openapi_v2(client, resource, api_version, recursive).await
+}
+
+/// `schema.ParseGroupVersion` (apimachinery/pkg/runtime/schema/group_version.go).
+fn parse_group_version(gv: &str) -> Result<(&str, &str)> {
+    if gv == "/" {
+        return Ok(("", ""));
+    }
+    match gv.split_once('/') {
+        None => Ok(("", gv)),
+        Some((group, version)) if !version.contains('/') => Ok((group, version)),
+        Some(_) => anyhow::bail!("unexpected GroupVersion string: {gv}"),
     }
 }
 
-/// [`run_explain`] with an explicit OpenAPI client; `None` when the server has
-/// no OpenAPI v3 (the caller falls back to v2).
-pub async fn explain_with(
+/// `renderOpenAPIV2` (explain.go:236-272).
+async fn render_openapi_v2(
     client: &ApiClient,
-    openapi: &OpenApiV3Client,
     resource: &str,
     api_version: Option<&str>,
     recursive: bool,
-) -> Result<Option<String>> {
+) -> Result<()> {
+    let (mapper, gvr, fields) = resolve_request(client, resource, api_version).await?;
+    // `Mapper.KindFor` of the full resource, else without the version, where
+    // the mappings come preferred version first.
+    let mappings = mapper.all();
+    let same_resource = |m: &&ResourceMapping| m.group == gvr.group && m.plural == gvr.resource;
+    let kind = mappings
+        .iter()
+        .find(|m| same_resource(m) && m.version == gvr.version)
+        .or_else(|| mappings.iter().find(same_resource))
+        .map(|m| m.kind.clone())
+        .ok_or_else(|| no_resource(&gvr.resource))?;
+    let group_version = api_version.map(parse_group_version).transpose()?;
+    let gvk = openapiv2::gvk_for(&gvr, &kind, group_version);
+    let document: serde_json::Value = client
+        .get("/openapi/v2")
+        .await
+        .map_err(|e| anyhow::anyhow!("failed to fetch openapi v2: {e}"))?;
+    let out = openapiv2::print_model_description(&document, &gvk, &fields, recursive)
+        .map_err(anyhow::Error::msg)?;
+    print!("{out}");
+    Ok(())
+}
+
+/// The mapper, resource and field path of a request.
+async fn resolve_request(
+    client: &ApiClient,
+    resource: &str,
+    api_version: Option<&str>,
+) -> Result<(RestMapper, Gvr, Vec<String>)> {
     let mut mapper = RestMapper::from_server(client).await?;
     // The factory's deferred mapper: a miss on a stale cache resets and retries.
     let first = json_path_parse(resource)
@@ -265,256 +313,56 @@ pub async fn explain_with(
             .retry_on_miss(client, |m| (!m.resources_for(&f).is_empty()).then_some(()))
             .await;
     }
-    let (mut gvr, fields) = match api_version {
+    let (gvr, fields) = match api_version {
         Some(_) => split_and_parse_resource_request(resource, &mapper)?,
         None => split_and_parse_resource_request_with_matching_prefix(resource, &mapper)?,
     };
+    Ok((mapper, gvr, fields))
+}
+
+/// [`run_explain`] with an explicit OpenAPI client; `None` when the server has
+/// no OpenAPI v3 (the caller falls back to v2).
+pub async fn explain_with(
+    client: &ApiClient,
+    openapi: &OpenApiV3Client,
+    resource: &str,
+    api_version: Option<&str>,
+    recursive: bool,
+) -> Result<Option<String>> {
+    explain_v3(client, openapi, resource, api_version, recursive, PLAINTEXT).await
+}
+
+/// The v3 arm of `Run`: only `plaintext` falls back to v2; any other format
+/// fails in `Generator.Render` (v2/generator.go), after the schema is fetched.
+async fn explain_v3(
+    client: &ApiClient,
+    openapi: &OpenApiV3Client,
+    resource: &str,
+    api_version: Option<&str>,
+    recursive: bool,
+    output: &str,
+) -> Result<Option<String>> {
+    let (_, mut gvr, fields) = resolve_request(client, resource, api_version).await?;
     // `o.OpenAPIV3Client.Paths()`: no v3 => the v2 renderer.
     let discovery = crate::discovery::discovery_client(client);
-    if openapi.paths(&discovery).await.is_err() {
+    if output == PLAINTEXT && openapi.paths(&discovery).await.is_err() {
         return Ok(None);
     }
     if let Some(av) = api_version {
-        let (g, v) = av.rsplit_once('/').unwrap_or(("", av));
+        let (g, v) = parse_group_version(av)?;
         gvr.group = g.to_string();
         gvr.version = v.to_string();
     }
-    openapi::print_model_description(client, openapi, &fields, &gvr, recursive)
-        .await
-        .map(Some)
-        .map_err(anyhow::Error::msg)
-}
-
-/// Explain Kubernetes resource documentation
-pub async fn execute(resource: &str, api_version: Option<&str>, recursive: bool) -> Result<()> {
-    // Parse resource path (e.g., "pod", "pod.spec", "pod.spec.containers")
-    let parts: Vec<&str> = resource.split('.').collect();
-    let resource_type = parts[0];
-
-    // Hardcoded resource documentation
-    let docs = get_resource_docs();
-
-    if let Some(doc) = docs.get(resource_type) {
-        println!("KIND:     {}", doc.kind);
-        println!("VERSION:  {}", api_version.unwrap_or(&doc.version));
-        println!();
-        println!("DESCRIPTION:");
-        println!("{}", doc.description);
-        println!();
-
-        if parts.len() == 1 {
-            // Show top-level fields
-            println!("FIELDS:");
-            for (field_name, field_doc) in &doc.fields {
-                println!("   {}   <{}>", field_name, field_doc.type_info);
-                if !field_doc.required {
-                    println!("      (optional)");
-                }
-                println!("      {}", field_doc.description);
-                println!();
+    let out = openapi::print_model_description(client, openapi, &fields, &gvr, recursive).await;
+    if output != PLAINTEXT {
+        // The fetch errors come first; a render error is the plaintext
+        // template's, which was not asked for.
+        match out {
+            Err(e) if e.starts_with("failed to fetch") || e.starts_with("couldn't find") => {
+                anyhow::bail!(e)
             }
-        } else {
-            // Show nested field
-            let field_path = parts[1..].join(".");
-            if let Some(field_doc) = doc.fields.get(field_path.as_str()) {
-                println!("FIELD:    {}", field_path);
-                println!("TYPE:     {}", field_doc.type_info);
-                println!();
-                println!("DESCRIPTION:");
-                println!("{}", field_doc.description);
-            } else {
-                anyhow::bail!("Field '{}' not found in {}", field_path, resource_type);
-            }
+            _ => anyhow::bail!("unrecognized format: {output}"),
         }
-
-        if recursive && parts.len() == 1 {
-            println!(
-                "\nNote: Recursive display is limited. Use '{}.<field>' to explore nested fields.",
-                resource_type
-            );
-        }
-    } else {
-        anyhow::bail!(
-            "Resource type '{}' not found. Common types: pod, service, deployment, node",
-            resource_type
-        );
     }
-
-    Ok(())
-}
-
-pub struct ResourceDoc {
-    pub kind: String,
-    pub version: String,
-    pub description: String,
-    pub fields: HashMap<String, FieldDoc>,
-}
-
-pub struct FieldDoc {
-    pub type_info: String,
-    pub description: String,
-    pub required: bool,
-}
-
-pub fn get_resource_docs() -> HashMap<&'static str, ResourceDoc> {
-    let mut docs = HashMap::new();
-
-    // Pod documentation
-    let mut pod_fields = HashMap::new();
-    pod_fields.insert(
-        "apiVersion".to_string(),
-        FieldDoc {
-            type_info: "string".to_string(),
-            description:
-                "APIVersion defines the versioned schema of this representation of an object."
-                    .to_string(),
-            required: false,
-        },
-    );
-    pod_fields.insert(
-        "kind".to_string(),
-        FieldDoc {
-            type_info: "string".to_string(),
-            description:
-                "Kind is a string value representing the REST resource this object represents."
-                    .to_string(),
-            required: false,
-        },
-    );
-    pod_fields.insert("metadata".to_string(), FieldDoc {
-        type_info: "ObjectMeta".to_string(),
-        description: "Standard object's metadata. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#metadata".to_string(),
-        required: false,
-    });
-    pod_fields.insert("spec".to_string(), FieldDoc {
-        type_info: "PodSpec".to_string(),
-        description: "Specification of the desired behavior of the pod. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#spec-and-status".to_string(),
-        required: false,
-    });
-    pod_fields.insert("status".to_string(), FieldDoc {
-        type_info: "PodStatus".to_string(),
-        description: "Most recently observed status of the pod. This data may not be up to date. Populated by the system. Read-only.".to_string(),
-        required: false,
-    });
-
-    docs.insert("pod", ResourceDoc {
-        kind: "Pod".to_string(),
-        version: "v1".to_string(),
-        description: "Pod is a collection of containers that can run on a host. This resource is created by clients and scheduled onto hosts.".to_string(),
-        fields: pod_fields,
-    });
-
-    // Service documentation
-    let mut service_fields = HashMap::new();
-    service_fields.insert(
-        "apiVersion".to_string(),
-        FieldDoc {
-            type_info: "string".to_string(),
-            description:
-                "APIVersion defines the versioned schema of this representation of an object."
-                    .to_string(),
-            required: false,
-        },
-    );
-    service_fields.insert(
-        "kind".to_string(),
-        FieldDoc {
-            type_info: "string".to_string(),
-            description:
-                "Kind is a string value representing the REST resource this object represents."
-                    .to_string(),
-            required: false,
-        },
-    );
-    service_fields.insert(
-        "metadata".to_string(),
-        FieldDoc {
-            type_info: "ObjectMeta".to_string(),
-            description: "Standard object's metadata.".to_string(),
-            required: false,
-        },
-    );
-    service_fields.insert(
-        "spec".to_string(),
-        FieldDoc {
-            type_info: "ServiceSpec".to_string(),
-            description: "Spec defines the behavior of a service.".to_string(),
-            required: false,
-        },
-    );
-    service_fields.insert(
-        "status".to_string(),
-        FieldDoc {
-            type_info: "ServiceStatus".to_string(),
-            description: "Most recently observed status of the service.".to_string(),
-            required: false,
-        },
-    );
-
-    docs.insert("service", ResourceDoc {
-        kind: "Service".to_string(),
-        version: "v1".to_string(),
-        description: "Service is a named abstraction of software service (for example, mysql) consisting of local port (for example 3306) that the proxy listens on, and the selector that determines which pods will answer requests sent through the proxy.".to_string(),
-        fields: service_fields,
-    });
-
-    // Deployment documentation
-    let mut deployment_fields = HashMap::new();
-    deployment_fields.insert(
-        "apiVersion".to_string(),
-        FieldDoc {
-            type_info: "string".to_string(),
-            description:
-                "APIVersion defines the versioned schema of this representation of an object."
-                    .to_string(),
-            required: false,
-        },
-    );
-    deployment_fields.insert(
-        "kind".to_string(),
-        FieldDoc {
-            type_info: "string".to_string(),
-            description:
-                "Kind is a string value representing the REST resource this object represents."
-                    .to_string(),
-            required: false,
-        },
-    );
-    deployment_fields.insert(
-        "metadata".to_string(),
-        FieldDoc {
-            type_info: "ObjectMeta".to_string(),
-            description: "Standard object metadata.".to_string(),
-            required: false,
-        },
-    );
-    deployment_fields.insert(
-        "spec".to_string(),
-        FieldDoc {
-            type_info: "DeploymentSpec".to_string(),
-            description: "Specification of the desired behavior of the Deployment.".to_string(),
-            required: false,
-        },
-    );
-    deployment_fields.insert(
-        "status".to_string(),
-        FieldDoc {
-            type_info: "DeploymentStatus".to_string(),
-            description: "Most recently observed status of the Deployment.".to_string(),
-            required: false,
-        },
-    );
-
-    docs.insert(
-        "deployment",
-        ResourceDoc {
-            kind: "Deployment".to_string(),
-            version: "apps/v1".to_string(),
-            description: "Deployment enables declarative updates for Pods and ReplicaSets."
-                .to_string(),
-            fields: deployment_fields,
-        },
-    );
-
-    docs
+    out.map(Some).map_err(anyhow::Error::msg)
 }

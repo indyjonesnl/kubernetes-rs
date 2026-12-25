@@ -991,3 +991,38 @@ mod flag_deprecation_tests {
         .is_empty());
     }
 }
+
+/// `--fail-cgroupv1` / `failCgroupV1` (options.go:374, defaults.go:292-294,
+/// validation_linux.go:35-38).
+mod fail_cgroupv1_tests {
+    use clap::Parser;
+    use kubernetes_rs_kubelet::cli::Args;
+    use kubernetes_rs_kubelet::config::{
+        check_fail_cgroup_v1, resolve_fail_cgroup_v1, KubeletConfiguration,
+    };
+
+    #[test]
+    fn defaults_to_true_and_the_flag_overrides_the_file() {
+        let off: KubeletConfiguration = serde_yaml::from_str(
+            "apiVersion: kubelet.config.k8s.io/v1beta1\nkind: KubeletConfiguration\nfailCgroupV1: false\n",
+        )
+        .unwrap();
+        assert!(resolve_fail_cgroup_v1(None, None));
+        assert!(!resolve_fail_cgroup_v1(None, Some(&off)));
+        let flag = |arg: &str| Args::parse_from(["kubelet", arg]).fail_cgroupv1;
+        assert_eq!(flag("--fail-cgroupv1"), Some(true));
+        assert_eq!(flag("--fail-cgroupv1=false"), Some(false));
+        assert!(resolve_fail_cgroup_v1(flag("--fail-cgroupv1"), Some(&off)));
+    }
+
+    #[test]
+    fn only_a_cgroup_v1_host_is_refused() {
+        assert!(check_fail_cgroup_v1(true, true).is_ok());
+        assert!(check_fail_cgroup_v1(false, false).is_ok());
+        let err = check_fail_cgroup_v1(true, false).unwrap_err().to_string();
+        assert!(
+            err.starts_with("kubelet is configured to not run on a host using cgroup v1."),
+            "{err}"
+        );
+    }
+}

@@ -675,6 +675,11 @@ type HostIpFields = (
     Option<Vec<kubernetes_rs_common::resources::pod::HostIP>>,
 );
 
+/// `cm.CgroupV1DeprecatedWarning` (cm/container_manager.go:52).
+const CGROUP_V1_DEPRECATED_WARNING: &str = "cgroup v1 detected. cgroup v1 support is deprecated and will be removed in a future release. Please migrate to cgroup v2. More information at https://git.k8s.io/enhancements/keps/sig-node/5573-remove-cgroup-v1";
+/// `cm.CgroupV2KernelWarning` (cm/container_manager.go:57-58).
+const CGROUP_V2_KERNEL_WARNING: &str = "cgroup v2 is being used on a kernel, which doesn't support root `cpu.stat`.Kubelet will continue, but may experience instability or wrong behavior";
+
 /// `podWorkers`' per-pod wake channels, keyed by pod name.
 pub type PodWorkerSenders = Arc<Mutex<HashMap<String, mpsc::Sender<()>>>>;
 
@@ -2578,6 +2583,16 @@ impl Kubelet {
         info!("Kubelet started for node: {}", self.node_name);
         // `kl.BirthCry()` (`cmd/kubelet/app/server.go`, `RunKubelet`).
         self.birth_cry().await;
+        // `cgroupVersionCheck` only warns (kubelet.go:1826-1828).
+        if let Err(err) = self
+            .cgroup_version_check(
+                crate::swap_util::is_cgroup2_unified_mode(),
+                std::path::Path::new("/sys/fs/cgroup"),
+            )
+            .await
+        {
+            warn!(%err, "Warning: cgroup check");
+        }
 
         // `watchdog.NewHealthChecker` + `healthChecker.Start(ctx)`
         // (`cmd/kubelet/app/server.go:606-612`): a misconfigured watchdog is
@@ -3404,6 +3419,32 @@ impl Kubelet {
             "Starting kubelet.",
         )
         .await;
+    }
+
+    /// `cgroupVersionCheck` (kubelet_linux.go:33-53): the `cgroup_version`
+    /// metric, a node event on cgroup v1, and on v2 the root `cpu.stat`.
+    pub async fn cgroup_version_check(
+        &self,
+        cgroup2: bool,
+        cgroup_root: &std::path::Path,
+    ) -> Result<(), &'static str> {
+        crate::server_metrics::CGROUP_VERSION.set(if cgroup2 { 2.0 } else { 1.0 });
+        if !cgroup2 {
+            self.record_node_event(
+                kubernetes_rs_common::resources::EventType::Warning,
+                "CgroupV1",
+                CGROUP_V1_DEPRECATED_WARNING,
+            )
+            .await;
+            return Err(CGROUP_V1_DEPRECATED_WARNING);
+        }
+        // `os.IsNotExist`: any other stat error is not a missing file.
+        if std::fs::metadata(cgroup_root.join("cpu.stat"))
+            .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+        {
+            return Err(CGROUP_V2_KERNEL_WARNING);
+        }
+        Ok(())
     }
 
     /// `recordNodeSchedulableEvent` (`kubelet_node_status.go:649-662`).

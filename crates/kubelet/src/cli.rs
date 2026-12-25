@@ -88,6 +88,13 @@ pub struct Args {
     #[arg(long)]
     pub container_runtime_endpoint: Option<String>,
 
+    /// Prevent the kubelet from starting on a host using cgroup v1 (upstream
+    /// `--fail-cgroupv1`, default true). Overrides `failCgroupV1` in `--config`.
+    #[arg(long = "fail-cgroupv1", value_name = "BOOL", num_args = 0..=1,
+          default_missing_value = "true", require_equals = true,
+          action = clap::ArgAction::Set)]
+    pub fail_cgroupv1: Option<bool>,
+
     /// Register the node with the apiserver (upstream `--register-node`,
     /// default true). An explicit flag overrides `registerNode` in `--config`.
     #[arg(long, value_name = "BOOL", num_args = 0..=1, default_missing_value = "true",
@@ -1186,6 +1193,12 @@ pub async fn run_cli() -> Result<()> {
     let provider_id =
         config::resolve_provider_id(args.provider_id.as_deref(), config_file.as_ref());
     let pod_cidr = config::resolve_pod_cidr(args.pod_cidr.as_deref(), config_file.as_ref());
+
+    // `failCgroupV1` (validation_linux.go:35-38), on the merged flag and file.
+    config::check_fail_cgroup_v1(
+        config::resolve_fail_cgroup_v1(args.fail_cgroupv1, config_file.as_ref()),
+        crate::swap_util::is_cgroup2_unified_mode(),
+    )?;
 
     // `failSwapOn` (NewContainerManager, container_manager_linux.go:210-224).
     // Default true as upstream (v1beta1/defaults.go SetDefaults_KubeletConfiguration);

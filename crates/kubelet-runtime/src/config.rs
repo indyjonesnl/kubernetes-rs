@@ -793,6 +793,15 @@ pub struct KubeletConfiguration {
     )]
     pub single_process_oom_kill: Option<bool>,
 
+    /// `failCgroupV1` (v1beta1/types.go:917-923): refuse to start on a cgroup
+    /// v1 host. Unset means true (defaults.go:292-294).
+    #[serde(
+        default,
+        rename = "failCgroupV1",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub fail_cgroup_v1: Option<bool>,
+
     /// `podLogsDir` (v1beta1/types.go:120-125): root directory of the pod log
     /// files. Upstream defaults it to `/var/log/pods`; unset here keeps
     /// `<volume dir>/pod-logs`.
@@ -1520,6 +1529,7 @@ impl Default for KubeletConfiguration {
             fail_swap_on: None,
             seccomp_default: None,
             single_process_oom_kill: None,
+            fail_cgroup_v1: None,
             memory_throttling_factor: None,
             local_storage_capacity_isolation: None,
             memory_swap: MemorySwapConfiguration::default(),
@@ -2772,6 +2782,23 @@ pub fn resolve_local_storage_capacity_isolation(
 /// does not turn the config file off.
 pub fn resolve_seccomp_default(flag: Option<bool>, file: Option<&KubeletConfiguration>) -> bool {
     flag == Some(true) || file.and_then(|c| c.seccomp_default) == Some(true)
+}
+
+/// Effective `failCgroupV1`: the `--fail-cgroupv1` flag, else the config file,
+/// else true (v1beta1/defaults.go:292-294).
+pub fn resolve_fail_cgroup_v1(flag: Option<bool>, file: Option<&KubeletConfiguration>) -> bool {
+    flag.or_else(|| file.and_then(|c| c.fail_cgroup_v1))
+        .unwrap_or(true)
+}
+
+/// `validateKubeletOSConfiguration` (validation_linux.go:35-38).
+pub fn check_fail_cgroup_v1(fail_cgroup_v1: bool, cgroup2: bool) -> Result<()> {
+    if fail_cgroup_v1 && !cgroup2 {
+        anyhow::bail!(
+            "kubelet is configured to not run on a host using cgroup v1. cgroup v1 support is unsupported and will be removed in a future release"
+        );
+    }
+    Ok(())
 }
 
 /// Effective `failSwapOn`: an explicit `--fail-swap-on` flag overrides the

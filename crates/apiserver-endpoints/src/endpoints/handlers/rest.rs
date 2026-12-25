@@ -6,6 +6,7 @@ use std::collections::{HashMap, HashSet};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
+use kubernetes_rs_apiserver_defaults::validation::find_all_duplicate_json_keys;
 use kubernetes_rs_common::admission::{GroupVersionKind, GroupVersionResource};
 use kubernetes_rs_common::auth::UserInfo;
 use kubernetes_rs_common::authz::{Decision, RequestAttributes};
@@ -14,6 +15,7 @@ use kubernetes_rs_common::types::OwnerReference;
 use kubernetes_rs_common::{Error, Result};
 use serde::Serialize;
 
+use super::shadowed::{decode_in_document_order, merged_document};
 use crate::state::ApiServerState;
 use kubernetes_rs_apiserver_registry::rest::{Object, RequestContext, RestStorage};
 use kubernetes_rs_apiserver_registry::ssa::{ApplyError, ApplyOptions, ApplyOutcome};
@@ -279,21 +281,46 @@ pub(super) fn decode<T: Object>(
         }
     }
 
-    let mut obj: T = match serde_json::from_value(value.clone()) {
+    // With a duplicated key the last-wins `value` neither holds every member
+    // upstream decodes, merges repeated ones, nor keeps their order.
+    let duplicated = !find_all_duplicate_json_keys(&text).is_empty();
+    let value = if duplicated {
+        merged_document(&scope.api_version(), &scope.kind.kind, body)?
+    } else {
+        value
+    };
+    let typed = serde_json::from_value::<T>(value.clone());
+    if duplicated {
+        decode_in_document_order::<T>(
+            &scope.api_version(),
+            &scope.kind.kind,
+            body,
+            &value,
+            typed.is_err(),
+        )?;
+    }
+    let mut obj = match typed {
         Ok(obj) => obj,
         // The typed decode of the original bytes fails the same way, and its
         // error quotes the body as the client sent it.
         Err(e) => {
             return Err(decode_request_body::<T>(body)
                 .err()
+                .filter(|raw| !duplicated || !raw.to_string().contains("duplicate field"))
                 .unwrap_or_else(|| Error::BadRequest(e.to_string())));
         }
     };
 
     // Strictness judges the body against the served version's fields, so it
     // runs before conversion drops any of them.
-    let mut warnings =
-        kubernetes_rs_apiserver_defaults::validation::validate_strict_fields(params, body, &obj)?;
+    // Unknown fields are those of the merged document: every occurrence's.
+    let merged = duplicated.then(|| value.to_string());
+    let mut warnings = kubernetes_rs_apiserver_defaults::validation::validate_strict_fields_of(
+        params,
+        body,
+        merged.as_ref().map_or(body, |m| m.as_bytes()),
+        &obj,
+    )?;
     scope.store.decode_strict(&obj)?;
     // Warn: the codec's StrictDecodingError is only warned about
     // (rest.go:439-446 addStrictDecodingWarnings).

@@ -19,6 +19,7 @@ pub mod delete;
 pub mod get;
 pub mod patch;
 pub mod rest;
+mod shadowed;
 pub mod update;
 
 pub use create::create_resource;

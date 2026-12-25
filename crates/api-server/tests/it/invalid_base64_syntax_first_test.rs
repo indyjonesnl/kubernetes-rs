@@ -107,3 +107,77 @@ async fn unpaired_surrogate_alone_is_accepted() {
     let (st, msg) = body_msg(&srv, "POST", "/api/v1/namespaces/default/secrets", body).await;
     assert_eq!(st, StatusCode::CREATED, "{msg}");
 }
+
+/// The body is decoded once into the typed object upstream (create.go:133), so
+/// a value shadowed by a later duplicate key is still decoded: its error is
+/// reported under every `fieldValidation`.
+#[tokio::test]
+async fn bad_base64_shadowed_by_a_duplicate_key_is_reported() {
+    let srv = TestApiServer::new();
+    let body = r#"{"apiVersion":"v1","kind":"Secret","metadata":{"name":"s"},"data":{"k":"!","k":"Zm9v"}}"#;
+    for query in ["", "?fieldValidation=Strict", "?fieldValidation=Ignore"] {
+        let url = format!("/api/v1/namespaces/default/secrets{query}");
+        let (st, msg) = body_msg(&srv, "POST", &url, body).await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "{query}: {msg}");
+        assert!(msg.contains("illegal base64"), "{query}: {msg}");
+    }
+    // A duplicate with no decode error keeps the last value, warned by default.
+    let ok = r#"{"apiVersion":"v1","kind":"Secret","metadata":{"name":"s"},"data":{"k":"Zm9v","k":"YmFy"}}"#;
+    let (st, msg) = body_msg(&srv, "POST", "/api/v1/namespaces/default/secrets", ok).await;
+    assert_eq!(st, StatusCode::CREATED, "{msg}");
+    assert!(msg.contains(r#""k":"YmFy""#), "{msg}");
+}
+
+/// A repeated struct field does not end the upstream decode: shadowed values
+/// elsewhere, and the shadowed field itself, still report their errors.
+#[tokio::test]
+async fn a_duplicated_struct_field_does_not_hide_shadowed_errors() {
+    let srv = TestApiServer::new();
+    let url = "/api/v1/namespaces/default/secrets";
+    let body = r#"{"apiVersion":"v1","kind":"Secret","metadata":{"name":"a","name":"s"},"data":{"k":"!","k":"Zm9v"}}"#;
+    let (st, msg) = body_msg(&srv, "POST", url, body).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{msg}");
+    assert!(msg.contains("illegal base64"), "{msg}");
+
+    let body = r#"{"apiVersion":"v1","kind":"Secret","metadata":{"name":1,"name":"s"}}"#;
+    let (st, msg) = body_msg(&srv, "POST", url, body).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{msg}");
+
+    // Nothing wrong in the shadowed members: the last ones win.
+    let body = r#"{"apiVersion":"v1","kind":"Secret","metadata":{"name":"a","name":"s"},"data":{"k":"Zm9v","k":"YmFy"}}"#;
+    let (st, msg) = body_msg(&srv, "POST", url, body).await;
+    assert_eq!(st, StatusCode::CREATED, "{msg}");
+}
+
+/// The first bad value in document order is the one reported, also when the
+/// member that wins is bad too.
+#[tokio::test]
+async fn the_first_bad_value_in_document_order_is_reported() {
+    let srv = TestApiServer::new();
+    let url = "/api/v1/namespaces/default/secrets";
+    for body in [
+        r#"{"apiVersion":"v1","kind":"Secret","metadata":{"name":"s"},"data":{"k":"Zm9v!","k":"!"}}"#,
+        r#"{"apiVersion":"v1","kind":"Secret","metadata":{"name":"s"},"data":{"z":"Zm9v!","a":"!","a":"Zm9v"}}"#,
+    ] {
+        let (st, msg) = body_msg(&srv, "POST", url, body).await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "{msg}");
+        assert!(msg.contains("input byte 4"), "{msg}");
+    }
+}
+
+/// A repeated struct member decodes into what the earlier one built, a map
+/// keeps its other keys, and `null` leaves a struct alone (decode.go
+/// `object`, `literalStore`).
+#[tokio::test]
+async fn repeated_members_merge_as_in_go() {
+    let srv = TestApiServer::new();
+    let body = r#"{"apiVersion":"v1","kind":"Secret","metadata":{"name":"s","labels":{"a":"1","b":"1"}},"metadata":{"labels":{"b":"2"}},"metadata":null,"data":{"x":"Zm9v"},"data":{"y":"YmFy"}}"#;
+    let (st, msg) = body_msg(&srv, "POST", "/api/v1/namespaces/default/secrets", body).await;
+    assert_eq!(st, StatusCode::CREATED, "{msg}");
+    let created: serde_json::Value = serde_json::from_str(&msg).unwrap();
+    assert_eq!(created["metadata"]["name"], "s", "{msg}");
+    assert_eq!(created["metadata"]["labels"]["a"], "1", "{msg}");
+    assert_eq!(created["metadata"]["labels"]["b"], "2", "{msg}");
+    assert_eq!(created["data"]["x"], "Zm9v", "{msg}");
+    assert_eq!(created["data"]["y"], "YmFy", "{msg}");
+}

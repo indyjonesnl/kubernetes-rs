@@ -447,6 +447,22 @@ fn ensure_sysctl(path: &str, new_val: i64) -> Result<()> {
     Ok(())
 }
 
+/// Writes `data` to the child's stdin and closes it. A broken pipe is not an
+/// error: the child's exit status decides, as with Go's `os/exec`, which
+/// ignores EPIPE from the stdin copy (os/exec/exec_unix.go
+/// `skipStdinCopyError`), the runner `restoreInternal` uses
+/// (pkg/util/iptables/iptables.go:446-448).
+fn write_stdin(child: &mut std::process::Child, data: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    let Some(mut stdin) = child.stdin.take() else {
+        return Ok(());
+    };
+    match stdin.write_all(data.as_bytes()) {
+        Err(e) if e.kind() != std::io::ErrorKind::BrokenPipe => Err(e),
+        _ => Ok(()),
+    }
+}
+
 impl IptablesManager {
     /// Construct an IptablesManager with all subprocess detection skipped.
     /// Useful for tests: build_nat_rules() can be exercised in isolation
@@ -1620,7 +1636,6 @@ impl IptablesManager {
     /// (pkg/util/iptables/iptables.go:394-398, `restoreInternal` `--noflush`
     /// `--counters`).
     fn restore_table(&self, table: &str, data: &str) -> Result<()> {
-        use std::io::Write;
         let (mut command, _locks) = self.restore_command()?;
         let mut child = command
             .args(["-T", table, "--noflush", "--counters"])
@@ -1629,12 +1644,7 @@ impl IptablesManager {
             .stderr(std::process::Stdio::piped())
             .spawn()
             .context("failed to spawn iptables-restore")?;
-        if let Some(ref mut stdin) = child.stdin {
-            stdin
-                .write_all(data.as_bytes())
-                .context("failed to write to iptables-restore stdin")?;
-        }
-        drop(child.stdin.take());
+        write_stdin(&mut child, data).context("failed to write to iptables-restore stdin")?;
         let out = child
             .wait_with_output()
             .context("failed to wait for iptables-restore")?;
@@ -2134,8 +2144,6 @@ impl IptablesManager {
 
     /// Pipe `rules` into `iptables-restore --noflush`.
     fn restore_noflush(&self, rules: &str) -> Result<()> {
-        use std::io::Write;
-
         // Without the wait flag or the locks, a restore aborts whenever the
         // kubelet or CNI holds the xtables lock, and ClusterIP traffic is
         // refused while the rules are rebuilt non-atomically.
@@ -2148,13 +2156,7 @@ impl IptablesManager {
             .spawn()
             .context("Failed to spawn iptables-restore")?;
 
-        if let Some(ref mut stdin) = child.stdin {
-            stdin
-                .write_all(rules.as_bytes())
-                .context("Failed to write to iptables-restore stdin")?;
-        }
-        // Close stdin so iptables-restore processes the input
-        drop(child.stdin.take());
+        write_stdin(&mut child, rules).context("Failed to write to iptables-restore stdin")?;
 
         let output = child
             .wait_with_output()
@@ -2603,6 +2605,23 @@ fn sibling_binary_name(path: &str, from: &str, to: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// Go's `os/exec` ignores EPIPE from the stdin copy and lets the exit
+    /// status decide (os/exec/exec_unix.go `skipStdinCopyError`), so a restore
+    /// that exits without reading is judged by that status (#6645). The input
+    /// is larger than a pipe buffer, so the write always breaks.
+    #[test]
+    fn restore_is_judged_by_its_exit_status_not_by_a_broken_stdin_pipe() {
+        let data = "x".repeat(1 << 20);
+        let ok = IptablesManager::for_testing(false).with_restore_command("true");
+        ok.restore_noflush(&data).unwrap();
+        ok.restore_table("nat", &data).unwrap();
+        let failing = IptablesManager::for_testing(false).with_restore_command("false");
+        let err = failing.restore_noflush(&data).unwrap_err().to_string();
+        assert!(err.starts_with("iptables-restore failed"), "{err}");
+        let err = failing.restore_table("nat", &data).unwrap_err().to_string();
+        assert!(err.starts_with("iptables-restore -T nat"), "{err}");
+    }
+
     #[test]
     fn ensure_sysctl_writes_only_when_value_differs() {
         let dir = tempfile::tempdir().unwrap();

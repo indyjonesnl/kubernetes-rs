@@ -604,6 +604,24 @@ mod budget_tests {
         assert_eq!(apply_config(24).unwrap_err(), OUT_OF_BUDGET);
     }
 
+    /// `MapValue.resolveField` (cel/lazy/lazy.go): a variable the evaluation
+    /// short-circuits past is never evaluated, so it costs nothing.
+    #[test]
+    fn short_circuited_variables_are_not_charged() {
+        let json_patch = format!("true || ({}) ? [] : []", reads(24));
+        run(JsonPatcher::new_patcher_with_variables(
+            &json_patch,
+            &variables(24),
+        ))
+        .unwrap();
+        let apply_config = format!("false && ({}) ? Object{{}} : Object{{}}", reads(24));
+        run(ApplyConfigPatcher::new_patcher_with_variables(
+            &apply_config,
+            &variables(24),
+        ))
+        .unwrap();
+    }
+
     /// Within the budget nothing changes.
     #[test]
     fn within_budget_still_patches() {

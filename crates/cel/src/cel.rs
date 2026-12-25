@@ -249,8 +249,8 @@ impl CELEvaluator {
     /// `lazy` (`composition.go`, see [`crate::cel_cost::LazyVariables`]): the
     /// context must not bind `variables` itself. The cost of the variables the
     /// expression read is in `lazy` (`GetAndResetCost`), not in the returned
-    /// cost.
-    pub fn evaluate_with_cost_lazy(
+    /// cost. Struct values are kept, for the caller to check.
+    pub fn evaluate_with_cost_lazy_raw(
         &mut self,
         expression: &str,
         context: &CELContext,
@@ -283,6 +283,21 @@ impl CELEvaluator {
                 Some(lazy),
             )
         });
+        (r, cost)
+    }
+
+    /// [`Self::evaluate_with_cost_lazy_raw`] with the struct markers stripped.
+    pub fn evaluate_with_cost_lazy(
+        &mut self,
+        expression: &str,
+        context: &CELContext,
+        opts: crate::cel_cost::CostOptions,
+        lazy: &crate::cel_cost::LazyVariables,
+    ) -> (
+        std::result::Result<Value, crate::cel_cost::CostEvalError>,
+        u64,
+    ) {
+        let (r, cost) = self.evaluate_with_cost_lazy_raw(expression, context, opts, lazy);
         (r.map(|v| cel_struct::strip_type_markers(&v)), cost)
     }
 

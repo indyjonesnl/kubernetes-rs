@@ -20,7 +20,6 @@
 //! evaluation error here; the compile-time rejection (`ReturnTypes`) happens at
 //! policy / configuration validation (`cel_env::output_type_failure`).
 
-use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -38,7 +37,7 @@ use super::admission_metrics::{
     observe_match_condition_eval_error, observe_match_condition_evaluation_time, KIND_POLICY,
     STEP_VALIDATE,
 };
-use super::policy_json_patch::{evaluate_expression_costed, CostReport};
+use super::policy_json_patch::{evaluate_expression_costed, Activation};
 use super::policy_matching::Attributes;
 use super::policy_mutating::{
     ConditionMatcher, MatchResult, PatchError, PatchRequest, VersionedAttributes,
@@ -254,32 +253,18 @@ impl ConditionEvaluator for CelConditions {
         // threaded through every `activation.Evaluate`; running out of it
         // returns the error instead of any evaluation (`return nil, -1, err`).
         let mut remaining = RUNTIME_CEL_COST_BUDGET_MATCH_CONDITIONS;
-        // A composited variable is evaluated, and its cost reported, once
-        // (composition.go:191-225).
-        let mut charged: HashSet<String> = HashSet::new();
+        // One activation per `ForInput`: a composited variable is evaluated,
+        // and its cost reported, once (composition.go:191-225).
+        let activation = Activation::new(&self.variables, &request).map_err(|e| match e {
+            PatchError::Status(e) => e.to_string(),
+            PatchError::Other(m) => m,
+        })?;
         let mut evaluations = Vec::with_capacity(self.conditions.len());
         for (name, expr) in &self.conditions {
-            let mut report = CostReport::default();
-            let result = evaluate_expression_costed(
-                &self.evaluator,
-                expr,
-                &self.variables,
-                &request,
-                TypeCheck::Root,
-                Some(&mut report),
-            );
-            let composition: u64 = report
-                .variable_costs
-                .iter()
-                .filter(|(n, _)| charged.insert(n.clone()))
-                .map(|(_, c)| *c)
-                .sum();
-            remaining = charge_budget(
-                Some(i64::try_from(composition).unwrap_or(i64::MAX)),
-                report.cost,
-                remaining,
-            )
-            .map_err(|e| e.detail)?;
+            let (result, report) =
+                evaluate_expression_costed(&self.evaluator, expr, &activation, TypeCheck::Root);
+            remaining = charge_budget(Some(report.composition_cost), report.cost, remaining)
+                .map_err(|e| e.detail)?;
             evaluations.push(EvaluationResult {
                 name: name.clone(),
                 result: result

@@ -197,6 +197,14 @@ if [ "$ENVIRONMENT" != "cloud" ]; then
   fi
 fi
 
+# --- api-server swap: stop kube-proxy while its pod can still be deleted ----
+if [ "$MODULE" = "api-server" ]; then
+  if ! vs_remove_kube_proxy_for_store_swap "$KUBECONFIG_FILE" "$APISERVER_RESTORE"; then
+    vs_emit_result "substrate-not-ready" 0 0 "$VS_K8S_VERSION"
+    exit "$VS_EX_NOTUP"
+  fi
+fi
+
 # --- swap the one module ---------------------------------------------------
 vs_apply_swap "$CLUSTER" "$KUBECONFIG_FILE"
 

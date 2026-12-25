@@ -3905,6 +3905,7 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
                         let disruption_condition =
                             crate::data_plane::preemption_disruption_condition(
                                 crate::profile::pod_scheduler_name(preemptor),
+                                victim,
                             );
                         let conditions = status.conditions.get_or_insert_with(Vec::new);
                         conditions.push(disruption_condition);

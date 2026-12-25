@@ -1599,6 +1599,7 @@ mod tests {
         // Create a low-priority pod already scheduled on node-1
         let mut low_pod = make_pending_pod("low-pod", "default");
         low_pod.spec.as_mut().unwrap().node_name = Some("node-1".to_string());
+        low_pod.metadata.generation = Some(3);
         low_pod.spec.as_mut().unwrap().priority = Some(0);
         low_pod.status = Some(PodStatus {
             phase: Some(Phase::Running),
@@ -1664,6 +1665,9 @@ mod tests {
             disruption.is_some(),
             "Evicted pod must have DisruptionTarget condition"
         );
+        // `CalculatePodConditionObservedGeneration` of the victim
+        // (preemption.go:188).
+        assert_eq!(disruption.unwrap().observed_generation, Some(3));
         let dt = disruption.unwrap();
         assert_eq!(dt.status, "True");
         // preemption.go:191: the PREEMPTOR's scheduler name, not a global one.

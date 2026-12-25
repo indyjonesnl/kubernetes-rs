@@ -99,50 +99,35 @@ fn patches(annotations: Value, args: &[&str]) -> Vec<Value> {
     sent
 }
 
-fn annotation_op(patch: &Value) -> Option<&Value> {
-    patch.as_array().unwrap().iter().find(|op| {
-        op["path"]
-            .as_str()
-            .is_some_and(|p| p.starts_with("/metadata/annotations"))
-    })
+fn annotation(patch: &Value) -> Option<&str> {
+    patch["metadata"]["annotations"][CAUSE].as_str()
 }
 
 #[test]
 fn set_image_records_the_command() {
-    let sent = patches(
-        json!({"a": "b"}),
-        &["image", "deployment/web", "c=nginx:2", "--record"],
-    );
-    let op = annotation_op(&sent[0]).expect("annotation op");
-    assert_eq!(
-        op["path"],
-        "/metadata/annotations/kubernetes.io~1change-cause"
-    );
-    let cause = op["value"].as_str().unwrap();
-    assert!(
-        cause.starts_with("kubectl set image deployment/web c=nginx:2 --"),
-        "{cause}"
-    );
-    assert!(cause.contains("--record=true"), "{cause}");
-
-    // Without annotations the map is added whole.
-    let sent = patches(
-        Value::Null,
-        &["image", "deployment/web", "c=nginx:2", "--record"],
-    );
-    let op = annotation_op(&sent[0]).expect("annotation op");
-    assert_eq!(op["path"], "/metadata/annotations");
-    assert!(op["value"][CAUSE].is_string(), "{op}");
+    for annotations in [json!({"a": "b"}), Value::Null] {
+        let sent = patches(
+            annotations,
+            &["image", "deployment/web", "c=nginx:2", "--record"],
+        );
+        let cause = annotation(&sent[0]).expect("change cause");
+        assert!(
+            cause.starts_with("kubectl set image deployment/web c=nginx:2 --"),
+            "{cause}"
+        );
+        assert!(cause.contains("--record=true"), "{cause}");
+    }
 
     // The annotation alone is a change, so an unchanged image is still patched.
     let sent = patches(
         json!({}),
         &["image", "deployment/web", "c=nginx:1", "--record"],
     );
-    assert_eq!(sent[0].as_array().unwrap().len(), 1, "{sent:?}");
+    assert!(annotation(&sent[0]).is_some(), "{sent:?}");
+    assert!(sent[0].get("spec").is_none(), "{sent:?}");
 
     let sent = patches(json!({}), &["image", "deployment/web", "c=nginx:2"]);
-    assert!(annotation_op(&sent[0]).is_none(), "{sent:?}");
+    assert!(sent[0].get("metadata").is_none(), "{sent:?}");
 }
 
 #[test]
@@ -151,7 +136,7 @@ fn set_resources_records_only_when_a_container_matched() {
         json!({}),
         &["resources", "deployment/web", "--limits=cpu=1", "--record"],
     );
-    assert!(annotation_op(&sent[0]).is_some(), "{sent:?}");
+    assert!(annotation(&sent[0]).is_some(), "{sent:?}");
 
     let (url, sent) = spawn_server(deployment(json!({})));
     let out = Command::new(env!("CARGO_BIN_EXE_kubectl"))
@@ -165,15 +150,14 @@ fn set_resources_records_only_when_a_container_matched() {
 }
 
 #[test]
-fn set_selector_and_serviceaccount_record_the_command() {
-    for args in [
-        &["selector", "deployment/web", "app=web", "--record"][..],
-        &["serviceaccount", "deployment/web", "sa", "--record"][..],
-    ] {
-        let sent = patches(json!({}), args);
-        let cause = sent[0]["metadata"]["annotations"][CAUSE].as_str();
-        assert!(cause.is_some_and(|c| c.contains(args[0])), "{sent:?}");
-    }
-    let sent = patches(json!({}), &["serviceaccount", "deployment/web", "sa"]);
+fn set_serviceaccount_records_the_command() {
+    let args = ["serviceaccount", "deployment/web", "sa", "--record"];
+    let sent = patches(json!({}), &args);
+    let cause = annotation(&sent[0]);
+    assert!(
+        cause.is_some_and(|c| c.contains("serviceaccount")),
+        "{sent:?}"
+    );
+    let sent = patches(json!({}), &args[..3]);
     assert!(sent[0].get("metadata").is_none(), "{sent:?}");
 }

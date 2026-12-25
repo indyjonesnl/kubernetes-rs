@@ -15,6 +15,7 @@ pub mod healthz;
 pub mod host_port;
 pub mod image_gc_cri;
 pub mod kubelet;
+pub mod lock_file;
 pub mod node_log_query;
 pub mod node_status;
 pub mod nodeshutdown;

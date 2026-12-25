@@ -56,10 +56,10 @@ use chrono::{DateTime, Duration, Utc};
 use kubernetes_rs_client::reflector::{Reflector, StoreEvent};
 use kubernetes_rs_common::resources::workloads::Job;
 use kubernetes_rs_common::Error;
+use kubernetes_rs_controller_core::resync_period;
 use kubernetes_rs_storage::{build_key, build_prefix, Preconditions, Storage, WorkQueue};
 use prometheus::Histogram;
 use std::sync::{Arc, LazyLock};
-use tokio::sync::broadcast::error::RecvError;
 use tracing::{debug, error, info, warn};
 
 /// Workers draining the queue: `ConcurrentTTLSyncs (ttl-after-finished)`
@@ -231,13 +231,13 @@ impl<S: Storage + 'static> TTLAfterFinishedController<S> {
             workers: CONCURRENT_TTL_SYNCS,
             storage,
             jobs: Arc::new(
-                Reflector::new(Arc::new(lw), job_key as fn(&Job) -> String).with_transform(
-                    |mut job: Job| {
+                Reflector::new(Arc::new(lw), job_key as fn(&Job) -> String)
+                    .with_transform(|mut job: Job| {
                         // `CreateControllerContext` (controllermanager.go:475) trims them.
                         job.metadata.managed_fields = None;
                         Ok(job)
-                    },
-                ),
+                    })
+                    .with_resync_period(resync_period()),
             ),
             queue: WorkQueue::named(QUEUE_NAME),
             clock: Arc::new(Utc::now),
@@ -279,29 +279,17 @@ impl<S: Storage + 'static> TTLAfterFinishedController<S> {
         self.queue.add_after(job_key(job), after).await;
     }
 
-    async fn enqueue_all(&self) {
-        for job in self.jobs.store().items() {
-            self.on_job_event(&StoreEvent::Added(job)).await;
-        }
-    }
-
     /// Start the informer and its event handler. The subscription is taken
     /// before the reflector runs so no event is missed.
     pub fn start_informer(self: &Arc<Self>) {
-        let mut rx = self.jobs.subscribe();
+        // `AddEventHandler`: the informer's own resync period.
+        let mut rx = self.jobs.subscribe_with_resync(None);
         let r = self.jobs.clone();
         tokio::spawn(async move { r.run().await });
         let this = Arc::clone(self);
         tokio::spawn(async move {
-            loop {
-                match rx.recv().await {
-                    Ok(ev) => this.on_job_event(&ev).await,
-                    Err(RecvError::Lagged(n)) => {
-                        warn!("ttl-after-finished Job events lagged {n}; resyncing");
-                        this.enqueue_all().await;
-                    }
-                    Err(RecvError::Closed) => break,
-                }
+            while let Some(ev) = rx.recv().await {
+                this.on_job_event(&ev).await;
             }
         });
     }
@@ -313,8 +301,6 @@ impl<S: Storage + 'static> TTLAfterFinishedController<S> {
         self.start_informer();
         // `WaitForNamedCacheSync(jListerSynced)`.
         self.jobs.wait_for_cache_sync().await;
-        // The informer's initial list is delivered as Add events.
-        self.enqueue_all().await;
 
         spawn_workers(workers, &self.queue, {
             let this = Arc::clone(&self);

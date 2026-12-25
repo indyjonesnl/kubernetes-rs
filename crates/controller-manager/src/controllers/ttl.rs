@@ -23,15 +23,6 @@
 //! - an annotation that does not parse as an integer counts as absent;
 //! - `processItem`: error -> `AddRateLimited`, success -> `Forget`; a missing
 //!   Node is not an error.
-//!
-//! Deviations:
-//! - The initial list is accounted for after the cache syncs (the reflector emits
-//!   no events for it): the Nodes are counted from the store, `boundaryStep` is
-//!   re-derived from the count, and every Node is enqueued.
-//! - A lagged informer subscription recounts the Nodes from the store and
-//!   re-derives `boundaryStep` from the count (smallest step whose `sizeMax`
-//!   holds it), then re-enqueues every Node, instead of losing events. Upstream's
-//!   informer never drops events.
 
 use crate::controllers::storage_list_watch::StorageListWatch;
 use crate::controllers::worker_pool::spawn_workers;
@@ -39,10 +30,10 @@ use anyhow::Result;
 use kubernetes_rs_client::reflector::{Reflector, StoreEvent};
 use kubernetes_rs_common::resources::Node;
 use kubernetes_rs_common::Error;
+use kubernetes_rs_controller_core::resync_period;
 use kubernetes_rs_storage::{build_key, build_prefix, Storage, WorkQueue};
 use std::sync::{Arc, Mutex};
-use tokio::sync::broadcast::error::RecvError;
-use tracing::{debug, error, info, warn};
+use tracing::{debug, error, info};
 
 /// Workers draining the queue (`ttlc.Run(ctx, 5)`, core.go:733).
 pub const WORKERS: usize = 5;
@@ -125,13 +116,13 @@ impl<S: Storage + 'static> TtlController<S> {
         Self {
             storage,
             nodes: Arc::new(
-                Reflector::new(Arc::new(lw), node_key as fn(&Node) -> String).with_transform(
-                    |mut node: Node| {
+                Reflector::new(Arc::new(lw), node_key as fn(&Node) -> String)
+                    .with_transform(|mut node: Node| {
                         // `CreateControllerContext` (controllermanager.go:475) trims them.
                         node.metadata.managed_fields = None;
                         Ok(node)
-                    },
-                ),
+                    })
+                    .with_resync_period(resync_period()),
             ),
             queue: WorkQueue::named(QUEUE_NAME),
             sizing: Mutex::new(Sizing::default()),
@@ -190,20 +181,6 @@ impl<S: Storage + 'static> TtlController<S> {
         }
     }
 
-    /// Recount from the store after a lagged subscription (see the module
-    /// deviation note).
-    fn recount(&self) {
-        let count = self.nodes.store().items().len() as i64;
-        let mut s = self.sizing.lock().expect("sizing lock");
-        s.node_count = count;
-        let mut step = 0;
-        while step + 1 < TTL_BOUNDARIES.len() && count > TTL_BOUNDARIES[step].size_max {
-            step += 1;
-        }
-        s.boundary_step = step;
-        s.desired_ttl_seconds = TTL_BOUNDARIES[step].ttl_seconds;
-    }
-
     /// The informer's `AddFunc` / `UpdateFunc` / `DeleteFunc`.
     pub async fn on_node_event(&self, event: &StoreEvent<Node>) {
         match event {
@@ -225,30 +202,17 @@ impl<S: Storage + 'static> TtlController<S> {
         self.queue.add(node_key(node)).await;
     }
 
-    async fn enqueue_all(&self) {
-        for node in self.nodes.store().items() {
-            self.enqueue(&node).await;
-        }
-    }
-
     /// Start the informer and its event handler. The subscription is taken
     /// before the reflector runs so no event is missed.
     pub fn start_informer(self: &Arc<Self>) {
-        let mut rx = self.nodes.subscribe();
+        // `AddEventHandler`: the informer's own resync period.
+        let mut rx = self.nodes.subscribe_with_resync(None);
         let r = self.nodes.clone();
         tokio::spawn(async move { r.run().await });
         let this = Arc::clone(self);
         tokio::spawn(async move {
-            loop {
-                match rx.recv().await {
-                    Ok(ev) => this.on_node_event(&ev).await,
-                    Err(RecvError::Lagged(n)) => {
-                        warn!("ttl-controller Node events lagged {n}; resyncing");
-                        this.recount();
-                        this.enqueue_all().await;
-                    }
-                    Err(RecvError::Closed) => break,
-                }
+            while let Some(ev) = rx.recv().await {
+                this.on_node_event(&ev).await;
             }
         });
     }
@@ -260,12 +224,6 @@ impl<S: Storage + 'static> TtlController<S> {
         self.start_informer();
         // `WaitForNamedCacheSyncWithContext(hasSynced)`.
         self.nodes.wait_for_cache_sync().await;
-        // The reflector does not emit events for the initial list, which an
-        // upstream informer delivers as `AddFunc` calls: count and enqueue
-        // those Nodes here.
-        self.recount();
-        self.enqueue_all().await;
-
         spawn_workers(workers, &self.queue, {
             let this = Arc::clone(&self);
             move |_queue| {

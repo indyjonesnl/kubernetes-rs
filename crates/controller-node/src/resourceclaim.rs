@@ -53,6 +53,7 @@ use kubernetes_rs_common::resources::{
 };
 use kubernetes_rs_common::types::{ObjectMeta, OwnerReference, Phase};
 use kubernetes_rs_common::Error;
+use kubernetes_rs_controller_core::resync_period;
 use kubernetes_rs_controller_core::worker_pool::spawn_workers;
 use kubernetes_rs_controller_support::storage_list_watch::StorageListWatch;
 use kubernetes_rs_storage::{build_key, build_prefix, EventRecorder, Storage, WorkQueue};
@@ -61,7 +62,6 @@ use prometheus::proto::MetricFamily;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::{Arc, LazyLock, Mutex, Once};
 use std::time::{Duration, Instant};
-use tokio::sync::broadcast::error::RecvError;
 use tracing::{debug, error, info, warn};
 
 /// `defaultResourceClaimControllerWorkers` (core.go:463).
@@ -551,15 +551,19 @@ impl<S: Storage + 'static> ResourceClaimController<S> {
                 // `CreateControllerContext` (controllermanager.go:475) trims them.
                 pod.metadata.managed_fields = None;
                 Ok(pod)
-            }),
+            })
+            .with_resync_period(resync_period()),
         );
-        let claims = Arc::new(Reflector::new(
-            Arc::new(StorageListWatch::<S, ResourceClaim>::new(
-                storage.clone(),
-                build_prefix("resourceclaims", None),
-            )),
-            claim_key as fn(&ResourceClaim) -> String,
-        ));
+        let claims = Arc::new(
+            Reflector::new(
+                Arc::new(StorageListWatch::<S, ResourceClaim>::new(
+                    storage.clone(),
+                    build_prefix("resourceclaims", None),
+                )),
+                claim_key as fn(&ResourceClaim) -> String,
+            )
+            .with_resync_period(resync_period()),
+        );
         let templates = Arc::new(
             Reflector::new(
                 Arc::new(StorageListWatch::<S, ResourceClaimTemplate>::new(
@@ -999,8 +1003,10 @@ impl<S: Storage + 'static> ResourceClaimController<S> {
     /// Start the three informers and their event handlers. Subscriptions are taken
     /// before the reflectors run so no event is missed.
     pub fn start_informers(self: &Arc<Self>) {
-        let mut pod_rx = self.pods.subscribe();
-        let mut claim_rx = self.claims.subscribe();
+        // `AddEventHandlerWithOptions` without a `ResyncPeriod`: the
+        // informer's own.
+        let mut pod_rx = self.pods.subscribe_with_resync(None);
+        let mut claim_rx = self.claims.subscribe_with_resync(None);
         let p = self.pods.clone();
         tokio::spawn(async move { p.run().await });
         let c = self.claims.clone();
@@ -1010,28 +1016,14 @@ impl<S: Storage + 'static> ResourceClaimController<S> {
 
         let this = Arc::clone(self);
         tokio::spawn(async move {
-            loop {
-                match pod_rx.recv().await {
-                    Ok(ev) => this.on_pod_event(&ev).await,
-                    Err(RecvError::Lagged(n)) => {
-                        warn!("resource-claim-controller pod events lagged {n}; resyncing");
-                        this.resync_from_stores().await;
-                    }
-                    Err(RecvError::Closed) => break,
-                }
+            while let Some(ev) = pod_rx.recv().await {
+                this.on_pod_event(&ev).await;
             }
         });
         let this = Arc::clone(self);
         tokio::spawn(async move {
-            loop {
-                match claim_rx.recv().await {
-                    Ok(ev) => this.on_claim_event(&ev).await,
-                    Err(RecvError::Lagged(n)) => {
-                        warn!("resource-claim-controller claim events lagged {n}; resyncing");
-                        this.resync_from_stores().await;
-                    }
-                    Err(RecvError::Closed) => break,
-                }
+            while let Some(ev) = claim_rx.recv().await {
+                this.on_claim_event(&ev).await;
             }
         });
     }

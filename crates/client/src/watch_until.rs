@@ -178,7 +178,7 @@ pub async fn until_with_sync<T, K>(
     conditions: Vec<ConditionFunc<T>>,
 ) -> (Option<WatchItem<T>>, Result<(), UntilError>)
 where
-    T: Clone + Send + Sync + 'static,
+    T: Clone + Send + Sync + serde::Serialize + 'static,
     K: Fn(&T) -> String + Send + Sync + 'static,
 {
     let informer = Arc::new(Reflector::new(lw, key_fn));

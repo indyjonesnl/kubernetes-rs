@@ -99,6 +99,13 @@ impl<T: Clone> Queue<T> {
         }
     }
 
+    pub fn resync(&self) -> Result<()> {
+        match self {
+            Queue::Delta(q) => q.resync(),
+            Queue::Real(q) => q.resync(),
+        }
+    }
+
     pub fn replace(&self, items: Vec<T>) -> Result<()> {
         match self {
             Queue::Delta(q) => q.replace(items),

@@ -44,14 +44,14 @@ use anyhow::Result;
 use kubernetes_rs_client::reflector::{Reflector, StoreEvent};
 use kubernetes_rs_common::resources::Namespace;
 use kubernetes_rs_common::Error;
+use kubernetes_rs_controller_core::resync_period;
 use kubernetes_rs_controller_support::storage_list_watch::StorageListWatch;
 use kubernetes_rs_storage::{build_key, build_prefix, Storage, WorkQueue};
 use prometheus::{HistogramVec, IntCounterVec};
 use serde_json::{json, Value};
 use std::sync::{Arc, LazyLock};
 use std::time::Instant;
-use tokio::sync::broadcast::error::RecvError;
-use tracing::{debug, error, info, warn};
+use tracing::{debug, error, info};
 
 /// `RootCACertConfigMapName`.
 pub const ROOT_CA_CERT_CONFIG_MAP_NAME: &str = "kube-root-ca.crt";
@@ -168,17 +168,18 @@ impl<S: Storage + 'static> RootCACertPublisher<S> {
             storage,
             root_ca: root_ca.into(),
             queue: WorkQueue::named(QUEUE_NAME),
-            config_maps: Arc::new(Reflector::new(
-                Arc::new(cm_lw),
-                config_map_key as fn(&Value) -> String,
-            )),
+            config_maps: Arc::new(
+                Reflector::new(Arc::new(cm_lw), config_map_key as fn(&Value) -> String)
+                    .with_resync_period(resync_period()),
+            ),
             namespaces: Arc::new(
                 Reflector::new(Arc::new(ns_lw), namespace_key as fn(&Namespace) -> String)
                     .with_transform(|mut ns: Namespace| {
                         // `CreateControllerContext` (controllermanager.go:475) trims them.
                         ns.metadata.managed_fields = None;
                         Ok(ns)
-                    }),
+                    })
+                    .with_resync_period(resync_period()),
             ),
         }
     }
@@ -227,17 +228,12 @@ impl<S: Storage + 'static> RootCACertPublisher<S> {
         }
     }
 
-    async fn enqueue_all_namespaces(&self) {
-        for ns in self.namespaces.store().items() {
-            self.queue.add(ns.metadata.name).await;
-        }
-    }
-
     /// Start both informers and their event handlers. Subscriptions are taken
     /// before the reflectors run so no event is missed.
     pub fn start_informers(self: &Arc<Self>) {
-        let mut cm_rx = self.config_maps.subscribe();
-        let mut ns_rx = self.namespaces.subscribe();
+        // `AddEventHandler`: the informer's own resync period.
+        let mut cm_rx = self.config_maps.subscribe_with_resync(None);
+        let mut ns_rx = self.namespaces.subscribe_with_resync(None);
 
         let r = self.config_maps.clone();
         tokio::spawn(async move { r.run().await });
@@ -246,28 +242,14 @@ impl<S: Storage + 'static> RootCACertPublisher<S> {
 
         let this = Arc::clone(self);
         tokio::spawn(async move {
-            loop {
-                match cm_rx.recv().await {
-                    Ok(ev) => this.enqueue(Self::on_config_map_event(&ev)).await,
-                    Err(RecvError::Lagged(n)) => {
-                        warn!("root CA publisher ConfigMap events lagged {n}; resyncing");
-                        this.enqueue_all_namespaces().await;
-                    }
-                    Err(RecvError::Closed) => break,
-                }
+            while let Some(ev) = cm_rx.recv().await {
+                this.enqueue(Self::on_config_map_event(&ev)).await;
             }
         });
         let this = Arc::clone(self);
         tokio::spawn(async move {
-            loop {
-                match ns_rx.recv().await {
-                    Ok(ev) => this.enqueue(Self::on_namespace_event(&ev)).await,
-                    Err(RecvError::Lagged(n)) => {
-                        warn!("root CA publisher namespace events lagged {n}; resyncing");
-                        this.enqueue_all_namespaces().await;
-                    }
-                    Err(RecvError::Closed) => break,
-                }
+            while let Some(ev) = ns_rx.recv().await {
+                this.enqueue(Self::on_namespace_event(&ev)).await;
             }
         });
     }
@@ -281,8 +263,6 @@ impl<S: Storage + 'static> RootCACertPublisher<S> {
         // by `sync_namespace` too, so wait for it as well.
         self.config_maps.wait_for_cache_sync().await;
         self.namespaces.wait_for_cache_sync().await;
-        // The informer's initial list is delivered as Add events.
-        self.enqueue_all_namespaces().await;
 
         while self.process_next_work_item().await {}
         Ok(())

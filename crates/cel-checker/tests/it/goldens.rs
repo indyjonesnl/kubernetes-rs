@@ -10,6 +10,7 @@
 //! Regenerate with `tools/cel-oracle/gen-goldens.sh`.
 
 use kubernetes_rs_cel_checker::library_cost::kubernetes_cost;
+use kubernetes_rs_cel_checker::parser::parse_for_check;
 use kubernetes_rs_cel_checker::{
     check, Container, DType, EnvSet, EnvType, Features, MapProvider, PatchTypeProvider, Provider,
     SourceLocator, VariableDecl, Version,
@@ -129,7 +130,7 @@ fn ours(req: &Value) -> Ours {
             other => panic!("unknown library {other:?}"),
         }
     }
-    let parsed = set.parser(env_type).parse_with_source_info(expr_src);
+    let parsed = parse_for_check(set.parser(env_type), expr_src);
     let (expr, info) = match parsed {
         Ok(p) => p,
         Err(e) => {

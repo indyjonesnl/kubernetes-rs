@@ -90,8 +90,10 @@ pub fn compile(
     let (env_set, ct) = checker_env_set(set, env_type);
     let source = expression.to_string();
     // The antlr4rust parser panics on some invalid expressions.
-    let parsed = std::panic::catch_unwind(|| env_set.parser(ct).parse_with_source_info(&source))
-        .map_err(|_| format!("compilation failed: Syntax error in '{expression}'"))?;
+    let parsed = std::panic::catch_unwind(|| {
+        kubernetes_rs_cel_checker::parser::parse_for_check(env_set.parser(ct), &source)
+    })
+    .map_err(|_| format!("compilation failed: Syntax error in '{expression}'"))?;
     let (parsed, source_info) = match parsed {
         Ok(p) => p,
         Err(e) => return Err(format!("compilation failed: {e}")),

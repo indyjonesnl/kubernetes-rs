@@ -220,9 +220,11 @@ fn parse(set: &EnvSet, env_type: EnvType, expression: &str) -> Option<Parsed> {
     let source = expression.to_string();
     let (env_set, ct) = checker_env_set(set, env_type);
     // The antlr4rust parser panics on some invalid expressions.
-    std::panic::catch_unwind(|| env_set.parser(ct).parse_with_source_info(&source))
-        .ok()?
-        .ok()
+    std::panic::catch_unwind(|| {
+        kubernetes_rs_cel_checker::parser::parse_for_check(env_set.parser(ct), &source)
+    })
+    .ok()?
+    .ok()
 }
 
 /// Which of the optional declarations of the environment an expression is

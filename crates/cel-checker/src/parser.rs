@@ -23,9 +23,10 @@
 
 use crate::environment::{EnvSet, EnvType};
 use cel::common::ast::{
-    operators, CallExpr, ComprehensionExpr, Expr, IdedExpr, ListExpr, LiteralValue, MapExpr,
+    operators, CallExpr, ComprehensionExpr, EntryExpr, Expr, IdedEntryExpr, IdedExpr, ListExpr,
+    LiteralValue, MapExpr, SourceInfo,
 };
-use cel::parser::{Macro, MacroExprHelper, ParseError, Parser};
+use cel::parser::{Macro, MacroExprHelper, ParseError, ParseErrors, Parser};
 use cel::Env;
 use std::sync::{Arc, OnceLock};
 
@@ -57,6 +58,145 @@ impl EnvSet {
             self.two_var_comprehensions(env_type),
         )
     }
+}
+
+/// Parse `source` into the tree cel-go hands its checker and cost estimator.
+pub fn parse_for_check(
+    parser: Parser,
+    source: &str,
+) -> Result<(IdedExpr, SourceInfo), ParseErrors> {
+    let (mut expr, mut info) = parser.parse_with_source_info(source)?;
+    let mut next_id = max_id(&mut expr) + 1;
+    copy_opt_targets(&mut expr, &mut info, &mut next_id);
+    Ok((expr, info))
+}
+
+/// The nodes directly under `e`, in source order.
+fn for_each_child(e: &mut IdedExpr, f: &mut dyn FnMut(&mut IdedExpr)) {
+    match &mut e.expr {
+        Expr::Unspecified | Expr::Ident(_) | Expr::Literal(_) => {}
+        Expr::Call(c) => {
+            if let Some(target) = &mut c.target {
+                f(target);
+            }
+            c.args.iter_mut().for_each(f);
+        }
+        Expr::Select(s) => f(&mut s.operand),
+        Expr::List(l) => l.elements.iter_mut().for_each(f),
+        Expr::Map(MapExpr { entries }) => entries.iter_mut().for_each(|e| entry(&mut e.expr, f)),
+        Expr::Struct(s) => s.entries.iter_mut().for_each(|e| entry(&mut e.expr, f)),
+        Expr::Comprehension(c) => {
+            f(&mut c.iter_range);
+            f(&mut c.accu_init);
+            f(&mut c.loop_cond);
+            f(&mut c.loop_step);
+            f(&mut c.result);
+        }
+    }
+}
+
+fn entry(e: &mut EntryExpr, f: &mut dyn FnMut(&mut IdedExpr)) {
+    match e {
+        EntryExpr::StructField(field) => f(&mut field.value),
+        EntryExpr::MapEntry(m) => {
+            f(&mut m.key);
+            f(&mut m.value);
+        }
+    }
+}
+
+fn max_id(e: &mut IdedExpr) -> u64 {
+    let mut max = e.id;
+    if let Expr::Map(MapExpr { entries }) = &e.expr {
+        max = entries.iter().fold(max, |max, e| max.max(e.id));
+    }
+    if let Expr::Struct(s) = &e.expr {
+        max = s.entries.iter().fold(max, |max, e| max.max(e.id));
+    }
+    for_each_child(e, &mut |child| max = max.max(max_id(child)));
+    max
+}
+
+/// `exprHelper.Copy` (`parser/helper.go`): new ids, allocated in cel-go's
+/// order. Expressions keep their positions, but the entries of maps and
+/// structs take the macro's (`nextMacroID`).
+struct Copier<'a> {
+    info: &'a mut SourceInfo,
+    next_id: &'a mut u64,
+    macro_at: Option<(u32, u32)>,
+}
+
+impl Copier<'_> {
+    fn new_id(&mut self, at: Option<(u32, u32)>) -> u64 {
+        let id = *self.next_id;
+        *self.next_id += 1;
+        if let Some((start, stop)) = at {
+            self.info.add_offset(id, start, stop);
+        }
+        id
+    }
+
+    fn renumber(&mut self, e: &mut IdedExpr) {
+        e.id = self.new_id(self.info.offset_for(e.id));
+        match &mut e.expr {
+            // The arguments are copied before the receiver.
+            Expr::Call(c) => {
+                c.args.iter_mut().for_each(|a| self.renumber(a));
+                if let Some(target) = &mut c.target {
+                    self.renumber(target);
+                }
+            }
+            Expr::Map(MapExpr { entries }) => entries.iter_mut().for_each(|e| self.entry(e)),
+            Expr::Struct(s) => s.entries.iter_mut().for_each(|e| self.entry(e)),
+            _ => for_each_child(e, &mut |child| self.renumber(child)),
+        }
+    }
+
+    fn entry(&mut self, e: &mut IdedEntryExpr) {
+        e.id = self.new_id(self.macro_at);
+        entry(&mut e.expr, &mut |child| self.renumber(child));
+    }
+}
+
+/// `optMap` and `optFlatMap` put a target that is not an identifier into
+/// `hasValue()` and a copy of it into `value()` (`meh.Copy(target)`,
+/// `cel/library.go`). The macro API of the `cel` crate cannot copy, so
+/// [`opt_map`] binds such a target once and this undoes the binding.
+fn copy_opt_targets(e: &mut IdedExpr, info: &mut SourceInfo, next_id: &mut u64) {
+    for_each_child(e, &mut |child| copy_opt_targets(child, info, next_id));
+    // The binding sits at the macro's position.
+    let macro_at = info.offset_for(e.id);
+    match std::mem::take(&mut e.expr) {
+        Expr::Comprehension(c) if c.accu_var == OPT_TARGET => {
+            let ComprehensionExpr {
+                accu_init: target,
+                mut result,
+                ..
+            } = *c;
+            let mut copy = target.clone();
+            Copier {
+                info,
+                next_id,
+                macro_at,
+            }
+            .renumber(&mut copy);
+            // `hasValue()` comes first.
+            substitute(&mut result, &mut vec![copy, target]);
+            *e = result;
+        }
+        other => e.expr = other,
+    }
+}
+
+/// Replaces each use of [`OPT_TARGET`] with the next of `targets`, last first.
+fn substitute(e: &mut IdedExpr, targets: &mut Vec<IdedExpr>) {
+    if matches!(&e.expr, Expr::Ident(name) if name == OPT_TARGET) {
+        if let Some(target) = targets.pop() {
+            *e = target;
+        }
+        return;
+    }
+    for_each_child(e, &mut |child| substitute(child, targets));
 }
 
 /// A parser with `sortBy` (`lists`) and the two-variable comprehension
@@ -260,10 +400,8 @@ fn opt_map(
         };
         let mapping = args.pop().expect("mapping");
         let target = target.take().expect("receiver macro");
-        // The `cel` crate's expansion: a target that isn't an identifier is
-        // bound once. cel-go copies it into both calls (`meh.Copy(target)`),
-        // which the public macro API cannot do with new ids and the target's
-        // positions, so the estimated cost of such a call differs.
+        // A target that isn't an identifier is bound once, as the `cel`
+        // crate does; [`parse_for_check`] copies it as cel-go does.
         let (input, bound) = match &target.expr {
             Expr::Ident(n) => (n.clone(), None),
             _ => (OPT_TARGET.to_string(), Some(target)),

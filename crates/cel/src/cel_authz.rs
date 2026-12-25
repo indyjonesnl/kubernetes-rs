@@ -519,10 +519,11 @@ pub fn check_authorization_expression(
     let (env_set, ct) = checker_env_set(set, env_type);
     let source = expression.to_string();
     // The antlr4rust parser panics on some invalid expressions.
-    let (parsed, source_info) =
-        std::panic::catch_unwind(|| env_set.parser(ct).parse_with_source_info(&source))
-            .ok()?
-            .ok()?;
+    let (parsed, source_info) = std::panic::catch_unwind(|| {
+        kubernetes_rs_cel_checker::parser::parse_for_check(env_set.parser(ct), &source)
+    })
+    .ok()?
+    .ok()?;
     let request = build_request_type(authorize_with_selectors);
     // Stored expressions keep the keyword escaping of the old environments.
     let provider = DeclTypeProvider::new(

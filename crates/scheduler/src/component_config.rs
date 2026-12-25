@@ -13,6 +13,8 @@
 //! `pluginConfig` entry is added for every enabled plugin that takes args.
 //! Extenders are carried through verbatim.
 
+use kubernetes_rs_common::go_duration::{format_go_duration, parse_go_duration};
+use kubernetes_rs_validation_base::field::{self, ErrorList, Path};
 use serde::{Deserialize, Serialize};
 
 pub const API_VERSION: &str = "kubescheduler.config.k8s.io/v1";
@@ -159,14 +161,15 @@ impl KubeSchedulerConfiguration {
             cc.burst = 100;
         }
         // RecommendedDefaultLeaderElectionConfiguration
-        if le.lease_duration.is_empty() {
-            le.lease_duration = "15s".to_owned();
-        }
-        if le.renew_deadline.is_empty() {
-            le.renew_deadline = "10s".to_owned();
-        }
-        if le.retry_period.is_empty() {
-            le.retry_period = "2s".to_owned();
+        for (duration, default) in [
+            (&mut le.lease_duration, "15s"),
+            (&mut le.renew_deadline, "10s"),
+            (&mut le.retry_period, "2s"),
+        ] {
+            // A zero duration is unset too.
+            if duration.is_empty() || parse_go_duration(duration) == Ok(0) {
+                *duration = default.to_owned();
+            }
         }
         if le.leader_elect.is_none() {
             le.leader_elect = Some(true);
@@ -186,10 +189,90 @@ impl KubeSchedulerConfiguration {
         profile_err
     }
 
+    /// The parts of `ValidateKubeSchedulerConfiguration` on the client
+    /// connection and the election (pkg/scheduler/apis/config/validation/
+    /// validation.go:40-48), with
+    /// `ValidateClientConnectionConfiguration` and
+    /// `ValidateLeaderElectionConfiguration`
+    /// (component-base/config/validation/validation.go). Run it on the
+    /// defaulted configuration with the flags applied.
+    pub fn validate_connection_and_leader_election(&self) -> ErrorList {
+        let mut errs = ErrorList::new();
+        let burst = self.client_connection.burst;
+        if burst < 0 {
+            errs.push(field::Error::invalid(
+                &Path::new("clientConnection").child("burst"),
+                i64::from(burst),
+                "must be non-negative",
+            ));
+        }
+        let le = &self.leader_election;
+        if le.leader_elect != Some(true) {
+            return errs;
+        }
+        let path = Path::new("leaderElection");
+        // Decoding has rejected an unparsable duration.
+        let durations = [
+            ("leaseDuration", &le.lease_duration),
+            ("renewDeadline", &le.renew_deadline),
+            ("retryPeriod", &le.retry_period),
+        ]
+        .map(|(name, value)| (name, parse_go_duration(value).ok()));
+        for (name, ns) in durations {
+            if let Some(ns) = ns.filter(|ns| *ns <= 0) {
+                errs.push(field::Error::invalid(
+                    &path.child(name),
+                    format_go_duration(ns),
+                    "must be greater than zero",
+                ));
+            }
+        }
+        if let [(_, Some(lease)), (_, Some(renew)), _] = durations {
+            if lease <= renew {
+                // Upstream reports the renew deadline as the bad value.
+                errs.push(field::Error::invalid(
+                    &path.child("leaseDuration"),
+                    format_go_duration(renew),
+                    "must be greater than `RenewDeadline`",
+                ));
+            }
+        }
+        for (name, value) in [
+            ("resourceLock", &le.resource_lock),
+            ("resourceNamespace", &le.resource_namespace),
+            ("resourceName", &le.resource_name),
+        ] {
+            if value.is_empty() {
+                errs.push(field::Error::required(&path.child(name), ""));
+            }
+        }
+        // "Only ResourceLock values with leases are allowed".
+        if le.resource_lock != "leases" {
+            errs.push(field::Error::invalid(
+                &path.child("resourceLock"),
+                le.resource_lock.clone(),
+                "resourceLock value must be \"leases\"",
+            ));
+        }
+        errs
+    }
+
     /// Decode a YAML/JSON document and apply defaults (`loadConfig`, whose
     /// UniversalDecoder defaults on decode).
     pub fn from_yaml(data: &str) -> Result<Self, String> {
         let mut cfg: Self = serde_yaml::from_str(data).map_err(|e| e.to_string())?;
+        // `metav1.Duration.UnmarshalJSON`: a malformed duration fails the
+        // decode, also of a field a flag overrides.
+        let le = &cfg.leader_election;
+        for (name, value) in [
+            ("leaseDuration", &le.lease_duration),
+            ("renewDeadline", &le.renew_deadline),
+            ("retryPeriod", &le.retry_period),
+        ] {
+            if !value.is_empty() {
+                parse_go_duration(value).map_err(|e| format!("leaderElection.{name}: {e}"))?;
+            }
+        }
         cfg.try_set_defaults()?;
         Ok(cfg)
     }

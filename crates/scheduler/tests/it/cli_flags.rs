@@ -307,14 +307,99 @@ leaderElection:
         assert_eq!(e.retry_period, Duration::from_secs(7));
         assert_eq!((ns.as_str(), name.as_str()), ("file-ns", "from-file"));
         // One explicit flag overrides only its own field.
-        let (a, m) = parse_with_matches(&[&cfg_flag, "--leader-elect-lease-duration=20s"]);
+        let (a, m) = parse_with_matches(&[&cfg_flag, "--leader-elect-lease-duration=35s"]);
         let le = a.leader_election_settings().unwrap();
         let cfg = effective_component_config(&a, &m, &le).unwrap();
         let l = &cfg.leader_election;
-        assert_eq!(l.lease_duration, "20s");
+        assert_eq!(l.lease_duration, "35s");
         assert_eq!(l.renew_deadline, "30s");
         assert_eq!(l.resource_name, "from-file");
         assert_eq!(l.leader_elect, Some(true));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // options.go ApplyTo: a `--config` file is validated after the leader
+    // election flags (validation.go:40-48, component-base/config/validation).
+    #[test]
+    fn config_file_is_validated() {
+        let dir = std::env::temp_dir().join(format!("sched-invalid-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("cfg.yaml");
+        let cfg_flag = format!("--config={}", path.to_str().unwrap());
+        let run = |body: &str, flags: &[&str]| {
+            std::fs::write(
+                &path,
+                format!(
+                    "apiVersion: kubescheduler.config.k8s.io/v1\n\
+                     kind: KubeSchedulerConfiguration\n{body}"
+                ),
+            )
+            .unwrap();
+            let mut argv = vec![cfg_flag.as_str()];
+            argv.extend_from_slice(flags);
+            let (a, m) = parse_with_matches(&argv);
+            let le = a.leader_election_settings().unwrap();
+            effective_component_config(&a, &m, &le)
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        };
+
+        let err = run("clientConnection:\n  burst: -1\n", &[]).unwrap_err();
+        assert!(
+            err.contains("clientConnection.burst: Invalid value: -1: must be non-negative"),
+            "{err}"
+        );
+        let err = run(
+            "leaderElection:\n  leaseDuration: 10s\n  renewDeadline: 10s\n",
+            &[],
+        )
+        .unwrap_err();
+        assert!(
+            err.contains("leaderElection.leaseDuration: Invalid value: \"10s\": must be greater than `RenewDeadline`"),
+            "{err}"
+        );
+        let err = run("leaderElection:\n  retryPeriod: -1s\n", &[]).unwrap_err();
+        assert!(
+            err.contains(
+                "leaderElection.retryPeriod: Invalid value: \"-1s\": must be greater than zero"
+            ),
+            "{err}"
+        );
+        let err = run("leaderElection:\n  resourceLock: configmap\n", &[]).unwrap_err();
+        assert!(
+            err.contains("leaderElection.resourceLock: Invalid value: \"configmap\": resourceLock value must be \"leases\""),
+            "{err}"
+        );
+        // A malformed duration fails the decode, whether the election is on
+        // or a flag overrides the field.
+        for field in ["leaseDuration", "renewDeadline", "retryPeriod"] {
+            for (elect, flags) in [
+                (true, &[][..]),
+                (false, &[][..]),
+                (true, &["--leader-elect-lease-duration=60s"][..]),
+            ] {
+                let body = format!("leaderElection:\n  leaderElect: {elect}\n  {field}: invalid\n");
+                let err = run(&body, flags).unwrap_err();
+                assert!(err.contains(&format!("leaderElection.{field}: ")), "{err}");
+            }
+        }
+        // A flag is applied before the file is validated.
+        let err = run("", &["--leader-elect-renew-deadline=20s"]).unwrap_err();
+        assert!(
+            err.contains("must be greater than `RenewDeadline`"),
+            "{err}"
+        );
+
+        // Nothing about the election is checked when it is off, except by
+        // the resourceLock rule, which is off with it.
+        run(
+            "leaderElection:\n  leaderElect: false\n  leaseDuration: 1s\n  resourceLock: configmap\n",
+            &[],
+        )
+        .unwrap();
+        // A zero duration is unset, so it takes the recommended default
+        // (RecommendedDefaultLeaderElectionConfiguration).
+        run("leaderElection:\n  leaseDuration: 0s\n", &[]).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }
 

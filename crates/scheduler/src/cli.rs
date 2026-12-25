@@ -493,6 +493,17 @@ pub fn effective_component_config(
         if let Some(contention) = args.contention_profiling {
             cfg.enable_contention_profiling = Some(contention);
         }
+    } else {
+        // `Options.ApplyTo` (options.go:230-239) validates a `--config` file
+        // once the leader-election flags are on it.
+        let errs = cfg.validate_connection_and_leader_election();
+        if !errs.is_empty() {
+            let errs: Vec<String> = errs
+                .iter()
+                .map(|e| format!("{}: {}", e.field, e.error_body()))
+                .collect();
+            anyhow::bail!("--config: {}", errs.join(", "));
+        }
     }
     Ok(cfg)
 }

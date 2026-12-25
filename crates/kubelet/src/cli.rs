@@ -1359,8 +1359,7 @@ pub async fn run_cli() -> Result<()> {
         let insecure =
             args.insecure_skip_tls_verify || cfg.should_skip_tls_verify().unwrap_or(false);
         // Client cert/key for mTLS auth (#1578).
-        let client_cert = cfg.get_client_cert_pem()?;
-        let client_key = cfg.get_client_key_pem()?;
+        let (client_cert, client_key) = cfg.static_client_cert_pem()?;
         // Bearer token, when the kubeconfig user carries one (token auth).
         let token = cfg.get_token().ok().flatten();
         // Upstream kubelet takes the api-server endpoint from the kubeconfig's
@@ -1380,7 +1379,7 @@ pub async fn run_cli() -> Result<()> {
             server,
             ca_pem.is_some(),
             insecure,
-            client_cert.is_some(),
+            client_cert.is_some() || cfg.client_cert_files().is_some(),
             token.is_some()
         );
         // The CA validates the server's TLS cert; client cert/key (when the

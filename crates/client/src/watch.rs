@@ -160,6 +160,10 @@ pub async fn watch_stream<T: DeserializeOwned>(
                         st.pending.push_back(parse_watch_line(line));
                     }
                 }
+                // `StreamWatcher.receive` (apimachinery/pkg/watch/streamwatcher.go)
+                // ends the watch without an Error event on a probable EOF, which
+                // a read on a connection closed by rotation is.
+                Some(Err(e)) if crate::http::is_closed_connection(&e) => st.done = true,
                 Some(Err(e)) => {
                     st.done = true;
                     st.pending

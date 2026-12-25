@@ -45,6 +45,16 @@ async fn server_alpn(
     trusted: Vec<CertificateDer<'static>>,
     offer_h2: bool,
 ) -> (u16, Arc<Mutex<Vec<Vec<u8>>>>, Arc<Mutex<Vec<Vec<u8>>>>) {
+    server_with(trusted, offer_h2, false).await
+}
+
+/// [`server_alpn`], optionally also accepting a client without a certificate;
+/// only requests with one are recorded.
+async fn server_with(
+    trusted: Vec<CertificateDer<'static>>,
+    offer_h2: bool,
+    optional: bool,
+) -> (u16, Arc<Mutex<Vec<Vec<u8>>>>, Arc<Mutex<Vec<Vec<u8>>>>) {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let server_cert = rcgen::generate_simple_self_signed(vec!["127.0.0.1".to_string()]).unwrap();
     let key = PrivatePkcs8KeyDer::from(server_cert.key_pair.serialize_der());
@@ -52,9 +62,11 @@ async fn server_alpn(
     for t in trusted {
         roots.add(t).unwrap();
     }
-    let verifier = rustls::server::WebPkiClientVerifier::builder(Arc::new(roots))
-        .build()
-        .unwrap();
+    let mut verifier = rustls::server::WebPkiClientVerifier::builder(Arc::new(roots));
+    if optional {
+        verifier = verifier.allow_unauthenticated();
+    }
+    let verifier = verifier.build().unwrap();
     let mut config = rustls::ServerConfig::builder()
         .with_client_cert_verifier(verifier)
         .with_single_cert(vec![server_cert.cert.der().clone()], key.into())
@@ -245,4 +257,86 @@ async fn exec_plugin_client_certificate_is_presented_on_the_websocket_upgrade() 
     assert_eq!(resp.status(), 200);
     assert_eq!(seen.lock().unwrap().as_slice(), [id.der.as_ref().to_vec()]);
     assert_eq!(alpn.lock().unwrap().as_slice(), [b"http/1.1".to_vec()]);
+}
+
+/// `GetClientCertificate` (cert_rotation.go): the files are reloaded on each
+/// handshake, long before the periodic poll would see them.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rotated_certificate_file_is_presented_on_the_next_handshake() {
+    let d = tempfile::tempdir().unwrap();
+    let (a, b) = (client_identity(), client_identity());
+    let (port, seen) = server(vec![a.der.clone(), b.der.clone()]).await;
+    let (c, k) = (d.path().join("c.pem"), d.path().join("k.pem"));
+    let write = |id: &ClientIdentity| {
+        std::fs::write(&c, &id.cert_pem).unwrap();
+        std::fs::write(&k, &id.key_pem).unwrap();
+    };
+    write(&a);
+    let client = ApiClient::new(&format!("https://127.0.0.1:{port}"), true, None)
+        .unwrap()
+        .with_client_cert_files_every(&c, &k, std::time::Duration::from_secs(3600))
+        .unwrap();
+    client.get::<serde_json::Value>("/api").await.unwrap();
+    assert_eq!(seen.lock().unwrap().last(), Some(&a.der.to_vec()));
+
+    write(&b);
+    // `cachingCertificateLoader` keeps a load for a second.
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+    // The handshake that notices the rotation is itself closed (`CloseAll`).
+    let _ = client.get::<serde_json::Value>("/api").await;
+    client.get::<serde_json::Value>("/api").await.unwrap();
+    assert_eq!(seen.lock().unwrap().last(), Some(&b.der.to_vec()));
+}
+
+/// `loadTLSFiles` only reads the files (transport/transport.go): a pair that
+/// does not parse fails the handshake, not the construction, and is picked up
+/// once it is good.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_certificate_that_is_bad_at_construction_fails_only_the_handshake() {
+    let d = tempfile::tempdir().unwrap();
+    let a = client_identity();
+    let (port, seen, _) = server_with(vec![a.der.clone()], false, true).await;
+    let (c, k) = (d.path().join("c.pem"), d.path().join("k.pem"));
+    let client = || ApiClient::new(&format!("https://127.0.0.1:{port}"), true, None).unwrap();
+    let hour = std::time::Duration::from_secs(3600);
+    assert!(
+        client().with_client_cert_files_every(&c, &k, hour).is_err(),
+        "a missing file fails at once"
+    );
+
+    std::fs::write(&c, "not a certificate").unwrap();
+    std::fs::write(&k, &a.key_pem).unwrap();
+    let client = client().with_client_cert_files_every(&c, &k, hour).unwrap();
+    assert!(client.get::<serde_json::Value>("/api").await.is_err());
+    assert!(seen.lock().unwrap().is_empty());
+
+    std::fs::write(&c, &a.cert_pem).unwrap();
+    // `cachingCertificateLoader` keeps a failed load for a second too.
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+    client.get::<serde_json::Value>("/api").await.unwrap();
+    assert_eq!(seen.lock().unwrap().last(), Some(&a.der.to_vec()));
+}
+
+/// `GetClientCertificate` returns `loadClientCert`'s error
+/// (cert_rotation.go), which fails the handshake: no request goes out without
+/// the certificate, even to a server that does not require one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_certificate_that_fails_to_load_fails_the_handshake() {
+    let d = tempfile::tempdir().unwrap();
+    let a = client_identity();
+    let (port, seen, _) = server_with(vec![a.der.clone()], false, true).await;
+    let (c, k) = (d.path().join("c.pem"), d.path().join("k.pem"));
+    std::fs::write(&c, &a.cert_pem).unwrap();
+    std::fs::write(&k, &a.key_pem).unwrap();
+    let client = ApiClient::new(&format!("https://127.0.0.1:{port}"), true, None)
+        .unwrap()
+        .with_client_cert_files_every(&c, &k, std::time::Duration::from_secs(3600))
+        .unwrap();
+    client.get::<serde_json::Value>("/api").await.unwrap();
+
+    std::fs::write(&c, "not a certificate").unwrap();
+    // `cachingCertificateLoader` keeps a load for a second.
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+    assert!(client.get::<serde_json::Value>("/api").await.is_err());
+    assert_eq!(seen.lock().unwrap().len(), 1);
 }

@@ -1281,16 +1281,15 @@ pub fn get_client(
             kubernetes_rs_client::kubeconfig::KubeConfig::load_from_file_resolved(kubeconfig_file)
                 .map_err(|e| wrap(format!("{e:#}")))?;
         let server = cfg.get_server().map_err(|e| wrap(format!("{e:#}")))?;
+        let (cert, key) = cfg
+            .static_client_cert_pem()
+            .map_err(|e| wrap(format!("{e:#}")))?;
         ApiClient::with_tls(
             &server,
             cfg.should_skip_tls_verify().unwrap_or(false),
             cfg.get_ca_cert_pem().map_err(|e| wrap(format!("{e:#}")))?,
-            cfg.get_client_cert_pem()
-                .map_err(|e| wrap(format!("{e:#}")))?
-                .map(String::into_bytes),
-            cfg.get_client_key_pem()
-                .map_err(|e| wrap(format!("{e:#}")))?
-                .map(String::into_bytes),
+            cert.map(String::into_bytes),
+            key.map(String::into_bytes),
             None,
         )
         .and_then(|c| c.with_kubeconfig_credentials(&cfg))

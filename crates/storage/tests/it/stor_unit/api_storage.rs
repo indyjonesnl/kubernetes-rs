@@ -1412,4 +1412,150 @@ mod tests {
             "{req}"
         );
     }
+
+    /// An api-server with the group `example.com`, preferred version `v2`:
+    /// `widgets` is in `v2` and `v1`, `gadgets` in `v1` only, and `gears`
+    /// appears once `gears_served` is set. Reports every request path.
+    async fn discovery_server(
+        gears_served: Arc<std::sync::atomic::AtomicBool>,
+    ) -> (String, tokio::sync::mpsc::UnboundedReceiver<String>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let mut buf = vec![0; 4096];
+                let n = socket.read(&mut buf).await.unwrap_or(0);
+                let request = String::from_utf8_lossy(&buf[..n]).into_owned();
+                let path = request.split_whitespace().nth(1).unwrap_or("").to_string();
+                let resource = |name: &str| serde_json::json!({"name": name, "namespaced": true});
+                let body = match path.as_str() {
+                    "/apis" => serde_json::json!({"groups": [{
+                        "name": "example.com",
+                        "versions": [
+                            {"groupVersion": "example.com/v2", "version": "v2"},
+                            {"groupVersion": "example.com/v1", "version": "v1"},
+                        ],
+                        "preferredVersion": {"groupVersion": "example.com/v2", "version": "v2"},
+                    }]}),
+                    "/apis/example.com/v2" => {
+                        let mut list = vec![resource("widgets")];
+                        if gears_served.load(std::sync::atomic::Ordering::SeqCst) {
+                            list.push(resource("gears"));
+                        }
+                        serde_json::json!({ "resources": list })
+                    }
+                    "/apis/example.com/v1" => serde_json::json!({
+                        "resources": [resource("widgets"), resource("gadgets")]
+                    }),
+                    _ => serde_json::json!({"metadata": {"name": "a"}, "items": []}),
+                }
+                .to_string();
+                let _ = tx.send(path);
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = socket.write_all(response.as_bytes()).await;
+            }
+        });
+        (base, rx)
+    }
+
+    fn drain(rx: &mut tokio::sync::mpsc::UnboundedReceiver<String>) -> Vec<String> {
+        std::iter::from_fn(|| rx.try_recv().ok()).collect()
+    }
+
+    /// A custom resource is stored under `<group with . as _>_<plural>`; its
+    /// REST path has the plural and the version discovery prefers, else one
+    /// that serves it (`ServerPreferredResources`,
+    /// `client-go/discovery/discovery_client.go:557-587`).
+    #[tokio::test]
+    async fn custom_resource_segments_resolve_through_discovery() {
+        let (base, mut requests) = discovery_server(Arc::default()).await;
+        let client = ApiClient::new(&base, true, None).unwrap();
+        let storage = ApiStorage::new(Arc::new(client));
+
+        let _: Value = storage
+            .get("/registry/example_com_widgets/ns/a")
+            .await
+            .unwrap();
+        let _: Vec<Value> = storage
+            .list("/registry/example_com_gadgets/")
+            .await
+            .unwrap();
+
+        let seen = drain(&mut requests);
+        for path in [
+            "/apis/example.com/v2/namespaces/ns/widgets/a",
+            "/apis/example.com/v1/gadgets",
+        ] {
+            assert!(
+                seen.iter().any(|s| s.split('?').next() == Some(path)),
+                "{path} not requested: {seen:?}"
+            );
+        }
+    }
+
+    /// The collector's REST mapper is reset every 30s
+    /// (`cmd/kube-controller-manager/app/controllermanager.go:517-519`), so a
+    /// resource served later is found.
+    #[tokio::test]
+    async fn discovery_is_reloaded_after_the_reset_period() {
+        let gears_served = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (base, mut requests) = discovery_server(gears_served.clone()).await;
+        let client = ApiClient::new(&base, true, None).unwrap();
+        let storage = ApiStorage::new(Arc::new(client));
+        let key = "/registry/example_com_gears/ns/a";
+
+        assert!(storage.get::<Value>(key).await.is_err());
+        gears_served.store(true, std::sync::atomic::Ordering::SeqCst);
+        drain(&mut requests);
+        // Within the period the answer is cached.
+        assert!(storage.get::<Value>(key).await.is_err());
+        assert_eq!(drain(&mut requests), Vec::<String>::new());
+
+        tokio::time::pause();
+        tokio::time::advance(std::time::Duration::from_secs(31)).await;
+        tokio::time::resume();
+        let _: Value = storage.get(key).await.unwrap();
+    }
+
+    /// A watch of a resource discovery does not serve yet ends once discovery
+    /// is due for a reload, so its consumer watches again.
+    #[tokio::test(start_paused = true)]
+    async fn watch_of_an_unserved_custom_resource_ends_at_the_reset() {
+        // Nothing listens on the discard port: discovery finds nothing.
+        let client = ApiClient::new("http://127.0.0.1:9", true, None).unwrap();
+        let storage = ApiStorage::new(Arc::new(client));
+        let mut watch = storage.watch("/registry/example_com_gears/").await.unwrap();
+        let started = tokio::time::Instant::now();
+        let end = tokio::time::timeout(std::time::Duration::from_secs(120), watch.next()).await;
+        assert!(matches!(end, Ok(None)), "watch did not end");
+        assert!(started.elapsed() >= std::time::Duration::from_secs(30));
+    }
+
+    /// Concurrent misses share one discovery load
+    /// (`DeferredDiscoveryRESTMapper.getDelegate` holds `initMu`), across the
+    /// per-controller views too.
+    #[tokio::test]
+    async fn concurrent_misses_load_discovery_once() {
+        let (base, mut requests) = discovery_server(Arc::default()).await;
+        let client = Arc::new(ApiClient::new(&base, true, None).unwrap());
+        let storage = ApiStorage::new(client.clone());
+        let view = storage.with_client(client);
+
+        let (a, b, c) = tokio::join!(
+            storage.get::<Value>("/registry/example_com_widgets/ns/a"),
+            view.get::<Value>("/registry/example_com_widgets/ns/b"),
+            storage.get::<Value>("/registry/example_com_gadgets/ns/c"),
+        );
+        a.unwrap();
+        b.unwrap();
+        c.unwrap();
+
+        let seen = drain(&mut requests);
+        assert_eq!(seen.iter().filter(|p| *p == "/apis").count(), 1, "{seen:?}");
+    }
 }

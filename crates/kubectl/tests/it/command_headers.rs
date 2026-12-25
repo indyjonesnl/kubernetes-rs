@@ -53,7 +53,7 @@ async fn start() -> (String, Seen) {
 
 async fn kubectl(server: &str, args: &[&str]) {
     let cache = tempfile::tempdir().unwrap();
-    tokio::process::Command::new(env!("CARGO_BIN_EXE_kubectl"))
+    tokio::process::Command::from(crate::kubectl())
         .args(["--server", server, "--cache-dir"])
         .arg(cache.path())
         .args(args)
@@ -85,7 +85,7 @@ async fn requests_carry_the_command_path_and_one_session_per_invocation() {
 #[tokio::test]
 async fn proxy_sends_no_command_headers() {
     let (url, seen) = start().await;
-    let mut proxy = tokio::process::Command::new(env!("CARGO_BIN_EXE_kubectl"))
+    let mut proxy = tokio::process::Command::from(crate::kubectl())
         .args(["--server", &url, "proxy", "--port=0"])
         .env("KUBECONFIG", "/nonexistent")
         .stdout(std::process::Stdio::piped())

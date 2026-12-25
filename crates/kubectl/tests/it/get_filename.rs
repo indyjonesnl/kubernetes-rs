@@ -4,7 +4,6 @@
 
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
-use std::process::Command;
 use std::sync::{Arc, Mutex};
 
 /// Serves discovery and every ConfigMap asked for by name; returns the targets
@@ -104,7 +103,7 @@ fn get(args: &[&str]) -> (bool, String, String, Vec<String>) {
         ),
     )
     .unwrap();
-    let out = Command::new(env!("CARGO_BIN_EXE_kubectl"))
+    let out = crate::kubectl()
         .current_dir(dir.path())
         .args(["--server", &url, "--cache-dir", "cache", "get"])
         .args(args)
@@ -169,7 +168,7 @@ fn a_kustomization_is_built_first() {
         "resources:\n- cm.yaml\n",
     )
     .unwrap();
-    let out = Command::new(env!("CARGO_BIN_EXE_kubectl"))
+    let out = crate::kubectl()
         .args(["--server", &url, "--cache-dir"])
         .arg(dir.path().join("cache"))
         .args(["get", "-o", "name", "-k"])

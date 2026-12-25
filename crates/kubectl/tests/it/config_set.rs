@@ -5,7 +5,6 @@
 use base64::Engine;
 use kubernetes_rs_client::kubeconfig::KubeConfig;
 use std::path::PathBuf;
-use std::process::Command;
 
 const CONFIG: &str = "apiVersion: v1
 kind: Config
@@ -47,7 +46,7 @@ impl Config {
 
     /// (success, stdout, stderr) of `kubectl config <args>`.
     fn run(&self, args: &[&str]) -> (bool, String, String) {
-        let out = Command::new(env!("CARGO_BIN_EXE_kubectl"))
+        let out = crate::kubectl()
             .arg("config")
             .args(args)
             .arg(format!("--kubeconfig={}", self.path().display()))

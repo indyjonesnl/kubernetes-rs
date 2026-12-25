@@ -2,7 +2,6 @@
 //! the object (`cmd/wait/delete.go:40-112`) instead of polling it.
 
 use std::io::{Read, Write};
-use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -126,7 +125,7 @@ fn never_deleted(method: &str, target: &str) -> Reply {
 fn delete(respond: fn(&str, &str) -> Reply, extra: &[&str]) -> (bool, String, String, Vec<String>) {
     let (url, seen) = spawn_server(respond);
     let cache = tempfile::tempdir().unwrap();
-    let out = Command::new(env!("CARGO_BIN_EXE_kubectl"))
+    let out = crate::kubectl()
         .args(["--server", &url, "--cache-dir"])
         .arg(cache.path())
         .args(["delete", "pod", "web", "--wait"])

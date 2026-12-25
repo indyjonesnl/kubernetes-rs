@@ -17,7 +17,7 @@ async fn run(kuberc: &str, env: &[(&str, &str)], args: &[&str]) -> Output {
          command: \"true\", interactiveMode: Never}}}]\n",
     )
     .unwrap();
-    let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_kubectl"));
+    let mut command = tokio::process::Command::from(crate::kubectl());
     command
         .args(args)
         .env_remove("KUBECTL_KUBERC")
@@ -118,7 +118,7 @@ async fn kuberc_command(initial: &str, args: &[&str]) -> (Output, String) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("kuberc");
     std::fs::write(&path, initial).unwrap();
-    let out = tokio::process::Command::new(env!("CARGO_BIN_EXE_kubectl"))
+    let out = tokio::process::Command::from(crate::kubectl())
         .args(["alpha", "kuberc"])
         .args(args)
         .env_remove("KUBECTL_KUBERC")
@@ -280,7 +280,7 @@ async fn view_offers_to_write_a_missing_default_file() {
     use tokio::io::AsyncWriteExt;
     for (answer, written) in [("y\n", true), ("n\n", false), ("\n", false)] {
         let home = tempfile::tempdir().unwrap();
-        let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_kubectl"))
+        let mut child = tokio::process::Command::from(crate::kubectl())
             .args(["alpha", "kuberc", "view"])
             .env_remove("KUBECTL_KUBERC")
             .env_remove("KUBERC")

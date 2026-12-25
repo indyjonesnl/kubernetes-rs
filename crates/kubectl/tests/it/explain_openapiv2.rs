@@ -4,7 +4,6 @@
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
-use std::process::Command;
 use std::sync::{Arc, Mutex};
 
 #[derive(Debug, Clone)]
@@ -105,7 +104,7 @@ fn respond(_: usize, sent: &Sent) -> (&'static str, Value) {
 
 fn explain(url: &str, extra: &[&str]) -> (bool, String, String) {
     let dir = tempfile::tempdir().unwrap();
-    let out = Command::new(env!("CARGO_BIN_EXE_kubectl"))
+    let out = crate::kubectl()
         .args(["--server", url, "--cache-dir"])
         .arg(dir.path())
         .args(["explain", "configmaps"])

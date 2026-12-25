@@ -28,7 +28,7 @@ async fn kubectl(files: &[(&str, &str)], editor: &str, args: &[&str]) -> Run {
         std::fs::write(dir.path().join(name), content).unwrap();
     }
     std::fs::write(dir.path().join("editor.sh"), editor).unwrap();
-    let out = tokio::process::Command::new(env!("CARGO_BIN_EXE_kubectl"))
+    let out = tokio::process::Command::from(crate::kubectl())
         .current_dir(dir.path())
         .args(["--server", &url, "--cache-dir", "cache"])
         .args(args)

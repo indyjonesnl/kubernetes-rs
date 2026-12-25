@@ -5,7 +5,7 @@
 
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
-use std::process::{Command, Output};
+use std::process::Output;
 use std::sync::{Arc, Mutex};
 
 /// (method, path?query, body)
@@ -119,7 +119,7 @@ fn spawn_server() -> (String, Seen) {
 
 fn set(url: &str, args: &[&str]) -> Output {
     let home = tempfile::tempdir().unwrap();
-    Command::new(env!("CARGO_BIN_EXE_kubectl"))
+    crate::kubectl()
         .args(["--server", url, "set"])
         .args(args)
         .env("KUBECONFIG", "/nonexistent")
@@ -312,7 +312,7 @@ fn selector_records_the_command() {
 /// A subcommand's own `--user` is not the kubeconfig user.
 #[test]
 fn create_rolebinding_user_is_not_the_kubeconfig_user() {
-    let out = Command::new(env!("CARGO_BIN_EXE_kubectl"))
+    let out = crate::kubectl()
         .args([
             "--server",
             "http://127.0.0.1:1",
@@ -346,7 +346,7 @@ fn a_leading_user_flag_is_the_subject() {
         ][..],
     ] {
         seen.lock().unwrap().clear();
-        let out = Command::new(env!("CARGO_BIN_EXE_kubectl"))
+        let out = crate::kubectl()
             .args(["--server", &url])
             .args(args)
             .env("KUBECONFIG", "/nonexistent")

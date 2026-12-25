@@ -3,7 +3,7 @@
 
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
-use std::process::{Command, Output};
+use std::process::Output;
 use std::sync::{Arc, Mutex};
 
 /// `(request target, body)` of every POST.
@@ -85,7 +85,7 @@ fn create_from(manifest: &str, editor: &str, args: &[&str]) -> (Output, Vec<(Str
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("cm.yaml");
     std::fs::write(&file, manifest).unwrap();
-    let out = Command::new(env!("CARGO_BIN_EXE_kubectl"))
+    let out = crate::kubectl()
         .args(["--server", &url, "create", "-f"])
         .arg(&file)
         .args(args)

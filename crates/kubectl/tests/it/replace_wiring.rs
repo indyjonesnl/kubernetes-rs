@@ -960,7 +960,7 @@ async fn force_poll_waits_for_a_recreated_object_to_go() {
 
 /// Run the `kubectl` binary against `m`: (success, stdout, stderr).
 async fn kubectl(m: &Mock, args: &[&str]) -> (bool, String, String) {
-    let out = tokio::process::Command::new(env!("CARGO_BIN_EXE_kubectl"))
+    let out = tokio::process::Command::from(crate::kubectl())
         .env("KUBECONFIG", "/dev/null")
         .arg("--server")
         .arg(&m.url)

@@ -2,7 +2,6 @@
 //! (`cmd/get/get.go` `watch`; cli-runtime `resource/builder.go`
 //! `RequestChunksOf`).
 use std::io::{Read, Write};
-use std::process::Command;
 use std::sync::{Arc, Mutex};
 
 /// Serves `respond` for every request and records the request targets.
@@ -33,7 +32,7 @@ fn spawn_server(respond: fn(&str) -> (u16, String)) -> (String, Arc<Mutex<Vec<St
 /// Runs the kubectl binary against `url`.
 fn kubectl(url: &str, args: &[&str]) -> (bool, String, String) {
     let cache = tempfile::tempdir().unwrap();
-    let out = Command::new(env!("CARGO_BIN_EXE_kubectl"))
+    let out = crate::kubectl()
         .args(["--server", url, "--cache-dir"])
         .arg(cache.path())
         .args(args)

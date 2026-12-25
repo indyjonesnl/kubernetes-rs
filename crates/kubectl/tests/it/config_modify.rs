@@ -5,7 +5,6 @@
 
 use kubernetes_rs_client::kubeconfig::KubeConfig;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 const A: &str = "apiVersion: v1
 kind: Config
@@ -66,7 +65,7 @@ impl Files {
             .iter()
             .map(|n| self.path(n).display().to_string())
             .collect();
-        let out = Command::new(env!("CARGO_BIN_EXE_kubectl"))
+        let out = crate::kubectl()
             .arg("config")
             .args(args)
             .env("KUBECONFIG", list.join(":"))

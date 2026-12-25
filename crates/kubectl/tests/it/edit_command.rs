@@ -5,7 +5,6 @@
 
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
-use std::process::Command;
 use std::sync::{Arc, Mutex};
 
 const APPLIED: &str = "kubectl.kubernetes.io/last-applied-configuration";
@@ -154,7 +153,7 @@ fn kubectl_failing(fail: Option<u16>, sed: &str, args: &[&str]) -> Run {
     std::fs::write(&editor, script).unwrap();
     std::fs::set_permissions(&editor, std::fs::Permissions::from_mode(0o755)).unwrap();
     let (url, sent) = spawn_server(fail);
-    let out = Command::new(env!("CARGO_BIN_EXE_kubectl"))
+    let out = crate::kubectl()
         .args(["--server", &url])
         .args(args)
         // The fake server has no OpenAPI to validate against.

@@ -4,7 +4,7 @@
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
-use std::process::{Command, Output};
+use std::process::Output;
 use std::sync::{Arc, Mutex};
 
 const CM: &str = "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: a\n";
@@ -103,7 +103,7 @@ fn apply_manifest(url: &str, manifest: &str, extra: &[&str]) -> Output {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("cm.yaml");
     std::fs::write(&file, manifest).unwrap();
-    Command::new(env!("CARGO_BIN_EXE_kubectl"))
+    crate::kubectl()
         .args(["--server", url, "--cache-dir"])
         .arg(dir.path().join("cache"))
         .args(["apply", "-f"])

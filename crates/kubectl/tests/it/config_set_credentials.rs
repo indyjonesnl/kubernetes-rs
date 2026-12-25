@@ -4,7 +4,6 @@
 
 use base64::Engine;
 use kubernetes_rs_client::kubeconfig::{KubeConfig, User};
-use std::process::Command;
 
 struct Config {
     dir: tempfile::TempDir,
@@ -30,7 +29,7 @@ impl Config {
 
     /// (success, stdout, stderr) of `kubectl config set-credentials <args>`.
     fn run(&self, args: &[&str]) -> (bool, String, String) {
-        let out = Command::new(env!("CARGO_BIN_EXE_kubectl"))
+        let out = crate::kubectl()
             .args(["config", "set-credentials"])
             .args(args)
             .arg("--kubeconfig=config")

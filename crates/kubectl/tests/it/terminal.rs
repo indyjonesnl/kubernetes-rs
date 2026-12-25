@@ -144,7 +144,7 @@ async fn finish(mut ws: WebSocketStream<TcpStream>) {
 }
 
 fn kubectl(url: &str, args: &[&str]) -> tokio::process::Command {
-    let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_kubectl"));
+    let mut command = tokio::process::Command::from(crate::kubectl());
     command
         .args(["--server", url, "exec", "p"])
         .args(args)
@@ -214,7 +214,7 @@ async fn attach_it_nudges_the_size() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let (_master, slave) = pty(80, 24);
-    let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_kubectl"))
+    let mut child = tokio::process::Command::from(crate::kubectl())
         .args(["--server", &url, "attach", "p", "-it"])
         .env("KUBECONFIG", "/nonexistent")
         .stdin(Stdio::from(slave.try_clone().unwrap()))

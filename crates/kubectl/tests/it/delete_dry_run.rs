@@ -1,7 +1,6 @@
 //! `kubectl delete --dry-run` (`delete.go` `DeleteResult`, release-1.35).
 
 use std::io::{Read, Write};
-use std::process::Command;
 use std::sync::{Arc, Mutex};
 
 /// Returns the URL and the log of `"METHOD target"` lines for configmaps.
@@ -48,7 +47,7 @@ fn spawn_server() -> (String, Arc<Mutex<Vec<String>>>) {
 fn only_a_real_or_server_dry_run_delete_is_sent() {
     let (url, log) = spawn_server();
     let delete = |flag: &str| {
-        let out = Command::new(env!("CARGO_BIN_EXE_kubectl"))
+        let out = crate::kubectl()
             // `--wait=false`: a request sent by mistake fails the test instead
             // of waiting for a deletion the mock never performs.
             .args([

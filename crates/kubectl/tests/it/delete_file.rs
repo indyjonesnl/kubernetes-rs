@@ -3,7 +3,6 @@
 //! `--ignore-not-found` and `--timeout` apply (`cmd/delete/delete.go`).
 
 use std::io::{Read, Write};
-use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -125,7 +124,7 @@ fn delete(respond: fn(&str, &str) -> Reply, extra: &[&str]) -> (bool, String, St
     let cache = tempfile::tempdir().unwrap();
     let manifest = cache.path().join("pod.yaml");
     std::fs::write(&manifest, MANIFEST).unwrap();
-    let out = Command::new(env!("CARGO_BIN_EXE_kubectl"))
+    let out = crate::kubectl()
         .args(["--server", &url, "--cache-dir"])
         .arg(cache.path().join("cache"))
         .args(["delete", "-f"])

@@ -3,7 +3,6 @@
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
-use std::process::Command;
 
 fn executable(dir: &Path, name: &str, script: &str) {
     let path = dir.join(name);
@@ -24,7 +23,7 @@ fn plugins() -> tempfile::TempDir {
 }
 
 fn complete(path: &Path, words: &[&str]) -> String {
-    let out = Command::new(env!("CARGO_BIN_EXE_kubectl"))
+    let out = crate::kubectl()
         .arg("__complete")
         .args(words)
         .env("PATH", path)

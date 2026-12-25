@@ -4,7 +4,6 @@
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
-use std::process::Command;
 
 /// A plugin that prints its own name and arguments.
 fn plugin(dir: &Path, name: &str) {
@@ -14,7 +13,7 @@ fn plugin(dir: &Path, name: &str) {
 }
 
 fn kubectl(path: &Path, args: &[&str]) -> (Option<i32>, String, String) {
-    let out = Command::new(env!("CARGO_BIN_EXE_kubectl"))
+    let out = crate::kubectl()
         .args(args)
         .env("PATH", path)
         .env("KUBECONFIG", "/nonexistent")

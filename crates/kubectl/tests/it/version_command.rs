@@ -2,7 +2,6 @@
 //! `--match-server-version` flag (cmd/util/kubectl_match_version.go).
 
 use std::io::{Read, Write};
-use std::process::Command;
 
 const SAME: &str = r#"{"major":"1","minor":"35","gitVersion":"v1.35.0","gitCommit":"kubernetes-rs-v0.1.0","gitTreeState":"clean"}"#;
 const SKEWED: &str =
@@ -36,7 +35,7 @@ fn spawn_server(version: &'static str) -> String {
 }
 
 fn run(server: &str, args: &[&str]) -> (bool, String, String) {
-    let out = Command::new(env!("CARGO_BIN_EXE_kubectl"))
+    let out = crate::kubectl()
         .args(["--server", server])
         .args(args)
         .env("KUBECONFIG", "/nonexistent")

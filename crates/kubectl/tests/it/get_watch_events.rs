@@ -2,7 +2,6 @@
 //! `Validate` :316, `watch` :635-708).
 
 use std::io::{Read, Write};
-use std::process::Command;
 
 /// Two changes, then the error event a server ends a watch with.
 const EVENTS: &str = concat!(
@@ -44,7 +43,7 @@ fn run(args: &[&str]) -> (bool, String, String) {
         }
     });
     let cache = tempfile::tempdir().unwrap();
-    let out = Command::new(env!("CARGO_BIN_EXE_kubectl"))
+    let out = crate::kubectl()
         .args(["--server", &url, "--cache-dir"])
         .arg(cache.path())
         .args(["get", "pods"])

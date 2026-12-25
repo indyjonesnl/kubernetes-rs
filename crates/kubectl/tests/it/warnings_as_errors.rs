@@ -3,7 +3,6 @@
 //! stderr (the default `WarningWriter`, cmd.go:166, :182).
 
 use std::io::{Read, Write};
-use std::process::Command;
 
 fn spawn_server() -> String {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -28,7 +27,7 @@ fn spawn_server() -> String {
 }
 
 fn run(server: &str, extra: &[&str]) -> (bool, String) {
-    let out = Command::new(env!("CARGO_BIN_EXE_kubectl"))
+    let out = crate::kubectl()
         .args(["--server", server])
         .args(extra)
         .arg("version")

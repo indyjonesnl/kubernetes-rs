@@ -479,7 +479,7 @@ fn cp_exits_with_the_remote_status() {
     let local = dir.join("f.txt");
     std::fs::write(&local, "data").unwrap();
     let kubectl = |args: &[&str]| {
-        std::process::Command::new(env!("CARGO_BIN_EXE_kubectl"))
+        crate::kubectl()
             .args(["--server", &url, "-n", "ns", "cp"])
             .args(args)
             .env("KUBECONFIG", "/nonexistent")

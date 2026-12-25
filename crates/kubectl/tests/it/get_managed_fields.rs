@@ -3,7 +3,6 @@
 //! genericclioptions/json_yaml_flags.go:74 `OmitManagedFieldsPrinter`).
 
 use std::io::{Read, Write};
-use std::process::Command;
 
 const POD: &str = r#"{"apiVersion":"v1","kind":"Pod","metadata":{"name":"web","namespace":"default","managedFields":[{"manager":"m1","operation":"Update"}]}}"#;
 
@@ -41,7 +40,7 @@ fn spawn_server() -> String {
 }
 
 fn get(server: &str, args: &[&str]) -> String {
-    let out = Command::new(env!("CARGO_BIN_EXE_kubectl"))
+    let out = crate::kubectl()
         .args(["--server", server, "get"])
         .args(args)
         .env("KUBECONFIG", "/nonexistent")

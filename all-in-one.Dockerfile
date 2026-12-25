@@ -45,7 +45,7 @@ FROM rust:1.100.1 AS builder
 # hit the BuildKit cache mount below. Shares cache id `sccache-kubernetes-rs`
 # with services.Dockerfile so a build of any of
 # them warms the cache for the others.
-ARG SCCACHE_VERSION=v0.8.2
+ARG SCCACHE_VERSION=v0.23.0
 # TARGETARCH (amd64 | arm64) is injected by BuildKit; map it to sccache's
 # release triple so this Dockerfile builds multi-arch.
 ARG TARGETARCH

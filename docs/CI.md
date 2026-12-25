@@ -108,10 +108,10 @@ source build or another tag. `image-tag=local` (or `""` for the bring-up action)
 explicit request to compile from source. Passing a moving tag such as `main` still works
 but logs a warning.
 
-**Pull requests** run source-level validation only (fmt, clippy, nextest, kubeconform,
-`image-tag=local` builds on request). PR code never receives `packages: write`; images
-are published only from pushes to `main` / dispatches, so a fork cannot write into the
-`ghcr.io/indyjonesnl/kubernetes-rs` namespace.
+**Pull requests** run source-level validation (fmt, clippy, nextest, kubeconform) by
+default. The images of a PR head are built only on request, see
+[Images of a pull request](#images-of-a-pull-request). `publish-images.yml` itself
+publishes only from `main`.
 
 **Cargo compilations that remain, and why:**
 
@@ -123,8 +123,55 @@ are published only from pushes to `main` / dispatches, so a fork cannot write in
 | `all-in-one-musl.Dockerfile`, `release-binaries.Dockerfile` | shipped `release` profile on musl with `mimalloc` (different target and profile) |
 | `rhino.Dockerfile` | builds the pinned external rhino repo, not this workspace |
 
-The BuildKit layer cache (`type=gha`, scoped per architecture) only speeds the `binaries`
-build up; it is an optimization, never the artifact identity.
+The BuildKit layer cache (`binaries-buildcache:<arch>` on GHCR, written only by
+`publish-images.yml`) only speeds the `binaries` build up; it is an optimization, never the artifact identity.
+
+## Images of a pull request
+
+`pr-images.yml` builds the conformance-stack images of a PR **head commit** (not the merge
+ref), linux/amd64 only, so that the image-based legs can test exactly that code before it
+merges. It is opt-in, because a cold build takes about 30 minutes:
+
+1. Add the `image-tests` label to the PR. While the label is there, every push builds the
+   new head and cancels the previous build. Remove the label to stop that and to cancel a
+   running build. A PR with merge conflicts starts no run, so cancel its build by hand.
+2. The images are pushed as `pr-<number>-<full head sha>`. The `verify` job pulls them
+   without credentials, checks that their revision label is the PR head, and prints the
+   commands for step 3 in its summary.
+3. Dispatch a leg from the PR branch with that tag:
+
+   ```bash
+   gh workflow run conformance-sig-node.yml --ref <branch> -f image-tag=pr-<number>-<sha>
+   gh workflow run node-conformance.yml     --ref <branch> -f image-tag=pr-<number>-<sha>
+   gh workflow run vanilla-swap-kubelet.yml --ref <branch> -f image-tag=pr-<number>-<sha>
+   ```
+
+   The leg takes the commit from the tag and fails if an image was built from another one
+   (`scripts/ci/verify-image-tag.sh`). A run on PR images never updates a badge.
+
+The branch must contain `scripts/ci/push-pr-images.sh`; rebase an older one first.
+
+**Tags.** A PR image is never tagged `main`, `latest` or `sha-<sha>`: the last one is the
+write-once identity of a commit on `main`, and a PR head can become such a commit later.
+`scripts/ci/pr-image-tag.sh` computes the tag and is the guard: `push-pr-images.sh`, the only
+thing that pushes, passes it every ref of the resolved bake plan. PR builds read `main`'s
+`binaries-buildcache` and never write it.
+
+**Permissions.** The workflow runs on `pull_request`, and the jobs with `packages: write` run
+only when the PR branch is in this repository. A fork PR gets no images and no write token;
+testing one means pushing its commits to a branch here after reading them. The guard
+protects against mistakes, not against someone with write access to the repository: they can
+change the workflow in their own branch.
+
+**Cleanup.** When a PR that ever had the label closes, the `cleanup` job deletes the package
+versions whose tags all start with `pr-<that number>-`
+(`scripts/ci/cleanup-pr-images.sh`). It keeps a version that has any other tag, and every
+untagged version, because those can be parts of `main`'s multi-arch manifests. GitHub starts
+no `pull_request` run for a PR with merge conflicts, so closing such a PR skips the cleanup;
+run the script by hand then (without `DRY_RUN`). To see what it would delete: `DRY_RUN=1 OWNER=<owner> bash scripts/ci/cleanup-pr-images.sh run <number>`.
+
+`scripts/tests/test-pr-images.sh` covers the guard, the push, the cleanup selection and the
+rules above.
 
 ## Manifest validation (kubeconform)
 

@@ -56,7 +56,7 @@ done
 # published by .github/workflows/publish-images.yml (e.g. main, sha-<sha>).
 # An explicit tag is hard-required: a failed pull is an error (no fallback to a
 # local build or another tag). `local` or empty = build from source. sha-<sha>
-# tags are verified against the org.opencontainers.image.revision label.
+# and pr-<number>-<sha> (pr-images.yml) tags are verified against the org.opencontainers.image.revision label.
 UP_BUILD_FLAG="--build"
 # `local` is the explicit request for a source build (same sentinel as
 # conformance-target.yml); an empty tag is the same thing.
@@ -83,14 +83,10 @@ if [ -n "${KUBERNETES_RS_IMAGE_TAG:-}" ]; then
     COMPOSE_FILES="${COMPOSE_FILES} -f ${GHCR_OVERLAY}"
     UP_BUILD_FLAG="--no-build"
     echo "Using prebuilt images: tag=${KUBERNETES_RS_IMAGE_TAG}"
-    if [[ "${KUBERNETES_RS_IMAGE_TAG}" == sha-* ]]; then
-        # Prove the pulled images were built from the commit the tag names.
-        # shellcheck disable=SC2086
-        mapfile -t pulled < <(${CONTAINER_RUNTIME} compose ${COMPOSE_FILES} config --images | grep '^ghcr.io/indyjonesnl/kubernetes-rs/' | sort -u)
-        bash "${PROJECT_ROOT}/scripts/ci/verify-image-revision.sh" "${KUBERNETES_RS_IMAGE_TAG#sha-}" "${pulled[@]}"
-    else
-        echo "WARNING: image tag ${KUBERNETES_RS_IMAGE_TAG} is a MOVING tag; it does not identify the commit under test (use sha-<full-sha>)." >&2
-    fi
+    # Prove the pulled images were built from the commit the tag names.
+    # shellcheck disable=SC2086
+    mapfile -t pulled < <(${CONTAINER_RUNTIME} compose ${COMPOSE_FILES} config --images | grep '^ghcr.io/indyjonesnl/kubernetes-rs/' | sort -u)
+    bash "${PROJECT_ROOT}/scripts/ci/verify-image-tag.sh" "${KUBERNETES_RS_IMAGE_TAG}" "${pulled[@]}"
 fi
 
 # shellcheck disable=SC2086

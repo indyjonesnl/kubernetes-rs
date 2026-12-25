@@ -81,6 +81,14 @@ on:
       - 'crates/*/benches/**'
       - 'scripts/tests/test-packaging-no-cargo.sh'
       - 'scripts/ci/verify-image-revision.sh'
+      # images of a pull request: tag guard, push wrapper, cleanup selection
+      - 'scripts/ci/verify-image-tag.sh'
+      - 'scripts/ci/pr-image-tag.sh'
+      - 'scripts/ci/push-pr-images.sh'
+      - 'scripts/ci/cleanup-pr-images.sh'
+      - 'scripts/tests/test-pr-images.sh'
+      - 'scripts/tests/fixtures/ghcr-versions.json'
+      - '.github/workflows/pr-images.yml'
       - 'scripts/tests/test-dockerfile-multiarch.sh'
       - 'scripts/tests/test-dockerfile-kube-symlinks.sh'
       - 'scripts/tests/test-kubelet-image-mount-deps.sh'
@@ -160,6 +168,8 @@ jobs:
         run: bash scripts/tests/test-dockerfile-crate-enumeration.sh
       - name: Runtime images package from `binaries` without cargo
         run: bash scripts/tests/test-packaging-no-cargo.sh
+      - name: PR images (tag guard, push plan, cleanup selection)
+        run: bash scripts/tests/test-pr-images.sh
       # Multi-arch guard: no hardcoded-arch release downloads, and the static
       # musl image (#1041) stays arch-neutral + built for both arches. This
       # test existed but was wired into no workflow at all.

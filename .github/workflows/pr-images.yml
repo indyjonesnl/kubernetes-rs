@@ -1,0 +1,173 @@
+name: PR images
+
+# Build the conformance-stack images of a pull request HEAD, so that the
+# image-based legs (conformance-*, vanilla-swap-*, node-conformance) can run on
+# exactly that code before it merges (#5386). See docs/CI.md "Images of a pull
+# request".
+#
+# Opt-in: a cold build takes about 30 minutes, so nothing happens until the PR
+# has the `image-tests` label. While it has the label, each push builds the new
+# head and cancels the build of the previous one.
+#
+# Rules this file must keep (scripts/tests/test-pr-images.sh checks them):
+#   * `pull_request`, never `pull_request_target`. Jobs that get
+#     `packages: write` run only for branches of this repository; a fork PR gets
+#     no images.
+#   * The only tag is pr-<number>-<full head sha>[-<arch>], and every push goes
+#     through scripts/ci/push-pr-images.sh, which refuses any other tag.
+#     publish-images.yml alone owns `main` and `sha-<sha>`.
+#   * main's build cache is read, never written.
+
+on:
+  pull_request:
+    types: [labeled, unlabeled, synchronize, reopened, closed]
+
+permissions:
+  contents: read
+
+# One run per PR; a newer head, or closing the PR, cancels a running build. The
+# cleanup shares the group so that it starts only after a cancelled build has
+# stopped pushing. Removing `image-tests` cancels too. Adding or removing an
+# unrelated label must not cancel a build, and no label change on a closed PR
+# may cancel its cleanup: those events get a group of their own.
+concurrency:
+  group: pr-images-${{ github.event.pull_request.number }}-${{ (github.event.action == 'labeled' || github.event.action == 'unlabeled') && (github.event.label.name != 'image-tests' || github.event.pull_request.state == 'closed') && github.run_id || 'build' }}
+  cancel-in-progress: true
+
+env:
+  IMAGE_PREFIX: ghcr.io/indyjonesnl/kubernetes-rs
+
+jobs:
+  build:
+    name: build + push PR images (amd64)
+    if: >-
+      github.event.action != 'unlabeled' &&
+      github.event.pull_request.state == 'open' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      contains(github.event.pull_request.labels.*.name, 'image-tests') &&
+      (github.event.action != 'labeled' || github.event.label.name == 'image-tests')
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      tag: ${{ steps.push.outputs.tag }}
+    env:
+      BUILDKIT_PROGRESS: plain
+      # See publish-images.yml: no sccache backend is reachable from here, and
+      # compose needs a non-empty volume path even for a build.
+      USE_SCCACHE: "0"
+      KUBELET_VOLUMES_PATH: ${{ github.workspace }}/.kubernetes-rs/volumes
+      COMPOSE_PROFILES: build
+    steps:
+      # The head commit itself, not the merge ref pull_request checks out by
+      # default: the tag and the revision label name this commit.
+      - name: Checkout PR head
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build + push pr-<number>-<head sha>
+        id: push
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: bash scripts/ci/push-pr-images.sh
+
+  # Without credentials, as the legs will: proves the tag is pullable and that
+  # every image was built from the PR head.
+  verify:
+    name: verify PR images
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout PR head
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+
+      - name: Pull + verify the revision of every image
+        env:
+          TAG: ${{ needs.build.outputs.tag }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          bash scripts/ci/pr-image-tag.sh guard "$TAG"
+          images=()
+          for pkg in $(bash scripts/ci/pr-image-tag.sh packages); do
+            # A scratch image that no leg pulls.
+            [ "$pkg" != binaries ] || continue
+            docker pull --quiet "$IMAGE_PREFIX/$pkg:$TAG"
+            images+=("$IMAGE_PREFIX/$pkg:$TAG")
+          done
+          bash scripts/ci/verify-image-revision.sh "$HEAD_SHA" "${images[@]}"
+
+      - name: Say how to run the legs on these images
+        env:
+          TAG: ${{ needs.build.outputs.tag }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+        run: |
+          set -euo pipefail
+          {
+            echo "### PR images: \`$TAG\`"
+            echo '~~~bash'
+            for wf in conformance-sig-node node-conformance vanilla-swap-kubelet; do
+              printf 'gh workflow run %s.yml --ref %q -f image-tag=%s\n' "$wf" "$HEAD_REF" "$TAG"
+            done
+            echo '~~~'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  cleanup:
+    name: delete the images of a closed PR
+    if: >-
+      github.event.action == 'closed' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+      pull-requests: read
+    steps:
+      # The label may have been removed since the build, so ask the PR's history.
+      # Without this every closed PR would page through all package versions.
+      - name: Did this PR ever have the image-tests label?
+        id: labeled
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          n=$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/events?per_page=100" \
+                --jq '.[] | select(.event == "labeled" and .label.name == "image-tests") | .id' | wc -l)
+          echo "count=$n" >> "$GITHUB_OUTPUT"
+
+      # Reviewed code decides what is deleted, not the PR's copy of it.
+      - name: Checkout the default branch
+        if: steps.labeled.outputs.count != '0'
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      - name: Delete versions tagged only pr-<this number>-*
+        if: steps.labeled.outputs.count != '0'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OWNER: ${{ github.repository_owner }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: bash scripts/ci/cleanup-pr-images.sh run "$PR_NUMBER"

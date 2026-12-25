@@ -118,6 +118,27 @@ jobs:
           kubectl version --client || true
           hydrophone version || true
 
+      - name: Verify the image revision
+        # sha-<sha> and pr-<number>-<sha> tags name a commit; prove the images
+        # were built from it. Removed again afterwards: vanilla-swap-run.sh
+        # side-loads an image it finds in the host docker (a local build), and
+        # CI must keep testing the registry pull.
+        env:
+          MODULE: ${{ inputs.module }}
+          IMAGE_TAG: ${{ inputs.image-tag || format('sha-{0}', github.sha) }}
+        run: |
+          set -euo pipefail
+          pkgs=("$MODULE")
+          # The kubelet leg also runs our CRI runtime and kube-proxy images.
+          if [ "$MODULE" = kubelet ]; then pkgs+=(containerd kube-proxy); fi
+          images=()
+          for pkg in "${pkgs[@]}"; do
+            images+=("ghcr.io/indyjonesnl/kubernetes-rs/$pkg:$IMAGE_TAG")
+          done
+          for image in "${images[@]}"; do docker pull --quiet "$image"; done
+          bash scripts/ci/verify-image-tag.sh "$IMAGE_TAG" "${images[@]}"
+          docker rmi "${images[@]}" >/dev/null
+
       - name: Isolate module '${{ inputs.module }}' in a vanilla cluster
         env:
           MODULE: ${{ inputs.module }}
@@ -171,7 +192,7 @@ jobs:
         #
         # `main` only: the README badge reports main's state, so a run on a
         # branch must not overwrite it (#1835).
-        if: ${{ always() && inputs.publish-badge && inputs.focus == '' && github.ref == 'refs/heads/main' }}
+        if: ${{ always() && inputs.publish-badge && inputs.focus == '' && !startsWith(inputs.image-tag, 'pr-') && github.ref == 'refs/heads/main' }}
         continue-on-error: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

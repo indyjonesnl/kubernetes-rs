@@ -24,7 +24,8 @@ inputs:
   image-tag:
     description: >-
       GHCR image tag to pull instead of building locally. Use the immutable
-      sha-<full-git-sha> tag: the pulled images are then verified against the
+      sha-<full-git-sha> tag, or pr-<number>-<full head sha> for the images of a
+      pull request (pr-images.yml): the pulled images are then verified against the
       org.opencontainers.image.revision label. A pull failure is a hard error
       (no fallback to a source build or to another tag). Empty = explicit
       request for a local source build.
@@ -182,23 +183,11 @@ runs:
             echo "KUBERNETES_RS_IMAGE_TAG=$IMAGE_TAG" >> "$GITHUB_ENV"
             echo "CONTROL_PLANE_IMAGE_REGISTRY=ghcr.io/indyjonesnl/kubernetes-rs" >> "$GITHUB_ENV"
             echo "using prebuilt images: tag=$IMAGE_TAG"
-            # Prove the pulled images are the commit the tag names. sha-<full>
-            # tags are checked against the label; mutable tags (main, musl, ...)
-            # are allowed only when a caller asks for them explicitly and are
-            # reported loudly because they do not identify the code under test.
+            # Prove the pulled images are the commit the tag names: sha-<sha>
+            # (main) and pr-<number>-<sha> (a PR head) are checked against the
+            # revision label; a moving tag (main, musl, ...) only warns.
             mapfile -t pulled < <(docker compose -f "$COMPOSE_STACK" -f compose.ghcr.yml --profile build config --images | grep '^ghcr.io/indyjonesnl/kubernetes-rs/' | sort -u)
-            if [[ "$IMAGE_TAG" == sha-* ]]; then
-              bash scripts/ci/verify-image-revision.sh "${IMAGE_TAG#sha-}" "${pulled[@]}"
-              {
-                echo "### Artifact identity"
-                echo "Expected commit: \`${IMAGE_TAG#sha-}\`"
-                for i in "${pulled[@]}"; do
-                  echo "- \`$i\` -> \`$(docker image inspect "$i" -f '{{ index .RepoDigests 0 }}')\`"
-                done
-              } >> "$GITHUB_STEP_SUMMARY"
-            else
-              echo "::warning::image-tag=$IMAGE_TAG is a MOVING tag: it does not identify the commit under test. Use sha-<full-sha>."
-            fi
+            bash scripts/ci/verify-image-tag.sh "$IMAGE_TAG" "${pulled[@]}"
             exit 0
           fi
           # Pull failed. An explicit image-tag is a request for THAT artifact:

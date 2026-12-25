@@ -72,7 +72,7 @@ mod tests {
         assert!(text.contains('\0'));
         let (s, _, text) = call(app.clone(), Method::GET, "/debug/pprof/symbol", "").await;
         assert_eq!(s, StatusCode::OK);
-        assert!(text.contains("num_symbols: 0"));
+        assert!(text.contains("num_symbols: 1"));
         let (s, _, _) = call(app.clone(), Method::GET, "/debug/pprof/profile", "").await;
         assert_eq!(s, StatusCode::NOT_IMPLEMENTED);
         let (s, _, _) = call(app.clone(), Method::GET, "/debug/pprof/trace", "").await;
@@ -143,11 +143,11 @@ mod tests {
         )
         .await;
         assert_eq!(s, StatusCode::OK);
-        // No symbol table is exposed (#5306): `num_symbols: 0` for GET and POST,
-        // where Go reports `1` and resolves the PCs it was given.
-        assert_eq!(b, "num_symbols: 0\n");
+        // `pprof.Symbol` always answers `num_symbols: 1`; no Go func table, so
+        // no program counter resolves.
+        assert_eq!(b, "num_symbols: 1\n");
         let (s, _, b) = call(app.clone(), Method::GET, "/debug/pprof/symbol?0x1234", "").await;
-        assert_eq!((s, b.as_str()), (StatusCode::OK, "num_symbols: 0\n"));
+        assert_eq!((s, b.as_str()), (StatusCode::OK, "num_symbols: 1\n"));
         let (s, _, _) = call(app, Method::POST, "/debug/pprof/cmdline", "").await;
         assert_eq!(s, StatusCode::OK);
     }

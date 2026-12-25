@@ -60,6 +60,7 @@ mod get_raw_subresource;
 mod get_watch_events;
 mod get_watch_name;
 mod get_watch_printers;
+mod get_watch_table;
 mod go_filepath;
 mod go_template;
 mod info_commands_tests;

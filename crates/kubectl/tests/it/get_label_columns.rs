@@ -145,9 +145,13 @@ fn plain_list_fallback_honors_label_columns_and_show_kind() {
 }
 
 #[test]
-fn watch_keeps_age_column() {
+fn a_watch_event_sent_without_a_table_keeps_the_age_column() {
     let out = run(&spawn_server(), &["pods", "--watch", "-L", "app"]);
-    assert!(out.lines().next().unwrap().contains("AGE"), "{out}");
+    // The listed Table prints the server's columns; the plain object of the
+    // event goes through `printObjectMeta`.
+    let headers: Vec<&str> = out.lines().filter(|l| l.starts_with("NAME")).collect();
+    assert_eq!(headers.len(), 2, "{out}");
+    assert!(headers[1].contains("AGE"), "{out}");
 }
 
 #[test]

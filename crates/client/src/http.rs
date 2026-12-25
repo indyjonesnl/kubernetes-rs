@@ -2411,10 +2411,25 @@ impl ApiClient {
 
     /// Get a streaming response for watch mode
     pub async fn get_stream(&self, path: &str) -> Result<reqwest::Response, GetError> {
+        self.get_stream_with_accept(path, "").await
+    }
+
+    /// The watch stream with an `Accept` header of the caller's; empty for the
+    /// client's own.
+    pub async fn get_stream_with_accept(
+        &self,
+        path: &str,
+        accept: &str,
+    ) -> Result<reqwest::Response, GetError> {
         let url = format!("{}{}", self.base_url, path);
         // Use the stream client (no total-request timeout) — a watch is a
         // long-lived stream and must not be killed by the CRUD timeout (#1165).
-        let mut request = self.with_accept(self.stream_client.get(&url));
+        let mut request = self.stream_client.get(&url);
+        request = if accept.is_empty() {
+            self.with_accept(request)
+        } else {
+            request.header("Accept", accept)
+        };
         request = self.with_user_agent(request);
 
         request = self.with_auth(request).await.map_err(GetError::Other)?;

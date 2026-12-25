@@ -550,14 +550,13 @@ async fn watch_resources(
     list_query: &str,
     watch_query: &str,
     extras: &GetPrintExtras,
-    kind: &str,
+    // `printers.PrintOptions` of the human-readable path.
+    print_options: crate::printers::table::PrintOptions,
     output: Option<&str>,
-    no_headers: bool,
     // Several objects: print these instead of listing, then fail.
     mut refused: Option<Refused>,
 ) -> Result<()> {
     use crate::printers::custom_columns::CustomColumnsPrinter;
-    let list_kind = "unknown";
     // Every format but the human-readable ones prints each watched object
     // through its printer (get.go ToPrinter); `--output-watch-events` wraps it
     // in a WatchEvent (get.go:670, :698).
@@ -568,9 +567,10 @@ async fn watch_resources(
     // One custom-columns printer for the whole watch: it prints the header only
     // when the type changes (customcolumn.go `PrintObj`).
     let mut columns = match &out_format {
-        Some(OutputFormat::CustomColumns(spec)) => {
-            Some(CustomColumnsPrinter::from_spec(spec, no_headers).map_err(anyhow::Error::msg)?)
-        }
+        Some(OutputFormat::CustomColumns(spec)) => Some(
+            CustomColumnsPrinter::from_spec(spec, print_options.no_headers)
+                .map_err(anyhow::Error::msg)?,
+        ),
         Some(OutputFormat::CustomColumnsFile(tpl)) => {
             Some(CustomColumnsPrinter::from_template(tpl).map_err(anyhow::Error::msg)?)
         }
@@ -609,12 +609,15 @@ async fn watch_resources(
         }
         Ok(true)
     };
-    use crate::printers::table::{HumanReadablePrinter, PrintOptions};
+    use crate::printers::table::{HumanReadablePrinter, Table, TABLE_ACCEPT};
     // GetOptions.watch reuses the configured human-readable printer for every
-    // event (get.go ToPrinter), so -L/--show-kind apply. The server sends JSON
-    // objects (no Table watch events), so wrap each object in a Name table and
-    // let the same printer decorate it.
-    let use_printer = !extras.label_columns.is_empty() || extras.show_kind || wrap;
+    // event (get.go ToPrinter), and `transformRequests` (get.go:424) asks for
+    // Tables, in the list and in each watch event.
+    let accept = if out_format.is_none() {
+        TABLE_ACCEPT
+    } else {
+        ""
+    };
     let human_event = |event_type: &str| {
         if wrap {
             event_type.to_string()
@@ -622,12 +625,16 @@ async fn watch_resources(
             String::new()
         }
     };
-    let mut printer = HumanReadablePrinter::new(PrintOptions {
-        with_kind: extras.show_kind,
-        kind: Some(kind.to_string()),
-        column_labels: extras.label_columns.clone(),
-        ..Default::default()
-    });
+    let mut printer = HumanReadablePrinter::new(print_options);
+    // A Table, or `printObjectMeta` for a server that sent the object itself.
+    let mut print_human = |object: &serde_json::Value, event_type: &str| -> Result<()> {
+        let text = match Table::from_value(object) {
+            Some(table) => printer.print_table(table, event_type)?,
+            None => printer.print_object(object, event_type)?,
+        };
+        print!("{text}");
+        Ok(())
+    };
     // get.go watch() (:608-687): list first (RequestChunksOf(o.ChunkSize), so the
     // list is paged with `limit`/`continue`), print the initial objects, then
     // `r.Watch(rv)` from the list's resourceVersion (:644-657, :687).
@@ -643,7 +650,7 @@ async fn watch_resources(
         // resourceVersion 0 (get.go, resource/helper.go).
         initial.push(
             client
-                .get::<serde_json::Value>(&format!("{api_path}/{name}"))
+                .get_with_accept::<serde_json::Value>(&format!("{api_path}/{name}"), accept)
                 .await
                 .map_err(crate::ops::map_get_error)?,
         );
@@ -652,10 +659,14 @@ async fn watch_resources(
     while name.is_none() && refused.is_none() {
         let path = crate::ops::with_continue(&list_base, &cont);
         let list: serde_json::Value = client
-            .get::<serde_json::Value>(&path)
+            .get_with_accept::<serde_json::Value>(&path, accept)
             .await
             .map_err(crate::ops::map_get_error)?;
-        if let Some(i) = list.get("items").and_then(|i| i.as_array()) {
+        if Table::from_value(&list).is_some() {
+            // Each page of a chunked list is a Table of its own; the printer
+            // writes the headers for the first only.
+            initial.push(list.clone());
+        } else if let Some(i) = list.get("items").and_then(|i| i.as_array()) {
             // List items carry no type; upstream's decoded objects do.
             let api_version = list.get("apiVersion");
             let item_kind = list
@@ -704,7 +715,7 @@ async fn watch_resources(
             if emit("ADDED", object, &mut rows)? {
                 continue;
             }
-            print!("{}", printer.print_object(object, &human_event("ADDED"))?);
+            print_human(object, &human_event("ADDED"))?;
         }
     }
     flush(&mut rows);
@@ -713,43 +724,11 @@ async fn watch_resources(
     }
 
     let mut print_event = |event_type: &str, object: &serde_json::Value| -> Result<()> {
-        let kind = object
-            .get("kind")
-            .and_then(|k| k.as_str())
-            .unwrap_or(list_kind);
-        let name = object
-            .pointer("/metadata/name")
-            .and_then(|n| n.as_str())
-            .unwrap_or("unknown");
-        let ns = object
-            .pointer("/metadata/namespace")
-            .and_then(|n| n.as_str())
-            .unwrap_or("");
         if emit(event_type, object, &mut rows)? {
             flush(&mut rows);
             return Ok(());
         }
-        if use_printer {
-            // printObjectMeta fallback (NAME/AGE) + configured decorations.
-            print!(
-                "{}",
-                printer.print_object(object, &human_event(event_type))?
-            );
-            return Ok(());
-        }
-        let ns_prefix = if ns.is_empty() {
-            String::new()
-        } else {
-            format!("{}/", ns)
-        };
-        println!(
-            "{:<10} {}/{}{}",
-            event_type,
-            kind.to_lowercase(),
-            ns_prefix,
-            name
-        );
-        Ok(())
+        print_human(object, &human_event(event_type))
     };
 
     // `WatchSingle`: the field selector picks the object by name.
@@ -775,7 +754,7 @@ async fn watch_resources(
     let watch_path = format!("{}{}{}watch=true{}", api_path, watch_query, sep, rv_param);
 
     let response = client
-        .get_stream(&watch_path)
+        .get_stream_with_accept(&watch_path, accept)
         .await
         .map_err(crate::ops::map_get_error)?;
 
@@ -1250,6 +1229,14 @@ pub async fn execute_enhanced_with(
         if let Some(e) = crate::resource_builder::aggregate(errs) {
             return Err(e);
         }
+        // get.go `Validate` (:272-281).
+        if sort_by.is_some_and(|s| !s.is_empty()) {
+            if watch {
+                eprintln!("warning: --watch requested, --sort-by will be ignored for watch events received");
+            } else {
+                eprintln!("warning: --watch-only requested, --sort-by will be ignored");
+            }
+        }
         if let Some(filter) = &file_filter {
             let mut selected = Vec::new();
             for request in resolved {
@@ -1317,9 +1304,16 @@ pub async fn execute_enhanced_with(
             &watch_list_query,
             &watch_query_string,
             extras,
-            &kind,
+            crate::printers::table::PrintOptions {
+                no_headers,
+                with_namespace: all_namespaces,
+                with_kind: extras.show_kind,
+                wide: output == Some("wide"),
+                show_labels,
+                kind: Some(kind),
+                column_labels: extras.label_columns.clone(),
+            },
             output,
-            no_headers,
             refused,
         )
         .await

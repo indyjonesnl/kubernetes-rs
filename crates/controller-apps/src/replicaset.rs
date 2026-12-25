@@ -2,6 +2,7 @@ use crate::controller_ref_manager::{
     get_controller_of, recheck_deletion_timestamp, ControllerKind, ControllerRefManager,
     StoragePatchControl,
 };
+use crate::replicaset_metrics;
 use futures::StreamExt;
 use kubernetes_rs_common::{
     resources::{Pod, PodStatus, ReplicaSet, ReplicaSetStatus},
@@ -1214,9 +1215,42 @@ pub fn get_pods_to_delete<'a>(
             Some(chrono::Utc::now()),
             RankGates::current(),
         );
+        for ratio in sorting_deletion_age_ratios(&sorted, diff, chrono::Utc::now()) {
+            replicaset_metrics::observe_sorting_deletion_age_ratio(ratio);
+        }
         return sorted[..diff].to_vec();
     }
     filtered_pods.to_vec()
+}
+
+/// What `reportSortingDeletionAgeRatioMetric` (replica_set.go:885-903)
+/// observes: for each Ready pod among the first `diff`, its age over the age of
+/// the youngest Ready pod, in whole numbers as Go divides the milliseconds.
+pub fn sorting_deletion_age_ratios(
+    filtered_pods: &[&Pod],
+    diff: usize,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Vec<f64> {
+    let age_ms = |pod: &Pod| {
+        let created = pod.metadata.creation_timestamp.unwrap_or_default();
+        (now - created).num_milliseconds()
+    };
+    let Some(youngest) = filtered_pods
+        .iter()
+        .filter(|p| is_pod_ready(p))
+        .map(|p| age_ms(p))
+        .min()
+    else {
+        return Vec::new();
+    };
+    filtered_pods
+        .iter()
+        .take(diff)
+        .filter(|p| is_pod_ready(p))
+        // A youngest pod under a millisecond old panics upstream.
+        .filter_map(|p| age_ms(p).checked_div(youngest))
+        .map(|ratio| ratio as f64)
+        .collect()
 }
 
 /// A controller object as `getIndirectlyRelatedPods` sees it: its metadata

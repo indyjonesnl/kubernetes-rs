@@ -113,6 +113,7 @@ pub fn metric_families() -> Vec<prometheus::proto::MetricFamily> {
     let mut families = cidrset_metrics::families();
     families.extend(ephemeral_volume_metrics::families());
     families.extend(node_lifecycle_metrics::families());
+    families.extend(kubernetes_rs_controller_apps::replicaset_metrics::families());
     families.extend(csi_capacity_metrics::families());
     families.extend(selinux_warning::metrics::families());
     families.extend(podgc_metrics::families());

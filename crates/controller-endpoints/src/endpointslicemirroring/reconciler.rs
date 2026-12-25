@@ -98,8 +98,9 @@ struct TotalsByAction {
 /// name, so with two address types it can drop the other family's create. Here
 /// the create that is turned into an update is the one removed.
 ///
-/// A deliberate fix of an upstream bug, not yet reported there: on stock
-/// kube-controller-manager it leaves mirrored slices stale.
+/// A deliberate fix of an upstream bug (`removeSlice`, reconciler_helpers.go:121):
+/// on stock kube-controller-manager it leaves mirrored slices stale. Reported as
+/// kubernetes/kubernetes issue 145285, with the same fix proposed in PR 145286.
 pub fn recycle_slices(slices: &mut SlicesByAction) {
     let mut creates = Vec::new();
     for mut slice in std::mem::take(&mut slices.to_create) {

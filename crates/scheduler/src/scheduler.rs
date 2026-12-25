@@ -658,6 +658,18 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
     /// same point.
     async fn nominate(&self, queue: &PriorityQueue, pod: &Pod, pod_key: &str, node_name: &str) {
         queue.add_nominated_pod(pod, Some(&NominatingInfo::override_node(node_name)));
+        self.write_nominated_node_name(pod, pod_key, node_name)
+            .await;
+    }
+
+    /// Persist `status.nominatedNodeName`, through the APICacher when set.
+    async fn write_nominated_node_name(&self, pod: &Pod, pod_key: &str, node_name: &str) {
+        if let Some(queued) =
+            self.patch_through_api_cache(pod, None, Some(NominatingInfo::override_node(node_name)))
+        {
+            log_status_patch_error(pod, queued);
+            return;
+        }
         let node = node_name.to_string();
         self.update_pod_status_with_retry(pod_key, move |p| {
             if let Some(ref mut status) = p.status {
@@ -1309,6 +1321,7 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
             .filter(|evt| evt.label() != EVENT_UNSCHEDULED_POD_UPDATE.label())
             .map(EventTimer::new)
             .collect();
+        self.sync_pod_with_dispatcher(new_pod);
         // An assumed pod is in its binding cycle, not in the queue: "we can't
         // update such pod in any structure directly" (:318-327).
         if self.cache.is_assumed_pod(new_pod).unwrap_or(false) {
@@ -1431,6 +1444,7 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
     /// `updateAssignedPodInCache` (eventhandlers.go:412-453).
     fn update_assigned_pod_in_cache(&self, queue: &PriorityQueue, old_pod: &Pod, new_pod: &Pod) {
         let timer = EventTimer::new(EVENT_ASSIGNED_POD_UPDATE);
+        self.sync_pod_with_dispatcher(new_pod);
         debug!(pod = %pod_key(old_pod), "Update event for scheduled pod");
         if let Err(e) = self.cache.update_pod(old_pod, new_pod) {
             error!(error = %e, pod = %pod_key(old_pod), "Scheduler cache UpdatePod failed");
@@ -2157,13 +2171,8 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
                                 if let Err(e) = self.bind_pod_to_node(fresh_pod, &node_name).await {
                                     error!("Failed to bind preemptor to nominated node: {}", e);
                                     // Fall back to setting nominatedNodeName
-                                    let nn = node_name.clone();
-                                    self.update_pod_status_with_retry(&pod_key, |p| {
-                                        if let Some(ref mut status) = p.status {
-                                            status.nominated_node_name = Some(nn.clone());
-                                        }
-                                    })
-                                    .await;
+                                    self.write_nominated_node_name(&pod, &pod_key, &node_name)
+                                        .await;
                                 } else {
                                     info!(
                                         "Immediately bound preemptor pod {} to node {}",
@@ -2172,13 +2181,8 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
                                 }
                             } else {
                                 // Resources not yet free (victims still running) — set nominatedNodeName
-                                let nn = node_name.clone();
-                                self.update_pod_status_with_retry(&pod_key, |p| {
-                                    if let Some(ref mut status) = p.status {
-                                        status.nominated_node_name = Some(nn.clone());
-                                    }
-                                })
-                                .await;
+                                self.write_nominated_node_name(&pod, &pod_key, &node_name)
+                                    .await;
                                 info!(
                                     "Set nominatedNodeName={} on preempting pod {} (resources not yet free)",
                                     node_name, pod.metadata.name
@@ -2186,13 +2190,8 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
                             }
                         } else {
                             // Node not found — set nominatedNodeName anyway
-                            let nn = node_name.clone();
-                            self.update_pod_status_with_retry(&pod_key, |p| {
-                                if let Some(ref mut status) = p.status {
-                                    status.nominated_node_name = Some(nn.clone());
-                                }
-                            })
-                            .await;
+                            self.write_nominated_node_name(&pod, &pod_key, &node_name)
+                                .await;
                         }
                     }
 
@@ -2219,24 +2218,31 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
                     };
                     let pod_key =
                         kubernetes_rs_storage::build_key("pods", Some(pod_ns), &pod.metadata.name);
-                    let msg = sched_message.clone();
-                    self.update_pod_status_with_retry(&pod_key, |p| {
-                        let condition = kubernetes_rs_common::resources::PodCondition {
-                            condition_type: "PodScheduled".to_string(),
-                            status: "False".to_string(),
-                            reason: Some("Unschedulable".to_string()),
-                            message: Some(msg.clone()),
-                            last_probe_time: None,
-                            last_transition_time: Some(chrono::Utc::now()),
-                            observed_generation: None,
-                        };
-                        if let Some(ref mut status) = p.status {
-                            let conditions = status.conditions.get_or_insert_with(Vec::new);
-                            conditions.retain(|c| c.condition_type != "PodScheduled");
-                            conditions.push(condition);
+                    let condition = kubernetes_rs_common::resources::PodCondition {
+                        condition_type: "PodScheduled".to_string(),
+                        status: "False".to_string(),
+                        reason: Some("Unschedulable".to_string()),
+                        message: Some(sched_message.clone()),
+                        last_probe_time: None,
+                        last_transition_time: Some(chrono::Utc::now()),
+                        // `CalculatePodConditionObservedGeneration`
+                        // (pkg/api/v1/pod/util.go:533-546):
+                        // PodObservedGenerationTracking is GA and locked on.
+                        observed_generation: pod.metadata.generation,
+                    };
+                    match self.patch_through_api_cache(&pod, Some(condition.clone()), None) {
+                        Some(queued) => log_status_patch_error(&pod, queued),
+                        None => {
+                            self.update_pod_status_with_retry(&pod_key, |p| {
+                                if let Some(ref mut status) = p.status {
+                                    let conditions = status.conditions.get_or_insert_with(Vec::new);
+                                    conditions.retain(|c| c.condition_type != "PodScheduled");
+                                    conditions.push(condition.clone());
+                                }
+                            })
+                            .await;
                         }
-                    })
-                    .await;
+                    }
 
                     // Emit FailedScheduling via the unified recorder — its
                     // correlator dedups + bumps `count` across scheduling cycles
@@ -2330,6 +2336,7 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
             volumes: self.storage_volumes.get().map(|v| v.as_ref()),
             listers: self.storage_listers(),
             recorder: self.recorder.as_ref(),
+            api_cache: self.api_cache(),
         };
 
         // `assume` (schedule_one.go:955-975): record the pod on the node
@@ -2434,6 +2441,7 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
             volumes: self.storage_volumes.get().map(|v| v.as_ref()),
             listers: self.storage_listers(),
             recorder: self.recorder.as_ref(),
+            api_cache: self.api_cache(),
         };
 
         // PreBindPreFlights (:282) and PreBind (:327).
@@ -2540,6 +2548,7 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
                 volumes: self.storage_volumes.get().map(|v| v.as_ref()),
                 listers: self.storage_listers(),
                 recorder: self.recorder.as_ref(),
+                api_cache: self.api_cache(),
             };
             profile
                 .framework
@@ -2753,6 +2762,7 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
             volumes: self.storage_volumes.get().map(|v| v.as_ref()),
             listers: self.storage_listers(),
             recorder: self.recorder.as_ref(),
+            api_cache: self.api_cache(),
         };
         let (pre_filter_result, pre_filter_status, plugins_with_nodes) = fw
             .run_pre_filter_plugins(cycle_state, pod, nodes, all_pods, &handle)
@@ -3133,6 +3143,11 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
     /// A failure is only logged ("not critical enough to stop binding
     /// cycles"; `update_pod_status_with_retry` logs it).
     async fn nominate_for_expectation(&self, pod: &Pod, node_name: &str) {
+        let info = NominatingInfo::override_node(node_name);
+        if let Some(queued) = self.patch_through_api_cache(pod, None, Some(info)) {
+            log_status_patch_error(pod, queued);
+            return;
+        }
         let current = pod
             .status
             .as_ref()
@@ -3155,12 +3170,49 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
         .await;
     }
 
+    /// `Framework.APICacher()`: `None` unless `SchedulerAsyncAPICalls` is on.
+    fn api_cache(&self) -> Option<crate::api_cache::ApiCache> {
+        self.api_dispatcher
+            .as_ref()
+            .map(|d| crate::api_cache::ApiCache::new(Arc::clone(d)))
+    }
+
+    /// The APICacher branch of `updatePod` (schedule_one.go:1136-1140) and
+    /// `clearNominatedNodeName` (preemption.go:507-511): queue the status patch
+    /// without waiting for it. `None` without an APICacher, where the caller
+    /// writes the status itself. With one, an enqueue error is the caller's
+    /// result: upstream returns it and never falls back to a direct patch.
+    fn patch_through_api_cache(
+        &self,
+        pod: &Pod,
+        condition: Option<kubernetes_rs_common::resources::PodCondition>,
+        nominating_info: Option<NominatingInfo>,
+    ) -> Option<Result<(), crate::call_queue::CallError>> {
+        let api_cache = self.api_cache()?;
+        Some(
+            api_cache
+                .patch_pod_status(pod, condition, nominating_info)
+                .map(drop),
+        )
+    }
+
+    /// `syncPodWithDispatcher` (eventhandlers.go:255-267): let a pending call
+    /// see the updated pod. Upstream discards the synced copy too.
+    fn sync_pod_with_dispatcher(&self, pod: &Pod) {
+        if let Some(d) = &self.api_dispatcher {
+            if let Err(e) = d.sync_object(pod) {
+                error!(error = %e, pod = %pod_key(pod), "failed to sync pod with API dispatcher");
+            }
+        }
+    }
+
     async fn bind_pod_to_node(
         &self,
         pod: Pod,
         node_name: &str,
     ) -> kubernetes_rs_common::Result<()> {
-        let bound_pod = bind_pod(&self.data, pod, node_name).await?;
+        let api_cache = self.api_cache();
+        let bound_pod = bind_pod(&self.data, api_cache.as_ref(), pod, node_name).await?;
         self.finish_binding(&bound_pod, node_name).await;
         Ok(())
     }
@@ -3350,6 +3402,7 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
             volumes: self.storage_volumes.get().map(|v| v.as_ref()),
             listers: self.storage_listers(),
             recorder: self.recorder.as_ref(),
+            api_cache: self.api_cache(),
         }
     }
 
@@ -3548,6 +3601,12 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
     /// which writes only when the value differs).
     async fn clear_nominated_node(&self, queue: &PriorityQueue, pod: &Pod, pod_key: &str) {
         queue.add_nominated_pod(pod, Some(&NominatingInfo::override_node("")));
+        if let Some(queued) =
+            self.patch_through_api_cache(pod, None, Some(NominatingInfo::override_node("")))
+        {
+            log_status_patch_error(pod, queued);
+            return;
+        }
         let nominated = pod
             .status
             .as_ref()
@@ -3738,6 +3797,12 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
     ) {
         for p in get_lower_priority_nominated_pods(queue, preemptor, node_name) {
             queue.add_nominated_pod(&p, Some(&NominatingInfo::override_node("")));
+            if let Some(queued) =
+                self.patch_through_api_cache(&p, None, Some(NominatingInfo::override_node("")))
+            {
+                log_status_patch_error(&p, queued);
+                continue;
+            }
             let ns = p.metadata.namespace.as_deref().unwrap_or("default");
             let key = format!("{}/{}", ns, p.metadata.name);
             self.update_pod_status_with_retry(&key, |pod| {
@@ -4228,6 +4293,14 @@ struct NodeEval<'a> {
     node: &'a Node,
 }
 
+/// The caller's log of a failed `updatePod` (`schedule_one.go`:
+/// "Error updating pod").
+fn log_status_patch_error(pod: &Pod, queued: Result<(), crate::call_queue::CallError>) {
+    if let Err(e) = queued {
+        error!(error = %e, pod = %pod_key(pod), "scheduler: failed to update pod status");
+    }
+}
+
 fn parse_pod_storage_key(pod_key: &str) -> (&str, &str) {
     let rest = pod_key
         .strip_prefix("/registry/pods/")
@@ -4244,6 +4317,7 @@ fn parse_pod_storage_key(pod_key: &str) -> (&str, &str) {
 /// plane. Returns the bound pod.
 pub(crate) async fn bind_pod<S: Storage + Send + Sync + 'static>(
     data: &DataPlane<S>,
+    api_cache: Option<&crate::api_cache::ApiCache>,
     mut pod: Pod,
     node_name: &str,
 ) -> kubernetes_rs_common::Result<Pod> {
@@ -4337,10 +4411,27 @@ pub(crate) async fn bind_pod<S: Storage + Send + Sync + 'static>(
         .namespace
         .clone()
         .unwrap_or_else(|| "default".to_string());
-    match data.bind(&ns, &pod, node_name).await {
-        Ok(()) => info!("Successfully bound pod to node {}", node_name),
-        Err(e) => return Err(e),
+    if let Some(api_cache) = api_cache {
+        // `DefaultBinder.Bind` with an APICacher (default_binder.go:57-68):
+        // queue the binding and wait for it. The binding subresource sets the
+        // PodScheduled condition itself.
+        let mut binding = kubernetes_rs_common::resources::Binding::new(
+            pod.metadata.name.clone(),
+            ns,
+            kubernetes_rs_common::resources::binding::ObjectReference::new(node_name)
+                .with_kind("Node"),
+        );
+        binding.metadata.uid = pod.metadata.uid.clone();
+        let internal =
+            |e: crate::call_queue::CallError| kubernetes_rs_common::Error::Internal(e.to_string());
+        let on_finish = api_cache.bind_pod(binding).map_err(internal)?;
+        crate::api_cache::ApiCache::wait_on_finish(api_cache.context(), on_finish)
+            .await
+            .map_err(internal)?;
+    } else {
+        data.bind(&ns, &pod, node_name).await?;
     }
+    info!("Successfully bound pod to node {}", node_name);
     Ok(pod)
 }
 
@@ -4360,6 +4451,8 @@ struct CycleHandle<'a, S: Storage + Send + Sync + 'static> {
     listers: Option<&'a crate::data_plane::StorageListers>,
     /// The scheduler's event recorder (`None` in API mode).
     recorder: Option<&'a EventRecorder<S>>,
+    /// `Handle.APICacher()`, set under `SchedulerAsyncAPICalls`.
+    api_cache: Option<crate::api_cache::ApiCache>,
 }
 
 impl<S: Storage + Send + Sync + 'static> CycleHandle<'_, S> {
@@ -4448,7 +4541,7 @@ impl<S: Storage + Send + Sync + 'static> crate::fwk::Handle for CycleHandle<'_, 
     }
 
     async fn bind_pod(&self, pod: &Pod, node_name: &str) -> Result<(), String> {
-        bind_pod(self.data, pod.clone(), node_name)
+        bind_pod(self.data, self.api_cache.as_ref(), pod.clone(), node_name)
             .await
             .map(|_| ())
             .map_err(|e| e.to_string())

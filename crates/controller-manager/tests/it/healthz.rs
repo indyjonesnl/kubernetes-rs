@@ -237,3 +237,32 @@ async fn built_controllers_add_named_ping_checks() {
     assert!(!body.contains("certificatesigningrequest-signing-controller"));
     assert_eq!(body.matches("[+]").count(), 2, "{body}");
 }
+
+/// controllermanager.go:343-346: the candidate's informer is a `/healthz`
+/// check, failing until it has synced.
+#[tokio::test]
+async fn lease_candidate_adds_an_informer_sync_check() {
+    use kubernetes_rs_controller_manager::healthz::coordinated_lease_candidate;
+    use kubernetes_rs_middleware::healthz::MutableHealthzHandler;
+    use tower::ServiceExt;
+
+    let version = kubernetes_rs_common::compatibility::default_build_effective_version();
+    let healthz = MutableHealthzHandler::new(Vec::new());
+    let (spec, synced) = coordinated_lease_candidate(&version, &healthz);
+    assert_eq!(spec.lease_name, "kube-controller-manager");
+    let status = || async {
+        healthz
+            .install(axum::Router::new())
+            .oneshot(
+                axum::http::Request::get("/healthz/informer-sync")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+            .status()
+    };
+    assert_eq!(status().await, 500);
+    synced.store(true, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(status().await, 200);
+}

@@ -198,7 +198,8 @@ pub async fn edit_on_create(
         bail!("unable to match a printer suitable for the output format \"{output}\", allowed formats are: json,yaml");
     }
     let mut errs = Vec::new();
-    let objects = read_sources(a, &mut errs)?;
+    let mut validator = crate::validation::Validator::new(client, validation);
+    let objects = read_sources(a, &mut validator, &mut errs).await?;
     let create = Create {
         client,
         args: a,

@@ -12,4 +12,5 @@ pub mod record;
 pub mod resource_builder;
 pub mod template_flag;
 pub mod types;
+pub mod validation;
 pub mod websocket;

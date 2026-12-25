@@ -8,8 +8,9 @@ use crate::commands::create_sources::{self, go_marshal, DataSources};
 use crate::commands::patch::print_object;
 use crate::discovery::RestMapper;
 use crate::record::Recorder;
-use crate::resource_builder::{aggregate, file_target, read_objects, Selection};
+use crate::resource_builder::{aggregate, check_selection, file_target, Selection};
 use crate::types::{CreateCommands, CreateFlags, SecretCommands, ServiceCommands};
+use crate::validation::Validator;
 use anyhow::{anyhow, Context, Result};
 use base64::Engine;
 use kubernetes_rs_client::http::ApiClient;
@@ -1536,7 +1537,8 @@ pub async fn execute(client: &ApiClient, a: &CreateFileArgs, out: &mut dyn Write
         _ => None,
     };
     let mut errs = Vec::new();
-    let objects = read_sources(a, &mut errs)?;
+    let mut validator = Validator::new(client, validation);
+    let objects = read_sources(a, &mut validator, &mut errs).await?;
 
     // `--dry-run=client` also maps each object, as the builder does.
     let mut mapper = RestMapper::from_server(client).await?;
@@ -1577,8 +1579,9 @@ pub async fn execute(client: &ApiClient, a: &CreateFileArgs, out: &mut dyn Write
 /// The objects of `-f`/`-k`, each with the source it came from: one source at
 /// a time, so that a failure can name it (`cmdutil.AddSourceToErr`). `-k` is a
 /// single source.
-pub(crate) fn read_sources(
+pub(crate) async fn read_sources(
     a: &CreateFileArgs,
+    validator: &mut Validator,
     errs: &mut Vec<anyhow::Error>,
 ) -> Result<Vec<(String, Value)>> {
     let sources = match &a.kustomize {
@@ -1600,8 +1603,27 @@ pub(crate) fn read_sources(
             kustomize: a.kustomize.as_deref(),
             ..Selection::default()
         };
-        let read = read_objects(&selection, errs)?;
-        objects.extend(read.into_iter().map(|o| (source.clone(), o)));
+        check_selection(&selection)?;
+        let read = match &a.kustomize {
+            Some(dir) => Ok(crate::commands::kustomize::build_yaml_preferring_external(
+                dir.as_ref(),
+            )?),
+            None => crate::manifest::read_source(&source),
+        };
+        let parsed = read.and_then(|text| {
+            let objects = crate::manifest::parse_objects(&text)?;
+            Ok((text, objects))
+        });
+        match parsed {
+            // The builder's `Schema`: a document that fails it fails its file.
+            Ok((text, read)) => match validator.validate_manifest(&source, &text).await {
+                Ok(()) => objects.extend(read.into_iter().map(|o| (source.clone(), o))),
+                Err(e) => errs.push(e),
+            },
+            // `StreamVisitor.Visit`.
+            Err(e) if a.kustomize.is_none() => errs.push(anyhow!("error parsing {source}: {e:#}")),
+            Err(e) => return Err(e),
+        }
     }
     Ok(objects)
 }

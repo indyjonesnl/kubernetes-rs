@@ -65,10 +65,8 @@ pub fn aggregate(mut errs: Vec<anyhow::Error>) -> Option<anyhow::Error> {
     }
 }
 
-/// The objects of `-f`/`-k`, lists flattened. A file that cannot be read or
-/// parsed goes to `errs` and the others are still visited (`ContinueOnError`:
-/// `visitByPaths` with `EagerVisitorList`).
-pub fn read_objects(s: &Selection<'_>, errs: &mut Vec<anyhow::Error>) -> Result<Vec<Value>> {
+/// The flag combinations `-f`/`-k` refuse.
+pub(crate) fn check_selection(s: &Selection<'_>) -> Result<()> {
     // `FilenameOptions.validate` (builder.go:150).
     if !s.filenames.is_empty() && s.kustomize.is_some() {
         bail!("only one of -f or -k can be specified");
@@ -80,6 +78,14 @@ pub fn read_objects(s: &Selection<'_>, errs: &mut Vec<anyhow::Error>) -> Result<
     if !s.args.is_empty() {
         bail!("when paths, URLs, or stdin is provided as input, you may not specify a resource by arguments as well");
     }
+    Ok(())
+}
+
+/// The objects of `-f`/`-k`, lists flattened. A file that cannot be read or
+/// parsed goes to `errs` and the others are still visited (`ContinueOnError`:
+/// `visitByPaths` with `EagerVisitorList`).
+pub fn read_objects(s: &Selection<'_>, errs: &mut Vec<anyhow::Error>) -> Result<Vec<Value>> {
+    check_selection(s)?;
     if let Some(dir) = s.kustomize {
         let yaml = crate::commands::kustomize::build_yaml_preferring_external(dir.as_ref())?;
         return crate::manifest::parse_objects(&yaml);

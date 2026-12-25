@@ -48,6 +48,8 @@ fn spawn_server() -> (String, Posts) {
                 let response = if method == "POST" {
                     seen.lock().unwrap().push((target, body.clone()));
                     body
+                } else if let Some(document) = crate::openapi_mock::openapi(&target) {
+                    document
                 } else if target.starts_with("/apis") {
                     discovery(json!([]))
                 } else {

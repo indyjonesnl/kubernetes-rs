@@ -1693,6 +1693,21 @@ impl<S: Storage + 'static> JobController<S> {
             }
         }
 
+        // `syncJob` (job_controller.go:886-889), before the sync is observed.
+        if !matches!(
+            job.spec.completion_mode.as_deref(),
+            None | Some("NonIndexed") | Some("Indexed")
+        ) {
+            self.record(
+                job,
+                EventType::Warning,
+                "UnknownCompletionMode",
+                "Skipped Job sync because completion mode is unknown",
+            )
+            .await;
+            return Ok(());
+        }
+
         *action = Some("reconciling");
 
         let completions = job.spec.completions.unwrap_or(1);

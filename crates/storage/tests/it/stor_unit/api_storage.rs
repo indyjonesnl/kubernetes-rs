@@ -994,6 +994,56 @@ mod tests {
         (format!("http://{addr}"), seen)
     }
 
+    /// `ServerPreferredResources`: aggregated groups included, each resource at
+    /// the preferred version when that serves it, and an unreadable
+    /// group/version reported.
+    #[tokio::test]
+    async fn server_preferred_resources_reads_every_group_version() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let req = read_request(&mut stream).await;
+                let (status, body) = match req.split_whitespace().nth(1).unwrap_or("") {
+                    "/api/v1" => ("200 OK", r#"{"resources":[]}"#),
+                    "/apis" => (
+                        "200 OK",
+                        r#"{"groups":[{"name":"w.example.com",
+                            "versions":[{"version":"v1beta1"},{"version":"v1"},{"version":"v2"}],
+                            "preferredVersion":{"version":"v1"}}]}"#,
+                    ),
+                    "/apis/w.example.com/v1beta1" => (
+                        "200 OK",
+                        r#"{"resources":[{"name":"flunders","namespaced":true,"verbs":["list"]},
+                            {"name":"olds","namespaced":true,"verbs":["list"]},
+                            {"name":"flunders/status","namespaced":true,"verbs":["get"]}]}"#,
+                    ),
+                    "/apis/w.example.com/v1" => (
+                        "200 OK",
+                        r#"{"resources":[{"name":"flunders","namespaced":true,"verbs":["delete"]}]}"#,
+                    ),
+                    _ => ("503 Service Unavailable", "{}"),
+                };
+                respond(&mut stream, status, body).await;
+            }
+        });
+        let found = storage_for(&base)
+            .server_preferred_resources()
+            .await
+            .unwrap()
+            .unwrap();
+        let resources: Vec<_> = found
+            .resources
+            .iter()
+            .map(|r| (r.name.as_str(), r.version.as_str()))
+            .collect();
+        assert_eq!(resources, [("flunders", "v1"), ("olds", "v1beta1")]);
+        assert_eq!(
+            found.failed_group_versions,
+            [("w.example.com".to_string(), "v2".to_string())]
+        );
+    }
+
     /// The revision of a delete is the one on the object the api-server
     /// answers with; a `Status` answer has none.
     #[tokio::test]

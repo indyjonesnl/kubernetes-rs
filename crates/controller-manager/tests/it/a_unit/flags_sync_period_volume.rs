@@ -77,6 +77,20 @@ fn sync_periods_default_and_have_the_informer_floor() {
         parse(&["--namespace-sync-period=1ms"]).namespace_resync_period(),
         Some(std::time::Duration::from_secs(1))
     );
+    assert_eq!(
+        f.resource_quota_resync_period(),
+        Some(std::time::Duration::from_secs(300))
+    );
     let f = parse(&["--resource-quota-sync-period=1m"]);
-    assert_eq!(f.given(), vec!["--resource-quota-sync-period"]);
+    assert_eq!(
+        f.resource_quota_resync_period(),
+        Some(std::time::Duration::from_secs(60))
+    );
+    // --resource-quota-sync-period is honoured, so it is not reported.
+    assert!(f.given().is_empty());
+    // `resyncPeriod() > 0`: zero or negative disables the full resync.
+    assert_eq!(
+        parse(&["--resource-quota-sync-period=0s"]).resource_quota_resync_period(),
+        None
+    );
 }

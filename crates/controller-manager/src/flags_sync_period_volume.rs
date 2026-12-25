@@ -2,8 +2,7 @@
 //!
 //! Ported from cmd/kube-controller-manager/app/options/{namespacecontroller,resourcequotacontroller,persistentvolumebindercontroller}.go
 //! with defaults from the matching `config/v1alpha1/defaults.go`.
-//! `--namespace-sync-period` and `--pvclaimbinder-sync-period` set the resync
-//! periods of those controllers; `--enable-hostpath-provisioner` reaches the PV
+//! The three sync periods set the resync periods of those controllers; `--enable-hostpath-provisioner` reaches the PV
 //! controller's hostPath plugin. For the other flags the controllers still run
 //! with built-in values; a non-default value is reported as accepted-but-ignored.
 
@@ -75,6 +74,15 @@ impl SyncPeriodVolumeFlags {
             .map(|nanos| Duration::from_nanos(nanos).max(Duration::from_secs(1)))
     }
 
+    /// How often every ResourceQuota is recalculated. `None` when zero or
+    /// negative (`if rq.resyncPeriod() > 0`, resource_quota_controller.go:328).
+    pub fn resource_quota_resync_period(&self) -> Option<Duration> {
+        u64::try_from(self.resource_quota_sync_period)
+            .ok()
+            .filter(|nanos| *nanos > 0)
+            .map(Duration::from_nanos)
+    }
+
     /// The PV controller's `wait.Until` period. Upstream runs a period of zero
     /// or less back to back; one millisecond is the shortest tokio timer.
     pub fn pv_claim_binder_sync_period(&self) -> Duration {
@@ -88,9 +96,6 @@ impl SyncPeriodVolumeFlags {
     pub fn given(&self) -> Vec<&'static str> {
         let d = Self::default();
         let mut out = Vec::new();
-        if self.resource_quota_sync_period != d.resource_quota_sync_period {
-            out.push("--resource-quota-sync-period");
-        }
         if self.flex_volume_plugin_dir != d.flex_volume_plugin_dir {
             out.push("--flex-volume-plugin-dir");
         }

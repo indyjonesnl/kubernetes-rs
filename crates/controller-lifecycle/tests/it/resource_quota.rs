@@ -516,6 +516,408 @@ mod tests {
         run.abort();
     }
 
+    /// `QuotaMonitor.SyncMonitors` (resource_quota_monitor.go:176-239) runs a
+    /// monitor for every quotable resource discovery reports, custom resources
+    /// included. The wait is shorter than the resync, so only a monitor can
+    /// satisfy it.
+    #[tokio::test]
+    async fn test_deleting_any_quotable_resource_recalculates_usage() {
+        const QUOTA: &str = "/registry/resourcequotas/test-ns/quota";
+        let crd = serde_json::json!({
+            "apiVersion": "apiextensions.k8s.io/v1", "kind": "CustomResourceDefinition",
+            "metadata": {"name": "widgets.example.com"},
+            "spec": {"group": "example.com", "scope": "Namespaced",
+                "names": {"plural": "widgets", "singular": "widget", "kind": "Widget"},
+                "versions": [{"name": "v1", "served": true, "storage": true}]},
+            "status": {"conditions": [{"type": "Established", "status": "True"}],
+                "acceptedNames": {"plural": "widgets", "singular": "widget", "kind": "Widget"}},
+        });
+        for (count, key) in [
+            (
+                "count/replicationcontrollers",
+                "/registry/replicationcontrollers/test-ns/a",
+            ),
+            ("count/endpoints", "/registry/endpoints/test-ns/a"),
+            (
+                "count/widgets.example.com",
+                "/registry/example_com_widgets/test-ns/a",
+            ),
+        ] {
+            let storage = Arc::new(MemoryStorage::new());
+            storage
+                .create(
+                    "/registry/customresourcedefinitions/widgets.example.com",
+                    &crd,
+                )
+                .await
+                .unwrap();
+            let object = serde_json::json!({"metadata": {"name": "a", "namespace": "test-ns"}});
+            storage.create(key, &object).await.unwrap();
+            let quota = ResourceQuota {
+                type_meta: TypeMeta {
+                    kind: "ResourceQuota".to_string(),
+                    api_version: "v1".to_string(),
+                },
+                metadata: ObjectMeta::new("quota").with_namespace("test-ns"),
+                spec: ResourceQuotaSpec {
+                    hard: Some([(count.to_string(), "5".to_string())].into()),
+                    scopes: None,
+                    scope_selector: None,
+                },
+                status: None,
+            };
+            storage.create(QUOTA, &quota).await.unwrap();
+            let used_becomes = |want: &'static str| {
+                let storage = storage.clone();
+                async move {
+                    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+                        loop {
+                            let quota: ResourceQuota = storage.get(QUOTA).await.unwrap();
+                            let used = quota.status.and_then(|s| s.used).unwrap_or_default();
+                            if used.get(count).map(String::as_str) == Some(want) {
+                                return;
+                            }
+                            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                        }
+                    })
+                    .await
+                    .unwrap_or_else(|_| panic!("status.used[{count}] never became {want}"));
+                }
+            };
+
+            let run = tokio::spawn(Arc::new(ResourceQuotaController::new(storage.clone())).run());
+            used_becomes("1").await;
+            storage.delete(key).await.unwrap();
+            used_becomes("0").await;
+            run.abort();
+        }
+    }
+
+    /// A [`MemoryStorage`] whose CustomResourceDefinition list can be made to
+    /// fail, and that can answer discovery as an api-server does.
+    struct FlakyCrdList {
+        inner: MemoryStorage,
+        failing: std::sync::atomic::AtomicBool,
+        discovery: std::sync::Mutex<Option<kubernetes_rs_storage::ServerResources>>,
+    }
+
+    #[async_trait::async_trait]
+    impl kubernetes_rs_storage::Storage for FlakyCrdList {
+        async fn server_preferred_resources(
+            &self,
+        ) -> kubernetes_rs_common::Result<Option<kubernetes_rs_storage::ServerResources>> {
+            Ok(self.discovery.lock().unwrap().clone())
+        }
+        async fn create<T>(&self, key: &str, value: &T) -> kubernetes_rs_common::Result<T>
+        where
+            T: serde::Serialize + serde::de::DeserializeOwned + Send + Sync,
+        {
+            self.inner.create(key, value).await
+        }
+        async fn get<T>(&self, key: &str) -> kubernetes_rs_common::Result<T>
+        where
+            T: serde::de::DeserializeOwned + Send + Sync,
+        {
+            self.inner.get(key).await
+        }
+        async fn update<T>(&self, key: &str, value: &T) -> kubernetes_rs_common::Result<T>
+        where
+            T: serde::Serialize + serde::de::DeserializeOwned + Send + Sync,
+        {
+            self.inner.update(key, value).await
+        }
+        async fn update_raw(
+            &self,
+            key: &str,
+            value: &serde_json::Value,
+        ) -> kubernetes_rs_common::Result<()> {
+            self.inner.update_raw(key, value).await
+        }
+        async fn delete(&self, key: &str) -> kubernetes_rs_common::Result<()> {
+            self.inner.delete(key).await
+        }
+        async fn list<T>(&self, prefix: &str) -> kubernetes_rs_common::Result<Vec<T>>
+        where
+            T: serde::Serialize + serde::de::DeserializeOwned + Send + Sync,
+        {
+            if prefix.contains("customresourcedefinitions")
+                && self.failing.load(std::sync::atomic::Ordering::SeqCst)
+            {
+                return Err(kubernetes_rs_common::Error::Storage("unavailable".into()));
+            }
+            self.inner.list(prefix).await
+        }
+        async fn watch(
+            &self,
+            prefix: &str,
+        ) -> kubernetes_rs_common::Result<kubernetes_rs_storage::WatchStream> {
+            self.inner.watch(prefix).await
+        }
+        async fn watch_from_revision(
+            &self,
+            prefix: &str,
+            revision: i64,
+        ) -> kubernetes_rs_common::Result<kubernetes_rs_storage::WatchStream> {
+            self.inner.watch_from_revision(prefix, revision).await
+        }
+        async fn current_revision(&self) -> kubernetes_rs_common::Result<i64> {
+            self.inner.current_revision().await
+        }
+        async fn is_revision_compacted(&self, revision: i64) -> kubernetes_rs_common::Result<bool> {
+            self.inner.is_revision_compacted(revision).await
+        }
+    }
+
+    /// `Sync` keeps the monitors it has when discovery fails
+    /// (resource_quota_controller.go:453-480): a custom resource stays
+    /// monitored.
+    #[tokio::test(start_paused = true)]
+    async fn test_failed_discovery_keeps_the_monitors() {
+        use kubernetes_rs_storage::Storage;
+        const QUOTA: &str = "/registry/resourcequotas/test-ns/quota";
+        const OBJECT: &str = "/registry/example_com_widgets/test-ns/a";
+        const COUNT: &str = "count/widgets.example.com";
+        let storage = Arc::new(FlakyCrdList {
+            inner: MemoryStorage::new(),
+            failing: false.into(),
+            discovery: Default::default(),
+        });
+        let crd = serde_json::json!({
+            "apiVersion": "apiextensions.k8s.io/v1", "kind": "CustomResourceDefinition",
+            "metadata": {"name": "widgets.example.com"},
+            "spec": {"group": "example.com", "scope": "Namespaced",
+                "names": {"plural": "widgets", "singular": "widget", "kind": "Widget"},
+                "versions": [{"name": "v1", "served": true, "storage": true}]},
+            "status": {"conditions": [{"type": "Established", "status": "True"}],
+                "acceptedNames": {"plural": "widgets", "singular": "widget", "kind": "Widget"}},
+        });
+        storage
+            .create(
+                "/registry/customresourcedefinitions/widgets.example.com",
+                &crd,
+            )
+            .await
+            .unwrap();
+        let object = serde_json::json!({"metadata": {"name": "a", "namespace": "test-ns"}});
+        storage.create(OBJECT, &object).await.unwrap();
+        let quota = ResourceQuota {
+            type_meta: TypeMeta {
+                kind: "ResourceQuota".to_string(),
+                api_version: "v1".to_string(),
+            },
+            metadata: ObjectMeta::new("quota").with_namespace("test-ns"),
+            spec: ResourceQuotaSpec {
+                hard: Some([(COUNT.to_string(), "5".to_string())].into()),
+                scopes: None,
+                scope_selector: None,
+            },
+            status: None,
+        };
+        storage.create(QUOTA, &quota).await.unwrap();
+        let used_becomes = |want: &'static str| {
+            let storage = storage.clone();
+            async move {
+                tokio::time::timeout(std::time::Duration::from_secs(10), async {
+                    loop {
+                        let quota: ResourceQuota = storage.get(QUOTA).await.unwrap();
+                        let used = quota.status.and_then(|s| s.used).unwrap_or_default();
+                        if used.get(COUNT).map(String::as_str) == Some(want) {
+                            return;
+                        }
+                        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                    }
+                })
+                .await
+                .unwrap_or_else(|_| panic!("status.used[{COUNT}] never became {want}"));
+            }
+        };
+
+        let run = tokio::spawn(Arc::new(ResourceQuotaController::new(storage.clone())).run());
+        used_becomes("1").await;
+        storage
+            .failing
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        // Past a monitor sync.
+        tokio::time::sleep(std::time::Duration::from_secs(31)).await;
+        storage.delete(OBJECT).await.unwrap();
+        used_becomes("0").await;
+        run.abort();
+    }
+
+    /// `GetQuotableResources` asks discovery, so an aggregated API's resource is
+    /// monitored, and stays monitored while its group/version cannot be read
+    /// (`resource_quota_controller.go` `Sync`).
+    #[tokio::test(start_paused = true)]
+    async fn test_aggregated_resources_are_monitored() {
+        use kubernetes_rs_storage::{ServerResource, ServerResources, Storage};
+        const QUOTA: &str = "/registry/resourcequotas/test-ns/quota";
+        const A: &str = "/registry/wardle_example_com_flunders/test-ns/a";
+        const B: &str = "/registry/wardle_example_com_flunders/test-ns/b";
+        const COUNT: &str = "count/flunders.wardle.example.com";
+        let storage = Arc::new(FlakyCrdList {
+            inner: MemoryStorage::new(),
+            failing: false.into(),
+            discovery: std::sync::Mutex::new(Some(ServerResources {
+                resources: vec![ServerResource {
+                    group: "wardle.example.com".to_string(),
+                    version: "v1alpha1".to_string(),
+                    name: "flunders".to_string(),
+                    namespaced: true,
+                    verbs: ["create", "list", "watch", "delete"]
+                        .map(String::from)
+                        .to_vec(),
+                }],
+                failed_group_versions: Vec::new(),
+            })),
+        });
+        for key in [A, B] {
+            let object = serde_json::json!({"metadata": {"name": "a", "namespace": "test-ns"}});
+            storage.create(key, &object).await.unwrap();
+        }
+        let quota = ResourceQuota {
+            type_meta: TypeMeta {
+                kind: "ResourceQuota".to_string(),
+                api_version: "v1".to_string(),
+            },
+            metadata: ObjectMeta::new("quota").with_namespace("test-ns"),
+            spec: ResourceQuotaSpec {
+                hard: Some([(COUNT.to_string(), "5".to_string())].into()),
+                scopes: None,
+                scope_selector: None,
+            },
+            status: None,
+        };
+        storage.create(QUOTA, &quota).await.unwrap();
+        let used_becomes = |want: &'static str| {
+            let storage = storage.clone();
+            async move {
+                tokio::time::timeout(std::time::Duration::from_secs(10), async {
+                    loop {
+                        let quota: ResourceQuota = storage.get(QUOTA).await.unwrap();
+                        let used = quota.status.and_then(|s| s.used).unwrap_or_default();
+                        if used.get(COUNT).map(String::as_str) == Some(want) {
+                            return;
+                        }
+                        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                    }
+                })
+                .await
+                .unwrap_or_else(|_| panic!("status.used[{COUNT}] never became {want}"));
+            }
+        };
+
+        let run = tokio::spawn(Arc::new(ResourceQuotaController::new(storage.clone())).run());
+        used_becomes("2").await;
+        storage.delete(A).await.unwrap();
+        used_becomes("1").await;
+        *storage.discovery.lock().unwrap() = Some(ServerResources {
+            resources: Vec::new(),
+            failed_group_versions: vec![("wardle.example.com".into(), "v1alpha1".into())],
+        });
+        // Past a monitor sync.
+        tokio::time::sleep(std::time::Duration::from_secs(31)).await;
+        storage.delete(B).await.unwrap();
+        used_becomes("0").await;
+        run.abort();
+    }
+
+    /// A create is charged by admission, not by a monitor, so only the full
+    /// resync (`--resource-quota-sync-period`) recalculates it.
+    #[tokio::test]
+    async fn test_full_resync_runs_at_the_configured_period() {
+        const QUOTA: &str = "/registry/resourcequotas/test-ns/quota";
+        const COUNT: &str = "count/configmaps";
+        let storage = Arc::new(MemoryStorage::new());
+        let quota = ResourceQuota {
+            type_meta: TypeMeta {
+                kind: "ResourceQuota".to_string(),
+                api_version: "v1".to_string(),
+            },
+            metadata: ObjectMeta::new("quota").with_namespace("test-ns"),
+            spec: ResourceQuotaSpec {
+                hard: Some([(COUNT.to_string(), "5".to_string())].into()),
+                scopes: None,
+                scope_selector: None,
+            },
+            status: None,
+        };
+        storage.create(QUOTA, &quota).await.unwrap();
+        let used_becomes = |want: &'static str| {
+            let storage = storage.clone();
+            async move {
+                tokio::time::timeout(std::time::Duration::from_secs(10), async {
+                    loop {
+                        let quota: ResourceQuota = storage.get(QUOTA).await.unwrap();
+                        let used = quota.status.and_then(|s| s.used).unwrap_or_default();
+                        if used.get(COUNT).map(String::as_str) == Some(want) {
+                            return;
+                        }
+                        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                    }
+                })
+                .await
+                .unwrap_or_else(|_| panic!("status.used[{COUNT}] never became {want}"));
+            }
+        };
+
+        let controller = ResourceQuotaController::new(storage.clone())
+            .with_resync_period(Some(std::time::Duration::from_millis(50)));
+        let run = tokio::spawn(Arc::new(controller).run());
+        used_becomes("0").await;
+        let object = serde_json::json!({"metadata": {"name": "a", "namespace": "test-ns"}});
+        storage
+            .create("/registry/configmaps/test-ns/a", &object)
+            .await
+            .unwrap();
+        used_becomes("1").await;
+        run.abort();
+    }
+
+    /// `replenishQuota` (resource_quota_controller.go:418-449) only queues the
+    /// quotas that track a resource the evaluator matches.
+    #[tokio::test]
+    async fn test_replenishment_queues_only_quotas_tracking_the_resource() {
+        let storage = Arc::new(MemoryStorage::new());
+        let controller = ResourceQuotaController::new(storage.clone());
+        for (name, resource) in [
+            ("pods", "pods"),
+            ("secrets", "secrets"),
+            ("leases", "count/leases.coordination.k8s.io"),
+        ] {
+            let hard: HashMap<String, String> = [(resource.to_string(), "1".to_string())].into();
+            let quota = ResourceQuota {
+                type_meta: TypeMeta {
+                    kind: "ResourceQuota".to_string(),
+                    api_version: "v1".to_string(),
+                },
+                metadata: ObjectMeta::new(name).with_namespace("ns"),
+                spec: ResourceQuotaSpec {
+                    hard: Some(hard.clone()),
+                    scopes: None,
+                    scope_selector: None,
+                },
+                status: Some(kubernetes_rs_common::resources::ResourceQuotaStatus {
+                    hard: Some(hard),
+                    used: None,
+                }),
+            };
+            storage
+                .create(&format!("/registry/resourcequotas/ns/{name}"), &quota)
+                .await
+                .unwrap();
+        }
+        for (key, want) in [
+            ("/registry/secrets/ns/a", "resourcequotas/ns/secrets"),
+            ("/registry/leases/ns/a", "resourcequotas/ns/leases"),
+        ] {
+            let queue = WorkQueue::new();
+            let ev = kubernetes_rs_storage::WatchEvent::Deleted(key.to_string(), "{}".to_string());
+            controller.enqueue_quotas_for_event(&queue, &ev).await;
+            assert_eq!(queue.len().await, 1, "{key}");
+            assert_eq!(queue.get().await.unwrap(), want);
+        }
+    }
+
     #[tokio::test]
     async fn test_enqueue_quotas_for_event_reacts_to_pod_change() {
         let storage = Arc::new(MemoryStorage::new());
@@ -536,7 +938,10 @@ mod tests {
                     scopes: None,
                     scope_selector: None,
                 },
-                status: None,
+                status: Some(kubernetes_rs_common::resources::ResourceQuotaStatus {
+                    hard: Some(hard.clone()),
+                    used: None,
+                }),
             };
             storage
                 .create(&format!("/registry/resourcequotas/ns-1/{}", name), &q)
@@ -551,11 +956,14 @@ mod tests {
             },
             metadata: ObjectMeta::new("quota-x").with_namespace("ns-2"),
             spec: ResourceQuotaSpec {
-                hard: Some(hard),
+                hard: Some(hard.clone()),
                 scopes: None,
                 scope_selector: None,
             },
-            status: None,
+            status: Some(kubernetes_rs_common::resources::ResourceQuotaStatus {
+                hard: Some(hard.clone()),
+                used: None,
+            }),
         };
         storage
             .create("/registry/resourcequotas/ns-2/quota-x", &other)
@@ -958,97 +1366,35 @@ mod tests {
         assert_eq!(used.keys().collect::<Vec<_>>(), vec!["requests.cpu"]);
         assert_eq!(used.get("requests.cpu").map(String::as_str), Some("0"));
     }
-    /// #1775: an auxiliary watch stream that has ended must be retired, never
-    /// polled again.
-    ///
-    /// `WatchStream` is a `futures::stream::unfold`, which panics with
-    /// "Unfold must not be polled after it returned `Poll::Ready(None)`" on a
-    /// second poll. Before the fix the select arm matched only `Some(Ok(ev))`,
-    /// so a terminated stream stayed enabled and the next iteration panicked —
-    /// killing the controller task (tokio::spawn swallows panics) and freezing
-    /// every quota's `status.used` until the controller-manager restarted.
-    ///
-    /// Polling the raw stream twice here is what the old code did; going
-    /// through `next_aux_event` twice must be safe.
+    /// #1775: a `WatchStream` is an `unfold`, which panics if polled after it
+    /// ended. A monitor that ends reports itself once and is never polled
+    /// again, while the other monitors keep delivering.
     #[tokio::test]
-    async fn an_exhausted_auxiliary_watch_is_retired_not_repolled() {
+    async fn an_exhausted_monitor_is_not_repolled() {
         use futures::stream::StreamExt;
 
-        // A stream that ends immediately, built the same way storage builds its
-        // watches (unfold), so it carries the same "no polling after None" rule.
-        let make_stream = || -> kubernetes_rs_storage::WatchStream {
-            futures::stream::unfold(false, |done| async move {
-                if done {
-                    None
-                } else {
-                    // End on the first poll: no events, just termination.
-                    None::<(
-                        kubernetes_rs_common::Result<kubernetes_rs_storage::WatchEvent>,
-                        bool,
-                    )>
-                }
-            })
-            .boxed()
-        };
-
-        let mut aux: Option<kubernetes_rs_storage::WatchStream> = Some(make_stream());
-
-        // First call observes the end of the stream and retires it.
-        let first = next_aux_event(&mut aux, "Pod").await;
-        assert!(first.is_none(), "a terminated stream yields no event");
-        assert!(
-            aux.is_none(),
-            "the stream must be retired so the select arm's `is_some()` guard disables it"
-        );
-
-        // Second call must short-circuit on the None rather than poll the dead
-        // stream — this is the call that used to panic.
-        let second = next_aux_event(&mut aux, "Pod").await;
-        assert!(
-            second.is_none(),
-            "a retired stream must keep yielding None without being polled again"
-        );
-    }
-
-    /// #1775: an auxiliary watch that errors is retired too — the same
-    /// re-poll panic applies once an unfold stream has reported failure and
-    /// terminated.
-    #[tokio::test]
-    async fn an_erroring_auxiliary_watch_is_retired() {
-        use futures::stream::StreamExt;
-
-        let stream: kubernetes_rs_storage::WatchStream = futures::stream::once(async {
-            Err(kubernetes_rs_common::Error::Storage(
-                "watch died".to_string(),
-            ))
+        let ended: kubernetes_rs_storage::WatchStream = futures::stream::unfold((), |()| async {
+            None::<(
+                kubernetes_rs_common::Result<kubernetes_rs_storage::WatchEvent>,
+                (),
+            )>
         })
         .boxed();
-        let mut aux: Option<kubernetes_rs_storage::WatchStream> = Some(stream);
-
-        assert!(next_aux_event(&mut aux, "Pod").await.is_none());
-        assert!(
-            aux.is_none(),
-            "an errored stream must be retired, not left enabled for another poll"
-        );
-    }
-
-    /// A live auxiliary watch still delivers its events — the fix must not
-    /// silence the fast path that keeps `status.used` fresh between resyncs.
-    #[tokio::test]
-    async fn a_live_auxiliary_watch_still_delivers_events() {
-        use futures::stream::StreamExt;
-
-        let stream: kubernetes_rs_storage::WatchStream =
+        let live: kubernetes_rs_storage::WatchStream =
             futures::stream::iter(vec![Ok(kubernetes_rs_storage::WatchEvent::Added(
                 "pods/default/p1".to_string(),
                 "{}".to_string(),
             ))])
             .boxed();
-        let mut aux: Option<kubernetes_rs_storage::WatchStream> = Some(stream);
 
-        let ev = next_aux_event(&mut aux, "Pod").await;
-        assert!(ev.is_some(), "a live stream's event must be delivered");
-        assert!(aux.is_some(), "a live stream must stay enabled");
+        let merged =
+            futures::stream::select_all([monitor_events(0, ended), monitor_events(1, live)]);
+        let mut seen: Vec<(usize, bool)> = merged
+            .map(|(index, ev)| (index, ev.is_some()))
+            .collect()
+            .await;
+        seen.sort();
+        assert_eq!(seen, vec![(0, false), (1, false), (1, true)]);
     }
 
     /// `serviceEvaluator.Usage` (pkg/quota/v1/evaluator/core/services.go:
@@ -1151,6 +1497,34 @@ mod tests {
         assert!(f.should_replenish(&ev_pod("del", "p", "Succeeded")));
         // Update of a pod never seen: no oldObj to compare, enqueue.
         assert!(f.should_replenish(&ev_pod("mod", "q", "Running")));
+    }
+
+    /// `hasResourcesChanged` (pkg/quota/v1/install/update_filter.go:63-77)
+    /// compares the container statuses' resources, not the spec's.
+    #[test]
+    fn replenish_filter_compares_status_resources() {
+        let pod = |spec_cpu: &str, status_cpu: &str, init_cpu: &str| {
+            let pod = serde_json::json!({
+                "apiVersion": "v1", "kind": "Pod",
+                "metadata": {"name": "p", "namespace": "ns"},
+                "spec": {"containers": [{"name": "c", "image": "i",
+                    "resources": {"requests": {"cpu": spec_cpu}}}]},
+                "status": {"phase": "Running",
+                    "containerStatuses": [{"name": "c",
+                        "resources": {"requests": {"cpu": status_cpu, "memory": "1Mi"}}}],
+                    "initContainerStatuses": [{"name": "i",
+                        "resources": {"requests": {"cpu": init_cpu}}}]},
+            });
+            kubernetes_rs_storage::WatchEvent::Modified(
+                "/registry/pods/ns/p".to_string(),
+                pod.to_string(),
+            )
+        };
+        let mut f = ReplenishFilter::default();
+        assert!(f.should_replenish(&pod("1", "1", "1")));
+        assert!(!f.should_replenish(&pod("2", "1", "1")), "spec only");
+        assert!(f.should_replenish(&pod("2", "2", "1")), "status");
+        assert!(f.should_replenish(&pod("2", "2", "2")), "init status");
     }
 
     #[test]

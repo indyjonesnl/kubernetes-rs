@@ -12,6 +12,7 @@ pub mod flags_endpoint;
 pub mod flags_node_lifecycle;
 pub mod flags_sync_period_volume;
 pub mod healthz;
+pub mod leader_migration;
 pub use clients::{
     ControllerClients, NAMESPACE_BURST_FACTOR, NAMESPACE_CONTROLLER_CLIENT, NAMESPACE_QPS_FACTOR,
     TOKENS_CONTROLLER_CLIENT,

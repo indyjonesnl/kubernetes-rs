@@ -620,13 +620,13 @@ pub struct Args {
 
     /// Upstream `--enable-leader-migration`
     /// (`staging/src/k8s.io/controller-manager/pkg/leadermigration/options/options.go:52`).
-    /// Accepted, ignored: leader migration only matters for the in-tree to
-    /// cloud-controller-manager split, and kubernetes-rs has no in-tree cloud
-    /// providers, so there is nothing to migrate between.
+    /// Run the controllers named in the migration configuration under a
+    /// second lock ([`crate::leader_migration`]). Needs leader election.
     #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
     pub enable_leader_migration: Option<bool>,
 
-    /// Upstream `--leader-migration-config` (`options.go:53`). Accepted, ignored.
+    /// Upstream `--leader-migration-config` (`options.go:53`); empty selects
+    /// the default configuration.
     #[arg(long)]
     pub leader_migration_config: Option<String>,
 
@@ -745,14 +745,6 @@ impl Args {
             (
                 self.contention_profiling == Some(true),
                 "--contention-profiling",
-            ),
-            (
-                self.enable_leader_migration == Some(true),
-                "--enable-leader-migration",
-            ),
-            (
-                self.leader_migration_config.is_some(),
-                "--leader-migration-config",
             ),
             (
                 self.configure_cloud_routes.is_some(),
@@ -1334,6 +1326,12 @@ pub async fn run_cli() -> Result<()> {
     let le = args
         .leader_election_settings()
         .map_err(|e| anyhow::anyhow!(e))?;
+    // `LeaderMigrationOptions.ApplyTo`: a bad configuration fails startup.
+    let migration = crate::leader_migration::apply_options(
+        args.enable_leader_migration == Some(true),
+        args.leader_migration_config.as_deref().unwrap_or_default(),
+    )
+    .map_err(|e| anyhow::anyhow!(e))?;
 
     // In-cluster static-pod path: run as an api-server client, no storage handle.
     if args.kubeconfig.is_some() || !args.master.is_empty() {
@@ -1341,6 +1339,9 @@ pub async fn run_cli() -> Result<()> {
             "Starting kubernetes-rs Controller Manager (API mode) {}",
             kubernetes_rs_common::build_info::version_line()
         );
+        if migration.is_some() && le.enabled {
+            warn!("leader migration is not applied: API mode has no leader election");
+        }
         return run_api_mode(args, effective_version, flags).await;
     }
 
@@ -1471,24 +1472,107 @@ pub async fn run_cli() -> Result<()> {
         None
     };
 
+    // `leadermigration.Enabled`: leader election and `--enable-leader-migration`.
+    let migration = migration.filter(|_| le.enabled);
+    let migrator = migration.as_ref().map(|config| {
+        info!("starting leader migration");
+        crate::leader_migration::LeaderMigrator::new(
+            config,
+            crate::leader_migration::KUBE_CONTROLLER_MANAGER,
+        )
+    });
+    // The migration lock (controllermanager.go, `Run`): same identity,
+    // namespace and timings as the main lock.
+    let migration_elector = match (&migration, &leader_elector) {
+        (Some(config), Some(main_elector)) => {
+            crate::leader_migration::check_resource_lock(&config.resource_lock)
+                .map_err(|e| anyhow::anyhow!("error creating lock: {e}"))?;
+            let identity = main_elector.config.lock.identity();
+            let elector = Arc::new(kubernetes_rs_common::leaderelection::LeaderElector::new(
+                kubernetes_rs_common::leaderelection::ElectionConfig {
+                    lock: Arc::new(
+                        kubernetes_rs_storage::lease_lock::LeaseLock::new(
+                            storage.clone(),
+                            args.leader_election_resource_namespace.clone(),
+                            config.leader_name.clone(),
+                            identity,
+                        )
+                        .with_event_recorder(
+                            kubernetes_rs_storage::EventRecorder::new(storage.clone()),
+                            "kube-controller-manager",
+                        ),
+                    ),
+                    lease_duration: le.lease_duration,
+                    renew_deadline: le.renew_deadline,
+                    retry_period: le.retry_period,
+                    release_on_cancel: false,
+                    name: config.leader_name.clone(),
+                    callbacks: kubernetes_rs_common::leaderelection::LeaderCallbacks {
+                        on_started_leading: Arc::new(|_| {
+                            info!("leader migration: starting migrated controllers.");
+                        }),
+                        on_stopped_leading: Arc::new(|| {
+                            tracing::error!("migration leaderelection lost");
+                            kubernetes_rs_logging::flush_and_exit(
+                                kubernetes_rs_logging::EXIT_FLUSH_TIMEOUT,
+                                1,
+                            );
+                        }),
+                        on_new_leader: None,
+                    },
+                    watch_dog: healthz_watchdog.clone(),
+                    coordinated: false,
+                },
+            )?);
+            // The migration lock is only sought once the main lock is held, so
+            // that one instance cannot hold each.
+            let (main_elector, migration) = (main_elector.clone(), elector.clone());
+            tokio::spawn(async move {
+                while !main_elector.is_leader() {
+                    tokio::time::sleep(tokio::time::Duration::from_secs(2)).await;
+                }
+                migration
+                    .run_or_die(kubernetes_rs_common::signal::ShutdownContext::new())
+                    .await
+            });
+            Some(elector)
+        }
+        _ => None,
+    };
+
     // --controllers selection (IsControllerEnabled, controllermanager.go).
     let controller_selector = controller_selector_for(&args);
 
-    let mut csr_names = Vec::new();
-    if controller_selector.csr_signing_enabled() {
-        csr_names.push("certificatesigningrequest-signing-controller");
-    }
-    if controller_selector.csr_approving_enabled() {
-        csr_names.push("certificatesigningrequest-approving-controller");
-    }
+    // The healthz check names of the CSR roles being spawned.
+    let mut csr_names: Vec<&str> = Vec::new();
 
     // Macro to spawn controllers with leader election support
     macro_rules! spawn_controller {
         ($name:expr, $elector:expr, $fut:expr) => {{
+            // Our additions have no upstream name and stay under the main lock.
+            let group = match (&migrator, crate::controller_selector::upstream_name($name)) {
+                (Some(migrator), Some(name)) => migrator.filter(name),
+                _ => crate::leader_migration::FilterResult::ControllerNonMigrated,
+            };
+            spawn_controller!($name, group, $elector, $fut);
+        }};
+        // The name stays first: the completeness test in
+        // `tests/it/a_unit/controller_selector.rs` reads it there.
+        ($name:expr, $group:expr, $elector:expr, $fut:expr) => {{
             if !controller_selector.is_enabled($name) {
                 info!("{} is disabled by --controllers", $name);
+            } else if $group == crate::leader_migration::FilterResult::ControllerUnowned {
+                info!(
+                    "{} is owned by another controller manager (leader migration)",
+                    $name
+                );
             } else {
-                let elector_clone = $elector.clone();
+                let elector_clone =
+                    if $group == crate::leader_migration::FilterResult::ControllerMigrated {
+                        migration_elector.clone()
+                    } else {
+                        $elector.clone()
+                    };
                 // `BuildControllers` runs once this process leads, and adds a
                 // `NamedPingChecker` per controller.
                 let healthz = healthz.clone();
@@ -2203,26 +2287,45 @@ pub async fn run_cli() -> Result<()> {
 
     // Start CertificateSigningRequest controller, enabling the in-process signer
     // when --cluster-signing-cert-file/--cluster-signing-key-file are given.
-    let csr_controller = {
-        let controller = csr_signing_config(&args, &controller_selector)
-            .build_controller(storage.clone())?
-            .with_sar_reviewer(Arc::new(
-                controllers::csr_sar_approver::StorageSubjectAccessReviewer::new(storage.clone()),
-            ));
-        Arc::new(controller)
-    };
     // One struct plays the signing and the approving roles; each role follows
     // its own upstream controller selection, and the controller starts when
     // either is selected.
     if controller_selector.csr_signing_enabled() || controller_selector.csr_approving_enabled() {
-        spawn_controller!("CertificateSigningRequest controller", leader_elector, {
-            let controller = csr_controller.clone();
-            async move {
-                if let Err(e) = controller.run().await {
-                    tracing::error!("CertificateSigningRequest controller error: {}", e);
-                }
+        // Under leader migration the two roles may run under different locks.
+        for (group, config) in crate::leader_migration::csr_signing_groups(
+            migrator.as_ref(),
+            csr_signing_config(&args, &controller_selector),
+        ) {
+            csr_names = Vec::new();
+            if config.signing_enabled {
+                csr_names.push("certificatesigningrequest-signing-controller");
             }
-        });
+            if config.approving_enabled {
+                csr_names.push("certificatesigningrequest-approving-controller");
+            }
+            let csr_controller = Arc::new(
+                config
+                    .build_controller(storage.clone())?
+                    .with_sar_reviewer(Arc::new(
+                        controllers::csr_sar_approver::StorageSubjectAccessReviewer::new(
+                            storage.clone(),
+                        ),
+                    )),
+            );
+            spawn_controller!(
+                "CertificateSigningRequest controller",
+                group,
+                leader_elector,
+                {
+                    let controller = csr_controller.clone();
+                    async move {
+                        if let Err(e) = controller.run().await {
+                            tracing::error!("CertificateSigningRequest controller error: {}", e);
+                        }
+                    }
+                }
+            );
+        }
     } else {
         info!(
             "CertificateSigningRequest controller is disabled by --controllers \

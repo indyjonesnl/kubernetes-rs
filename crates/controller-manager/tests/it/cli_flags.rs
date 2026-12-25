@@ -72,10 +72,9 @@ mod hpa_timing_flag_tests {
 mod leader_migration_flag_tests {
     use super::*;
 
-    /// options_test.go (leadermigration): the flags parse; they are reported
-    /// as ignored rather than rejected or silently dropped.
+    /// options_test.go (leadermigration): both flags parse and are acted on.
     #[test]
-    fn leader_migration_flags_are_accepted_and_reported() {
+    fn leader_migration_flags_parse() {
         let args = Args::try_parse_from([
             "controller-manager",
             "--enable-leader-migration",
@@ -84,11 +83,9 @@ mod leader_migration_flag_tests {
         .unwrap();
         assert_eq!(args.enable_leader_migration, Some(true));
         assert_eq!(
-            args.ignored_upstream_flags(),
-            vec!["--enable-leader-migration", "--leader-migration-config"]
+            args.leader_migration_config.as_deref(),
+            Some("/etc/leader-migration.yaml")
         );
-        let args = Args::try_parse_from(["controller-manager", "--enable-leader-migration=false"])
-            .unwrap();
         assert!(args.ignored_upstream_flags().is_empty());
     }
 }

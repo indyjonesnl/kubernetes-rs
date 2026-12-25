@@ -88,7 +88,7 @@ impl DevicePluginService for Plugin {
 }
 
 /// Start a fake device plugin on `dir/name`.
-fn start_plugin(dir: &Path, name: &str, ids: &[&str]) {
+pub(crate) fn start_plugin(dir: &Path, name: &str, ids: &[&str]) {
     let devs = ids
         .iter()
         .map(|id| Device {
@@ -157,7 +157,7 @@ fn new_server(socket: &str, h: &Arc<Handler>) -> Server {
     Server::new(socket, h.clone(), h.clone()).unwrap()
 }
 
-async fn registration_client(socket: &str) -> RegistrationClient<Channel> {
+pub(crate) async fn registration_client(socket: &str) -> RegistrationClient<Channel> {
     let path = socket.to_string();
     let channel = Endpoint::try_from("http://localhost")
         .unwrap()
@@ -172,7 +172,7 @@ async fn registration_client(socket: &str) -> RegistrationClient<Channel> {
     RegistrationClient::new(channel)
 }
 
-fn request(version: &str, endpoint: &str, resource: &str) -> RegisterRequest {
+pub(crate) fn request(version: &str, endpoint: &str, resource: &str) -> RegisterRequest {
     RegisterRequest {
         version: version.to_string(),
         endpoint: endpoint.to_string(),

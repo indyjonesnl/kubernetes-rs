@@ -46,6 +46,7 @@ mod cri_translate_e2e;
 mod csi_fake;
 mod declared_features;
 mod devicemanager_endpoint;
+mod devicemanager_manager;
 mod devicemanager_server;
 mod dirs_unit;
 mod dra_plugin_test;

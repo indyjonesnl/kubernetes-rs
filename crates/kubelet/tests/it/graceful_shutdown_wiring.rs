@@ -1533,3 +1533,32 @@ fn the_birth_cry_records_a_starting_event() {
         );
     });
 }
+
+/// `cgroupVersionCheck` (kubelet_linux.go:33-53).
+#[test]
+#[serial_test::serial]
+fn cgroup_version_check_warns_on_v1_and_on_v2_without_cpu_stat() {
+    run(|| async {
+        let t = new_test_kubelet().await;
+        let root = tempfile::tempdir().unwrap();
+
+        let err = t.kubelet.cgroup_version_check(true, root.path()).await;
+        assert!(err.unwrap_err().contains("root `cpu.stat`"));
+        assert!(events_with_reason(&t, "CgroupV1").await.is_empty());
+
+        std::fs::write(root.path().join("cpu.stat"), "").unwrap();
+        assert!(t
+            .kubelet
+            .cgroup_version_check(true, root.path())
+            .await
+            .is_ok());
+
+        // `ENOTDIR` is a stat error, not a missing file.
+        let file = root.path().join("cpu.stat");
+        assert!(t.kubelet.cgroup_version_check(true, &file).await.is_ok());
+
+        let err = t.kubelet.cgroup_version_check(false, root.path()).await;
+        assert!(err.unwrap_err().starts_with("cgroup v1 detected."));
+        assert_eq!(events_with_reason(&t, "CgroupV1").await.len(), 1);
+    });
+}

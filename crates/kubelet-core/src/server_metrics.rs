@@ -102,6 +102,15 @@ pub static GRACEFUL_SHUTDOWN_END_TIME: LazyLock<prometheus::Gauge> = LazyLock::n
     .expect("valid graceful shutdown end time gauge definition")
 });
 
+/// `CgroupVersion` (pkg/kubelet/metrics/metrics.go:1038-1045).
+pub static CGROUP_VERSION: LazyLock<prometheus::Gauge> = LazyLock::new(|| {
+    prometheus::Gauge::with_opts(Opts::new(
+        format!("{KUBELET_SUBSYSTEM}_cgroup_version"),
+        "[ALPHA] cgroup version on the hosts.",
+    ))
+    .expect("valid cgroup version gauge definition")
+});
+
 /// `LifecycleHandlerHTTPFallbacks` (pkg/kubelet/metrics/metrics.go:810-817).
 pub static LIFECYCLE_HANDLER_HTTP_FALLBACKS: LazyLock<prometheus::IntCounter> = LazyLock::new(
     || {
@@ -143,6 +152,8 @@ pub fn register() {
             &*LIFECYCLE_HANDLER_HTTP_FALLBACKS,
         )
         .expect("lifecycle handler fallback counter registered once");
+        r.register(Box::new(CGROUP_VERSION.clone()))
+            .expect("cgroup version gauge registered once");
         // metrics.go:1281-1285.
         if kubernetes_rs_common::feature_gates::enabled(
             kubernetes_rs_common::feature_gates::Feature::GracefulNodeShutdown,

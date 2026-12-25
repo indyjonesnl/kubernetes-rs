@@ -9,7 +9,7 @@ use kubernetes_rs_kubectl::record::{parse_command_arguments, Recorder};
 use kubernetes_rs_kubectl::{commands, types};
 
 use anyhow::Result;
-use clap::{Parser, Subcommand};
+use clap::{FromArgMatches, Parser, Subcommand};
 use kubernetes_rs_kubectl::config_flags::{
     build_api_client, loading_rules_for, resolve, ConfigFlags,
 };
@@ -1770,7 +1770,24 @@ fn parse_cli_or_plugin() -> Cli {
             std::process::exit(1);
         }
     };
-    match Cli::try_parse() {
+    let parsed = cli_command()
+        .try_get_matches_from(&arguments)
+        .and_then(|matches| {
+            let matches = match kubernetes_rs_kubectl::template_flag::fold_into_output(
+                &matches, &arguments,
+            ) {
+                Ok(Some(argv)) => cli_command()
+                    .args_override_self(true)
+                    .try_get_matches_from(argv)?,
+                Ok(None) => matches,
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    std::process::exit(1);
+                }
+            };
+            Cli::from_arg_matches(&matches)
+        });
+    match parsed {
         Ok(cli) => {
             if let Commands::Create {
                 file,
@@ -1808,6 +1825,12 @@ fn parse_cli_or_plugin() -> Cli {
     }
 }
 
+/// The command line's flags and subcommands, `--template` included.
+fn cli_command() -> clap::Command {
+    use clap::CommandFactory;
+    kubernetes_rs_kubectl::template_flag::add(Cli::command())
+}
+
 /// `cmdutil.checkErr` for `utilexec.ExitError` (`kubectl/pkg/cmd/util/helpers.go:208`):
 /// a remote command that exited non-zero prints
 /// `command terminated with exit code N` and `kubectl` exits with N.
@@ -1822,7 +1845,6 @@ fn remote_command_exit(err: anyhow::Error) -> anyhow::Error {
 /// `RecordFlags.Complete` + `ToRecorder`; `record` is `None` when the flag was
 /// not given. pflag prints the `MarkDeprecated` notice whenever it is.
 fn recorder(record: Option<bool>) -> Recorder {
-    use clap::CommandFactory;
     if record.is_some() {
         eprintln!("Flag --record has been deprecated, --record will be removed in the future");
     }
@@ -1830,7 +1852,7 @@ fn recorder(record: Option<bool>) -> Recorder {
         return Recorder::default();
     }
     let argv: Vec<String> = std::env::args().collect();
-    Recorder::change_cause(parse_command_arguments(&Cli::command(), &argv))
+    Recorder::change_cause(parse_command_arguments(&cli_command(), &argv))
 }
 
 /// `kubectl config`.
@@ -1878,7 +1900,6 @@ async fn main() -> Result<()> {
     // (completions.go:231): the rest of argv is the command line being
     // completed.
     if let Some(name @ ("__complete" | "__completeNoDesc")) = std::env::args().nth(1).as_deref() {
-        use clap::CommandFactory;
         use commands::complete as comp;
         let words: Vec<String> = std::env::args().skip(2).collect();
         let getenv = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
@@ -1886,12 +1907,7 @@ async fn main() -> Result<()> {
         // COBRA_COMPLETION_DESCRIPTIONS.
         let descriptions = name == comp::REQUEST_CMD
             && comp::descriptions_from_env("kubectl", &getenv).unwrap_or(true);
-        match comp::run(
-            &Cli::command(),
-            &words,
-            &comp::env::ClusterEnv,
-            descriptions,
-        ) {
+        match comp::run(&cli_command(), &words, &comp::env::ClusterEnv, descriptions) {
             Ok(out) => {
                 print!("{}", out.stdout);
                 eprint!("{}", out.stderr);
@@ -1963,8 +1979,7 @@ async fn main() -> Result<()> {
     let client = match command {
         Commands::Proxy { .. } => client,
         _ => {
-            use clap::CommandFactory;
-            let matches = Cli::command().get_matches();
+            let matches = cli_command().get_matches();
             client.with_extra_headers(kubernetes_rs_kubectl::command_headers::command_headers(
                 &matches,
             ))

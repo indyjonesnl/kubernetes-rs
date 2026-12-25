@@ -99,6 +99,21 @@ fn spawn_server() -> String {
                     "/api/v1/nodes/node-a" => {
                         r#"{"kind":"Node","apiVersion":"v1","metadata":{"name":"node-a"}}"#
                     }
+                    "/apis/authentication.k8s.io/v1/selfsubjectreviews" => {
+                        r#"{"kind":"SelfSubjectReview","apiVersion":"authentication.k8s.io/v1","status":{"userInfo":{"username":"jane"}}}"#
+                    }
+                    // The watch stream: only the added Event is printed.
+                    "/api/v1/namespaces/default/events" if path.contains("watch=true") => concat!(
+                        r#"{"type":"DELETED","object":{"kind":"Event","metadata":{"name":"ev-gone"}}}"#,
+                        "\n",
+                        r#"{"type":"ERROR","object":{"kind":"Status","metadata":{}}}"#,
+                        "\n",
+                        r#"{"type":"ADDED","object":{"kind":"Event","metadata":{"name":"ev-b"}}}"#,
+                        "\n"
+                    ),
+                    "/api/v1/namespaces/default/events" => {
+                        r#"{"kind":"EventList","apiVersion":"v1","items":[{"metadata":{"name":"ev-a"}}]}"#
+                    }
                     _ => "{}",
                 };
                 let resp = format!(
@@ -113,8 +128,12 @@ fn spawn_server() -> String {
 }
 
 fn run(server: &str, args: &[&str]) -> (bool, String, String) {
+    kubectl(server, &[&["get", "node", "node-a"], args].concat())
+}
+
+fn kubectl(server: &str, args: &[&str]) -> (bool, String, String) {
     let out = Command::new(env!("CARGO_BIN_EXE_kubectl"))
-        .args(["--server", server, "get", "node", "node-a"])
+        .args(["--server", server])
         .args(args)
         .env("KUBECONFIG", "/nonexistent")
         .output()
@@ -188,4 +207,131 @@ fn get_prints_with_every_template_format_and_flag() {
         err.contains("error parsing template {{, template: output:1: unclosed action"),
         "{err}"
     );
+}
+
+/// Every command with `GoTemplatePrintFlags` takes `--template`
+/// (template_flags.go `AddFlags`); alone it implies `go-template`
+/// (get.go / print_flags.go `ToPrinter`).
+#[test]
+fn printing_commands_take_the_template_flag() {
+    let url = spawn_server();
+    let name = "{{.metadata.name}}";
+    let inline = format!("go-template={name}");
+    for (command, expected) in [
+        (&["label", "node", "node-a", "a=b"][..], "node-a"),
+        (&["annotate", "node", "node-a", "a=b"], "node-a"),
+        (&["create", "namespace", "ns-a", "--dry-run=client"], "ns-a"),
+    ] {
+        for flags in [
+            &["--template", name][..],
+            &["-o", "go-template", "--template", name],
+            &["-o", &inline],
+        ] {
+            let args = [command, flags].concat();
+            let (ok, out, err) = kubectl(&url, &args);
+            assert!(ok, "{args:?}: {err}");
+            assert_eq!(out, expected, "{args:?}");
+        }
+    }
+    let (ok, out, err) = kubectl(
+        &url,
+        &["auth", "whoami", "--template={{.status.userInfo.username}}"],
+    );
+    assert!(ok, "{err}");
+    assert_eq!(out, "jane");
+    // A template that does not parse fails instead of falling back to JSON.
+    let (ok, out, err) = kubectl(&url, &["auth", "whoami", "-o", "go-template={{"]);
+    assert!(!ok, "{out}");
+    assert!(err.contains("error parsing template"), "{err}");
+    let (ok, out, err) = kubectl(
+        &url,
+        &[
+            "events",
+            "--template",
+            "{{range .items}}{{.metadata.name}}{{end}}",
+        ],
+    );
+    assert!(ok, "{err}");
+    assert_eq!(out, "ev-a");
+    let manifest = std::env::temp_dir().join(format!("go-template-{}.yaml", std::process::id()));
+    std::fs::write(
+        &manifest,
+        "apiVersion: v1\nkind: Node\nmetadata:\n  name: node-a\n",
+    )
+    .unwrap();
+    let manifest = manifest.to_str().unwrap();
+    for command in [
+        &["apply", "-f", manifest, "--validate=false"][..],
+        &["patch", "node", "node-a", "-p", "{}"],
+    ] {
+        let args = [command, &["--template", name]].concat();
+        let (ok, out, err) = kubectl(&url, &args);
+        assert!(ok, "{args:?}: {err}");
+        assert_eq!(out, "node-a", "{args:?}");
+    }
+    // Several objects reach the template as one `v1.List`.
+    std::fs::write(
+        manifest,
+        "apiVersion: v1\nkind: Node\nmetadata:\n  name: node-a\n---\n\
+         apiVersion: v1\nkind: Node\nmetadata:\n  name: node-a\n",
+    )
+    .unwrap();
+    let (ok, out, err) = kubectl(
+        &url,
+        &[
+            "apply",
+            "-f",
+            manifest,
+            "--validate=false",
+            "--template={{.kind}}{{range .items}} {{.metadata.name}}{{end}}",
+        ],
+    );
+    assert!(ok, "{err}");
+    assert_eq!(out, "List node-a node-a");
+    // A template that fails to execute fails the command.
+    let (ok, out, err) = kubectl(
+        &url,
+        &[
+            "apply",
+            "-f",
+            manifest,
+            "--validate=false",
+            "--template={{.nope}}",
+            "--allow-missing-template-keys=false",
+        ],
+    );
+    assert!(!ok, "{out}");
+    assert!(err.contains(r#"map has no entry for key "nope""#), "{err}");
+    // A template format without a template is an error, not the default output.
+    let manifest_args = ["apply", "-f", manifest, "--validate=false"];
+    std::fs::write(
+        manifest,
+        "apiVersion: v1\nkind: Node\nmetadata:\n  name: node-a\n",
+    )
+    .unwrap();
+    for command in [&manifest_args[..], &["events"], &["auth", "whoami"]] {
+        let args = [command, &["-o", "go-template"]].concat();
+        let (ok, out, err) = kubectl(&url, &args);
+        assert!(!ok, "{args:?}: {out}");
+        assert!(err.contains("no template given"), "{args:?}: {err}");
+    }
+    std::fs::remove_file(manifest).unwrap();
+    // `events --watch` prints each event through the same printer.
+    let (ok, out, err) = kubectl(
+        &url,
+        &[
+            "events",
+            "--watch",
+            "--template={{.kind}}/{{.metadata.name}};",
+        ],
+    );
+    assert!(ok, "{err}");
+    assert_eq!(out, "Event/ev-a;Event/ev-b;");
+    let (ok, out, err) = kubectl(&url, &["events", "--watch", "-o", "go-template"]);
+    assert!(!ok, "{out}");
+    assert!(err.contains("no template given"), "{err}");
+    // `delete` has no template printer (delete_flags.go).
+    let (ok, _, err) = kubectl(&url, &["delete", "node", "node-a", "--template", name]);
+    assert!(!ok);
+    assert!(err.contains("--template"), "{err}");
 }

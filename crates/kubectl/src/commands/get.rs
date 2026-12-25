@@ -50,6 +50,12 @@ pub const TEMPLATE_FORMATS: [&str; 4] = [
     "templatefile",
 ];
 
+/// Whether `-o` names a template format, with or without its template; a
+/// template printer is then built, or fails, rather than another printer used.
+pub fn is_template_format(output: &str) -> bool {
+    TEMPLATE_FORMATS.contains(&output.split_once('=').map_or(output, |(f, _)| f))
+}
+
 /// The formats whose printers read `--template` (get_flags.go: the go-template,
 /// JSONPath and custom-columns flags share the argument).
 const TEMPLATE_ARGUMENT_FORMATS: [&str; 9] = [

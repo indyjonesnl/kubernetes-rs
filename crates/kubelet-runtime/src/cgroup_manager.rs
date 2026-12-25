@@ -164,6 +164,11 @@ impl CgroupManager {
         self
     }
 
+    /// The huge page sizes of the node in bytes.
+    pub(crate) fn huge_page_sizes(&self) -> &[i64] {
+        &self.huge_page_sizes
+    }
+
     /// `cgroupCommon.Name` of the `cgroupfs` driver, under the mount point.
     pub fn path(&self, name: &CgroupName) -> PathBuf {
         self.root.join(name.to_cgroupfs().trim_start_matches('/'))

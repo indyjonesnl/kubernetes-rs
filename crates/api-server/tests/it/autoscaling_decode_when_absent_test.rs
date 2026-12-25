@@ -190,11 +190,8 @@ async fn a_minimal_hpa_and_an_empty_status_are_accepted() {
     );
 }
 
-/// The VerticalPodAutoscaler types are read only by
-/// `controller-manager/src/controllers/vpa.rs`, via
-/// `list::<VerticalPodAutoscaler>`. Before this slice a stored object missing
-/// any one field failed to decode and the controller skipped the whole item,
-/// so the contract to pin is the decode itself.
+/// A stored VerticalPodAutoscaler missing any one field must still decode, so
+/// the contract to pin is the decode itself.
 #[test]
 fn a_vertical_pod_autoscaler_decodes_from_a_minimal_object() {
     use kubernetes_rs_common::resources::autoscaling::VerticalPodAutoscaler;

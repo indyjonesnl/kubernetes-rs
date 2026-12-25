@@ -188,7 +188,7 @@ return HTTP 409 Conflict.
 
 ### controller-manager
 
-30 controllers, each running as a concurrent tokio task with its own
+27 controllers, each running as a concurrent tokio task with its own
 reconciliation loop.
 
 ```rust
@@ -221,16 +221,13 @@ pub struct FooController<S: Storage> {
 | 18 | TTL Controller | Cleans up finished Jobs after TTL expiry |
 | 19 | Taint Eviction | Evicts pods from NoExecute-tainted nodes |
 | 20 | HPA | Horizontal scaling based on CPU/memory/custom metrics |
-| 21 | VPA | Vertical scaling with resource right-sizing recommendations |
-| 22 | PDB | Enforces PodDisruptionBudget during voluntary disruptions |
-| 23 | Events | Event lifecycle management and TTL-based cleanup |
-| 24 | ResourceQuota | Tracks and enforces namespace-level resource quotas |
-| 25 | ResourceClaim | Manages DRA (Dynamic Resource Allocation) claim lifecycle |
-| 26 | LoadBalancer | Assigns external IPs to LoadBalancer-type Services |
-| 27 | Ingress | Manages Ingress resource status |
-| 28 | Network Policy | Manages NetworkPolicy status |
-| 29 | CSR | Approves and signs CertificateSigningRequests |
-| 30 | CRD | Manages CustomResourceDefinition status and Established condition |
+| 21 | PDB | Enforces PodDisruptionBudget during voluntary disruptions |
+| 22 | Events | Event lifecycle management and TTL-based cleanup |
+| 23 | ResourceQuota | Tracks and enforces namespace-level resource quotas |
+| 24 | ResourceClaim | Manages DRA (Dynamic Resource Allocation) claim lifecycle |
+| 25 | LoadBalancer | Assigns external IPs to LoadBalancer-type Services |
+| 26 | CSR | Approves and signs CertificateSigningRequests |
+| 27 | CRD | Manages CustomResourceDefinition status and Established condition |
 
 ### kubelet
 

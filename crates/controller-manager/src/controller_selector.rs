@@ -141,10 +141,7 @@ pub const INDEPENDENT_OF_CONTROLLERS_FLAG: &[&str] = &[
     "CSI attacher",
     "Volume Data Source Validator",
     "StorageClass controller",
-    "VPA controller",
     "StalePodDisruption controller",
-    "NetworkPolicy controller",
-    "Ingress controller",
     // The combined signer + approver; gated by
     // `csr_signing_enabled` / `csr_approving_enabled` before it is spawned.
     "CertificateSigningRequest controller",

@@ -605,10 +605,8 @@ fn every_field_of_a_status_condition_decodes_when_absent() {
 /// `Required` then `Unsupported` at `:186-200`, the scaling-policy counters at
 /// `:332-345`). The VPA four are a stated exception to the upstream-first rule
 /// (CLAUDE.md rule 8): VPA is not a Kubernetes API but a CRD from
-/// `kubernetes/autoscaler`, so there is no Go validator to port, and the only
-/// reader is `controller-manager/src/controllers/vpa.rs` — where a stored
-/// object missing one field failed to decode and the controller skipped the
-/// whole item.
+/// `kubernetes/autoscaler`, so there is no Go validator to port, and a stored
+/// object missing one field must still decode.
 ///
 /// `authorization.rs`: six fields, and the slice that unblocked them (#1951).
 /// `FieldSelectorRequirement.key`/`.operator` and the label equivalents could

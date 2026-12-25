@@ -18,10 +18,8 @@ mod __parent {
         garbage_collector::GarbageCollector,
         hpa::HorizontalPodAutoscalerController,
         hpa_metrics_client::HttpMetricsConfig,
-        ingress::IngressController,
         job::JobController,
         namespace::NamespaceController,
-        network_policy::NetworkPolicyController,
         node::NodeController,
         pod_disruption_budget::{PodDisruptionBudgetController, StalePodDisruptionController},
         priorityclass::PriorityClassController,
@@ -39,7 +37,6 @@ mod __parent {
         storageversiongc::StorageVersionGCController,
         ttl_after_finished::TTLAfterFinishedController,
         volume_expansion::VolumeExpansionController,
-        vpa::VerticalPodAutoscalerController,
     };
     pub use kubernetes_rs_storage::api_storage::ApiStorage;
     pub use kubernetes_rs_storage::{Storage, StorageBackend};
@@ -359,10 +356,7 @@ mod controllers_flag_tests {
             // `INDEPENDENT_OF_CONTROLLERS_FLAG`.
             "DynamicProvisioner",
             "StorageClass",
-            "VerticalPodAutoscaler",
             "StalePodDisruption",
-            "NetworkPolicy",
-            "Ingress",
             "Service",
             "PriorityClass",
             "APIServiceAvailability",

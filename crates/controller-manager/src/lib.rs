@@ -34,10 +34,8 @@ use controllers::{
     garbage_collector::GarbageCollector,
     hpa::HorizontalPodAutoscalerController,
     hpa_metrics_client::HttpMetricsConfig,
-    ingress::IngressController,
     job::JobController,
     namespace::NamespaceController,
-    network_policy::NetworkPolicyController,
     node::NodeController,
     pod_disruption_budget::{PodDisruptionBudgetController, StalePodDisruptionController},
     priorityclass::PriorityClassController,
@@ -57,7 +55,6 @@ use controllers::{
     ttl_after_finished::TTLAfterFinishedController,
     vac_protection::VacProtectionController,
     volume_expansion::VolumeExpansionController,
-    vpa::VerticalPodAutoscalerController,
 };
 use flags_concurrent_syncs::workers;
 use kubernetes_rs_client::http::ApiClient;
@@ -828,12 +825,6 @@ where
         }));
     }
 
-    let s = storage_for("VerticalPodAutoscaler");
-    handles.push(tokio::spawn(async move {
-        let c = Arc::new(VerticalPodAutoscalerController::new(s));
-        c.run().await;
-    }));
-
     if let Some(s) = client("TTLController", "TTL controller") {
         handles.push(tokio::spawn(async move {
             let c = Arc::new(TtlController::new(s));
@@ -870,22 +861,6 @@ where
         let c = Arc::new(StalePodDisruptionController::new(s));
         if let Err(e) = c.run().await {
             error!("StalePodDisruption controller error: {}", e);
-        }
-    }));
-
-    let s = storage_for("NetworkPolicy");
-    handles.push(tokio::spawn(async move {
-        let c = Arc::new(NetworkPolicyController::new(s));
-        if let Err(e) = c.run().await {
-            error!("NetworkPolicy controller error: {}", e);
-        }
-    }));
-
-    let s = storage_for("Ingress");
-    handles.push(tokio::spawn(async move {
-        let c = Arc::new(IngressController::new(s));
-        if let Err(e) = c.run().await {
-            error!("Ingress controller error: {}", e);
         }
     }));
 

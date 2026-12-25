@@ -25,12 +25,9 @@
 //! API. It ships as a CRD from `kubernetes/autoscaler`
 //! (`vertical-pod-autoscaler/pkg/apis/autoscaling.k8s.io/v1/types.go`), so
 //! there is no Go validator to port — a CRD's fields are checked by its
-//! OpenAPI schema. kubernetes-rs serves no VPA route; the only reader is
-//! `controller-manager/src/controllers/vpa.rs`, which does
-//! `list::<VerticalPodAutoscaler>("/registry/verticalpodautoscalers/")`. A
-//! stored object missing one field made that decode fail and the controller
-//! skip the whole item, so defaulting here is a decode-robustness fix with no
-//! validation counterpart to keep in step.
+//! OpenAPI schema. kubernetes-rs serves no VPA route and runs no VPA controller
+//! (kube-controller-manager has none); the types only decode stored objects, so
+//! every field is defaulted and there is no validation counterpart.
 
 use chrono::{DateTime, Utc};
 use kubernetes_rs_types::types::{ObjectMeta, TypeMeta};

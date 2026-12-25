@@ -3,6 +3,8 @@
 use kubernetes_rs_cri::fake::FakeCri;
 use kubernetes_rs_cri::{v1, CriClient, CriError};
 use kubernetes_rs_kubelet::cri_stats_provider::*;
+use kubernetes_rs_kubelet::host_stats_provider::HostStats;
+use kubernetes_rs_kubelet::server_stats::VolumeStats;
 use tonic::Code;
 
 fn sandbox_stats(id: &str) -> v1::PodSandboxStats {
@@ -261,7 +263,10 @@ async fn serve_two_pods(name: &str) -> (CriClient, tempfile::TempDir) {
 #[tokio::test]
 async fn list_pod_stats_strictly_from_cri_builds_pod_stats() {
     let (mut cri, _d) = serve_two_pods("strict-pods").await;
-    let mut stats = list_pod_stats(&mut cri, true).await.unwrap().unwrap();
+    let host = tempfile::tempdir().unwrap();
+    let mut stats = list_pod_stats(&mut cri, true, &host_stats(host.path()), &|_| vec![])
+        .await
+        .unwrap();
     stats.sort_by(|a, b| a.pod_ref.name.cmp(&b.pod_ref.name));
     assert_eq!(stats.len(), 2);
 
@@ -307,28 +312,145 @@ async fn list_pod_stats_strictly_from_cri_builds_pod_stats() {
     assert_eq!(p1.containers.as_ref().unwrap()[0].name, "c2");
 }
 
-#[tokio::test]
-async fn list_pod_stats_gate_off_or_unimplemented_is_none() {
-    let (mut cri, _d) = serve_two_pods("strict-none").await;
-    assert!(list_pod_stats(&mut cri, false).await.unwrap().is_none());
+fn host_stats(dir: &std::path::Path) -> HostStats {
+    let dir = dir.to_str().unwrap();
+    HostStats::new(dir, Some(dir), dir).unwrap()
+}
 
+/// `listPodStatsPartiallyFromCRI` without cAdvisor: gate off and
+/// `Unimplemented` both build the pods from `ListContainerStats`, the pod
+/// CPU and memory being the sum of its containers (`addPodCPUMemoryStats`).
+#[tokio::test]
+async fn list_pod_stats_partially_from_cri_sums_containers() {
+    let sandbox = fake_sandbox("name", "uid", "ns", 100, true);
+    let c0 = fake_container(&sandbox, "c0", 110, true);
+    let c1 = fake_container(&sandbox, "c1", 120, true);
+    for unimplemented in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("partial.sock");
+        let fake = FakeCri::new();
+        if unimplemented {
+            fake.unimplement_list_pod_sandbox_stats();
+        }
+        fake.set_container_stats(vec![
+            fake_container_stats(&c0, 2),
+            fake_container_stats(&c1, 3),
+        ]);
+        fake.add_pod_sandbox(sandbox.clone());
+        fake.add_full_container(c0.clone());
+        fake.add_full_container(c1.clone());
+        std::mem::drop(fake.serve(&sock));
+        let mut cri = CriClient::connect(&sock).await.unwrap();
+        let stats = list_pod_stats(
+            &mut cri,
+            unimplemented,
+            &host_stats(dir.path()),
+            &|_| vec![],
+        )
+        .await
+        .unwrap();
+        assert_eq!(stats.len(), 1);
+        let p = &stats[0];
+        assert_eq!(p.pod_ref.uid, "uid");
+        assert_eq!(p.containers.as_ref().unwrap().len(), 2);
+        assert_eq!(p.cpu.as_ref().unwrap().usage_core_nano_seconds, Some(50));
+        assert_eq!(p.cpu.as_ref().unwrap().usage_nano_cores, Some(55));
+        assert_eq!(p.memory.as_ref().unwrap().working_set_bytes, Some(100));
+        assert!(p.network.is_none());
+    }
+}
+
+/// `TestCRIListPodStats` (`cri_stats_provider_test.go:101`),
+/// `checkCRILogsStats` and `checkEphemeralStorageStats`: container logs, the
+/// writable layer's filesystem capacity and the pod's ephemeral storage.
+#[tokio::test]
+async fn list_pod_stats_reports_log_rootfs_and_ephemeral_storage() {
+    let host = tempfile::tempdir().unwrap();
+    let root = host.path().to_str().unwrap();
+    let pod_logs = host.path().join("ns_name_uid");
+    std::fs::create_dir_all(pod_logs.join("c0")).unwrap();
+    std::fs::write(pod_logs.join("c0/0.log"), vec![b'a'; 8192]).unwrap();
+    std::fs::write(pod_logs.join("pod.log"), vec![b'b'; 4096]).unwrap();
+    let pod_dir = host.path().join("pods/uid");
+    std::fs::create_dir_all(&pod_dir).unwrap();
+    std::fs::write(pod_dir.join("etc-hosts"), "127.0.0.1 localhost").unwrap();
+    let du = |p: std::path::PathBuf| {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::metadata(p).unwrap().blocks() * 512
+    };
+    let logs = du(pod_logs.join("c0/0.log"));
+    let pod_log = du(pod_logs.join("pod.log"));
+    let etc_hosts = du(pod_dir.join("etc-hosts"));
+
+    let sandbox = fake_sandbox("name", "uid", "ns", 100, true);
+    let c0 = fake_container(&sandbox, "c0", 110, true);
+    let mut stats = fake_container_stats(&c0, 2);
+    stats.writable_layer = Some(v1::FilesystemUsage {
+        timestamp: 7,
+        fs_id: Some(v1::FilesystemIdentifier {
+            mountpoint: root.to_string(),
+        }),
+        used_bytes: u(1000),
+        inodes_used: u(3),
+    });
     let dir = tempfile::tempdir().unwrap();
-    let sock = dir.path().join("unimpl.sock");
+    let sock = dir.path().join("fs.sock");
     let fake = FakeCri::new();
-    fake.unimplement_list_pod_sandbox_stats();
+    fake.set_pod_sandbox_stats(vec![fake_sandbox_stats(&sandbox, 1, vec![stats])]);
+    fake.add_pod_sandbox(sandbox);
+    fake.add_full_container(c0);
     std::mem::drop(fake.serve(&sock));
     let mut cri = CriClient::connect(&sock).await.unwrap();
-    assert!(list_pod_stats(&mut cri, true).await.unwrap().is_none());
+
+    let volume = VolumeStats {
+        time: None,
+        available_bytes: None,
+        capacity_bytes: None,
+        used_bytes: Some(500),
+        inodes_free: None,
+        inodes: None,
+        inodes_used: Some(2),
+        name: "scratch".into(),
+        pvc_ref: None,
+        volume_health_stats: None,
+    };
+    let got = list_pod_stats(&mut cri, true, &host_stats(host.path()), &|uid| {
+        assert_eq!(uid, "uid");
+        vec![volume.clone()]
+    })
+    .await
+    .unwrap();
+
+    let c = &got[0].containers.as_ref().unwrap()[0];
+    assert!(c.rootfs.capacity_bytes.unwrap() > 0);
+    assert!(c.rootfs.available_bytes.is_some());
+    assert!(c.rootfs.inodes.is_some() && c.rootfs.inodes_free.is_some());
+    let log_stats = c.logs.as_ref().unwrap();
+    assert_eq!(log_stats.used_bytes, Some(logs));
+    assert_eq!(log_stats.inodes_used, Some(1));
+    assert!(log_stats.capacity_bytes.unwrap() > 0);
+
+    let eph = got[0].ephemeral_storage.as_ref().unwrap();
     assert_eq!(
-        fake.called(),
-        // `listPodStats` lists the containers and sandboxes first.
-        vec![
-            "ListContainers",
-            "ListPodSandbox",
-            "ListPodSandboxStats",
-            "ListContainerStats"
-        ]
+        eph.used_bytes,
+        Some(1000 + logs + 500 + pod_log + etc_hosts)
     );
+    assert_eq!(eph.inodes_used, Some(3 + 1 + 2 + 1 + 1));
+    assert!(eph.capacity_bytes.unwrap() > 0);
+    let json = serde_json::to_value(&got[0]).unwrap();
+    assert!(json["ephemeral-storage"]["usedBytes"].is_u64());
+    assert!(json["containers"][0]["logs"]["usedBytes"].is_u64());
+}
+
+/// A missing log directory omits the logs; a filesystem unknown to this node
+/// omits the capacity (`getFsInfo`, `cri_stats_provider.go:564-584`).
+#[test]
+fn absent_log_directory_and_unknown_filesystem_are_omitted() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = host_stats(dir.path());
+    assert!(host.container_log_stats("ns", "name", "uid", "c").is_err());
+    assert!(host.fs_info("/nonexistent/image/fs").unwrap().is_none());
+    assert!(host.etc_hosts_stats("uid").unwrap().is_none());
 }
 
 #[test]
@@ -496,7 +618,9 @@ async fn legitimate_cri_error_is_returned() {
     fake.fail_list_pod_sandbox_stats("runtime broke");
     std::mem::drop(fake.serve(&sock));
     let mut cri = CriClient::connect(&sock).await.unwrap();
-    let err = list_pod_stats(&mut cri, true).await.unwrap_err();
+    let err = list_pod_stats(&mut cri, true, &host_stats(dir.path()), &|_| vec![])
+        .await
+        .unwrap_err();
     assert!(!is_unimplemented(&err) && err.to_string().contains("runtime broke"));
     let err = list_pod_cpu_and_memory_stats(&mut cri, true)
         .await

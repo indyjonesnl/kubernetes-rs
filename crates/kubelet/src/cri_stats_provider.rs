@@ -8,26 +8,25 @@
 //! (`listPodStatsPartiallyFromCRI`, :193-198). Any other error is a legitimate
 //! failure and is returned as is.
 //!
-//! [`list_pod_stats`] also ports `listPodStatsStrictlyFromCRI` (:257-288) and
-//! its helpers for the CRI-derived parts of `statsapi.PodStats`: `buildPodStats`
-//! (:587), `makeContainerStats` (:736, the CPU/memory/swap part),
-//! `addCRIPodNetworkStats`, `addCRIPodMemoryStats`, `addCRIPodCPUStats` and
-//! `addCRIPodProcessStats` (`cri_stats_provider_linux.go:60-130`), and
-//! `getPodAndContainerMaps` with `removeTerminatedPods` /
-//! `removeTerminatedContainers` (:476, :1052, :1089).
+//! [`list_pod_stats`] ports `listPodStatsStrictlyFromCRI` (:257-288) and
+//! `listPodStatsPartiallyFromCRI` (:193-255, without its cAdvisor merge) with
+//! their helpers: `buildPodStats` (:587), `makeContainerStats` (:736),
+//! `getFsInfo` (:564), `addPodCPUMemoryStats` / `addSwapStats` /
+//! `addIOStats` (:627-725, the sum over containers), `addCRIPod*Stats`
+//! (`cri_stats_provider_linux.go:60-130`), `getPodAndContainerMaps` with
+//! `removeTerminatedPods` / `removeTerminatedContainers` (:476, :1052,
+//! :1089), and `makePodStorageStats` / `calcEphemeralStorage`
+//! (`stats/helper.go:420-500`). The host filesystem side is
+//! [`crate::host_stats_provider`].
 //!
-//! Also ported: `makePSIStats` (:929), `addCRIPodIOStats` and the `KubeletPSI`
-//! IO/PSI parts of `makeContainerStats`, plus the CRI-reported writable-layer
-//! fields of the container rootfs (`used`/`inodesUsed`/time).
+//! Also ported: `makePSIStats` (:929) and the `KubeletPSI` IO/PSI parts.
 //!
-//! Not ported yet (tracked in #5539): rootfs capacity/available (cAdvisor
-//! `FsInfo`), container log stats, ephemeral-storage stats
-//! (`makePodStorageStats` beyond the volume list the caller attaches), the
-//! `cpuUsageCache` fallback for `UsageNanoCores`, and the partially-CRI
-//! path's cAdvisor merge.
+//! Not ported (tracked in #5539): the cAdvisor merge of the partial path
+//! (pod network and process stats, pod cgroup CPU/memory), the
+//! `cpuUsageCache` fallback for `UsageNanoCores`, and the node stats.
 //!
 //! Deliberate deviation: the fallback is logged at `debug` (upstream
-//! `logger.V(5)`), and there is no cAdvisor to merge with in the fallback path.
+//! `logger.V(5)`).
 
 use std::collections::HashMap;
 
@@ -35,7 +34,10 @@ use chrono::{DateTime, TimeZone, Utc};
 use kubernetes_rs_cri::{v1, CriClient, CriError};
 use serde::Serialize;
 use tonic::Code;
-use tracing::debug;
+use tracing::{debug, error};
+
+use crate::host_stats_provider::HostStats;
+use crate::server_stats::VolumeStats;
 
 /// Raw CRI stats for the pods of a node, by the path that produced them.
 #[derive(Debug, Clone, PartialEq)]
@@ -120,13 +122,21 @@ pub struct IoStats {
     pub psi: Option<PsiStats>,
 }
 
-/// `statsapi.FsStats`, limited to the CRI-derived writable-layer fields.
+/// `statsapi.FsStats` (`stats/v1alpha1/types.go:369-391`).
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FsStats {
     pub time: Option<DateTime<Utc>>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub available_bytes: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub capacity_bytes: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub used_bytes: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub inodes_free: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub inodes: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub inodes_used: Option<u64>,
 }
@@ -208,6 +218,8 @@ pub struct ContainerStats {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub io: Option<IoStats>,
     pub rootfs: FsStats,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub logs: Option<FsStats>,
 }
 
 /// `statsapi.PodStats`, limited to the CRI-derived fields. `volume` is
@@ -231,6 +243,10 @@ pub struct PodStats {
     pub process_stats: Option<ProcessStats>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub io: Option<IoStats>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub swap: Option<SwapStats>,
+    #[serde(rename = "ephemeral-storage", skip_serializing_if = "Option::is_none")]
+    pub ephemeral_storage: Option<FsStats>,
 }
 
 /// `time.Unix(0, nanos)`.
@@ -283,9 +299,9 @@ pub fn build_pod_stats(sandbox: &v1::PodSandbox) -> PodStats {
     }
 }
 
-/// `makeContainerStats` (`:736-854`) without the rootfs and log stats
-/// (cAdvisor / host filesystem backed). `UsageNanoCores` is the CRI-reported
-/// value; upstream's `cpuUsageCache` fallback is a later slice.
+/// The CRI-reported fields of `makeContainerStats` (`:736-830`);
+/// [`add_container_host_stats`] adds the rest. `UsageNanoCores` is the
+/// CRI-reported value; upstream's `cpuUsageCache` fallback is not ported.
 pub fn make_container_stats(
     stats: &v1::ContainerStats,
     container: &v1::Container,
@@ -369,6 +385,139 @@ fn interface_to_summary(iface: &v1::NetworkInterfaceUsage) -> InterfaceStats {
         tx_bytes: value_of(&iface.tx_bytes),
         tx_errors: value_of(&iface.tx_errors),
     }
+}
+
+/// The host side of `makeContainerStats` (`:831-852`): the capacity of the
+/// filesystem holding the writable layer, and the container log usage.
+fn add_container_host_stats(
+    result: &mut ContainerStats,
+    stats: &v1::ContainerStats,
+    sandbox: &v1::PodSandbox,
+    container: &v1::Container,
+    host: &HostStats,
+) -> Result<(), CriError> {
+    if let Some(fs_id) = stats.writable_layer.as_ref().and_then(|l| l.fs_id.as_ref()) {
+        let info = host.fs_info(&fs_id.mountpoint).map_err(|e| {
+            CriError::Invalid(format!(
+                "get filesystem info: Failed to get the info of the filesystem with mountpoint: {e}"
+            ))
+        })?;
+        if let Some(info) = info {
+            result.rootfs.available_bytes = info.available_bytes;
+            result.rootfs.capacity_bytes = info.capacity_bytes;
+            result.rootfs.inodes_free = info.inodes_free;
+            result.rootfs.inodes = info.inodes;
+        }
+    }
+    let pod = sandbox.metadata.clone().unwrap_or_default();
+    let name = container
+        .metadata
+        .as_ref()
+        .map(|m| m.name.as_str())
+        .unwrap_or_default();
+    match host.container_log_stats(&pod.namespace, &pod.name, &pod.uid, name) {
+        Ok(logs) => result.logs = Some(logs),
+        Err(e) => error!(container = name, err = %e, "Unable to fetch container log stats"),
+    }
+    Ok(())
+}
+
+/// `addPodCPUMemoryStats` (`:627-676`), `addSwapStats` (`:678-701`) and
+/// `addIOStats` (`:703-725`) without a cAdvisor pod cgroup: the pod is the
+/// sum of its containers.
+fn add_container_sums(ps: &mut PodStats, cs: &ContainerStats) {
+    let add = |total: Option<u64>, v: Option<u64>| Some(total.unwrap_or(0) + v.unwrap_or(0));
+    let cpu = ps.cpu.get_or_insert_with(CpuStats::default);
+    cpu.time = cs.cpu.time;
+    cpu.usage_core_nano_seconds = add(cpu.usage_core_nano_seconds, cs.cpu.usage_core_nano_seconds);
+    cpu.usage_nano_cores = add(cpu.usage_nano_cores, cs.cpu.usage_nano_cores);
+
+    let m = &cs.memory;
+    let memory = ps.memory.get_or_insert_with(MemoryStats::default);
+    memory.time = m.time;
+    memory.available_bytes = add(memory.available_bytes, m.available_bytes);
+    memory.usage_bytes = add(memory.usage_bytes, m.usage_bytes);
+    memory.working_set_bytes = add(memory.working_set_bytes, m.working_set_bytes);
+    memory.rss_bytes = add(memory.rss_bytes, m.rss_bytes);
+    memory.page_faults = add(memory.page_faults, m.page_faults);
+    memory.major_page_faults = add(memory.major_page_faults, m.major_page_faults);
+
+    let swap = ps.swap.get_or_insert_with(|| SwapStats {
+        time: cs.swap.time,
+        ..Default::default()
+    });
+    swap.swap_available_bytes = add(swap.swap_available_bytes, cs.swap.swap_available_bytes);
+    swap.swap_usage_bytes = add(swap.swap_usage_bytes, cs.swap.swap_usage_bytes);
+
+    if let Some(io) = &cs.io {
+        ps.io.get_or_insert(IoStats {
+            time: io.time,
+            psi: None,
+        });
+    }
+}
+
+fn add_usage(total: Option<u64>, v: Option<u64>) -> Option<u64> {
+    match (total, v) {
+        (Some(a), Some(b)) => Some(a + b),
+        (a, b) => a.or(b),
+    }
+}
+
+/// `calcEphemeralStorage` (`stats/helper.go:420-454`) with
+/// `addContainerUsage` (`:456-470`) for the CRI stats provider.
+pub fn calc_ephemeral_storage(
+    containers: &[ContainerStats],
+    volumes: &[VolumeStats],
+    root_fs: &FsStats,
+    pod_logs: Option<&FsStats>,
+    etc_hosts: Option<&FsStats>,
+) -> FsStats {
+    let mut result = FsStats {
+        used_bytes: None,
+        inodes_used: None,
+        ..root_fs.clone()
+    };
+    let mut add = |time: Option<DateTime<Utc>>, bytes: Option<u64>, inodes: Option<u64>| {
+        result.used_bytes = add_usage(result.used_bytes, bytes);
+        result.inodes_used = add_usage(result.inodes_used, inodes);
+        result.time = result.time.max(time);
+    };
+    for c in containers {
+        add(c.rootfs.time, c.rootfs.used_bytes, c.rootfs.inodes_used);
+        if let Some(logs) = &c.logs {
+            add(logs.time, logs.used_bytes, logs.inodes_used);
+        }
+    }
+    for v in volumes {
+        add(v.time, v.used_bytes, v.inodes_used);
+    }
+    for fs in [pod_logs, etc_hosts].into_iter().flatten() {
+        add(fs.time, fs.used_bytes, fs.inodes_used);
+    }
+    result
+}
+
+/// `makePodStorageStats` (`stats/helper.go:474-500`). `ephemeral_volumes` are
+/// the resource analyzer's; the caller attaches the summary's `volume` list.
+fn make_pod_storage_stats(ps: &mut PodStats, ephemeral_volumes: &[VolumeStats], host: &HostStats) {
+    let r = &ps.pod_ref;
+    let logs = host
+        .pod_log_stats(&r.namespace, &r.name, &r.uid)
+        .map_err(|e| debug!(pod = %r.name, err = %e, "Unable to fetch pod log stats"))
+        .ok();
+    let etc_hosts = host
+        .etc_hosts_stats(&r.uid)
+        .map_err(|e| debug!(pod = %r.name, err = %e, "Unable to fetch pod etc hosts stats"))
+        .ok()
+        .flatten();
+    ps.ephemeral_storage = Some(calc_ephemeral_storage(
+        ps.containers.as_deref().unwrap_or_default(),
+        ephemeral_volumes,
+        host.root_fs(),
+        logs.as_ref(),
+        etc_hosts.as_ref(),
+    ));
 }
 
 /// `addCRIPodMemoryStats` (`cri_stats_provider_linux.go:75-90`).
@@ -508,7 +657,9 @@ pub fn pod_stats_strictly_from_cri(
     sandbox_stats: &[v1::PodSandboxStats],
     containers: &HashMap<String, v1::Container>,
     sandboxes: &HashMap<String, v1::PodSandbox>,
-) -> Vec<PodStats> {
+    host: &HostStats,
+    ephemeral_volumes: &(dyn Fn(&str) -> Vec<VolumeStats> + Sync),
+) -> Result<Vec<PodStats>, CriError> {
     let mut out = Vec::with_capacity(sandboxes.len());
     for stat in sandbox_stats {
         let Some(attrs) = stat.attributes.as_ref() else {
@@ -528,14 +679,51 @@ pub fn pod_stats_strictly_from_cri(
             else {
                 continue;
             };
-            ps.containers
-                .get_or_insert_with(Vec::new)
-                .push(make_container_stats(cstat, container));
+            let mut cs = make_container_stats(cstat, container);
+            add_container_host_stats(&mut cs, cstat, sandbox, container, host)?;
+            ps.containers.get_or_insert_with(Vec::new).push(cs);
         }
         add_cri_pod_stats(&mut ps, stat);
+        let volumes = ephemeral_volumes(&ps.pod_ref.uid);
+        make_pod_storage_stats(&mut ps, &volumes, host);
         out.push(ps);
     }
-    out
+    Ok(out)
+}
+
+/// `listPodStatsPartiallyFromCRI` (`:193-255`) without cAdvisor: the pods of
+/// the running containers in `ListContainerStats`.
+pub fn pod_stats_partially_from_cri(
+    container_stats: &[v1::ContainerStats],
+    containers: &HashMap<String, v1::Container>,
+    sandboxes: &HashMap<String, v1::PodSandbox>,
+    host: &HostStats,
+    ephemeral_volumes: &(dyn Fn(&str) -> Vec<VolumeStats> + Sync),
+) -> Result<Vec<PodStats>, CriError> {
+    let mut pods: HashMap<&str, PodStats> = HashMap::new();
+    for stat in container_stats {
+        let Some(container) = stat.attributes.as_ref().and_then(|a| containers.get(&a.id)) else {
+            continue;
+        };
+        let Some(sandbox) = sandboxes.get(&container.pod_sandbox_id) else {
+            continue;
+        };
+        let ps = pods
+            .entry(&container.pod_sandbox_id)
+            .or_insert_with(|| build_pod_stats(sandbox));
+        let mut cs = make_container_stats(stat, container);
+        add_container_host_stats(&mut cs, stat, sandbox, container, host)?;
+        add_container_sums(ps, &cs);
+        ps.containers.get_or_insert_with(Vec::new).push(cs);
+    }
+    Ok(pods
+        .into_values()
+        .map(|mut ps| {
+            let volumes = ephemeral_volumes(&ps.pod_ref.uid);
+            make_pod_storage_stats(&mut ps, &volumes, host);
+            ps
+        })
+        .collect())
 }
 
 /// `criStatsProvider.ListPodCPUAndMemoryStats` (`cri_stats_provider.go:382-474`)
@@ -571,24 +759,21 @@ pub async fn list_pod_cpu_and_memory_stats(
     }
 }
 
-/// `criStatsProvider.listPodStats` for the strictly-from-CRI path. Returns
-/// `Ok(None)` when the stats are not available strictly from CRI (gate off,
-/// or the runtime answered `Unimplemented` and upstream would fall back to
-/// the cAdvisor-merging partial path, which this kubelet does not have).
+/// `criStatsProvider.listPodStats` (`:163-190`): strictly from CRI with the
+/// gate on, else (or on `Unimplemented`) partially from CRI.
 pub async fn list_pod_stats(
     cri: &mut CriClient,
     from_cri: bool,
-) -> Result<Option<Vec<PodStats>>, CriError> {
-    if !from_cri {
-        return Ok(None);
-    }
+    host: &HostStats,
+    ephemeral_volumes: &(dyn Fn(&str) -> Vec<VolumeStats> + Sync),
+) -> Result<Vec<PodStats>, CriError> {
     let (containers, sandboxes) = get_pod_and_container_maps(cri).await?;
-    match list_cri_stats(cri, true).await? {
-        CriStats::PodSandbox(stats) => Ok(Some(pod_stats_strictly_from_cri(
-            &stats,
-            &containers,
-            &sandboxes,
-        ))),
-        CriStats::Container(_) => Ok(None),
+    match list_cri_stats(cri, from_cri).await? {
+        CriStats::PodSandbox(stats) => {
+            pod_stats_strictly_from_cri(&stats, &containers, &sandboxes, host, ephemeral_volumes)
+        }
+        CriStats::Container(stats) => {
+            pod_stats_partially_from_cri(&stats, &containers, &sandboxes, host, ephemeral_volumes)
+        }
     }
 }

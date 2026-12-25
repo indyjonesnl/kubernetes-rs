@@ -382,11 +382,10 @@ async fn handle_stats_summary(State(state): State<ServerState>, req: Request) ->
     }
     let only_cpu_and_memory = only_cpu_and_memory(&form);
 
-    // `criStatsProvider.listPodStats` with `PodAndContainerStatsFromCRI`
-    // (`cri_stats_provider.go:163-190`): pod stats strictly from
-    // `ListPodSandboxStats`, with the volume stats attached as
-    // `makePodStorageStats` does (not for `only_cpu_and_memory`). `None`
-    // (gate off, or `Unimplemented`) keeps the storage-derived zero counters below.
+    // `criStatsProvider.listPodStats` (`cri_stats_provider.go:163-190`), with
+    // the volume stats attached as `makePodStorageStats` does (not for
+    // `only_cpu_and_memory`). `None` keeps the storage-derived zero counters
+    // below.
     // A legitimate CRI failure (anything but `Unimplemented`) fails the request
     // (`summary.go:106-108`: "failed to list pod stats").
     let node = json!({
@@ -449,11 +448,11 @@ async fn handle_stats_summary(State(state): State<ServerState>, req: Request) ->
     Json(json!({ "node": node, "pods": pod_summaries })).into_response()
 }
 
-/// Pod summaries from CRI sandbox stats, or `None` when they are not
-/// available strictly from CRI (see [`crate::cri_stats_provider::list_pod_stats`]).
-/// Any CRI error other than `Unimplemented` is returned (`listPodStats`,
-/// `cri_stats_provider.go:175-181`); `Unimplemented` yields `None` because
-/// the cAdvisor-merging partial path is not ported (#5539).
+/// Pod summaries from CRI stats. `None` without a kubelet, and for
+/// `only_cpu_and_memory` when the stats are not available strictly from CRI
+/// (that cAdvisor-merging fallback is not ported, #5539). Any CRI error other
+/// than `Unimplemented` is returned (`listPodStats`,
+/// `cri_stats_provider.go:175-181`).
 async fn cri_pod_summaries(
     state: &ServerState,
     only_cpu_and_memory: bool,
@@ -464,23 +463,36 @@ async fn cri_pod_summaries(
     let from_cri = kubernetes_rs_common::feature_gates::gate_enabled("PodAndContainerStatsFromCRI")
         .unwrap_or(false);
     let mut cri = kubelet.runtime.cri_client();
+    let analyzer = kubelet.resource_analyzer.get();
+    let volume_stats = |uid: &str| analyzer.and_then(|a| a.get_pod_volume_stats(uid));
     // `GetCPUAndMemoryStats` -> `ListPodCPUAndMemoryStats` (`summary.go:129-159`):
     // pod CPU and memory only, no volume stats.
     let pods = if only_cpu_and_memory {
-        crate::cri_stats_provider::list_pod_cpu_and_memory_stats(&mut cri, from_cri).await?
+        match crate::cri_stats_provider::list_pod_cpu_and_memory_stats(&mut cri, from_cri).await? {
+            Some(pods) => pods,
+            None => return Ok(None),
+        }
     } else {
-        crate::cri_stats_provider::list_pod_stats(&mut cri, from_cri).await?
+        let host = crate::host_stats_provider::HostStats::new(
+            &kubelet.eviction_root_dir.to_string_lossy(),
+            kubelet
+                .runtime
+                .volumes
+                .as_ref()
+                .map(|v| v.volumes_base_path.as_str()),
+            &kubelet.runtime.log_root,
+        )
+        .map_err(|e| kubernetes_rs_cri::CriError::Invalid(e.to_string()))?;
+        crate::cri_stats_provider::list_pod_stats(&mut cri, from_cri, &host, &|uid| {
+            volume_stats(uid).map_or_else(Vec::new, |v| v.ephemeral_volumes)
+        })
+        .await?
     };
-    let Some(pods) = pods else {
-        return Ok(None);
-    };
-    let analyzer = kubelet.resource_analyzer.get();
     Ok(Some(
         pods.into_iter()
             .map(|p| {
-                let volume = analyzer
+                let volume = volume_stats(&p.pod_ref.uid)
                     .filter(|_| !only_cpu_and_memory)
-                    .and_then(|a| a.get_pod_volume_stats(&p.pod_ref.uid))
                     .map(|v| v.all());
                 let mut summary = json!(p);
                 if let Some(volume) = volume {

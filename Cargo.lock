@@ -3531,6 +3531,7 @@ dependencies = [
  "kubernetes-rs-validation-base",
  "libc",
  "once_cell",
+ "p224",
  "p256",
  "p384",
  "p521",

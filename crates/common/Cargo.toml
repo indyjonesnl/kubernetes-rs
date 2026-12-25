@@ -57,6 +57,7 @@ kubernetes-rs-resources = { path = "../resources" }
 prost.workspace = true
 # PodCertificateRequest proof-of-possession verification (upstream
 # ValidatePodCertificateRequestCreate: ed25519 / ECDSA P-256,384,521 / RSA-PSS).
+p224 = "0.13"
 p256 = "0.13"
 p384 = "0.13"
 p521 = "0.13"

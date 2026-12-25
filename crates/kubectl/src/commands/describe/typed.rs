@@ -11,7 +11,9 @@ use kubernetes_rs_client::http::{ApiClient, GetError};
 use kubernetes_rs_common::resources::Event;
 use serde_json::Value;
 
-use super::{core_a, events, network, rbac_hpa, storage, workloads, DescriberSettings};
+use super::{
+    cluster, controllers, core_a, events, network, rbac_hpa, storage, workloads, DescriberSettings,
+};
 use crate::discovery::ResourceMapping;
 use crate::ops::{build_path, get_value, label_selector_query, list_value};
 
@@ -93,6 +95,13 @@ pub async fn describe_typed(
         ("storage.k8s.io", "StorageClass") => Some(storage::describe_storage_class),
         ("storage.k8s.io", "CSINode") => Some(storage::describe_csi_node),
         ("policy", "PodDisruptionBudget") => Some(rbac_hpa::describe_pod_disruption_budget),
+        ("batch", "Job") => Some(controllers::describe_job),
+        ("batch", "CronJob") => Some(controllers::describe_cron_job),
+        ("networking.k8s.io", "ServiceCIDR") => Some(cluster::describe_service_cidr),
+        ("networking.k8s.io", "IPAddress") => Some(cluster::describe_ip_address),
+        ("storage.k8s.io", "VolumeAttributesClass") => {
+            Some(cluster::describe_volume_attributes_class)
+        }
         _ => None,
     };
     if let Some(describe) = with_events {
@@ -101,6 +110,22 @@ pub async fn describe_typed(
     }
 
     let out = match (m.group.as_str(), m.kind.as_str()) {
+        ("apps", kind @ ("DaemonSet" | "StatefulSet")) => {
+            let selector =
+                crate::commands::exec::label_selector_string(obj.pointer("/spec/selector"))?;
+            let pods = pod_status(client, obj, namespace, &selector, settings).await?;
+            let evs = search(client, obj, settings).await;
+            let describe = if kind == "DaemonSet" {
+                controllers::describe_daemon_set
+            } else {
+                controllers::describe_stateful_set
+            };
+            describe(obj, &selector, evs.as_deref(), pods, now)
+        }
+        ("certificates.k8s.io", "CertificateSigningRequest") => {
+            let evs = search(client, obj, settings).await;
+            cluster::describe_certificate_signing_request(obj, evs.as_deref(), now)?
+        }
         ("", "PersistentVolumeClaim") => {
             let pods = pods_in(client, namespace, "", settings).await?;
             let pods = pods_for_pvc(&pods, obj);

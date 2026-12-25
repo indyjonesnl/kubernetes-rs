@@ -51,7 +51,6 @@ http-body-util = "0.1"
 walkdir = "2.5"
 sha2 = "0.10"
 
-
 [dev-dependencies]
 serial_test = { workspace = true }
 # exec_websocket: a websocket server over plain TCP and over TLS.

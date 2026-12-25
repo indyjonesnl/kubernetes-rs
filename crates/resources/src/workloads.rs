@@ -179,6 +179,11 @@ fn default_one_replica() -> i32 {
 }
 
 /// ReplicaSetStatus represents the current state of a ReplicaSet
+/// `omitempty` on an `int32` (apps/v1 types.go).
+fn is_zero(n: &i32) -> bool {
+    *n == 0
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct ReplicaSetStatus {
@@ -192,11 +197,11 @@ pub struct ReplicaSetStatus {
     pub fully_labeled_replicas: Option<i32>,
 
     /// Number of ready replicas
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_zero")]
     pub ready_replicas: i32,
 
     /// Number of available replicas
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_zero")]
     pub available_replicas: i32,
 
     /// ObservedGeneration reflects the generation of the most recently observed ReplicaSet

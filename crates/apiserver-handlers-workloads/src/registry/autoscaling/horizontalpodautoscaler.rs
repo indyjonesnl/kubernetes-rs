@@ -25,8 +25,8 @@ use kubernetes_rs_validation_base::field::{ErrorList, Path};
 
 use kubernetes_rs_apiserver_registry::generic::Store;
 use kubernetes_rs_apiserver_registry::rest::{
-    reset_object_meta_for_status, GroupResource, NamespaceScopedStrategy, RequestContext,
-    RestCreateStrategy, RestDeleteStrategy, RestUpdateStrategy,
+    GroupResource, NamespaceScopedStrategy, RequestContext, RestCreateStrategy, RestDeleteStrategy,
+    RestUpdateStrategy,
 };
 use kubernetes_rs_common::fieldmanager::ResetFields;
 
@@ -141,8 +141,8 @@ impl RestUpdateStrategy<HorizontalPodAutoscaler> for StatusStrategy {
         false
     }
 
-    /// Status changes are not allowed to update spec (strategy.go:150-155);
-    /// the metadata a status write cannot touch is kept as well.
+    /// Status changes are not allowed to update spec (strategy.go:150-155).
+    /// Unlike other status strategies, the request's metadata is kept.
     fn prepare_for_update(
         &self,
         _ctx: &RequestContext,
@@ -150,7 +150,6 @@ impl RestUpdateStrategy<HorizontalPodAutoscaler> for StatusStrategy {
         old: &HorizontalPodAutoscaler,
     ) {
         obj.spec = old.spec.clone();
-        reset_object_meta_for_status(&mut obj.metadata, &old.metadata);
     }
 
     /// `ValidateHorizontalPodAutoscalerStatusUpdate` (validation.go:136-142).

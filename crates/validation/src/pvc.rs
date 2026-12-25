@@ -437,9 +437,9 @@ pub fn validate_persistent_volume_claim_with_opts(
 const RESIZE_STATUSES: &[&str] = &[
     "ControllerResizeInProgress",
     "ControllerResizeInfeasible",
-    "NodeResizePending",
     "NodeResizeInProgress",
     "NodeResizeInfeasible",
+    "NodeResizePending",
 ];
 
 /// `validatePersistentVolumeClaimResourceKey` (validation.go:2648-2664): a

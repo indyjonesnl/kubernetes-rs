@@ -12,7 +12,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::field::{Error, ErrorList, Path};
+use crate::field::{BadValue, Error, ErrorList, Path};
 use crate::metav1::is_qualified_name;
 use crate::objectmeta::{
     name_is_dns_subdomain, validate_immutable_field, validate_object_meta_update,
@@ -923,12 +923,23 @@ pub fn validate_pod_ips(pod: &Pod, old: &Pod) -> ErrorList {
         if !is_dual_stack(&strs) || strs.len() > 2 {
             errs.push(Error::invalid(
                 &field,
-                serde_json::to_value(ips).unwrap_or_default(),
+                go_ips(ips.iter().map(|p| p.ip.as_str())),
                 "may specify no more than one IP for each IP family",
             ));
         }
     }
     errs
+}
+
+/// `[]core.PodIP` / `[]core.HostIP` as `field.Invalid` renders them: the
+/// internal types have no json tags, so the key is `IP`.
+fn go_ips<'a>(ips: impl Iterator<Item = &'a str>) -> BadValue {
+    #[derive(serde::Serialize)]
+    struct GoIp<'a> {
+        #[serde(rename = "IP")]
+        ip: &'a str,
+    }
+    BadValue::marshal(&ips.map(|ip| GoIp { ip }).collect::<Vec<_>>())
 }
 
 /// `validateHostIPs` (validation.go:4572-4616).
@@ -970,7 +981,7 @@ fn validate_host_ips(pod: &Pod, old: &Pod) -> ErrorList {
         if !is_dual_stack(&strs) || strs.len() > 2 {
             errs.push(Error::invalid(
                 &field,
-                serde_json::to_value(ips).unwrap_or_default(),
+                go_ips(ips.iter().map(|p| p.ip.as_str())),
                 "may specify no more than one IP for each IP family",
             ));
         }

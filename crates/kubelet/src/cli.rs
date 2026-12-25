@@ -100,6 +100,12 @@ pub struct Args {
     #[arg(long)]
     pub provider_id: Option<String>,
 
+    /// The CIDR to use for pod IP addresses, only used in standalone mode; in
+    /// a cluster it comes from the Node (upstream `--pod-cidr`). Overrides
+    /// `podCIDR` in `--config`.
+    #[arg(long)]
+    pub pod_cidr: Option<String>,
+
     /// Fail to start if swap is enabled (upstream `--fail-swap-on`,
     /// cmd/kubelet/app/options/options.go; default true via
     /// SetDefaults_KubeletConfiguration). An explicit `--fail-swap-on` overrides `failSwapOn` in `--config`.
@@ -1105,6 +1111,7 @@ pub async fn run_cli() -> Result<()> {
     let register_node = config::resolve_register_node(args.register_node, config_file.as_ref());
     let provider_id =
         config::resolve_provider_id(args.provider_id.as_deref(), config_file.as_ref());
+    let pod_cidr = config::resolve_pod_cidr(args.pod_cidr.as_deref(), config_file.as_ref());
 
     // `failSwapOn` (NewContainerManager, container_manager_linux.go:210-224).
     // Default true as upstream (v1beta1/defaults.go SetDefaults_KubeletConfiguration);
@@ -1497,6 +1504,14 @@ pub async fn run_cli() -> Result<()> {
         .with_register_node(register_node)
         .with_provider_id(provider_id),
     );
+
+    // `NewMainKubelet` (kubelet.go:884-886): the configured pod CIDR reaches
+    // the runtime at start; a failure is only logged.
+    if let Some(cidr) = &pod_cidr {
+        if let (_, Err(e)) = kubelet.update_pod_cidr(cidr).await {
+            tracing::error!("Pod CIDR update failed: {e}");
+        }
+    }
 
     // `kuberuntime_manager.go:309-313`: the providers are registered with the
     // kubelet's service account getter and token manager, before any pod syncs.

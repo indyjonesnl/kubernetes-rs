@@ -1,182 +1,10 @@
-use crate::commands::delete::CascadeStrategy;
+use crate::commands::delete::{delete_response_uid, wait_for_deletion_until, CascadeStrategy};
 use crate::discovery::ResourceMapping;
+use crate::validation::Validator;
 use anyhow::Result;
 use kubernetes_rs_client::http::ApiClient;
 use serde_json::Value;
 use std::time::Duration;
-
-/// Compute the API path for a given resource kind, apiVersion, namespace, and name.
-/// Returns the full path including the resource name (for PUT requests).
-pub fn resource_path(
-    api_version: &str,
-    kind: &str,
-    namespace: Option<&str>,
-    name: &str,
-) -> Result<String> {
-    let (base, resource) = match kind {
-        // Core v1 namespaced resources
-        "Pod" => ("/api/v1", "pods"),
-        "Service" => ("/api/v1", "services"),
-        "ConfigMap" => ("/api/v1", "configmaps"),
-        "Secret" => ("/api/v1", "secrets"),
-        "ServiceAccount" => ("/api/v1", "serviceaccounts"),
-        "Endpoints" => ("/api/v1", "endpoints"),
-        "PersistentVolumeClaim" => ("/api/v1", "persistentvolumeclaims"),
-        "ResourceQuota" => ("/api/v1", "resourcequotas"),
-        "LimitRange" => ("/api/v1", "limitranges"),
-        "ReplicationController" => ("/api/v1", "replicationcontrollers"),
-        "Event" => ("/api/v1", "events"),
-
-        // Core v1 cluster-scoped resources
-        "Namespace" => {
-            return Ok(format!("/api/v1/namespaces/{}", name));
-        }
-        "Node" => {
-            return Ok(format!("/api/v1/nodes/{}", name));
-        }
-        "PersistentVolume" => {
-            return Ok(format!("/api/v1/persistentvolumes/{}", name));
-        }
-
-        // apps/v1
-        "Deployment" => ("/apis/apps/v1", "deployments"),
-        "StatefulSet" => ("/apis/apps/v1", "statefulsets"),
-        "DaemonSet" => ("/apis/apps/v1", "daemonsets"),
-        "ReplicaSet" => ("/apis/apps/v1", "replicasets"),
-
-        // batch/v1
-        "Job" => ("/apis/batch/v1", "jobs"),
-        "CronJob" => ("/apis/batch/v1", "cronjobs"),
-
-        // networking.k8s.io/v1
-        "Ingress" => ("/apis/networking.k8s.io/v1", "ingresses"),
-        "NetworkPolicy" => ("/apis/networking.k8s.io/v1", "networkpolicies"),
-
-        // rbac.authorization.k8s.io/v1 namespaced
-        "Role" => ("/apis/rbac.authorization.k8s.io/v1", "roles"),
-        "RoleBinding" => ("/apis/rbac.authorization.k8s.io/v1", "rolebindings"),
-
-        // rbac.authorization.k8s.io/v1 cluster-scoped
-        "ClusterRole" => {
-            return Ok(format!(
-                "/apis/rbac.authorization.k8s.io/v1/clusterroles/{}",
-                name
-            ));
-        }
-        "ClusterRoleBinding" => {
-            return Ok(format!(
-                "/apis/rbac.authorization.k8s.io/v1/clusterrolebindings/{}",
-                name
-            ));
-        }
-
-        // storage.k8s.io/v1
-        "StorageClass" => {
-            return Ok(format!("/apis/storage.k8s.io/v1/storageclasses/{}", name));
-        }
-
-        // scheduling.k8s.io/v1
-        "PriorityClass" => {
-            return Ok(format!(
-                "/apis/scheduling.k8s.io/v1/priorityclasses/{}",
-                name
-            ));
-        }
-
-        // apiextensions.k8s.io/v1
-        "CustomResourceDefinition" => {
-            return Ok(format!(
-                "/apis/apiextensions.k8s.io/v1/customresourcedefinitions/{}",
-                name
-            ));
-        }
-
-        // snapshot.storage.k8s.io/v1
-        "VolumeSnapshot" => ("/apis/snapshot.storage.k8s.io/v1", "volumesnapshots"),
-        "VolumeSnapshotClass" => {
-            return Ok(format!(
-                "/apis/snapshot.storage.k8s.io/v1/volumesnapshotclasses/{}",
-                name
-            ));
-        }
-
-        // autoscaling/v1 or v2
-        "HorizontalPodAutoscaler" => {
-            let base = format!("/apis/{}", api_version);
-            let ns = namespace.unwrap_or("default");
-            return Ok(format!(
-                "{}/namespaces/{}/horizontalpodautoscalers/{}",
-                base, ns, name
-            ));
-        }
-
-        // policy/v1
-        "PodDisruptionBudget" => ("/apis/policy/v1", "poddisruptionbudgets"),
-
-        // For unknown kinds, try to construct the path from apiVersion
-        _ => {
-            // If apiVersion contains a slash (e.g., "apps/v1"), it's an API group
-            if api_version.contains('/') {
-                let base = format!("/apis/{}", api_version);
-                let plural = kind_to_plural(kind);
-                if let Some(ns) = namespace {
-                    return Ok(format!("{}/namespaces/{}/{}/{}", base, ns, plural, name));
-                } else {
-                    return Ok(format!("{}/{}/{}", base, plural, name));
-                }
-            } else {
-                let plural = kind_to_plural(kind);
-                if let Some(ns) = namespace {
-                    return Ok(format!("/api/v1/namespaces/{}/{}/{}", ns, plural, name));
-                } else {
-                    return Ok(format!("/api/v1/{}/{}", plural, name));
-                }
-            }
-        }
-    };
-
-    // Namespaced resource
-    let ns = namespace.unwrap_or("default");
-    Ok(format!("{}/namespaces/{}/{}/{}", base, ns, resource, name))
-}
-
-/// Simple heuristic to pluralize a Kind name.
-pub fn kind_to_plural(kind: &str) -> String {
-    let lower = kind.to_lowercase();
-    if lower.ends_with("ss")
-        || lower.ends_with("ch")
-        || lower.ends_with("sh")
-        || lower.ends_with('x')
-    {
-        format!("{}es", lower)
-    } else if lower.ends_with('s') {
-        lower
-    } else if lower.ends_with('y')
-        && !lower.ends_with("ey")
-        && !lower.ends_with("ay")
-        && !lower.ends_with("oy")
-    {
-        format!("{}ies", &lower[..lower.len() - 1])
-    } else {
-        format!("{}s", lower)
-    }
-}
-
-/// Kind to lowercase resource name for output (e.g., "Deployment" -> "deployment.apps")
-pub fn kind_to_output_name(kind: &str, api_version: &str) -> String {
-    let lower = kind.to_lowercase();
-    if api_version == "v1" || api_version.is_empty() {
-        lower
-    } else if let Some(group) = api_version.split('/').next() {
-        if group == "v1" || group == api_version {
-            lower
-        } else {
-            format!("{}.{}", lower, group)
-        }
-    } else {
-        lower
-    }
-}
 
 /// The `kubectl replace` flags handled here (replace.go:60-110).
 #[derive(Debug, Clone, Default)]
@@ -210,6 +38,10 @@ pub struct ReplaceOptions {
     pub wait: bool,
     /// `--raw`: PUT the file to this URI and print the answer.
     pub raw: Option<String>,
+    /// `--validate` as a `fieldValidation` value (`GetValidationDirective`);
+    /// empty sends none and validates nothing. A server with the parameter
+    /// validates; otherwise [`Validator`] does (`o.Schema`, replace.go:198).
+    pub validate: String,
 }
 
 impl ReplaceOptions {
@@ -225,11 +57,24 @@ impl ReplaceOptions {
     }
 }
 
+impl ReplaceOptions {
+    /// `f.Validator(o.validationDirective)` (replace.go:198).
+    fn validator(&self, client: &ApiClient) -> Validator {
+        let directive = match self.validate.as_str() {
+            "Strict" => "Strict",
+            "Warn" => "Warn",
+            _ => "Ignore",
+        };
+        Validator::new(client, directive)
+    }
+}
+
 /// `cmdutil.AddFieldManagerFlagVar(cmd, &o.fieldManager, "kubectl-replace")`.
 pub const DEFAULT_FIELD_MANAGER: &str = "kubectl-replace";
 
 /// Query string of the replace/create write options: `fieldManager`
-/// (`Helper.WithFieldManager`) and, for a server dry run, `dryRun=All`.
+/// (`Helper.WithFieldManager`), for a server dry run `dryRun=All`, and
+/// `fieldValidation` (`Helper.WithFieldValidation`).
 pub fn replace_query(opts: &ReplaceOptions) -> String {
     let fm = if opts.field_manager.is_empty() {
         DEFAULT_FIELD_MANAGER
@@ -243,6 +88,9 @@ pub fn replace_query(opts: &ReplaceOptions) -> String {
     ser.append_pair("fieldManager", fm);
     if opts.dry_run == "server" {
         ser.append_pair("dryRun", "All");
+    }
+    if !opts.validate.is_empty() {
+        ser.append_pair("fieldValidation", &opts.validate);
     }
     format!("?{}", ser.finish())
 }
@@ -326,15 +174,13 @@ pub async fn execute_with(client: &ApiClient, file: &str, opts: &ReplaceOptions)
     }
     // `FilenameParam` (replace.go:262-270): a directory or pattern names
     // several files.
-    let mut objects = Vec::new();
+    let mut sources = Vec::new();
     for path in crate::commands::apply::collect_files(&[file.to_string()], false)? {
         let contents = crate::manifest::read_source(&path)?;
         let source = if path == "-" { "STDIN".into() } else { path };
-        for object in crate::manifest::parse_objects(&contents)? {
-            objects.push((source.clone(), object));
-        }
+        sources.push((source, contents));
     }
-    replace_objects(client, &objects, opts, &mut |line| println!("{line}")).await
+    replace_sources(client, &sources, opts, &mut |line| println!("{line}")).await
 }
 
 /// `execute_with` on already-read manifest text. `out` receives the lines
@@ -346,26 +192,51 @@ pub async fn execute_str(
     opts: &ReplaceOptions,
     out: &mut (dyn FnMut(String) + Send),
 ) -> Result<()> {
-    let objects = crate::manifest::parse_objects(contents)?
-        .into_iter()
-        .map(|object| (source.to_string(), object))
-        .collect::<Vec<_>>();
-    replace_objects(client, &objects, opts, out).await
+    let sources = [(source.to_string(), contents.to_string())];
+    replace_sources(client, &sources, opts, out).await
 }
 
-/// Replace the built objects, each with the source it was read from.
-async fn replace_objects(
+/// Replace the objects of each `(source, text)`.
+async fn replace_sources(
     client: &ApiClient,
-    objects: &[(String, Value)],
+    sources: &[(String, String)],
     opts: &ReplaceOptions,
     out: &mut (dyn FnMut(String) + Send),
 ) -> Result<()> {
     let mapper = crate::discovery::RestMapper::from_server(client).await?;
     if opts.force {
-        force_replace(client, &mapper, objects, opts, out).await
+        force_replace(client, &mapper, sources, opts, out).await
     } else {
-        run_replace(client, &mapper, objects, opts, out).await
+        run_replace(client, &mapper, sources, opts, out).await
     }
+}
+
+/// The objects of every source, with `Schema(o.Schema)` when there is a
+/// `validator`, and the errors. A source stops at its first document that does
+/// not parse or validate; the other sources are still read
+/// (`EagerVisitorList`).
+async fn read_objects(
+    mut validator: Option<&mut Validator>,
+    sources: &[(String, String)],
+) -> (Vec<(String, Value)>, Vec<String>) {
+    let mut objects = Vec::new();
+    let mut errs = Vec::new();
+    'sources: for (source, text) in sources {
+        let (documents, parse_error) = crate::manifest::stream_documents(text);
+        for document in documents {
+            if let Some(validator) = validator.as_deref_mut() {
+                if let Err(e) = validator.validate(source, &document).await {
+                    errs.push(e.to_string());
+                    continue 'sources;
+                }
+            }
+            for object in crate::manifest::flatten(document) {
+                objects.push((source.clone(), object));
+            }
+        }
+        errs.extend(parse_error.map(|e| format!("error parsing {source}: {e}")));
+    }
+    (objects, errs)
 }
 
 /// One built `resource.Info`.
@@ -391,28 +262,27 @@ fn with_source(verb: &str, source: &str, err: impl std::fmt::Display) -> String 
     format!("error when {verb} \"{source}\": {err}")
 }
 
-/// The `resource.Builder` pipeline used by `Run` and `forceReplace`:
-/// `Unstructured()`, optional `Schema()`, `ContinueOnError()`,
+/// The `resource.Builder` pipeline used by `Run` and `forceReplace`, after the
+/// optional `Schema()`: `Unstructured()`, `ContinueOnError()`,
 /// `NamespaceParam(o.Namespace).DefaultNamespace()`,
 /// `FilenameParam(o.EnforceNamespace, ..)`, `Flatten()`. Objects that fail to
 /// build are reported in the second element and the rest are still returned
 /// (ContinueOnError).
 ///
-/// `need_name`: every call except the final create requires a name (`Create`
-/// accepts `generateName`).
+/// `name_verb`: every call except the final create requires a name (`Create`
+/// accepts `generateName`); it names the request that would refuse an empty one.
 fn build_infos(
     mapper: &crate::discovery::RestMapper,
     objects: &[(String, Value)],
     opts: &ReplaceOptions,
-    schema: bool,
-    need_name: bool,
+    name_verb: Option<&str>,
 ) -> (Vec<Info>, Vec<String>) {
     let mut infos = Vec::new();
     let mut errs = Vec::new();
     for (source, object) in objects {
-        match build_info(mapper, source, object, opts, schema, need_name) {
+        match build_info(mapper, source, object, opts, name_verb) {
             Ok(info) => infos.push(info),
-            Err(e) => errs.push(format!("error validating \"{source}\": {e}")),
+            Err(e) => errs.push(e),
         }
     }
     (infos, errs)
@@ -423,24 +293,20 @@ fn build_info(
     source: &str,
     object: &Value,
     opts: &ReplaceOptions,
-    schema: bool,
-    need_name: bool,
+    name_verb: Option<&str>,
 ) -> Result<Info, String> {
+    // `infoForData` (cli-runtime/pkg/resource/mapper.go).
+    let decode = |e: &str| format!("unable to decode \"{source}\": {e}");
     let kind = object
         .get("kind")
         .and_then(Value::as_str)
         .filter(|k| !k.is_empty())
-        .ok_or("Object 'Kind' is missing")?;
+        .ok_or_else(|| decode("Object 'Kind' is missing"))?;
     let api_version = object
         .get("apiVersion")
         .and_then(Value::as_str)
         .filter(|k| !k.is_empty())
-        .ok_or("apiVersion not set")?;
-    if schema && !object.get("metadata").is_none_or(Value::is_object) {
-        return Err(
-            "ValidationError(metadata): invalid type for metadata, expected: object".into(),
-        );
-    }
+        .ok_or_else(|| decode("apiVersion not set"))?;
     let (group, version) = match api_version.split_once('/') {
         Some((g, v)) => (g, v),
         None => ("", api_version),
@@ -452,13 +318,15 @@ fn build_info(
         // (cli-runtime/pkg/resource/mapper.go:66): group, kind and version.
         .find(|m| m.kind == kind && m.group == group && m.version == version)
         .ok_or_else(|| {
-            format!("no matches for kind \"{kind}\" in version \"{api_version}\"\nensure CRDs are installed first")
+            let name = crate::ops::value_name(object).unwrap_or_default();
+            let namespace = crate::ops::value_namespace(object).unwrap_or_default();
+            format!("resource mapping not found for name: \"{name}\" namespace: \"{namespace}\" from \"{source}\": no matches for kind \"{kind}\" in version \"{api_version}\"\nensure CRDs are installed first")
         })?;
     let mapping = mapping.clone();
 
     let name = crate::ops::value_name(object).unwrap_or_default();
-    if name.is_empty() && need_name {
-        return Err("resource name may not be empty".into());
+    if let Some(verb) = name_verb.filter(|_| name.is_empty()) {
+        return Err(with_source(verb, source, "resource name may not be empty"));
     }
     let namespace = if mapping.namespaced {
         let obj_ns = crate::ops::value_namespace(object).filter(|n| !n.is_empty());
@@ -468,8 +336,8 @@ fn build_info(
             if let Some(ns) = &obj_ns {
                 if *ns != opts.namespace {
                     return Err(format!(
-                        "the namespace from the provided object does not match the namespace \"{}\". You must pass '--namespace={}' to perform this operation.",
-                        opts.namespace, ns
+                        "the namespace from the provided object \"{ns}\" does not match the namespace \"{}\". You must pass '--namespace={ns}' to perform this operation.",
+                        opts.namespace
                     ));
                 }
             }
@@ -499,11 +367,17 @@ fn aggregate(errs: Vec<String>) -> Result<()> {
 async fn run_replace(
     client: &ApiClient,
     mapper: &crate::discovery::RestMapper,
-    objects: &[(String, Value)],
+    sources: &[(String, String)],
     opts: &ReplaceOptions,
     out: &mut (dyn FnMut(String) + Send),
 ) -> Result<()> {
-    let (infos, mut errs) = build_infos(mapper, objects, opts, true, true);
+    let mut validator = opts.validator(client);
+    // `r.Err()` only holds what failed before visiting: an object that fails to
+    // decode or validate is reported after the others have been replaced
+    // (`Builder.Do`, `EagerVisitorList`).
+    let (objects, mut errs) = read_objects(Some(&mut validator), sources).await;
+    let (infos, build_errs) = build_infos(mapper, &objects, opts, Some("replacing"));
+    errs.extend(build_errs);
     let client_dry_run = opts.dry_run == "client";
     let suffix = match opts.dry_run.as_str() {
         "client" => " (dry run)",
@@ -563,12 +437,15 @@ async fn poll_until_gone(
 async fn force_replace(
     client: &ApiClient,
     mapper: &crate::discovery::RestMapper,
-    objects: &[(String, Value)],
+    sources: &[(String, String)],
     opts: &ReplaceOptions,
     out: &mut (dyn FnMut(String) + Send),
 ) -> Result<()> {
+    let mut validator = opts.validator(client);
     // First builder: no Schema, resources only need an identity.
-    let (infos, mut errs) = build_infos(mapper, objects, opts, false, true);
+    let (objects, mut errs) = read_objects(None, sources).await;
+    let (infos, build_errs) = build_infos(mapper, &objects, opts, Some("deleting"));
+    errs.extend(build_errs);
 
     // `DeleteResult` (delete.go) with IgnoreNotFound, which `Complete` sets.
     let mut body = serde_json::json!({
@@ -579,18 +456,28 @@ async fn force_replace(
     if let Some(seconds) = opts.grace_period {
         body["gracePeriodSeconds"] = seconds.into();
     }
-    let mut deleted: Vec<&Info> = Vec::new();
+    // `uidMap` of `DeleteResult`, for the wait below.
+    let mut deleted: Vec<(&Info, Option<String>)> = Vec::new();
     for info in &infos {
         match client
-            .delete_with_options(&info.path(), &[], Some(&body))
+            .delete_with_options_value(&info.path(), &[], Some(&body))
             .await
         {
-            Ok(status) if status == reqwest::StatusCode::NOT_FOUND => {}
-            Ok(_) => {
-                out(format!("{} deleted", info.label()));
-                deleted.push(info);
+            // `IgnoreNotFound`: `Result.Visit` filters the NotFound that
+            // `deleteResource` returned out of the aggregate
+            // (`utilerrors.FilterOut`, cli-runtime/pkg/resource/result.go:99-101),
+            // and `forceReplace` goes on (`TestForceReplaceObjectNotFound`).
+            // `DeleteResult` added the object to `deletedInfos` before
+            // deleting it, so it is waited on too.
+            Ok((status, _)) if status == reqwest::StatusCode::NOT_FOUND => {
+                deleted.push((info, None));
             }
-            Err(e) => errs.push(e.to_string()),
+            Ok((_, response)) => {
+                out(format!("{} deleted", info.label()));
+                deleted.push((info, response.as_ref().and_then(delete_response_uid)));
+            }
+            // `deleteResource` (delete.go): `AddSourceToErr("deleting", ..)`.
+            Err(e) => errs.push(with_source("deleting", &info.source, e)),
         }
     }
     aggregate(errs)?;
@@ -604,33 +491,49 @@ async fn force_replace(
         } else {
             opts.timeout
         };
-        for info in &deleted {
-            match poll_until_gone(client, &info.path(), wait_timeout).await {
+        let deadline = std::time::Instant::now() + wait_timeout;
+        for (info, uid) in &deleted {
+            // Also done when the object was recreated under another UID.
+            match wait_for_deletion_until(client, &info.path(), uid.as_deref(), deadline).await {
                 Ok(()) => {}
-                Err(PollError::Timeout) => {
-                    anyhow::bail!("timed out waiting for the condition on {}", info.label())
+                // delete.go `DeleteResult`: a client that may not watch does
+                // not wait.
+                Err(e)
+                    if kubernetes_rs_client::api_status::is_forbidden(&e)
+                        || kubernetes_rs_client::api_status::is_method_not_supported(&e) =>
+                {
+                    break;
                 }
-                Err(PollError::Other(e)) => return Err(e),
+                Err(e) => return Err(e),
             }
         }
     }
 
     // `wait.PollUntilContextTimeout(.., 1s, timeout, true, ..)` per info.
+    // Only NotFound ends it (replace.go:358-366): an object recreated under
+    // another UID, which the wait above accepts, is waited on until it goes.
     let timeout = if opts.timeout.is_zero() {
         DEFAULT_FORCE_TIMEOUT
     } else {
         opts.timeout
     };
+    // `ContinueOnError`: every object is polled, and the errors are
+    // aggregated, equal messages once.
+    let mut poll_errs = Vec::new();
     for info in &infos {
         match poll_until_gone(client, &info.path(), timeout).await {
             Ok(()) => {}
-            Err(PollError::Timeout) => anyhow::bail!("context deadline exceeded"),
-            Err(PollError::Other(e)) => return Err(e),
+            Err(PollError::Timeout) => poll_errs.push("context deadline exceeded".to_string()),
+            Err(PollError::Other(e)) => poll_errs.push(e.to_string()),
         }
     }
+    poll_errs.dedup();
+    aggregate(poll_errs)?;
 
     // Second builder: with Schema; `Create` accepts generateName.
-    let (infos, mut errs) = build_infos(mapper, objects, opts, true, false);
+    let (objects, mut errs) = read_objects(Some(&mut validator), sources).await;
+    let (infos, build_errs) = build_infos(mapper, &objects, opts, None);
+    errs.extend(build_errs);
     let mut count = 0;
     for mut info in infos {
         create_or_update_annotation(opts, &mut info.object);

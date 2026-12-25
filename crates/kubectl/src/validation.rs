@@ -241,6 +241,9 @@ fn validate_item(
                     let ok = match t.as_str() {
                         "boolean" => kind == "boolean",
                         "integer" | "number" => kind == "number",
+                        // Any primitive: `case proto.String: return`
+                        // (`primitiveItem.VisitPrimitive`,
+                        // kube-openapi/pkg/util/proto/validation/types.go:216).
                         "string" => true,
                         _ => false,
                     };
@@ -581,18 +584,11 @@ impl Validator {
         if self.directive == "Ignore" {
             return Ok(());
         }
-        let document = crate::manifest::parse_documents(text)?.into_iter().next();
+        let (documents, error) = crate::manifest::stream_documents(text);
+        if let Some(e) = error {
+            return Err(e);
+        }
+        let document = documents.into_iter().next();
         self.errors(&document.unwrap_or_default()).await
-    }
-
-    /// [`Self::validate`] for every document of a manifest's text.
-    pub async fn validate_manifest(&mut self, source: &str, text: &str) -> Result<()> {
-        if self.directive == "Ignore" {
-            return Ok(());
-        }
-        for document in crate::manifest::parse_documents(text)? {
-            self.validate(source, &document).await?;
-        }
-        Ok(())
     }
 }

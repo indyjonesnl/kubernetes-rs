@@ -39,7 +39,7 @@ impl Mock {
             .lock()
             .unwrap()
             .iter()
-            .filter(|(_, p, _)| p != "/api" && p != "/apis")
+            .filter(|(_, p, _)| p != "/api" && p != "/apis" && !p.starts_with("/openapi"))
             .map(|(m, p, _)| format!("{m} {p}"))
             .collect()
     }
@@ -55,6 +55,12 @@ impl Mock {
 }
 
 async fn start(handler: Handler) -> Mock {
+    start_with(handler, true).await
+}
+
+/// With `validates`, the OpenAPI document lists `fieldValidation`; without it
+/// `handler` answers the `/openapi` paths.
+async fn start_with(handler: Handler, validates: bool) -> Mock {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let seen: Arc<Mutex<Vec<Seen>>> = Arc::default();
@@ -89,7 +95,10 @@ async fn start(handler: Handler) -> Mock {
                                 json!({"apiVersion": "apidiscovery.k8s.io/v2",
                                   "kind": "APIGroupDiscoveryList", "items": []}),
                             ),
-                            _ => handler(&method, &pq, &body),
+                            p => match crate::openapi_mock::openapi(p).filter(|_| validates) {
+                                Some(doc) => (200, serde_json::from_str(&doc).unwrap()),
+                                None => handler(&method, &pq, &body),
+                            },
                         };
                         Ok::<_, std::convert::Infallible>(
                             Response::builder()
@@ -370,7 +379,7 @@ async fn force_with_finalizer_waits_until_timeout_and_never_creates() {
     let (r, out) = run(&m, POD, &o).await;
     let err = r.unwrap_err().to_string();
     assert!(
-        err.contains("timed out waiting for the condition on pod/p"),
+        err.contains("timed out waiting for the condition on pods/p"),
         "{err}"
     );
     // The deadline bounds the poll: no overshoot by a full extra period.
@@ -773,4 +782,164 @@ async fn raw_sends_the_request_uri_client_go_would() {
         .unwrap();
         assert_eq!(m.calls(), [format!("PUT {sent}")], "{raw}");
     }
+}
+
+/// `IsDeleted` (cmd/wait/delete.go): an object recreated under another UID
+/// counts as deleted.
+#[tokio::test]
+async fn force_wait_ends_when_the_object_was_recreated() {
+    let gets = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let m = start(Arc::new(move |method, _, _| match method {
+        "DELETE" => (
+            200,
+            json!({"kind": "Status", "apiVersion": "v1", "details": {"uid": "old"}}),
+        ),
+        "GET" if gets.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 => (
+            200,
+            json!({"apiVersion": "v1", "kind": "Pod", "metadata": {"name": "p", "uid": "new"}}),
+        ),
+        "GET" => (404, status(404, "NotFound", "not found")),
+        _ => (201, ok_obj()),
+    }))
+    .await;
+    let o = ReplaceOptions {
+        force: true,
+        wait: true,
+        validate: "Strict".into(),
+        ..opts()
+    };
+    let (r, out) = run(&m, POD, &o).await;
+    r.unwrap();
+    assert_eq!(out, ["pod/p deleted", "pod/p replaced"]);
+    assert!(m
+        .calls()
+        .iter()
+        .any(|c| c.starts_with("POST") && c.ends_with("&fieldValidation=Strict")));
+}
+
+/// A server without `fieldValidation` whose schema allows no extra Pod field.
+fn unvalidating_server() -> Handler {
+    Arc::new(|method, path, _| {
+        let patch = json!({"patch": {
+            "x-kubernetes-group-version-kind": {"group": "", "version": "v1", "kind": "Pod"},
+            "parameters": [],
+        }});
+        let paths = json!({"/api/v1/namespaces/{namespace}/pods/{name}": patch});
+        match path.split('?').next().unwrap() {
+            "/openapi/v3" => (
+                200,
+                json!({"paths": {"api/v1": {"serverRelativeURL": "/openapi/v3/api/v1"}}}),
+            ),
+            "/openapi/v3/api/v1" => (200, json!({"paths": paths})),
+            "/openapi/v2" => (
+                200,
+                json!({"paths": paths, "definitions": {"io.k8s.api.core.v1.Pod": {
+                    "type": "object",
+                    "properties": {
+                        "apiVersion": {"type": "string"},
+                        "kind": {"type": "string"},
+                        "metadata": {"type": "object", "properties": {
+                            "name": {"type": "string"},
+                            "namespace": {"type": "string"},
+                            "selfLink": {"type": "string"},
+                        }},
+                    },
+                    "x-kubernetes-group-version-kind":
+                        [{"group": "", "version": "v1", "kind": "Pod"}],
+                }}}),
+            ),
+            _ if method == "GET" || method == "DELETE" => {
+                (404, status(404, "NotFound", "not found"))
+            }
+            _ => (200, ok_obj()),
+        }
+    })
+}
+
+/// `paramVerifyingSchema`: without server support, `strict` validates on the
+/// client. `forceReplace` uses the schema only after the delete.
+#[tokio::test]
+async fn strict_validates_on_the_client_when_the_server_cannot() {
+    let bad = format!("{POD}bogus: 1\n");
+    for force in [false, true] {
+        let m = start_with(unvalidating_server(), false).await;
+        let o = ReplaceOptions {
+            force,
+            validate: "Strict".into(),
+            ..opts()
+        };
+        let (r, out) = run(&m, &bad, &o).await;
+        let err = r.unwrap_err().to_string();
+        assert!(err.contains("error validating \"pod.yaml\""), "{err}");
+        assert!(err.contains("unknown field \"bogus\""), "{err}");
+        assert!(out.is_empty(), "{out:?}");
+        let calls = m.calls();
+        assert!(
+            calls
+                .iter()
+                .all(|c| !c.starts_with("PUT") && !c.starts_with("POST")),
+            "{calls:?}"
+        );
+        assert_eq!(calls.iter().any(|c| c.starts_with("DELETE")), force);
+    }
+}
+
+/// `primitiveItem.VisitPrimitive`
+/// (kube-openapi/pkg/util/proto/validation/types.go:194-221): a number can be a
+/// string, so client validation lets any scalar into a `string` field.
+#[tokio::test]
+async fn strict_accepts_any_scalar_for_a_string_field() {
+    for scalar in ["123", "true"] {
+        let m = start_with(unvalidating_server(), false).await;
+        let o = ReplaceOptions {
+            validate: "Strict".into(),
+            ..opts()
+        };
+        let (r, out) = run(&m, &format!("{POD}  selfLink: {scalar}\n"), &o).await;
+        r.unwrap();
+        assert_eq!(out, ["pod/p replaced"]);
+    }
+}
+
+/// `r.Err()` does not see what fails while visiting (`Builder.Do`,
+/// `EagerVisitorList`): upstream replaces the good objects and then reports the
+/// others. A document that does not parse ends its file (`StreamVisitor.Visit`).
+#[tokio::test]
+async fn bad_documents_do_not_hold_back_the_others() {
+    let m = start(Arc::new(|_, _, _| (200, ok_obj()))).await;
+    let yaml = format!(
+        "apiVersion: v1\nkind: Nope\nmetadata:\n  name: b\n---\n{POD}---\nkind: [\n---\n{POD_Q}"
+    );
+    let (r, out) = run(&m, &yaml, &opts()).await;
+    let err = r.unwrap_err().to_string();
+    assert!(err.contains("resource mapping not found"), "{err}");
+    assert!(err.contains("error parsing pod.yaml"), "{err}");
+    assert_eq!(out, ["pod/p replaced"]);
+}
+
+/// `forceReplace` polls with `info.Get()` until NotFound (replace.go:358-366),
+/// so another object under the same name keeps it waiting.
+#[tokio::test]
+async fn force_poll_waits_for_a_recreated_object_to_go() {
+    let m = start(Arc::new(|method, _, _| match method {
+        "DELETE" => (
+            200,
+            json!({"kind": "Status", "apiVersion": "v1", "details": {"uid": "old"}}),
+        ),
+        "GET" => (
+            200,
+            json!({"apiVersion": "v1", "kind": "Pod", "metadata": {"name": "p", "uid": "new"}}),
+        ),
+        _ => (500, json!({})),
+    }))
+    .await;
+    let o = ReplaceOptions {
+        force: true,
+        wait: true,
+        timeout: Duration::from_millis(300),
+        ..opts()
+    };
+    let (r, _) = run(&m, POD, &o).await;
+    assert_eq!(r.unwrap_err().to_string(), "context deadline exceeded");
+    assert!(m.calls().iter().all(|c| !c.starts_with("POST")));
 }

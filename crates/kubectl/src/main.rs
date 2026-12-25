@@ -445,6 +445,10 @@ enum Commands {
         /// Name of the manager used to track field ownership.
         #[arg(long, default_value = "kubectl-replace")]
         field_manager: String,
+
+        /// Validation mode: true, false, strict, warn, ignore
+        #[arg(long, default_value = "strict", num_args = 0..=1, require_equals = false, default_missing_value = "strict")]
+        validate: String,
     },
 
     /// Run a particular image on the cluster
@@ -2534,9 +2538,11 @@ async fn main() -> Result<()> {
             raw,
             save_config,
             field_manager,
+            validate,
             record,
         } => {
             let opts = commands::replace::ReplaceOptions {
+                validate: commands::create_common::get_validation_directive(&validate)?.into(),
                 grace_period: Some(grace_period),
                 cascade: commands::delete::CascadeStrategy::from_str_value(&cascade)?,
                 wait,

@@ -346,7 +346,7 @@ pub struct Args {
     pub cloud_provider: Option<String>,
 
     /// Cluster name (`--cluster-name`).
-    #[arg(long, default_value = "kubernetes-rs")]
+    #[arg(long, default_value = "kubernetes")]
     pub cluster_name: String,
 
     /// Enable leader election (for HA)

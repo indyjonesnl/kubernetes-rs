@@ -3,6 +3,8 @@ use serde_yaml::Value;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+mod transformers;
+
 /// `konfig.RecognizedKustomizationFileNames()`
 /// (vendor/sigs.k8s.io/kustomize/api/konfig/general.go).
 pub const KUSTOMIZATION_FILE_NAMES: [&str; 3] =
@@ -45,12 +47,14 @@ const KNOWN_KUSTOMIZATION_FIELDS: [&str; 33] = [
     "kind",
 ];
 
-/// Native `kustomize build` for the `resources:` aggregation subset of
-/// `krusty.Kustomizer.Run` (vendor/sigs.k8s.io/kustomize/api/krusty): files and
-/// nested kustomization directories are loaded in order. Any transformer field
-/// (`namePrefix`, `commonLabels`, `patches`, generators, ...) is rejected
-/// instead of being silently ignored, because applying a half-transformed
-/// result would be wrong; use an external `kustomize` for those.
+/// Native `kustomize build` for a subset of `krusty.Kustomizer.Run`
+/// (vendor/sigs.k8s.io/kustomize/api/krusty): files and nested kustomization
+/// directories are loaded in order, then each level's `labels`,
+/// `commonLabels`, `commonAnnotations`, `replicas` and `images` transform what
+/// it accumulated. Any other transformer field (`namePrefix`, `patches`,
+/// generators, ...) is rejected instead of being silently ignored, because
+/// applying a half-transformed result would be wrong; use an external
+/// `kustomize` for those.
 pub fn build(dir: &Path) -> Result<Vec<Value>> {
     let root = std::fs::canonicalize(dir)
         .with_context(|| format!("accumulating resources: '{}'", dir.display()))?;
@@ -132,6 +136,7 @@ fn build_at(root: &Path, visited: &mut Vec<PathBuf>) -> Result<Vec<Value>> {
         let key = key.as_str().unwrap_or_default();
         match key {
             "apiVersion" | "kind" | "metadata" | "resources" | "bases" => {}
+            _ if transformers::FIELDS.contains(&key) => {}
             _ if KNOWN_KUSTOMIZATION_FIELDS.contains(&key) => {
                 if !val.is_null() {
                     anyhow::bail!("kustomization field {key:?} is not supported")
@@ -140,6 +145,9 @@ fn build_at(root: &Path, visited: &mut Vec<PathBuf>) -> Result<Vec<Value>> {
             _ => anyhow::bail!("invalid Kustomization: json: unknown field \"{key}\""),
         }
     }
+    // Decoded with the rest of `Unmarshal`, before any check on the content.
+    let transforms = transformers::Transformers::decode(&map)?;
+    transformers::warn_deprecated(&map);
     // `Kustomization.CheckEmpty` (types/kustomization.go:310), after
     // `FixKustomization`; TypeMeta is ignored. A present `resources: []` is
     // a non-nil slice, so it is not empty.
@@ -149,7 +157,7 @@ fn build_at(root: &Path, visited: &mut Vec<PathBuf>) -> Result<Vec<Value>> {
         .get("bases")
         .and_then(Value::as_sequence)
         .is_some_and(|s| !s.is_empty());
-    if !present("resources") && !bases_non_empty && !present("metadata") {
+    if !present("resources") && !bases_non_empty && !present("metadata") && !transforms.non_empty {
         anyhow::bail!("kustomization.yaml is empty");
     }
     // `EnforceFields` (types/kustomization.go:324).
@@ -237,10 +245,32 @@ fn build_at(root: &Path, visited: &mut Vec<PathBuf>) -> Result<Vec<Value>> {
                 root.display()
             );
         }
-        out.extend(
+        out.extend(inline_lists(
             crate::manifest::read_documents(&p.to_string_lossy())
                 .with_context(|| format!("accumulating resources: accumulateFile {rel:?}"))?,
-        );
+        )?);
+    }
+    transforms.apply(&mut out)?;
+    Ok(out)
+}
+
+/// `Factory.inlineAnyEmbeddedLists` (api/resource/factory.go): a `FooList`
+/// with `items` is replaced by the items, so transformers see each object.
+fn inline_lists(docs: Vec<Value>) -> Result<Vec<Value>> {
+    let mut queue: std::collections::VecDeque<Value> = docs.into();
+    let mut out = Vec::new();
+    while let Some(doc) = queue.pop_front() {
+        let kind = doc.get("kind").and_then(Value::as_str).unwrap_or_default();
+        if !kind.ends_with("List") {
+            out.push(doc);
+            continue;
+        }
+        match doc.get("items") {
+            None => out.push(doc),
+            Some(Value::Null) => {}
+            Some(Value::Sequence(items)) => queue.extend(items.iter().cloned()),
+            Some(_) => anyhow::bail!("expected array in {kind}/items"),
+        }
     }
     Ok(out)
 }

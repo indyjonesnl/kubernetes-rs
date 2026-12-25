@@ -55,13 +55,10 @@
 //!     `kubernetes_rs_common::feature_gates` and the validator lives in
 //!     `kubernetes_rs_validation::pod::validate_pod_dns_config`.
 //!
-//!   * `TestNodeDeclaredFeatureAdmission` — gated by `NodeDeclaredFeatures` +
-//!     `InPlacePodVerticalScaling`. The `/pods/{name}/resize` handler refuses
-//!     a Guaranteed-QoS CPU resize when the target Node's
-//!     `status.declaredFeatures` does not include `GuaranteedQoSPodCPUResize`.
-//!     Field lives on `NodeStatus`; gate registry in
-//!     `kubernetes_rs_common::feature_gates`; admission helper in
-//!     `handlers::pod_subresources::check_node_declared_features_for_resize`.
+//!   * `TestNodeDeclaredFeatureAdmission` — gated by `NodeDeclaredFeatures`.
+//!     A pod update or resize needing a feature missing from the target
+//!     Node's `status.declaredFeatures` is refused by
+//!     `apiserver_admission::node_declared_features`.
 //!
 //! See also: `pod_handler_test.rs` and `pod_resize_cas_test.rs` for the
 //! complementary handler-level pod tests already covering create/get/update/

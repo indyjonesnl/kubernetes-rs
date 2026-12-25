@@ -7,6 +7,7 @@ pub mod event_rate_limit;
 pub mod image_policy;
 pub mod limitranger;
 pub mod namespace_plugins;
+pub mod node_declared_features;
 pub mod owner_references_permission_enforcement;
 pub mod plugin_metrics;
 pub mod plugins;

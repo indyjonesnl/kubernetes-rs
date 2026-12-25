@@ -1,4 +1,5 @@
 mod admission_limitranger_chain_test;
+mod admission_node_declared_features_test;
 mod admission_node_restriction_node_test;
 mod admission_node_restriction_objects_test;
 mod admission_node_restriction_pod_test;

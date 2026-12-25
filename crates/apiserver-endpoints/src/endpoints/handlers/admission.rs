@@ -1005,23 +1005,21 @@ impl Admission<'_> {
             self.validate_event_rate_limit(op, obj)
         })
         .await?;
-        // KEP-5328 + KEP-1287: a Guaranteed-QoS CPU resize against a node
-        // that has not declared `GuaranteedQoSPodCPUResize` is refused (the
-        // NodeDeclaredFeatureValidator plugin, off with its gate).
+        // NodeDeclaredFeatureValidator: `NewHandler(Update)`, core `pods` and
+        // `pods/resize` (nodedeclaredfeatures/admission.go:110-135).
         self.plugin("NodeDeclaredFeatureValidator", op, VALIDATE, async {
-            if self.subresource == Some("resize") && self.is_pod_resize() {
-                let pod: Option<Pod> = obj.map(recast_obj).transpose()?;
-                let old: Option<Pod> = old.map(recast_obj).transpose()?;
-                if let (Some(pod), Some(old), Some(_)) =
-                    (pod.as_ref(), old.as_ref(), self.namespace)
-                {
-                    kubernetes_rs_apiserver_core::node_restriction::check_node_declared_features_for_resize(
-                        self.state.storage.as_ref(),
-                        old,
-                        pod,
-                    )
-                    .await?;
-                }
+            if let (true, Some(obj), Some(old)) =
+                (self.is_core("pods") || self.is_pod_resize(), obj, old)
+            {
+                let pod: Pod = recast_obj(obj)?;
+                let old: Pod = recast_obj(old)?;
+                kubernetes_rs_apiserver_admission::node_declared_features::validate(
+                    self.state.storage.as_ref(),
+                    &old,
+                    &pod,
+                )
+                .await
+                .map_err(|e| self.forbidden(&pod.metadata.name, e))?;
             }
             Ok(())
         })

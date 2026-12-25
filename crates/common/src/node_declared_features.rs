@@ -2,11 +2,12 @@
 //! discovery and the features a pod needs to be scheduled.
 //!
 //! Upstream: `framework.go` and `features/` (`AllFeatures`). No feature has a
-//! `MaxVersion`, so no version is taken. `InferForUpdate` is not ported.
+//! `MaxVersion`, so no version is taken.
 
 use std::collections::BTreeSet;
 
 use crate::feature_gates::{enabled, Feature};
+use crate::quantity::Quantity;
 use crate::resources::Pod;
 
 /// `restartallcontainers.RestartAllContainersOnContainerExits`.
@@ -53,6 +54,41 @@ pub fn infer_for_pod_scheduling(pod: &Pod) -> BTreeSet<String> {
     });
     if restarts_all {
         requirements.insert(RESTART_ALL_CONTAINERS.to_string());
+    }
+    requirements
+}
+
+/// `Framework.InferForPodUpdate` over `features.AllFeatures`.
+/// `RestartAllContainersOnContainerExits` is never one: restart rules are
+/// immutable.
+pub fn infer_for_pod_update(old: &Pod, new: &Pod) -> BTreeSet<String> {
+    let mut requirements = BTreeSet::new();
+    let (Some(old_spec), Some(new_spec)) = (old.spec.as_ref(), new.spec.as_ref()) else {
+        return requirements;
+    };
+    // `guaranteedQoSPodCPUResizeFeature.InferForUpdate`; the status of a
+    // stored pod is never absent upstream, so an empty class is not Guaranteed.
+    let guaranteed = old.status.as_ref().and_then(|s| s.qos_class.as_deref()) == Some("Guaranteed");
+    let cpu_request = |c: &crate::resources::Container| {
+        c.resources
+            .as_ref()
+            .and_then(|r| r.requests.as_ref())
+            .and_then(|m| m.get("cpu"))
+            .and_then(|q| Quantity::parse(q).ok())
+            .unwrap_or_else(|| Quantity::parse("0").expect("zero is a quantity"))
+    };
+    if guaranteed
+        && old_spec
+            .containers
+            .iter()
+            .zip(&new_spec.containers)
+            .any(|(o, n)| cpu_request(o).cmp_value(&cpu_request(n)).is_ne())
+    {
+        requirements.insert(GUARANTEED_QOS_POD_CPU_RESIZE.to_string());
+    }
+    // `podLevelResourcesResizeFeature.InferForUpdate`.
+    if old_spec.resources != new_spec.resources {
+        requirements.insert(POD_LEVEL_RESOURCES_RESIZE.to_string());
     }
     requirements
 }

@@ -9,6 +9,7 @@ use chrono::{DateTime, Duration, Utc};
 use futures::StreamExt;
 use kubernetes_rs_common::resources::node::Taint;
 use kubernetes_rs_common::resources::{Lease, Node, NodeCondition, NodeStatus, Pod};
+use kubernetes_rs_controller_core::resync_period;
 use kubernetes_rs_controller_core::worker_pool::spawn_workers;
 use kubernetes_rs_storage::{
     build_key, build_prefix, extract_key, EventRecorder, Storage, WorkQueue,
@@ -91,6 +92,9 @@ pub struct Evictor {
     /// `knownNodeSet`: node name -> uid.
     pub known_node_set: HashMap<String, String>,
 }
+
+/// Delay before relisting after a failed list or watch.
+const RETRY_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// What `monitor_node` observed for one node, feeding `handleDisruption`.
 struct NodeObservation {
@@ -273,8 +277,9 @@ impl<S: Storage + 'static> NodeController<S> {
         self.backdated.lock().unwrap().insert(node_name.to_string());
     }
 
-    /// Watch-based run loop. Performs an initial full reconciliation, then watches
-    /// for node changes. Falls back to periodic resync every 30s.
+    /// `Run` and the Pod and Node handlers of `NewNodeLifecycleController`
+    /// (node_lifecycle_controller.go:315-431) over the storage watches. Nodes
+    /// are re-queued by their events and the informer resync only.
     pub async fn run(self: Arc<Self>) -> Result<()> {
         let queue = WorkQueue::named("node_lifecycle_controller");
         let pod_queue = WorkQueue::named("node_lifecycle_controller_pods");
@@ -328,20 +333,28 @@ impl<S: Storage + 'static> NodeController<S> {
         });
 
         loop {
-            self.enqueue_all(&queue).await;
-
             let prefix = build_prefix("nodes", None);
             let watch_result = self.storage.watch(&prefix).await;
             let mut watch = match watch_result {
                 Ok(w) => w,
                 Err(e) => {
                     tracing::error!("Failed to establish watch: {}, retrying", e);
-                    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                    tokio::time::sleep(RETRY_INTERVAL).await;
                     continue;
                 }
             };
 
-            let mut resync = tokio::time::interval(std::time::Duration::from_secs(30));
+            // Listed once the watch is established, so nothing written in
+            // between is missed (the reflector's list-then-watch).
+            if let Err(e) = self.enqueue_all(&queue).await {
+                error!("Failed to list nodes: {}, retrying", e);
+                tokio::time::sleep(RETRY_INTERVAL).await;
+                continue;
+            }
+
+            // Informer resync (`ResyncPeriod`,
+            // cmd/kube-controller-manager/app/controllermanager.go).
+            let mut resync = tokio::time::interval(resync_period());
             resync.tick().await;
 
             let mut watch_broken = false;
@@ -363,9 +376,8 @@ impl<S: Storage + 'static> NodeController<S> {
                             }
                         }
                     }
-                    _ = resync.tick() => {
-                        self.enqueue_all(&queue).await;
-                    }
+                    // A failed list relists.
+                    _ = resync.tick() => watch_broken = self.enqueue_all(&queue).await.is_err(),
                 }
             }
         }
@@ -384,9 +396,12 @@ impl<S: Storage + 'static> NodeController<S> {
                         queue.requeue_rate_limited(key.clone()).await;
                     }
                 },
-                Err(_) => {
-                    // Resource was deleted — nothing to reconcile
-                    queue.forget(&key).await;
+                // Resource was deleted: nothing to reconcile.
+                Err(kubernetes_rs_common::Error::NotFound(_)) => queue.forget(&key).await,
+                // Upstream reads a lister, which fails with NotFound only.
+                Err(e) => {
+                    error!("Failed to get {}: {}", key, e);
+                    queue.requeue_rate_limited(key.clone()).await;
                 }
             }
             queue.done(&key).await;
@@ -414,27 +429,36 @@ impl<S: Storage + 'static> NodeController<S> {
     /// is idempotent: it no-ops unless the Ready condition must flip).
     async fn feed_pod_queue(&self, queue: WorkQueue) {
         loop {
-            if let Ok(pods) = self.storage.list::<Pod>("/registry/pods/").await {
-                for pod in pods {
-                    Self::enqueue_pod(&queue, &pod).await;
-                }
-            }
             let mut watch = match self.storage.watch(&build_prefix("pods", None)).await {
                 Ok(w) => w,
                 Err(e) => {
                     error!("Failed to establish pod watch: {}, retrying", e);
-                    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                    tokio::time::sleep(RETRY_INTERVAL).await;
                     continue;
                 }
             };
+            // Listed once the watch is established, as for the nodes. A resync
+            // queues no pod: `podUpdated` ignores an unchanged `nodeName`.
+            match self.storage.list::<Pod>("/registry/pods/").await {
+                Ok(pods) => {
+                    for pod in pods {
+                        Self::enqueue_pod(&queue, &pod).await;
+                    }
+                }
+                Err(e) => {
+                    error!("Failed to list pods: {}, retrying", e);
+                    tokio::time::sleep(RETRY_INTERVAL).await;
+                    continue;
+                }
+            }
             while let Some(ev) = watch.next().await {
                 match ev {
                     Ok(kubernetes_rs_storage::WatchEvent::Deleted(..)) => {}
                     Ok(
-                        kubernetes_rs_storage::WatchEvent::Added(key, _)
-                        | kubernetes_rs_storage::WatchEvent::Modified(key, _),
+                        kubernetes_rs_storage::WatchEvent::Added(_, value)
+                        | kubernetes_rs_storage::WatchEvent::Modified(_, value),
                     ) => {
-                        if let Ok(pod) = self.storage.get::<Pod>(&key).await {
+                        if let Ok(pod) = serde_json::from_str::<Pod>(&value) {
                             Self::enqueue_pod(&queue, &pod).await;
                         }
                     }
@@ -553,18 +577,13 @@ impl<S: Storage + 'static> NodeController<S> {
         }
     }
 
-    async fn enqueue_all(&self, queue: &WorkQueue) {
-        match self.storage.list::<Node>("/registry/nodes/").await {
-            Ok(items) => {
-                for item in &items {
-                    let key = format!("nodes/{}", item.metadata.name);
-                    queue.add(key).await;
-                }
-            }
-            Err(e) => {
-                error!("Failed to list nodes for enqueue: {}", e);
-            }
+    async fn enqueue_all(&self, queue: &WorkQueue) -> kubernetes_rs_common::Result<()> {
+        let items: Vec<Node> = self.storage.list("/registry/nodes/").await?;
+        for item in &items {
+            let key = format!("nodes/{}", item.metadata.name);
+            queue.add(key).await;
         }
+        Ok(())
     }
 
     pub async fn reconcile_all(&self) -> Result<()> {

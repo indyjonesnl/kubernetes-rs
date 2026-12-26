@@ -5,6 +5,8 @@ use serde_json::{json, Value};
 #[path = "debug_profiles.rs"]
 pub mod profiles;
 
+use profiles::{new_profile_applier, KeepFlags, ProfileApplier, Target, PROFILE_LEGACY};
+
 /// The container-shaping flags of `kubectl debug` (debug.go `DebugOptions`:
 /// `Interactive`, `TTY`, `TargetContainer`, `ArgsOnly`, `Env`, `PullPolicy`).
 #[derive(Debug, Clone, Default)]
@@ -19,6 +21,25 @@ pub struct DebugContainerOptions {
     pub env: Vec<String>,
     /// `--image-pull-policy`.
     pub pull_policy: String,
+    /// `-c/--container`.
+    pub container: String,
+    /// `--copy-to`: debug a copy of the pod with this name.
+    pub copy_to: String,
+    /// `--replace`: delete the original pod.
+    pub replace: bool,
+    /// `--same-node`: keep the copy on the original's node.
+    pub same_node: bool,
+    /// Raw `--set-image` values (a StringToString flag); `*` is every
+    /// container.
+    pub set_images: Vec<String>,
+    /// `--share-processes`, when given.
+    pub share_processes: Option<bool>,
+    /// `--profile`; empty is `legacy`.
+    pub profile: String,
+    /// `--keep-*`; `None` keeps only the init containers.
+    pub keep: Option<KeepFlags>,
+    /// `-q/--quiet`.
+    pub quiet: bool,
 }
 
 /// pflag `stringToString` `Set` (vendor/github.com/spf13/pflag/string_to_string.go),
@@ -115,6 +136,74 @@ impl DebugContainerOptions {
         parse_string_to_string(&self.env)?;
         Ok(())
     }
+
+    /// The `--profile` applier (`NewProfileApplier` in `Complete`).
+    fn applier(&self) -> Result<ProfileApplier> {
+        let profile = match self.profile.as_str() {
+            "" => PROFILE_LEGACY,
+            p => p,
+        };
+        let keep = self.keep.unwrap_or(KeepFlags {
+            init_containers: true,
+            ..Default::default()
+        });
+        new_profile_applier(profile, keep).map_err(anyhow::Error::msg)
+    }
+
+    /// The flag checks of `Validate` (debug.go) that depend on `--copy-to`,
+    /// the image and the arguments.
+    fn validate_flags(&self, image: &str, args: &[String]) -> Result<()> {
+        let set_images = parse_string_to_string(&self.set_images)?;
+        let container = !self.container.is_empty();
+        if !self.copy_to.is_empty() {
+            if image.is_empty() && set_images.is_empty() && args.is_empty() {
+                anyhow::bail!("you must specify --image, --set-image or command arguments.");
+            }
+            if !args.is_empty() && !container && image.is_empty() {
+                anyhow::bail!(
+                    "you must specify an existing container or a new image when specifying args."
+                );
+            }
+        } else if self.replace {
+            anyhow::bail!("--replace may only be used with --copy-to.");
+        } else if self.same_node {
+            anyhow::bail!("--same-node may only be used with --copy-to.");
+        } else if !set_images.is_empty() {
+            anyhow::bail!("--set-image may only be used with --copy-to.");
+        } else if image.is_empty() {
+            anyhow::bail!("you must specify --image when not using --copy-to.");
+        }
+        let reference = regex::Regex::new(crate::commands::run::REFERENCE_PATTERN)?;
+        if !image.is_empty() && !reference.is_match(image) {
+            anyhow::bail!("invalid image name {image:?}: invalid reference format");
+        }
+        if !self.pull_policy.is_empty() {
+            crate::commands::run::verify_image_pull_policy(&self.pull_policy)
+                .map_err(|_| anyhow::anyhow!("invalid image pull policy: {}", self.pull_policy))?;
+        }
+        for (name, image) in &set_images {
+            if !reference.is_match(image) {
+                anyhow::bail!(
+                    "invalid image name {image:?} for container {name:?}: invalid reference format"
+                );
+            }
+        }
+        if let Some(target) = self.target_container.as_deref().filter(|t| !t.is_empty()) {
+            if !self.copy_to.is_empty() {
+                anyhow::bail!(
+                    "--target is incompatible with --copy-to. Use --share-processes instead."
+                );
+            }
+            if !self.quiet {
+                println!(
+                    "Targeting container {target:?}. If you don't see processes from this \
+                     container it may be because the container runtime doesn't support this \
+                     feature."
+                );
+            }
+        }
+        self.validate()
+    }
 }
 
 /// The `EphemeralContainer` of `generateDebugContainer` (debug.go:670-690):
@@ -204,26 +293,42 @@ pub async fn execute_with(
     command: &[String],
     opts: &DebugContainerOptions,
 ) -> Result<()> {
-    opts.validate()?;
+    let mut opts = opts.clone();
+    if let Some(name) = container_name {
+        opts.container = name.to_string();
+    }
+    let applier = opts.applier()?;
+    opts.validate_flags(image, command)?;
+    if matches!(opts.profile.as_str(), "" | PROFILE_LEGACY) {
+        eprintln!(
+            "--profile=legacy is deprecated and will be removed in the future. It is \
+             recommended to explicitly specify a profile, for example \"--profile=general\"."
+        );
+    }
     // Parse target: could be "pod/name" or just "name" (defaults to pod)
-    let (resource_type, pod_name) = parse_target(target)?;
+    let (resource_type, name) = parse_target(target)?;
+    let session = Session {
+        client,
+        namespace,
+        image,
+        command,
+        opts: &opts,
+        applier,
+    };
 
     match resource_type.as_str() {
         "pod" | "pods" | "po" => {
-            debug_pod(
-                client,
-                pod_name,
-                namespace,
-                image,
-                container_name,
-                command,
-                opts,
-            )
-            .await
+            let pod: Value = client
+                .get(&format!("/api/v1/namespaces/{namespace}/pods/{name}"))
+                .await
+                .map_err(|e| anyhow::anyhow!("pod \"{}\" not found: {}", name, e))?;
+            if opts.copy_to.is_empty() {
+                session.debug_by_ephemeral_container(name, pod).await
+            } else {
+                session.debug_by_copy(name, &pod).await
+            }
         }
-        "node" | "nodes" | "no" => {
-            debug_node(client, pod_name, image, container_name, command, opts).await
-        }
+        "node" | "nodes" | "no" => session.debug_node(name).await,
         _ => anyhow::bail!(
             "unsupported resource type for debug: {}. Supported: pod, node",
             resource_type
@@ -240,152 +345,302 @@ pub fn parse_target(target: &str) -> Result<(String, &str)> {
     }
 }
 
-async fn debug_pod(
-    client: &ApiClient,
-    pod_name: &str,
-    namespace: &str,
-    image: &str,
-    container_name: Option<&str>,
-    command: &[String],
-    opts: &DebugContainerOptions,
-) -> Result<()> {
-    // Verify the pod exists
-    let pod_path = format!("/api/v1/namespaces/{}/pods/{}", namespace, pod_name);
-    let pod: Value = client
-        .get(&pod_path)
-        .await
-        .map_err(|e| anyhow::anyhow!("pod \"{}\" not found: {}", pod_name, e))?;
-
-    // Generate a container name if not provided
-    let debug_container_name = container_name
-        .map(|s| s.to_string())
-        .unwrap_or_else(|| generate_debug_container_name(&pod));
-
-    // Build the ephemeral container spec (`generateDebugContainer`)
-    let ephemeral_container =
-        build_ephemeral_container(&debug_container_name, image, command, opts)?;
-
-    // Get existing ephemeral containers
-    let existing_ephemeral = pod
-        .get("spec")
-        .and_then(|s| s.get("ephemeralContainers"))
-        .cloned()
-        .unwrap_or_else(|| json!([]));
-
-    let mut ephemeral_list = if let Some(arr) = existing_ephemeral.as_array() {
-        arr.clone()
-    } else {
-        vec![]
-    };
-    ephemeral_list.push(ephemeral_container);
-
-    // PATCH the pod's ephemeralcontainers subresource
-    let patch = json!({
-        "spec": {
-            "ephemeralContainers": ephemeral_list,
-        }
-    });
-
-    let patch_path = format!(
-        "/api/v1/namespaces/{}/pods/{}/ephemeralcontainers",
-        namespace, pod_name
-    );
-
-    let _result: Value = client
-        .patch(
-            &patch_path,
-            &patch,
-            "application/strategic-merge-patch+json",
-        )
-        .await
-        .context("Failed to add ephemeral container to pod")?;
-
-    println!(
-        "Defaulting debug container name to {}.",
-        debug_container_name
-    );
-
-    // Note: In a real implementation, we would attach to the container here
-    // using websocket exec. For now, we just inform the user.
-    eprintln!(
-        "If you don't see a command prompt, try pressing enter.\n\
-         Use 'kubectl attach {} -c {} -i -t' to connect to the debug container.",
-        pod_name, debug_container_name
-    );
-
-    Ok(())
+/// `utilrand.String(5)`: no vowels, no look-alikes.
+fn random_suffix() -> String {
+    const ALPHABET: &[u8] = b"bcdfghjklmnpqrstvwxz2456789";
+    uuid::Uuid::new_v4().as_bytes()[..5]
+        .iter()
+        .map(|b| char::from(ALPHABET[usize::from(*b) % ALPHABET.len()]))
+        .collect()
 }
 
-async fn debug_node(
-    client: &ApiClient,
-    node_name: &str,
-    image: &str,
-    container_name: Option<&str>,
-    command: &[String],
-    opts: &DebugContainerOptions,
-) -> Result<()> {
-    // Verify the node exists
-    let node_path = format!("/api/v1/nodes/{}", node_name);
-    let _node: Value = client
-        .get(&node_path)
-        .await
-        .map_err(|e| anyhow::anyhow!("node \"{}\" not found: {}", node_name, e))?;
+/// `displayWarning`: a profile capability is no use to a non-root pod.
+fn display_warning(container: Option<&Value>, pod: &Value) {
+    let Some(security) = container.map(|c| &c["securityContext"]) else {
+        return;
+    };
+    let non_root = |v: &Value| v.as_i64().is_some_and(|u| u != 0);
+    if !non_root(&pod["spec"]["securityContext"]["runAsUser"])
+        || !security.is_object()
+        || security["runAsUser"].as_i64() == Some(0)
+    {
+        return;
+    }
+    let privileged = security["privileged"].as_bool() == Some(true);
+    let added = security["capabilities"]["add"]
+        .as_array()
+        .is_some_and(|a| !a.is_empty());
+    if privileged || added {
+        eprintln!(
+            "Warning: Non-root user is configured for the entire target Pod, and some \
+             capabilities granted by debug profile may not work. Please consider using \
+             \"--custom\" with a custom profile that specifies \"securityContext.runAsUser: 0\"."
+        );
+    }
+}
 
-    let debug_pod_name = format!("node-debugger-{}-{}", node_name, generate_suffix());
-    let cname = container_name.unwrap_or("debugger");
-    // `generateNodeDebugPod` (debug.go:727-760): Stdin/TTY, Env, PullPolicy,
-    // Command/Args follow the flags.
-    let mut container = build_ephemeral_container(cname, image, command, opts)?;
-    container["securityContext"] = json!({"privileged": true});
-    container["volumeMounts"] = json!([{"name": "host-root", "mountPath": "/host"}]);
-    if let Some(m) = container.as_object_mut() {
-        m.remove("targetContainerName");
+/// The container of `pod` named `name`, in the list `list`.
+fn find_container<'a>(pod: &'a Value, list: &str, name: &str) -> Option<&'a Value> {
+    pod["spec"][list]
+        .as_array()?
+        .iter()
+        .find(|c| c["name"] == name)
+}
+
+/// What one `kubectl debug` run shares between its targets.
+struct Session<'a> {
+    client: &'a ApiClient,
+    namespace: &'a str,
+    image: &'a str,
+    command: &'a [String],
+    opts: &'a DebugContainerOptions,
+    applier: ProfileApplier,
+}
+
+impl Session<'_> {
+    fn attach_hint(&self, pod: &str, container: &str) {
+        if !self.opts.quiet {
+            eprintln!(
+                "If you don't see a command prompt, try pressing enter.\n\
+                 Use 'kubectl attach {pod} -c {container} -i -t' to connect to the debug container."
+            );
+        }
     }
 
-    // Create a pod that runs in the node's host namespaces
-    let pod = json!({
-        "apiVersion": "v1",
-        "kind": "Pod",
-        "metadata": {
-            "name": debug_pod_name,
-            "namespace": "default",
-            "labels": {"app.kubernetes.io/managed-by": "kubectl-debug"},
-        },
-        "spec": {
-            "nodeName": node_name,
-            "hostPID": true,
-            "hostNetwork": true,
-            "containers": [container],
-            "volumes": [{
-                "name": "host-root",
-                "hostPath": {
-                    "path": "/",
-                },
-            }],
-            "tolerations": [{
-                "operator": "Exists",
-            }],
-            "restartPolicy": "Never",
+    /// `debugByEphemeralContainer`.
+    async fn debug_by_ephemeral_container(&self, pod_name: &str, pod: Value) -> Result<()> {
+        let name = if self.opts.container.is_empty() {
+            let name = generate_debug_container_name(&pod);
+            if !self.opts.quiet {
+                println!("Defaulting debug container name to {name}.");
+            }
+            name
+        } else {
+            self.opts.container.clone()
+        };
+        let ephemeral = build_ephemeral_container(&name, self.image, self.command, self.opts)?;
+        let mut copied = pod;
+        let containers = &mut copied["spec"]["ephemeralContainers"];
+        match containers.as_array_mut() {
+            Some(list) => list.push(ephemeral),
+            None => *containers = json!([ephemeral]),
         }
-    });
+        self.applier
+            .apply(&mut copied, &name, &Target::SamePod)
+            .map_err(anyhow::Error::msg)?;
+        display_warning(
+            find_container(&copied, "ephemeralContainers", &name),
+            &copied,
+        );
 
-    let pod_path = "/api/v1/namespaces/default/pods";
-    let _result: Value = client
-        .post(pod_path, &pod)
-        .await
-        .context("Failed to create node debug pod")?;
+        let patch = json!({
+            "spec": {"ephemeralContainers": copied["spec"]["ephemeralContainers"]}
+        });
+        let _: Value = self
+            .client
+            .patch(
+                &format!(
+                    "/api/v1/namespaces/{}/pods/{pod_name}/ephemeralcontainers",
+                    self.namespace
+                ),
+                &patch,
+                "application/strategic-merge-patch+json",
+            )
+            .await
+            .context("Failed to add ephemeral container to pod")?;
+        self.attach_hint(pod_name, &name);
+        Ok(())
+    }
 
-    println!(
-        "Creating debugging pod {} with container {} on node {}.",
-        debug_pod_name, cname, node_name
-    );
-    eprintln!(
-        "If you don't see a command prompt, try pressing enter.\n\
-         Use 'kubectl attach {} -c {} -i -t' to connect.",
-        debug_pod_name, cname
-    );
+    /// `generatePodCopyWithDebugContainer`: the copy and the name of its
+    /// debug container, empty when `--set-image` is all there is to do.
+    fn pod_copy(&self, pod: &Value) -> Result<(Value, String)> {
+        let o = self.opts;
+        let mut copied = json!({
+            "apiVersion": "v1",
+            "kind": "Pod",
+            "metadata": {"name": o.copy_to, "namespace": self.namespace},
+            "spec": pod["spec"],
+        });
+        for field in ["annotations", "labels"] {
+            if let Some(v) = pod["metadata"].get(field) {
+                copied["metadata"][field] = v.clone();
+            }
+        }
+        let Some(spec) = copied["spec"].as_object_mut() else {
+            anyhow::bail!("pod has no spec");
+        };
+        // A pod cannot be created with ephemeral containers.
+        spec.remove("ephemeralContainers");
+        if let Some(share) = o.share_processes {
+            spec.insert("shareProcessNamespace".into(), json!(share));
+        }
+        if !o.same_node {
+            spec.remove("nodeName");
+        }
+        let set_images = parse_string_to_string(&o.set_images)?;
+        for c in spec
+            .get_mut("containers")
+            .and_then(Value::as_array_mut)
+            .into_iter()
+            .flatten()
+        {
+            let image = c["name"]
+                .as_str()
+                .and_then(|n| set_images.get(n))
+                .or_else(|| set_images.get("*"));
+            if let Some(image) = image.filter(|i| !i.is_empty()) {
+                c["image"] = json!(image);
+            }
+        }
 
-    Ok(())
+        let mut name = o.container.clone();
+        let existing = ["containers", "initContainers"]
+            .into_iter()
+            .find(|list| find_container(&copied, list, &name).is_some());
+        let list = match existing {
+            Some(list) => list,
+            None => {
+                if self.image.is_empty() {
+                    if !set_images.is_empty() {
+                        return Ok((copied, String::new()));
+                    }
+                    anyhow::bail!("you must specify image when creating new container");
+                }
+                if name.is_empty() {
+                    // `computeDebugContainerName`.
+                    name = loop {
+                        let name = format!("debugger-{}", random_suffix());
+                        if ["containers", "initContainers"]
+                            .iter()
+                            .all(|l| find_container(&copied, l, &name).is_none())
+                        {
+                            break name;
+                        }
+                    };
+                    if !o.quiet {
+                        println!("Defaulting debug container name to {name}.");
+                    }
+                }
+                let new = json!({"name": name, "terminationMessagePolicy": "File"});
+                let containers = &mut copied["spec"]["containers"];
+                match containers.as_array_mut() {
+                    Some(list) => list.push(new),
+                    None => *containers = json!([new]),
+                }
+                "containers"
+            }
+        };
+        let env: Vec<Value> = parse_string_to_string(&o.env)?
+            .into_iter()
+            .map(|(k, v)| json!({"name": k, "value": v}))
+            .collect();
+        if let Some(c) = copied["spec"][list]
+            .as_array_mut()
+            .and_then(|cs| cs.iter_mut().find(|c| c["name"] == name.as_str()))
+            .and_then(Value::as_object_mut)
+        {
+            if !self.command.is_empty() {
+                if o.args_only {
+                    c.insert("args".into(), json!(self.command));
+                } else {
+                    c.insert("command".into(), json!(self.command));
+                    c.remove("args");
+                }
+            }
+            if !env.is_empty() {
+                c.insert("env".into(), json!(env));
+            }
+            if !self.image.is_empty() {
+                c.insert("image".into(), json!(self.image));
+            }
+            if !o.pull_policy.is_empty() {
+                c.insert("imagePullPolicy".into(), json!(o.pull_policy));
+            }
+            for (key, on) in [("stdin", o.interactive), ("tty", o.tty)] {
+                if on {
+                    c.insert(key.into(), json!(true));
+                } else {
+                    c.remove(key);
+                }
+            }
+        }
+        self.applier
+            .apply(&mut copied, &name, &Target::PodCopy)
+            .map_err(anyhow::Error::msg)?;
+        Ok((copied, name))
+    }
+
+    /// `debugByCopy`.
+    async fn debug_by_copy(&self, pod_name: &str, pod: &Value) -> Result<()> {
+        let (copied, name) = self.pod_copy(pod)?;
+        display_warning(find_container(&copied, "containers", &name), &copied);
+        let pods = format!("/api/v1/namespaces/{}/pods", self.namespace);
+        let _: Value = self.client.post(&pods, &copied).await?;
+        if self.opts.replace {
+            self.client
+                .delete_checked(
+                    &format!("{pods}/{pod_name}"),
+                    &json!({"apiVersion": "v1", "kind": "DeleteOptions",
+                            "gracePeriodSeconds": 0}),
+                )
+                .await?;
+        }
+        if self.opts.interactive && !name.is_empty() {
+            self.attach_hint(&self.opts.copy_to, &name);
+        }
+        Ok(())
+    }
+
+    /// `generateNodeDebugPod` and the create of `visitNode`.
+    async fn debug_node(&self, node_name: &str) -> Result<()> {
+        let o = self.opts;
+        let _node: Value = self
+            .client
+            .get(&format!("/api/v1/nodes/{node_name}"))
+            .await
+            .map_err(|e| anyhow::anyhow!("node \"{}\" not found: {}", node_name, e))?;
+
+        let pod_name = format!("node-debugger-{node_name}-{}", random_suffix());
+        let cname = if o.container.is_empty() {
+            "debugger"
+        } else {
+            &o.container
+        };
+        if !o.quiet {
+            println!(
+                "Creating debugging pod {pod_name} with container {cname} on node {node_name}."
+            );
+        }
+        let mut container = build_ephemeral_container(cname, self.image, self.command, o)?;
+        if let Some(m) = container.as_object_mut() {
+            m.remove("targetContainerName");
+        }
+        let mut pod = json!({
+            "apiVersion": "v1",
+            "kind": "Pod",
+            "metadata": {
+                "name": pod_name,
+                "labels": {"app.kubernetes.io/managed-by": "kubectl-debug"},
+            },
+            "spec": {
+                "containers": [container],
+                "nodeName": node_name,
+                "restartPolicy": "Never",
+                "tolerations": [{"operator": "Exists"}],
+            }
+        });
+        self.applier
+            .apply(&mut pod, cname, &Target::Node)
+            .map_err(anyhow::Error::msg)?;
+        let _: Value = self
+            .client
+            .post(&format!("/api/v1/namespaces/{}/pods", self.namespace), &pod)
+            .await
+            .context("Failed to create node debug pod")?;
+        self.attach_hint(&pod_name, cname);
+        Ok(())
+    }
 }
 
 pub fn generate_debug_container_name(pod: &Value) -> String {

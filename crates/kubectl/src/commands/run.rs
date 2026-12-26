@@ -202,7 +202,7 @@ pub fn generate_pod(p: &RunPodParams) -> Result<Value> {
 }
 
 /// `reference.ReferenceRegexp` (vendor/github.com/distribution/reference/regexp.go).
-const REFERENCE_PATTERN: &str = concat!(
+pub(crate) const REFERENCE_PATTERN: &str = concat!(
     r"^(?:(?:(?:(?:[a-zA-Z0-9]|[a-zA-Z0-9][a-zA-Z0-9-]*[a-zA-Z0-9])",
     r"(?:\.(?:[a-zA-Z0-9]|[a-zA-Z0-9][a-zA-Z0-9-]*[a-zA-Z0-9]))*|\[(?:[a-fA-F0-9:]+)\])(?::[0-9]+)?/)?",
     r"[a-z0-9]+(?:(?:[._]|__|[-]+)[a-z0-9]+)*(?:/[a-z0-9]+(?:(?:[._]|__|[-]+)[a-z0-9]+)*)*)",

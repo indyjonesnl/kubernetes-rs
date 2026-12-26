@@ -7,7 +7,9 @@ license.workspace = true
 description = "PV controllers: persistent-volume binder, recycler and volume expansion"
 
 [dependencies]
+kubernetes-rs-client = { path = "../client" }
 kubernetes-rs-controller-core = { path = "../controller-core" }
+kubernetes-rs-controller-support = { path = "../controller-support" }
 kubernetes-rs-kubelet-core = { path = "../kubelet-core" }
 anyhow.workspace = true
 async-trait = { workspace = true }

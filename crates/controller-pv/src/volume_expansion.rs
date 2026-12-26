@@ -1,15 +1,47 @@
 use anyhow::{Context, Result};
+use kubernetes_rs_client::reflector::{Reflector, StoreEvent};
 use kubernetes_rs_common::quantity::Quantity;
 use kubernetes_rs_common::resources::service_account::ObjectReference;
 use kubernetes_rs_common::resources::volume::PersistentVolumeClaimPhase;
 use kubernetes_rs_common::resources::{EventSource, EventType};
 use kubernetes_rs_common::resources::{PersistentVolume, PersistentVolumeClaim};
+use kubernetes_rs_controller_core::resync_period;
 use kubernetes_rs_controller_core::worker_pool::spawn_workers;
-use kubernetes_rs_storage::{build_key, extract_key, EventRecorder, Storage, WorkQueue};
+use kubernetes_rs_controller_support::storage_list_watch::StorageListWatch;
+use kubernetes_rs_storage::{build_key, build_prefix, EventRecorder, Storage, WorkQueue};
 use std::sync::Arc;
-use std::time::Duration;
-use tokio::time;
 use tracing::{error, info, warn};
+
+type ClaimReflector = Reflector<PersistentVolumeClaim, fn(&PersistentVolumeClaim) -> String>;
+
+/// `cache.MetaNamespaceKeyFunc`.
+fn claim_key(pvc: &PersistentVolumeClaim) -> String {
+    let namespace = pvc.metadata.namespace.as_deref().unwrap_or("default");
+    format!("{namespace}/{}", pvc.metadata.name)
+}
+
+/// The claim's `storage` request and capacity; absent is the zero Quantity.
+fn request_and_capacity(pvc: &PersistentVolumeClaim) -> (Quantity, Quantity) {
+    let quantity = |s: Option<&String>| {
+        s.and_then(|s| Quantity::parse(s).ok())
+            .unwrap_or_else(|| Quantity::parse("0").expect("0 is a quantity"))
+    };
+    (
+        quantity(
+            pvc.spec
+                .resources
+                .requests
+                .as_ref()
+                .and_then(|r| r.get("storage")),
+        ),
+        quantity(
+            pvc.status
+                .as_ref()
+                .and_then(|s| s.capacity.as_ref())
+                .and_then(|c| c.get("storage")),
+        ),
+    )
+}
 
 /// Workers draining this controller's queue: `defaultWorkerCount = 10`
 /// (pkg/controller/volume/expand/expand_controller.go:58), launched in `Run` (:341-345).
@@ -63,115 +95,102 @@ impl<S: Storage + 'static> VolumeExpansionController<S> {
         Self { storage, recorder }
     }
 
+    /// `Run` (expand_controller.go:331-349): wait for the claim informer to
+    /// sync, then drain its queue with `defaultWorkerCount` workers.
     pub async fn run(self: Arc<Self>) -> Result<()> {
-        use futures::StreamExt;
-
         info!("Starting Volume Expansion Controller");
 
         let queue = WorkQueue::named("volume_expand");
+        let claims = self.claim_informer();
+
+        // The subscription is taken before the reflector runs so no event is
+        // missed.
+        let mut events = claims.subscribe_with_resync(None);
+        let reflector = Arc::clone(&claims);
+        tokio::spawn(async move { reflector.run().await });
+        claims.wait_for_cache_sync().await;
 
         // N workers drain ONE shared queue; a key in flight is never handed to
         // a second worker (`wait.UntilWithContext(ctx, worker, time.Second)` x N).
         spawn_workers(CONCURRENT_VOLUME_EXPAND_SYNCS, &queue, |worker_queue| {
             let worker_self = Arc::clone(&self);
+            let claims = Arc::clone(&claims);
             async move {
-                worker_self.worker(worker_queue).await;
+                worker_self.worker(worker_queue, claims).await;
             }
         });
 
-        loop {
-            self.enqueue_all(&queue).await;
+        while let Some(event) = events.recv().await {
+            Self::on_claim_event(&queue, &event).await;
+        }
+        Ok(())
+    }
 
-            let prefix = kubernetes_rs_storage::build_prefix("persistentvolumeclaims", None);
-            let watch_result = self.storage.watch(&prefix).await;
-            let mut watch = match watch_result {
-                Ok(w) => w,
-                Err(e) => {
-                    error!("Failed to establish watch: {}, retrying", e);
-                    time::sleep(Duration::from_secs(5)).await;
-                    continue;
-                }
-            };
+    fn claim_informer(&self) -> Arc<ClaimReflector> {
+        let list_watch = StorageListWatch::<S, PersistentVolumeClaim>::new(
+            self.storage.clone(),
+            build_prefix("persistentvolumeclaims", None),
+        );
+        Arc::new(
+            Reflector::new(
+                Arc::new(list_watch),
+                claim_key as fn(&PersistentVolumeClaim) -> String,
+            )
+            .with_resync_period(resync_period()),
+        )
+    }
 
-            let mut resync = tokio::time::interval(std::time::Duration::from_secs(30));
-            resync.tick().await;
-
-            let mut watch_broken = false;
-            while !watch_broken {
-                tokio::select! {
-                    event = watch.next() => {
-                        match event {
-                            Some(Ok(ev)) => {
-                                let key = extract_key(&ev);
-                                queue.add(key).await;
-                            }
-                            Some(Err(e)) => {
-                                warn!("Watch error: {}, reconnecting", e);
-                                watch_broken = true;
-                            }
-                            None => {
-                                warn!("Watch stream ended, reconnecting");
-                                watch_broken = true;
-                            }
-                        }
-                    }
-                    _ = resync.tick() => {
-                        self.enqueue_all(&queue).await;
-                    }
+    /// The informer handlers of `NewExpandController`
+    /// (expand_controller.go:111-150). An update is enqueued only when the
+    /// request or the capacity grew, so a resync (old equal to new) enqueues
+    /// nothing. A missed delete arrives as a tombstone, which `enqueuePVC`
+    /// ignores (:152-156).
+    async fn on_claim_event(queue: &WorkQueue, event: &StoreEvent<PersistentVolumeClaim>) {
+        match event {
+            StoreEvent::Added(pvc)
+            | StoreEvent::Deleted(pvc)
+            | StoreEvent::Modified {
+                old: None,
+                new: pvc,
+            } => Self::enqueue_pvc(queue, pvc).await,
+            StoreEvent::Modified {
+                old: Some(old),
+                new,
+            } => {
+                let (old_request, old_capacity) = request_and_capacity(old);
+                let (new_request, new_capacity) = request_and_capacity(new);
+                if new_request.cmp_value(&old_request) == std::cmp::Ordering::Greater
+                    || new_capacity.cmp_value(&old_capacity) == std::cmp::Ordering::Greater
+                {
+                    Self::enqueue_pvc(queue, new).await;
                 }
             }
+            StoreEvent::DeletedFinalStateUnknown { .. } => {}
         }
     }
-    async fn worker(&self, queue: WorkQueue) {
+
+    /// `enqueuePVC` (expand_controller.go:152-166): Bound claims only.
+    async fn enqueue_pvc(queue: &WorkQueue, pvc: &PersistentVolumeClaim) {
+        if pvc.status.as_ref().map(|s| &s.phase) == Some(&PersistentVolumeClaimPhase::Bound) {
+            queue.add(claim_key(pvc)).await;
+        }
+    }
+
+    /// `processNextWorkItem` over `syncHandler`, which reads the claim from the
+    /// informer: one that is gone is done (expand_controller.go:194-214).
+    async fn worker(&self, queue: WorkQueue, claims: Arc<ClaimReflector>) {
         while let Some(key) = queue.get().await {
-            let parts: Vec<&str> = key.splitn(3, '/').collect();
-            let (ns, name) = match parts.len() {
-                3 => (parts[1], parts[2]),
-                _ => {
-                    queue.done(&key).await;
-                    continue;
-                }
-            };
-            let storage_key = build_key("persistentvolumeclaims", Some(ns), name);
-            match self
-                .storage
-                .get::<PersistentVolumeClaim>(&storage_key)
-                .await
-            {
-                Ok(resource) => match self.reconcile_pvc(&resource).await {
+            match claims.store().get(&key) {
+                Some(pvc) => match self.reconcile_pvc(&pvc).await {
                     Ok(()) => queue.forget(&key).await,
                     Err(e) => {
                         error!("Failed to reconcile {}: {}", key, e);
                         queue.requeue_rate_limited(key.clone()).await;
                     }
                 },
-                Err(_) => {
-                    // Resource was deleted — nothing to reconcile
-                    queue.forget(&key).await;
-                }
+                None => queue.forget(&key).await,
             }
             queue.done(&key).await;
-        }
-    }
-
-    async fn enqueue_all(&self, queue: &WorkQueue) {
-        match self
-            .storage
-            .list::<PersistentVolumeClaim>("/registry/persistentvolumeclaims/")
-            .await
-        {
-            Ok(items) => {
-                for item in &items {
-                    let key = {
-                        let ns = item.metadata.namespace.as_deref().unwrap_or("");
-                        format!("persistentvolumeclaims/{}/{}", ns, item.metadata.name)
-                    };
-                    queue.add(key).await;
-                }
-            }
-            Err(e) => {
-                error!("Failed to list persistentvolumeclaims for enqueue: {}", e);
-            }
         }
     }
 
@@ -202,7 +221,7 @@ impl<S: Storage + 'static> VolumeExpansionController<S> {
         let namespace = pvc.metadata.namespace.as_deref().unwrap_or("default");
         let key = format!("{namespace}/{pvc_name}");
 
-        // Only process bound PVCs (the informer's update filter, :135-160).
+        // Only Bound claims are enqueued (`enqueuePVC`, :152-166).
         if pvc.status.as_ref().map(|s| &s.phase) != Some(&PersistentVolumeClaimPhase::Bound) {
             return Ok(());
         }

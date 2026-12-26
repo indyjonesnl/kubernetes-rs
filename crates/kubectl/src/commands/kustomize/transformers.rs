@@ -1,7 +1,8 @@
-//! The builtin transformers of `kustomize build` that need no name-reference
-//! fixups: `labels`, `commonLabels`, `commonAnnotations`, `replicas` and
-//! `images`. Paths below are under vendor/sigs.k8s.io/kustomize/.
+//! The builtin transformers of `kustomize build` that rename nothing other
+//! objects refer to by name: `namespace`, `labels`, `commonLabels`,
+//! `commonAnnotations`, `replicas` and `images`. Paths below are under vendor/sigs.k8s.io/kustomize/.
 
+use super::namespace;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Deserializer};
 use serde_yaml::{Mapping, Value};
@@ -16,7 +17,8 @@ const DEPRECATED_FIELDS: [(&str, &str); 3] = [
 ];
 
 /// Kustomization fields this module implements.
-pub(super) const FIELDS: [&str; 6] = [
+pub(super) const FIELDS: [&str; 7] = [
+    "namespace",
     "commonLabels",
     "labels",
     "commonAnnotations",
@@ -28,7 +30,7 @@ pub(super) const FIELDS: [&str; 6] = [
 /// `types.FieldSpec` (api/types/fieldspec.go).
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-struct FieldSpec {
+pub(super) struct FieldSpec {
     #[serde(deserialize_with = "null_default")]
     group: String,
     #[serde(deserialize_with = "null_default")]
@@ -36,7 +38,7 @@ struct FieldSpec {
     #[serde(deserialize_with = "null_default")]
     kind: String,
     #[serde(deserialize_with = "null_default")]
-    path: String,
+    pub(super) path: String,
     #[serde(deserialize_with = "null_default")]
     create: bool,
 }
@@ -93,6 +95,7 @@ where
 /// The decoded transformer fields of one kustomization file.
 #[derive(Debug, Default)]
 pub(super) struct Transformers {
+    namespace: String,
     common_labels: BTreeMap<String, Option<String>>,
     labels: Vec<Label>,
     common_annotations: BTreeMap<String, Option<String>>,
@@ -129,7 +132,10 @@ impl Transformers {
         .any(present)
             || !image_tags.is_empty();
         images.extend(image_tags);
+        let namespace: String = decode(map, "namespace")?;
+        let non_empty = non_empty || !namespace.is_empty();
         Ok(Self {
+            namespace,
             common_labels: decode(map, "commonLabels")?,
             labels: decode(map, "labels")?,
             common_annotations: decode(map, "commonAnnotations")?,
@@ -141,10 +147,11 @@ impl Transformers {
 
     /// `KustTarget.runTransformers`, in the order of
     /// `configureBuiltinTransformers`
-    /// (api/internal/target/kusttarget_configplugin.go): labels, annotations,
-    /// replicas, images. Every transformer is configured before any runs.
+    /// (api/internal/target/kusttarget_configplugin.go): namespace, labels,
+    /// annotations, replicas, images. Every transformer is configured before any runs.
     pub(super) fn apply(&self, docs: &mut [Value]) -> Result<()> {
         let labels = self.label_transformers()?;
+        namespace::transform(docs, &self.namespace)?;
         for (pairs, specs) in &labels {
             set_entries(docs, pairs, specs)?;
         }
@@ -197,7 +204,7 @@ pub(super) fn warn_deprecated(map: &Mapping) {
     }
 }
 
-fn spec(group: &str, version: &str, kind: &str, path: &str, create: bool) -> FieldSpec {
+pub(super) fn spec(group: &str, version: &str, kind: &str, path: &str, create: bool) -> FieldSpec {
     FieldSpec {
         group: group.into(),
         version: version.into(),
@@ -347,12 +354,12 @@ fn common_annotation_specs() -> Vec<FieldSpec> {
     ]
 }
 
-fn str_of<'a>(doc: &'a Value, key: &str) -> &'a str {
+pub(super) fn str_of<'a>(doc: &'a Value, key: &str) -> &'a str {
     doc.get(key).and_then(Value::as_str).unwrap_or("")
 }
 
 /// `isMatchGVK` (api/filters/fieldspec/fieldspec.go).
-fn matches_gvk(spec: &FieldSpec, doc: &Value) -> bool {
+pub(super) fn matches_gvk(spec: &FieldSpec, doc: &Value) -> bool {
     let api_version = str_of(doc, "apiVersion");
     let (group, version) = api_version.split_once('/').unwrap_or(("", api_version));
     (spec.kind.is_empty() || spec.kind == str_of(doc, "kind"))
@@ -382,7 +389,7 @@ fn split_path(path: &str) -> Vec<String> {
 
 /// The `CreateKind` of `fieldspec.Filter`.
 #[derive(Clone, Copy, PartialEq)]
-enum CreateKind {
+pub(super) enum CreateKind {
     /// Never create (the image filter).
     None,
     Mapping,
@@ -444,7 +451,12 @@ fn walk(
 }
 
 /// Apply one field spec to one object, if its GVK matches.
-fn apply_spec(doc: &mut Value, spec: &FieldSpec, kind: CreateKind, set: &mut SetFn) -> Result<()> {
+pub(super) fn apply_spec(
+    doc: &mut Value,
+    spec: &FieldSpec,
+    kind: CreateKind,
+    set: &mut SetFn,
+) -> Result<()> {
     if !matches_gvk(spec, doc) {
         return Ok(());
     }

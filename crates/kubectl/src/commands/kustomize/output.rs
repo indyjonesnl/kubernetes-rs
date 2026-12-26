@@ -210,6 +210,24 @@ impl Id<'_> {
     }
 }
 
+/// `ResId.EffectiveNamespace`, `None` for a cluster-scoped object.
+pub(super) fn namespace_of(doc: &Value) -> Option<String> {
+    let id = id(doc);
+    let namespace = id.effective_namespace();
+    (namespace != NOT_A_NAMESPACE).then(|| namespace.to_string())
+}
+
+/// `Gvk.IsClusterScoped`.
+pub(super) fn is_cluster_scoped(doc: &Value) -> bool {
+    namespace_of(doc).is_none()
+}
+
+/// `ResId.Equals` (kyaml/resid/resid.go).
+pub(super) fn same_id(a: &Value, b: &Value) -> bool {
+    let (a, b) = (id(a), id(b));
+    a.gvk() == b.gvk() && a.name == b.name && a.effective_namespace() == b.effective_namespace()
+}
+
 /// `Factory.dropBadNodes`: `GetValidatedMetadata`.
 pub(super) fn validate(doc: &Value) -> Result<()> {
     let id = id(doc);

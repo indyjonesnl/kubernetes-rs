@@ -3,6 +3,7 @@ use serde_yaml::Value;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+mod namespace;
 mod output;
 mod transformers;
 
@@ -50,9 +51,10 @@ const KNOWN_KUSTOMIZATION_FIELDS: [&str; 33] = [
 
 /// Native `kustomize build` for a subset of `krusty.Kustomizer.Run`
 /// (vendor/sigs.k8s.io/kustomize/api/krusty): files and nested kustomization
-/// directories are loaded in order, then each level's `labels`,
+/// directories are loaded in order, then each level's `namespace`, `labels`,
 /// `commonLabels`, `commonAnnotations`, `replicas` and `images` transform what
-/// it accumulated. Any other transformer field (`namePrefix`, `patches`,
+/// it accumulated, and the root then fixes the references that carry a
+/// namespace. Any other transformer field (`namePrefix`, `patches`,
 /// generators, ...) is rejected instead of being silently ignored, because
 /// applying a half-transformed result would be wrong; use an external
 /// `kustomize` for those.
@@ -120,7 +122,13 @@ fn build_with(dir: &Path, options: &BuildOptions) -> Result<Vec<Value>> {
     let root = std::fs::canonicalize(dir)
         .with_context(|| format!("accumulating resources: '{}'", dir.display()))?;
     let root_only = options.load_restrictor.as_deref() != Some("LoadRestrictionsNone");
-    let (mut docs, sort_options) = build_at(&root, &mut vec![root.clone()], root_only)?;
+    let Accumulated {
+        mut docs,
+        original_namespaces,
+        sort_options,
+    } = build_at(&root, &mut vec![root.clone()], root_only)?;
+    // `ResAccumulator.FixBackReferences`, before `IgnoreLocal`.
+    namespace::fix_references(&mut docs, &original_namespaces)?;
     // `Kustomizer.Run`: only the root's `sortOptions` count.
     output::drop_local(&mut docs);
     // `applySortOrder` (api/krusty/kustomizer.go): the kustomization file
@@ -138,14 +146,19 @@ fn build_with(dir: &Path, options: &BuildOptions) -> Result<Vec<Value>> {
     Ok(docs)
 }
 
+/// What one kustomization root yields.
+struct Accumulated {
+    docs: Vec<Value>,
+    /// Per object, the effective namespace it was loaded with
+    /// (`Resource.OrgId`), `None` if cluster-scoped.
+    original_namespaces: Vec<Option<String>>,
+    sort_options: Option<output::SortOptions>,
+}
+
 /// `KustTarget.accumulateResources` for one kustomization root.
 /// `visited` is the loader root history used by
 /// `FileLoader.errIfArgEqualOrHigher` (fileloader.go).
-fn build_at(
-    root: &Path,
-    visited: &mut Vec<PathBuf>,
-    root_only: bool,
-) -> Result<(Vec<Value>, Option<output::SortOptions>)> {
+fn build_at(root: &Path, visited: &mut Vec<PathBuf>, root_only: bool) -> Result<Accumulated> {
     let dir = root;
     // `LoadKustFile` (internal/target/kusttarget.go:100): exactly one.
     let found: Vec<PathBuf> = KUSTOMIZATION_FILE_NAMES
@@ -212,7 +225,6 @@ fn build_at(
             "invalid Kustomization: cannot unmarshal non-object into Kustomization.metadata of type types.ObjectMeta"
         ),
     }
-    let mut out = Vec::new();
     for (key, val) in &map {
         let key = key.as_str().unwrap_or_default();
         match key {
@@ -287,6 +299,8 @@ fn build_at(
             ),
         }
     }
+    let mut out = Vec::new();
+    let mut original_namespaces = Vec::new();
     for rel in resources {
         let rel = rel.as_str();
         if rel.contains("://") {
@@ -316,7 +330,9 @@ fn build_at(
             visited.push(p.clone());
             let r = build_at(p, visited, root_only);
             visited.pop();
-            out.extend(r?.0);
+            let r = r?;
+            out.extend(r.docs);
+            original_namespaces.extend(r.original_namespaces);
             continue;
         }
         let p = resolved.with_context(|| {
@@ -339,11 +355,16 @@ fn build_at(
             .with_context(|| format!("accumulating resources: accumulateFile {rel:?}"))?;
         let mut docs = inline_lists(read)?;
         output::stringify_annotations(&std::fs::read_to_string(&p)?, &mut docs);
+        original_namespaces.extend(docs.iter().map(output::namespace_of));
         out.extend(docs);
     }
     output::reject_duplicates(&out)?;
     transforms.apply(&mut out)?;
-    Ok((out, sort_options))
+    Ok(Accumulated {
+        docs: out,
+        original_namespaces,
+        sort_options,
+    })
 }
 
 /// `Factory.inlineAnyEmbeddedLists` (api/resource/factory.go): a `FooList`

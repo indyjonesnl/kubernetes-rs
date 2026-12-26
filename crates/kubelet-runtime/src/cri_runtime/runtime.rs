@@ -4792,11 +4792,14 @@ impl CriContainerRuntime {
         Ok(ProbeOutcome::Success)
     }
 
-    /// Execute a container lifecycle handler (postStart / preStop): exec via CRI
-    /// `ExecSync` inside `container_id`, an httpGet/tcpSocket dialed from the
-    /// node against the (handler host or pod) IP, or a sleep. Mirrors upstream
-    /// `lifecycle.handlerRunner.Run`. Returns an error when the handler fails
-    /// (non-zero exec, HTTP >= 400, unreachable socket) so the caller can react.
+    /// `handlerRunner.Run` (pkg/kubelet/lifecycle/handlers.go): an exec handler
+    /// runs via CRI `ExecSync` inside `container_id`, an httpGet is sent from
+    /// the node to the handler host or the pod IP, a sleep sleeps; anything
+    /// else, `tcpSocket` included, is an invalid handler.
+    ///
+    /// A hook has no deadline of its own: exec passes timeout 0 and the
+    /// lifecycle `http.Client` sets no `Timeout` (kubelet.go:591-596). preStop
+    /// is bounded by the grace period in [`Self::execute_pre_stop_hook`].
     pub async fn run_lifecycle_handler(
         &self,
         pod: &Pod,
@@ -4804,43 +4807,15 @@ impl CriContainerRuntime {
         container_id: &str,
         handler: &kubernetes_rs_common::resources::pod::LifecycleHandler,
     ) -> anyhow::Result<()> {
-        // Lifecycle handlers have no per-handler timeout in the API; upstream
-        // bounds preStop by the grace period and lets postStart block readiness.
-        // A generous fixed cap keeps a hung handler from wedging the worker.
-        const HANDLER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
-
         if let Some(exec) = handler.exec.as_ref() {
             if exec.command.is_empty() {
                 return Ok(());
             }
             let cmd: Vec<&str> = exec.command.iter().map(String::as_str).collect();
             let mut cri = self.cri.clone();
-            // Enforce the handler timeout node-side, mirroring `probe_container`'s
-            // outer `tokio::time::timeout` guard. CRI runtimes may not honour the
-            // `timeout` field of `ExecSyncRequest`, so an outer tokio deadline is
-            // the only reliable bound. Without it a hung exec_sync blocks
-            // `start_pod` indefinitely and `CreateSync` times out after 300 s in
-            // the conformance suite.  Upstream bounds the exec via the ctx
-            // deadline passed down from `startContainer` (handlers.go:82 —
-            // `hr.commandRunner.RunInContainer(ctx, containerID, …)`).
-            let resp = match tokio::time::timeout(
-                HANDLER_TIMEOUT,
-                cri.exec_sync(container_id, &cmd, HANDLER_TIMEOUT.as_secs() as i64),
-            )
-            .await
-            {
-                Ok(Ok(r)) => r,
-                Ok(Err(e)) => {
-                    anyhow::bail!("exec lifecycle handler {:?} failed: {e}", exec.command)
-                }
-                Err(_elapsed) => {
-                    anyhow::bail!(
-                        "exec lifecycle handler {:?} timed out after {}s",
-                        exec.command,
-                        HANDLER_TIMEOUT.as_secs()
-                    )
-                }
-            };
+            let resp = cri.exec_sync(container_id, &cmd, 0).await.map_err(|e| {
+                anyhow::anyhow!("exec lifecycle handler {:?} failed: {e}", exec.command)
+            })?;
             if resp.exit_code != 0 {
                 anyhow::bail!(
                     "exec lifecycle handler {:?} exited {}",
@@ -4879,8 +4854,7 @@ impl CriContainerRuntime {
                 let authority = authority.clone();
                 async move {
                     let request = probe_http::lifecycle_get(url?, authority, &headers);
-                    let response = tokio::time::timeout(HANDLER_TIMEOUT, request).await??;
-                    Ok::<_, Box<dyn std::error::Error + Send + Sync>>(response)
+                    request.await
                 }
             };
             let Err(err) = send(scheme, headers.clone()).await else {
@@ -4907,25 +4881,6 @@ impl CriContainerRuntime {
             anyhow::bail!("httpGet lifecycle handler failed: {err}");
         }
 
-        if let Some(tcp) = handler.tcp_socket.as_ref() {
-            let Some(port) = probe::resolve_port(container, &tcp.port) else {
-                anyhow::bail!("tcpSocket lifecycle handler: unresolved port");
-            };
-            let host = match tcp.host.clone() {
-                Some(h) if !h.is_empty() => h,
-                _ => self
-                    .get_pod_ip(pod)
-                    .await?
-                    .ok_or_else(|| anyhow::anyhow!("tcpSocket lifecycle handler: no pod IP"))?,
-            };
-            tokio::time::timeout(
-                HANDLER_TIMEOUT,
-                tokio::net::TcpStream::connect(probe::join_host_port(&host, port)),
-            )
-            .await??;
-            return Ok(());
-        }
-
         if let Some(sleep) = handler.sleep.as_ref() {
             if sleep.seconds > 0 {
                 tokio::time::sleep(std::time::Duration::from_secs(sleep.seconds as u64)).await;
@@ -4933,7 +4888,7 @@ impl CriContainerRuntime {
             return Ok(());
         }
 
-        Ok(())
+        anyhow::bail!("invalid handler: {handler:?}")
     }
 
     /// Stop the workers of every pod that is gone (`CleanupPods`,

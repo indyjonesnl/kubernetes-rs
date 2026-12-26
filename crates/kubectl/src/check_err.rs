@@ -5,6 +5,30 @@
 use crate::resource_builder::Aggregate;
 use kubernetes_rs_client::api_status::ApiStatusError;
 
+/// `meta.NoResourceMatchError` of a resource a `RESTMapper` does not know.
+#[derive(Debug)]
+pub struct NoResourceMatchError {
+    pub resource: String,
+    /// Empty when none was given.
+    pub group: String,
+}
+
+impl std::fmt::Display for NoResourceMatchError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "the server doesn't have a resource type \"{}\"",
+            self.resource
+        )?;
+        if !self.group.is_empty() {
+            write!(f, " in group \"{}\"", self.group)?;
+        }
+        Ok(())
+    }
+}
+
+impl std::error::Error for NoResourceMatchError {}
+
 /// The message for `err`, without the trailing newline.
 pub fn message(err: &anyhow::Error) -> String {
     // `isInvalidReasonStatusError`: only the status itself, and only here;
@@ -63,6 +87,14 @@ fn standard_error_message(err: &anyhow::Error) -> Option<String> {
             "" => format!("Error from server: {message}"),
             reason => format!("Error from server ({reason}): {message}"),
         });
+    }
+    // `checkErr` prints a `NoResourceMatchError` without `error: `.
+    if let Some(e) = err
+        .chain()
+        .next()
+        .and_then(|e| e.downcast_ref::<NoResourceMatchError>())
+    {
+        return Some(e.to_string());
     }
     // `*url.Error`: the request never got an answer.
     err.chain()

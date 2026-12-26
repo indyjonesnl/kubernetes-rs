@@ -238,6 +238,7 @@ metadata:
         #[test]
         fn test_build_cluster_role() {
             let result = build_cluster_role(
+                &crate::kc_unit::rbac_mapper(),
                 "pod-reader",
                 &["get".into(), "list".into(), "watch".into()],
                 &["pods".into()],
@@ -264,6 +265,7 @@ metadata:
         #[test]
         fn test_build_cluster_role_with_aggregation() {
             let result = build_cluster_role(
+                &crate::kc_unit::rbac_mapper(),
                 "monitoring",
                 &[],
                 &[],
@@ -286,6 +288,7 @@ metadata:
         #[test]
         fn test_build_cluster_role_with_non_resource_url() {
             let result = build_cluster_role(
+                &crate::kc_unit::rbac_mapper(),
                 "log-reader",
                 &["get".into()],
                 &[],
@@ -481,6 +484,7 @@ metadata:
         #[test]
         fn test_build_role() {
             let result = build_role(
+                &crate::kc_unit::rbac_mapper(),
                 "pod-reader",
                 "default",
                 &["get".into(), "list".into(), "watch".into()],
@@ -506,6 +510,7 @@ metadata:
         #[test]
         fn test_build_role_with_api_group() {
             let result = build_role(
+                &crate::kc_unit::rbac_mapper(),
                 "deploy-reader",
                 "default",
                 &["get".into()],
@@ -738,27 +743,6 @@ metadata:
         fn test_build_token_request_bound_object_requires_name() {
             let result = build_token_request(&[], None, Some("Pod"), None, None);
             assert!(result.is_err());
-        }
-
-        #[test]
-        fn test_parse_resource_group_simple() {
-            let (resource, group) = parse_resource_group("pods");
-            assert_eq!(resource, "pods");
-            assert_eq!(group, "");
-        }
-
-        #[test]
-        fn test_parse_resource_group_with_api_group() {
-            let (resource, group) = parse_resource_group("deployments.apps");
-            assert_eq!(resource, "deployments");
-            assert_eq!(group, "apps");
-        }
-
-        #[test]
-        fn test_parse_resource_group_with_subresource() {
-            let (resource, group) = parse_resource_group("pods/status");
-            assert_eq!(resource, "pods/status");
-            assert_eq!(group, "");
         }
 
         #[test]

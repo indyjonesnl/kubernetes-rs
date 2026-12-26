@@ -22,6 +22,7 @@ pub mod cp;
 pub mod create;
 pub mod create_common;
 pub mod create_edit;
+mod create_role;
 pub mod create_sources;
 pub mod debug;
 pub mod delete;

@@ -60,6 +60,39 @@ mod tests {
         assert_eq!(requeue_delay_for_estimate(15), Duration::from_secs(8));
     }
 
+    // `enqueueNamespace` (namespace_controller.go:120-137): a terminating
+    // namespace is queued with `AddAfter(key, namespaceDeletionGracePeriod)`.
+    #[tokio::test]
+    async fn run_waits_the_deletion_grace_period_before_finalizing() {
+        let storage = Arc::new(MemoryStorage::new());
+        let controller = Arc::new(NamespaceController::new(storage.clone()));
+        let mut ns = Namespace::new("grace-ns");
+        ns.metadata.deletion_timestamp = Some(Utc::now());
+        set_namespace_finalizers(&mut ns, vec!["kubernetes".to_string()]);
+        let key = build_key("namespaces", None, "grace-ns");
+        storage.create(&key, &ns).await.unwrap();
+        let cm = build_key("configmaps", Some("grace-ns"), "c");
+        let object = serde_json::json!({
+            "apiVersion":"v1","kind":"ConfigMap",
+            "metadata":{"name":"c","namespace":"grace-ns"}
+        });
+        storage.create(&cm, &object).await.unwrap();
+
+        let start = std::time::Instant::now();
+        let run = tokio::spawn(controller.run());
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        assert!(
+            storage.get::<serde_json::Value>(&cm).await.is_ok(),
+            "content deleted before the grace period"
+        );
+        while storage.get::<serde_json::Value>(&cm).await.is_ok() {
+            assert!(start.elapsed() < Duration::from_secs(20), "never finalized");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert!(start.elapsed() >= Duration::from_secs(5));
+        run.abort();
+    }
+
     #[tokio::test]
     async fn finalize_reports_grace_estimate_then_finalizer_default() {
         let storage = Arc::new(MemoryStorage::new());
@@ -248,11 +281,11 @@ mod tests {
         });
 
         // The controller must drain the kubernetes finalizer (an empty/None
-        // finalizer list on a Terminating namespace). 5s budget — well past the
-        // watch-driven re-enqueue. The api-server collects the object once it
+        // finalizer list on a Terminating namespace). 15s budget — well past the
+        // 5s `namespaceDeletionGracePeriod`. The api-server collects the object once it
         // observes drained finalizers (covered separately).
         let mut drained = false;
-        for _ in 0..50 {
+        for _ in 0..150 {
             if let Ok(cur) = storage.get::<Namespace>(&key).await {
                 let empty = cur
                     .spec
@@ -884,7 +917,8 @@ mod tests {
                 let _ = c.run().await;
             }
         });
-        tokio::time::sleep(Duration::from_millis(600)).await;
+        // Past the 5s `namespaceDeletionGracePeriod`.
+        tokio::time::sleep(Duration::from_millis(5600)).await;
         handle.abort();
 
         let observed = peak.load(Ordering::SeqCst);
@@ -1409,7 +1443,8 @@ mod tests {
     }
 
     /// `run` with a resync period, against a store holding one terminating
-    /// namespace. Returns whether the namespace went away within five seconds.
+    /// namespace. Returns whether the namespace went away within ten seconds,
+    /// five of which are `namespaceDeletionGracePeriod`.
     async fn run_removes_doomed(
         storage: Arc<FailingList>,
         resync_period: Duration,
@@ -1427,7 +1462,7 @@ mod tests {
         tokio::time::sleep(heal_after).await;
         storage.heal();
         let mut removed = false;
-        for _ in 0..100 {
+        for _ in 0..200 {
             if storage.get::<Namespace>(&key).await.is_err() {
                 removed = true;
                 break;

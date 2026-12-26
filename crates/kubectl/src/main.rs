@@ -1027,6 +1027,14 @@ enum Commands {
         #[arg(long = "cluster-ip")]
         cluster_ip: Option<String>,
 
+        /// An inline JSON override for the generated object. If this is non-empty, it is used to override the generated object. Requires that the object supply a valid apiVersion field.
+        #[arg(long, default_value = "")]
+        overrides: String,
+
+        /// The method used to override the generated object: json, merge, or strategic.
+        #[arg(long, default_value = "merge")]
+        override_type: String,
+
         /// Output format: json, yaml, kyaml, name, jsonpath, go-template
         #[arg(short = 'o', long)]
         output: Option<String>,
@@ -3046,6 +3054,8 @@ async fn main() -> Result<()> {
             load_balancer_ip,
             session_affinity,
             cluster_ip,
+            overrides,
+            override_type,
             output,
             show_managed_fields,
             save_config,
@@ -3072,6 +3082,8 @@ async fn main() -> Result<()> {
                 load_balancer_ip: load_balancer_ip.unwrap_or_default(),
                 session_affinity: session_affinity.unwrap_or_default(),
                 cluster_ip: cluster_ip.unwrap_or_default(),
+                overrides,
+                override_type,
                 dry_run: commands::create_common::get_dry_run_strategy(&dry_run)?,
                 output,
                 save_config,

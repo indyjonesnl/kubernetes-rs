@@ -128,6 +128,75 @@ impl Defs {
     }
 }
 
+fn decode(defs: &Defs, ty: &Ty, field: &str, value: &mut Value) -> Result<(), String> {
+    let got = match value {
+        Value::Null => return Ok(()),
+        Value::Bool(_) => "bool",
+        Value::Number(_) => "number",
+        Value::String(_) => "string",
+        Value::Array(_) => "array",
+        Value::Object(_) => "object",
+    };
+    // encoding/json names an out-of-range number by its text.
+    let described = match value {
+        Value::Number(n) => format!("number {n}"),
+        _ => got.to_string(),
+    };
+    let wrong = |want: &str| {
+        Err(format!(
+            "json: cannot unmarshal {described} into Go struct field {field} of type {want}"
+        ))
+    };
+    match (ty, value) {
+        (Ty::Struct(def), value) => {
+            let name = def.rsplit('.').next().unwrap_or(def);
+            let fields = defs.fields(def);
+            // A type with its own JSON encoding lists no fields.
+            if fields.is_empty() {
+                return match (name, got) {
+                    ("IntOrString" | "Quantity", "string" | "number")
+                    | ("Time" | "MicroTime", "string") => Ok(()),
+                    ("IntOrString" | "Quantity" | "Time" | "MicroTime", _) => wrong(name),
+                    _ => Ok(()),
+                };
+            }
+            let Value::Object(object) = value else {
+                return wrong(name);
+            };
+            object.retain(|key, _| fields.iter().any(|f| f.name == *key));
+            for (key, value) in object {
+                if let Some(f) = fields.iter().find(|f| f.name == *key) {
+                    decode(defs, &f.ty, &format!("{name}.{key}"), value)?;
+                }
+            }
+            Ok(())
+        }
+        (Ty::Slice(elem), Value::Array(items)) => items
+            .iter_mut()
+            .try_for_each(|v| decode(defs, elem, field, v)),
+        (Ty::Map(elem), Value::Object(map)) => map
+            .values_mut()
+            .try_for_each(|v| decode(defs, elem, field, v)),
+        (Ty::Slice(_), _) => wrong("slice"),
+        (Ty::Map(_), _) => wrong("map"),
+        (Ty::Prim(kind), value) => {
+            let fits = match kind.as_str() {
+                "string" => value.is_string(),
+                "bool" => value.is_boolean(),
+                "int32" => value.as_i64().is_some_and(|n| i32::try_from(n).is_ok()),
+                "int64" | "int" => value.is_i64(),
+                "float64" => value.is_number(),
+                _ => true,
+            };
+            if fits {
+                Ok(())
+            } else {
+                wrong(kind)
+            }
+        }
+    }
+}
+
 /// `LookupPatchMeta`: the schema of one value, walked key by key.
 #[derive(Debug, Clone)]
 pub struct PatchSchema {
@@ -200,6 +269,13 @@ impl PatchSchema {
     /// `PatchMetaFromStruct.Name` (meta.go:127-129): the Go kind.
     pub(crate) fn name(&self) -> String {
         self.ty.kind()
+    }
+
+    /// What a non-strict decode into the Go type does to `value`: the fields
+    /// the type does not have are dropped, and a value of the wrong JSON type
+    /// is `json.UnmarshalTypeError`'s message. `null` fits every type.
+    pub fn decode(&self, value: &mut Value) -> Result<(), String> {
+        decode(&self.defs, &self.ty, "", value)
     }
 
     fn lookup_field(&self, key: &str) -> Result<(Ty, PatchMeta), String> {

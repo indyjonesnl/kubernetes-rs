@@ -21,7 +21,7 @@ src = root / "tests/upstream/k8s-1.35/openapi-spec/swagger.json"
 dst = root / "crates/common/src/patch/patch_meta.json"
 defs = json.load(open(src))["definitions"]
 
-PRIM = {"string": "string", "integer": "int", "number": "float64", "boolean": "bool"}
+PRIM = {"string": "string", "number": "float64", "boolean": "bool"}
 
 
 def enc(p):
@@ -34,6 +34,9 @@ def enc(p):
     if t == "object":
         ap = p.get("additionalProperties")
         return "M:" + (enc(ap) if isinstance(ap, dict) else "P:interface")
+    # `int32` / `int64`: the Go width, which a typed decode enforces.
+    if t == "integer":
+        return "P:" + p.get("format", "int")
     return "P:" + PRIM.get(t, "interface")
 
 

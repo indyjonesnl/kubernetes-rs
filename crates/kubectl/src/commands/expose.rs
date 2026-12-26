@@ -4,6 +4,7 @@
 
 use anyhow::{anyhow, bail, Result};
 use kubernetes_rs_client::http::{ApiClient, GetError};
+use kubernetes_rs_common::patch::PatchSchema;
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -11,10 +12,11 @@ use std::io::Write;
 use super::create_common::{self, DryRunStrategy};
 use super::get::OutputFormat;
 use super::patch::{print_object, printer};
+use crate::commands::run::patch_overrides;
 use crate::discovery::RestMapper;
 use crate::ops::build_path;
 use crate::record::Recorder;
-use crate::resource_builder::{aggregate, build_targets, Selection, Target};
+use crate::resource_builder::{aggregate, build_targets, file_target, Selection, Target};
 
 /// `validation.DNS1035LabelMaxLength`.
 const SERVICE_NAME_MAX_LENGTH: usize = 63;
@@ -41,6 +43,10 @@ pub struct ExposeOptions {
     pub load_balancer_ip: String,
     pub session_affinity: String,
     pub cluster_ip: String,
+    /// `--overrides` (`OverrideOptions.Overrides`); empty means none.
+    pub overrides: String,
+    /// `--override-type`; empty is `merge`.
+    pub override_type: String,
     pub dry_run: DryRunStrategy,
     pub output: Option<String>,
     pub save_config: bool,
@@ -69,6 +75,8 @@ impl Default for ExposeOptions {
             load_balancer_ip: String::new(),
             session_affinity: String::new(),
             cluster_ip: String::new(),
+            overrides: String::new(),
+            override_type: String::new(),
             dry_run: DryRunStrategy::None,
             output: None,
             save_config: false,
@@ -77,6 +85,23 @@ impl Default for ExposeOptions {
             recorder: Recorder::default(),
         }
     }
+}
+
+/// `Overrider.Apply`: the patched object is decoded by the universal decoder,
+/// so it may be any registered kind, without the fields that kind does not
+/// have; a value of the wrong type is an error.
+fn overridden(service: &Value, overrides: &str, override_type: &str) -> Result<Value> {
+    let mut patched = patch_overrides(service, overrides, override_type)?;
+    let Some(schema) = PatchSchema::for_object(&patched) else {
+        let field = |k: &str| patched.get(k).and_then(Value::as_str).unwrap_or("");
+        bail!(
+            "no kind \"{}\" is registered for version \"{}\" in scheme",
+            field("kind"),
+            field("apiVersion")
+        );
+    };
+    schema.decode(&mut patched).map_err(anyhow::Error::msg)?;
+    Ok(patched)
 }
 
 /// `canBeExposed` (polymorphichelpers/canbeexposed.go).
@@ -391,6 +416,7 @@ impl ExposeOptions {
         &self,
         client: &ApiClient,
         target: Target,
+        mapper: &mut RestMapper,
         seen: &mut Introspected,
     ) -> Result<Value> {
         // `RetrieveLazy`: a named object is read just before it is visited.
@@ -411,6 +437,10 @@ impl ExposeOptions {
 
         let default_name: String = target.name.chars().take(SERVICE_NAME_MAX_LENGTH).collect();
         let mut service = self.create_service(&default_name, seen)?;
+        // `o.NewOverrider(&corev1.Service{}).Apply(service)`.
+        if !self.overrides.is_empty() {
+            service = overridden(&service, &self.overrides, &self.override_type)?;
+        }
         self.recorder.record(&mut service);
         if self.dry_run == DryRunStrategy::Client {
             if self.enforce_namespace {
@@ -419,12 +449,18 @@ impl ExposeOptions {
             return Ok(service);
         }
         create_common::create_or_update_annotation(self.save_config, &mut service);
+        // `RESTMapping` of the object's own kind: `--overrides` may change it.
+        let selection = Selection {
+            namespace: &self.namespace,
+            ..Selection::default()
+        };
+        let created = file_target(client, &selection, mapper, service).await?;
         let path = format!(
-            "/api/v1/namespaces/{}/services{}",
-            self.namespace,
+            "{}{}",
+            build_path(&created.mapping, Some(&self.namespace), None),
             create_common::create_query(&self.field_manager, "", self.dry_run)
         );
-        client.post(&path, &service).await
+        client.post(&path, &created.object).await
     }
 }
 
@@ -452,7 +488,7 @@ pub async fn execute(client: &ApiClient, o: &ExposeOptions, out: &mut dyn Write)
     let dry_run = o.dry_run.name();
     let mut printed = 0;
     for target in targets {
-        match o.expose(client, target, &mut seen).await {
+        match o.expose(client, target, &mut mapper, &mut seen).await {
             Ok(service) => {
                 // `YAMLPrinter` separates the documents it writes.
                 if matches!(format, Some(OutputFormat::Yaml)) && printed > 0 {

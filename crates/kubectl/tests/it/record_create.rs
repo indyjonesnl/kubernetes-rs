@@ -38,8 +38,12 @@ async fn start() -> (String, Arc<Mutex<Vec<Value>>>) {
                         let body = req.into_body().collect().await.unwrap().to_bytes();
                         let reply = if path == "/api" || path == "/apis" {
                             let group = if path == "/api" { "" } else { "apps" };
+                            // `RunExpose` maps the Service it creates.
                             let resources = if path == "/api" {
-                                json!([])
+                                json!([{"resource": "services", "scope": "Namespaced",
+                                    "singularResource": "service", "verbs": ["create"],
+                                    "responseKind": {"group": "", "version": "v1",
+                                        "kind": "Service"}}])
                             } else {
                                 json!([{"resource": "deployments", "scope": "Namespaced",
                                     "singularResource": "deployment", "verbs": ["get"],

@@ -338,3 +338,131 @@ async fn extensions_workloads_fall_back_to_the_template_labels() {
         assert!(err.contains(&want), "{err}");
     }
 }
+
+/// `TestExposeOverride` (expose_test.go:683): `--overrides` patches the
+/// generated Service by `--override-type`, and the result is decoded as a
+/// Service, so a field it does not have is dropped.
+#[tokio::test]
+async fn overrides_patch_the_generated_service() {
+    let added = json!({"port": 1111, "protocol": "TCP", "targetPort": 2222});
+    let generated = json!({"port": 14, "protocol": "UDP", "targetPort": 14});
+    let spec = r#"{"spec": {"ports": [{"protocol": "TCP", "port": 1111, "targetPort": 2222}]}, "selector": {"app": "go"}}"#;
+    let add = |at: u8| {
+        format!(
+            r#"[{{"op": "add", "path": "/spec/ports/{at}", "value": {{"port": 1111, "protocol": "TCP", "targetPort": 2222}}}}]"#
+        )
+    };
+    let (first, second) = (add(0), add(1));
+    for (overrides, kind, ports) in [
+        (spec, "merge", vec![&added]),
+        (spec, "strategic", vec![&added, &generated]),
+        (first.as_str(), "json", vec![&added, &generated]),
+        (second.as_str(), "json", vec![&generated, &added]),
+    ] {
+        let m = start().await;
+        let (ok, _, err) = expose(
+            &m,
+            &[
+                "svc/baz",
+                "--port=14",
+                "--protocol=UDP",
+                "--name=foo",
+                "--labels=svc=test",
+                &format!("--overrides={overrides}"),
+                &format!("--override-type={kind}"),
+            ],
+        )
+        .await;
+        assert!(ok, "{kind}: {err}");
+        let (_, service) = m.posts().remove(0);
+        assert_eq!(service["spec"]["ports"], json!(ports), "{kind}");
+        assert_eq!(service["spec"]["selector"], json!({"app": "go"}));
+        assert_eq!(service["metadata"]["labels"], json!({"svc": "test"}));
+        assert_eq!(service["metadata"]["name"], "foo");
+        assert!(service["selector"].is_null(), "{service}");
+    }
+}
+
+/// `merge` is the default, an unknown type and an unregistered kind, and nothing is created.
+#[tokio::test]
+async fn overrides_default_to_merge_and_are_checked() {
+    let m = start().await;
+    let (ok, out, err) = expose(
+        &m,
+        &[
+            "svc/baz",
+            "--port=14",
+            "--dry-run=client",
+            "-o=json",
+            r#"--overrides={"metadata": {"labels": {"added": "yes"}}}"#,
+        ],
+    )
+    .await;
+    assert!(ok, "{err}");
+    let service: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(service["metadata"]["labels"]["added"], "yes");
+    assert_eq!(service["metadata"]["labels"]["app"], "go");
+
+    for (args, message) in [
+        (
+            [r#"--overrides={}"#, "--override-type=bogus"],
+            "invalid override type: bogus",
+        ),
+        (
+            [r#"--overrides={"kind": "Nope"}"#, "--override-type=merge"],
+            "no kind \"Nope\" is registered for version \"v1\"",
+        ),
+        (
+            [
+                r#"--overrides={"kind": "ConfigMap", "data": {"a": 1}}"#,
+                "--override-type=merge",
+            ],
+            "cannot unmarshal number 1 into Go struct field ConfigMap.data of type string",
+        ),
+        (
+            [
+                r#"--overrides={"spec": {"ports": "80"}}"#,
+                "--override-type=merge",
+            ],
+            "cannot unmarshal string into Go struct field ServiceSpec.ports of type slice",
+        ),
+        (
+            [
+                r#"--overrides={"spec": {"ports": [{"port": 4294967296}]}}"#,
+                "--override-type=merge",
+            ],
+            "cannot unmarshal number 4294967296 into Go struct field ServicePort.port of type int32",
+        ),
+    ] {
+        let (ok, _, err) = expose(&m, &[&["svc/baz", "--port=14"][..], &args].concat()).await;
+        assert!(!ok, "{args:?}");
+        assert!(err.contains(message), "{err}");
+    }
+    assert!(m.posts().is_empty());
+}
+
+/// `RunExpose` creates whatever registered kind the overrides made, at that
+/// kind's resource.
+#[tokio::test]
+async fn overrides_may_change_the_kind() {
+    let m = start().await;
+    let (ok, out, err) = expose(
+        &m,
+        &[
+            "svc/baz",
+            "--port=14",
+            r#"--overrides={"kind": "ConfigMap"}"#,
+        ],
+    )
+    .await;
+    assert!(ok, "{err}");
+    assert_eq!(out, "configmap/baz exposed\n");
+    let (path, config_map) = m.posts().remove(0);
+    assert_eq!(
+        path,
+        "/api/v1/namespaces/default/configmaps?fieldManager=kubectl-expose"
+    );
+    // Decoded as a ConfigMap, which has no `spec`.
+    assert!(config_map["spec"].is_null(), "{config_map}");
+    assert_eq!(config_map["metadata"]["name"], "baz");
+}

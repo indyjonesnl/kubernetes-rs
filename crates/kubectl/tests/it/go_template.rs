@@ -6,7 +6,6 @@
 use kubernetes_rs_kubectl::printers::go_template::GoTemplatePrinter;
 use serde::Deserialize;
 use std::io::{Read, Write};
-use std::process::Command;
 
 #[derive(Deserialize)]
 struct Fixture {
@@ -132,7 +131,7 @@ fn run(server: &str, args: &[&str]) -> (bool, String, String) {
 }
 
 fn kubectl(server: &str, args: &[&str]) -> (bool, String, String) {
-    let out = Command::new(env!("CARGO_BIN_EXE_kubectl"))
+    let out = crate::kubectl()
         .args(["--server", server])
         .args(args)
         .env("KUBECONFIG", "/nonexistent")

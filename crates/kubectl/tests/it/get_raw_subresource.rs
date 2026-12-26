@@ -3,7 +3,6 @@
 //! `visitByResource`).
 
 use std::io::{Read, Write};
-use std::process::Command;
 use std::sync::{Arc, Mutex};
 
 fn respond(path: &str, table: bool) -> (u16, String) {
@@ -55,7 +54,7 @@ fn spawn_server() -> (String, Arc<Mutex<Vec<String>>>) {
 }
 
 fn run(server: &str, args: &[&str]) -> (bool, String, String) {
-    let out = Command::new(env!("CARGO_BIN_EXE_kubectl"))
+    let out = crate::kubectl()
         .args(["--server", server, "get"])
         .args(args)
         .env("KUBECONFIG", "/nonexistent")

@@ -4,7 +4,6 @@
 
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
-use std::process::Command;
 use std::sync::{Arc, Mutex};
 
 const CAUSE: &str = "kubernetes.io/change-cause";
@@ -84,7 +83,7 @@ fn spawn_server(object: Value) -> (String, Arc<Mutex<Vec<Value>>>) {
 /// Run `kubectl set <args>` and return the patches it sent.
 fn patches(annotations: Value, args: &[&str]) -> Vec<Value> {
     let (url, patches) = spawn_server(deployment(annotations));
-    let out = Command::new(env!("CARGO_BIN_EXE_kubectl"))
+    let out = crate::kubectl()
         .args(["--server", &url, "set"])
         .args(args)
         .env("KUBECONFIG", "/nonexistent")
@@ -139,7 +138,7 @@ fn set_resources_records_only_when_a_container_matched() {
     assert!(annotation(&sent[0]).is_some(), "{sent:?}");
 
     let (url, sent) = spawn_server(deployment(json!({})));
-    let out = Command::new(env!("CARGO_BIN_EXE_kubectl"))
+    let out = crate::kubectl()
         .args(["--server", &url, "set", "resources", "deployment/web"])
         .args(["-c", "nope", "--limits=cpu=1", "--record"])
         .env("KUBECONFIG", "/nonexistent")

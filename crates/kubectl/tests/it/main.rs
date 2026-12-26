@@ -7,6 +7,38 @@
 //! Add a new test file as `tests/it/<name>.rs` plus a `mod <name>;` line
 //! below. A stray `tests/<name>.rs` still compiles -- it just silently
 //! reintroduces a separate binary, which is what this layout avoids.
+
+/// The `kubectl` binary without a discovery cache. The default cache under
+/// `$HOME` is keyed by host and port, and an ephemeral port reused from
+/// another test's fake server would serve that server's discovery.
+fn kubectl() -> std::process::Command {
+    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_kubectl"));
+    // Nothing can be created below a device, so nothing is read back either.
+    command.env("KUBECACHEDIR", "/dev/null");
+    command
+}
+
+/// Every test runs the binary through [`kubectl`], or gives it a cache of its
+/// own with `--cache-dir`.
+#[test]
+fn no_test_runs_the_binary_with_the_default_cache() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/it");
+    let direct = concat!("env!(\"CARGO_BIN_EXE", "_kubectl\")");
+    let offenders: Vec<_> = walkdir::WalkDir::new(dir)
+        .into_iter()
+        .map(|entry| entry.unwrap().into_path())
+        .filter(|path| path.is_file() && !path.ends_with("main.rs"))
+        .filter(|path| {
+            let source = std::fs::read_to_string(path).unwrap();
+            source.contains(direct) && !source.contains("--cache-dir")
+        })
+        .collect();
+    assert!(
+        offenders.is_empty(),
+        "use crate::kubectl() or --cache-dir: {offenders:?}"
+    );
+}
+
 mod annotate_wiring;
 mod api_resources_flags;
 mod apply_prune;

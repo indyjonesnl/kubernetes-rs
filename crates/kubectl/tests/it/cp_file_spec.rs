@@ -4,7 +4,6 @@
 use kubernetes_rs_kubectl::commands::cp::make_tar;
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
-use std::process::Command;
 use std::sync::{Arc, Mutex};
 
 /// Runs `kubectl cp` against a server that refuses everything, returning the
@@ -34,7 +33,7 @@ fn cp(source: &str, dest: &str) -> (Vec<String>, String) {
             );
         }
     });
-    let out = Command::new(env!("CARGO_BIN_EXE_kubectl"))
+    let out = crate::kubectl()
         .env("KUBECONFIG", "/dev/null")
         .args(["--server", &url, "cp", source, dest])
         .output()

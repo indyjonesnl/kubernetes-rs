@@ -6,7 +6,7 @@ use kubernetes_rs_kubectl::commands::apply::{validate_options, ApplyOptions};
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
-use std::process::{Command, Output};
+use std::process::Output;
 use std::sync::{Arc, Mutex};
 
 const CM: &str = "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: a\ndata:\n  k: v\n";
@@ -101,7 +101,7 @@ fn apply(url: &str, manifest: &str, extra: &[&str]) -> Output {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("cm.yaml");
     std::fs::write(&file, manifest).unwrap();
-    Command::new(env!("CARGO_BIN_EXE_kubectl"))
+    crate::kubectl()
         .args(["--server", url, "--cache-dir"])
         .arg(dir.path().join("cache"))
         .args(["apply", "--server-side", "-f"])
@@ -399,7 +399,7 @@ fn record_annotates_the_applied_object() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("cm.yaml");
         std::fs::write(&file, CM).unwrap();
-        let mut command = Command::new(env!("CARGO_BIN_EXE_kubectl"));
+        let mut command = crate::kubectl();
         command
             .args(["--server", &url, "--cache-dir"])
             .arg(dir.path().join("cache"))
@@ -441,7 +441,7 @@ fn record_annotates_the_replaced_and_the_run_object() {
         &["run", "web", "--image=nginx", "--record"][..],
     ] {
         let (url, seen) = serve(|_, sent| ("200 OK", sent.body.clone()));
-        let out = Command::new(env!("CARGO_BIN_EXE_kubectl"))
+        let out = crate::kubectl()
             .args(["--server", &url, "--cache-dir"])
             .arg(dir.path().join("cache"))
             .args(args)

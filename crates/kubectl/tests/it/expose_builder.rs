@@ -151,7 +151,7 @@ async fn start() -> Mock {
 
 /// Run `kubectl expose` against `m`: (success, stdout, stderr).
 async fn expose(m: &Mock, args: &[&str]) -> (bool, String, String) {
-    let out = tokio::process::Command::new(env!("CARGO_BIN_EXE_kubectl"))
+    let out = tokio::process::Command::from(crate::kubectl())
         .env("KUBECONFIG", "/dev/null")
         .args(["--server", &m.url, "expose"])
         .args(args)

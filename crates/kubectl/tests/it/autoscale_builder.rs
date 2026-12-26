@@ -4,7 +4,7 @@
 
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
-use std::process::{Command, Output};
+use std::process::Output;
 use std::sync::{Arc, Mutex};
 
 /// (path?query, body) of every POST.
@@ -92,7 +92,7 @@ fn spawn_server() -> (String, Posted) {
 
 fn autoscale(url: &str, args: &[&str]) -> Output {
     let home = tempfile::tempdir().unwrap();
-    Command::new(env!("CARGO_BIN_EXE_kubectl"))
+    crate::kubectl()
         .args(["--server", url, "autoscale"])
         .args(args)
         .env("KUBECONFIG", "/nonexistent")

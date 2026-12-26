@@ -3,7 +3,6 @@
 //! (cmd/get/get.go `watch`, `transformRequests`).
 
 use std::io::{Read, Write};
-use std::process::Command;
 
 const COLUMNS: &str = r#""columnDefinitions":[{"name":"Name","type":"string","format":"name"},{"name":"Status","type":"string"}],"#;
 
@@ -52,7 +51,7 @@ fn run(args: &[&str]) -> (String, String) {
         }
     });
     let cache = tempfile::tempdir().unwrap();
-    let out = Command::new(env!("CARGO_BIN_EXE_kubectl"))
+    let out = crate::kubectl()
         .args(["--server", &url, "--cache-dir"])
         .arg(cache.path())
         .args(["get", "pods"])

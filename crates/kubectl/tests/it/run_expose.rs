@@ -7,7 +7,7 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 fn run(args: &[&str]) -> (bool, String, String) {
-    let out = Command::new(env!("CARGO_BIN_EXE_kubectl"))
+    let out = crate::kubectl()
         .args(["--server", "http://127.0.0.1:1", "run"])
         .args(args)
         .env("KUBECONFIG", "/nonexistent")
@@ -129,7 +129,7 @@ fn an_interrupt_while_waiting_exits_one() {
         }
     });
 
-    let mut child = Command::new(env!("CARGO_BIN_EXE_kubectl"))
+    let mut child = crate::kubectl()
         .args(["--server", &url, "run", "web", "--image=nginx"])
         .args(["--attach", "--rm"])
         .env("KUBECONFIG", "/nonexistent")

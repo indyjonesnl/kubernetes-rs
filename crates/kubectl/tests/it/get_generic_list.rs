@@ -3,7 +3,6 @@
 //! is printed as one `v1.List`.
 
 use std::io::{Read, Write};
-use std::process::Command;
 
 use serde_json::{json, Value};
 
@@ -43,7 +42,7 @@ fn spawn_server() -> String {
 }
 
 fn get(server: &str, args: &[&str]) -> (String, String) {
-    let out = Command::new(env!("CARGO_BIN_EXE_kubectl"))
+    let out = crate::kubectl()
         .args(["--server", server, "get"])
         .args(args)
         .env("KUBECONFIG", "/nonexistent")

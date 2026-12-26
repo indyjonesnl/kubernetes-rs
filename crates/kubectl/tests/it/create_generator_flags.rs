@@ -4,10 +4,9 @@
 
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::{json, Value};
-use std::process::Command;
 
 fn kubectl(args: &[&str]) -> Result<Value, String> {
-    let out = Command::new(env!("CARGO_BIN_EXE_kubectl"))
+    let out = crate::kubectl()
         .env("KUBECONFIG", "/dev/null")
         .env("FROM_ENVIRONMENT", "inherited")
         .args(["--server=http://127.0.0.1:1", "create"])

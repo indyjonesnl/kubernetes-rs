@@ -2,7 +2,6 @@
 //! and every event through that printer (cmd/get/get.go `watch`).
 
 use std::io::{Read, Write};
-use std::process::Command;
 
 fn respond(request: &str) -> String {
     let path = request.split_whitespace().nth(1).unwrap_or("/");
@@ -33,7 +32,7 @@ fn run(args: &[&str]) -> String {
         }
     });
     let cache = tempfile::tempdir().unwrap();
-    let out = Command::new(env!("CARGO_BIN_EXE_kubectl"))
+    let out = crate::kubectl()
         .args(["--server", &url, "--cache-dir"])
         .arg(cache.path())
         .args(["get", "pods", "--watch"])

@@ -3,7 +3,6 @@
 //! the configured printer, get.go:260) and with `--watch` (get.go watch()).
 
 use std::io::{Read, Write};
-use std::process::Command;
 
 fn row(name: &str, app: &str) -> String {
     let mixed = if name.starts_with('a') { "\"x\"" } else { "1" };
@@ -78,7 +77,7 @@ fn spawn(plain: bool) -> String {
 }
 
 fn run(server: &str, args: &[&str]) -> String {
-    let out = Command::new(env!("CARGO_BIN_EXE_kubectl"))
+    let out = crate::kubectl()
         .args(["--server", server, "get"])
         .args(args)
         .env("KUBECONFIG", "/nonexistent")
@@ -167,7 +166,7 @@ fn sort_by_array_index_jsonpath() {
 }
 
 fn run_fail(server: &str, args: &[&str]) -> String {
-    let out = Command::new(env!("CARGO_BIN_EXE_kubectl"))
+    let out = crate::kubectl()
         .args(["--server", server, "get"])
         .args(args)
         .env("KUBECONFIG", "/nonexistent")

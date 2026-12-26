@@ -4,7 +4,6 @@
 //! name prefixes, `-f`, and the `--show-events` / `--chunk-size` flags.
 
 use serde_json::{json, Value};
-use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -117,7 +116,7 @@ async fn start() -> Mock {
 
 async fn describe(namespace: &str, args: &[&str]) -> (bool, String, String, Vec<String>) {
     let m = start().await;
-    let mut command = Command::new(env!("CARGO_BIN_EXE_kubectl"));
+    let mut command = crate::kubectl();
     command
         .env("KUBECONFIG", "/dev/null")
         .args(["--server", &m.url, "-n", namespace, "describe"])

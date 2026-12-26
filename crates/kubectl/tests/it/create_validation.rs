@@ -153,7 +153,7 @@ async fn create(server: Server, manifest: &str, args: &[&str]) -> Run {
     let (url, seen) = start(server).await;
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("m.yaml"), manifest).unwrap();
-    let out = tokio::process::Command::new(env!("CARGO_BIN_EXE_kubectl"))
+    let out = tokio::process::Command::from(crate::kubectl())
         .current_dir(dir.path())
         .args(["--server", &url, "--cache-dir", "cache"])
         .args(["create", "-f", "m.yaml"])

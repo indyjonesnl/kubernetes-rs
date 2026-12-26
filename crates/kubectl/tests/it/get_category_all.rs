@@ -3,7 +3,6 @@
 //! restmapper/category_expansion.go `discoveryCategoryExpander`).
 
 use std::io::{Read, Write};
-use std::process::Command;
 
 fn resource(plural: &str, kind: &str, categories: &str) -> String {
     format!(
@@ -74,7 +73,7 @@ fn spawn_server() -> String {
 }
 
 fn get(args: &[&str]) -> (bool, String, String) {
-    let out = Command::new(env!("CARGO_BIN_EXE_kubectl"))
+    let out = crate::kubectl()
         .args(["--server", &spawn_server(), "get"])
         .args(args)
         .env("KUBECONFIG", "/nonexistent")

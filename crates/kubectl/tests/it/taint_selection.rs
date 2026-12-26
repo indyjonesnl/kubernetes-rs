@@ -1,7 +1,6 @@
 //! `kubectl taint`'s resource selection and flags (`taint.go`, release-1.35).
 
 use std::io::{Read, Write};
-use std::process::Command;
 use std::sync::{Arc, Mutex};
 
 const NODE_A: &str = r#"{"kind":"Node","apiVersion":"v1","metadata":{"name":"node-a"},"spec":{}}"#;
@@ -70,7 +69,7 @@ fn spawn_server() -> (String, Arc<Mutex<Vec<String>>>) {
 }
 
 fn taint(server: &str, args: &[&str]) -> (bool, String, String) {
-    let out = Command::new(env!("CARGO_BIN_EXE_kubectl"))
+    let out = crate::kubectl()
         .args(["--server", server, "taint"])
         .args(args)
         .env("KUBECONFIG", "/nonexistent")

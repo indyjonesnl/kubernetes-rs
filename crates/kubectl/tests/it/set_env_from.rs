@@ -109,7 +109,7 @@ async fn start() -> (String, Patches) {
 
 async fn set_env(server: &str, args: &[&str]) -> (bool, String, String) {
     let cache = tempfile::tempdir().unwrap();
-    let out = tokio::process::Command::new(env!("CARGO_BIN_EXE_kubectl"))
+    let out = tokio::process::Command::from(crate::kubectl())
         .args(["--server", server, "--cache-dir"])
         .arg(cache.path())
         .args(["set", "env", "deployment/web"])

@@ -2,7 +2,6 @@
 //! (cmd/get/get.go `watch`, resource/helper.go `WatchSingle`).
 
 use std::io::{Read, Write};
-use std::process::Command;
 use std::sync::{Arc, Mutex};
 
 fn respond(request: &str) -> String {
@@ -46,7 +45,7 @@ fn run(args: &[&str]) -> (bool, String, String, Vec<String>) {
         }
     });
     let cache = tempfile::tempdir().unwrap();
-    let out = Command::new(env!("CARGO_BIN_EXE_kubectl"))
+    let out = crate::kubectl()
         .args(["--server", &url, "--cache-dir"])
         .arg(cache.path())
         .arg("get")

@@ -2,7 +2,6 @@
 //! `ServerPreferredResources` selection they filter.
 
 use std::io::{Read, Write};
-use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
@@ -87,7 +86,7 @@ fn spawn() -> Server {
 
 impl Server {
     fn run(&self, args: &[&str]) -> (bool, String, String) {
-        let out = Command::new(env!("CARGO_BIN_EXE_kubectl"))
+        let out = crate::kubectl()
             .args(["--server", &self.url, "--cache-dir"])
             .arg(self.cache.path())
             .arg("api-resources")

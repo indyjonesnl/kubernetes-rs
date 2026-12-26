@@ -1,7 +1,6 @@
 //! `kubectl create -f/-k` (cmd/create/create.go `RunCreate`).
 
 use std::io::{Read, Write};
-use std::process::Command;
 use std::sync::{Arc, Mutex};
 
 type Requests = Arc<Mutex<Vec<(String, String)>>>;
@@ -96,7 +95,7 @@ fn manifests() -> tempfile::TempDir {
 /// Runs `create` with its own discovery cache: a reused port must not pick up
 /// another test's.
 fn create_against(server: &str, cache: &std::path::Path, args: &[&str]) -> (bool, String, String) {
-    let out = Command::new(env!("CARGO_BIN_EXE_kubectl"))
+    let out = crate::kubectl()
         .args(["--server", server, "create"])
         .args(args)
         .env("KUBECONFIG", "/nonexistent")

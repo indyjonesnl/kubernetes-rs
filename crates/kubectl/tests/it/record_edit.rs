@@ -3,7 +3,7 @@
 
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
-use std::process::{Command, Output};
+use std::process::Output;
 use std::sync::{Arc, Mutex};
 
 const CAUSE: &str = "kubernetes.io/change-cause";
@@ -88,7 +88,7 @@ fn spawn_server(object: Value) -> (String, Arc<Mutex<Vec<Value>>>) {
 /// Run `kubectl <args>` with `editor`.
 fn run(editor: &str, args: &[&str]) -> (Output, Vec<Value>) {
     let (url, sent) = spawn_server(deployment());
-    let out = Command::new(env!("CARGO_BIN_EXE_kubectl"))
+    let out = crate::kubectl()
         .args(["--server", &url])
         .args(args)
         .env("KUBECONFIG", "/nonexistent")

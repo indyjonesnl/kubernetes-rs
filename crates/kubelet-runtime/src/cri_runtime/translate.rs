@@ -19,6 +19,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
+use kubernetes_rs_common::feature_gates::{self, Feature};
 use kubernetes_rs_common::quantity::parse_resource_value;
 use kubernetes_rs_common::resources::pod::{Container, Pod};
 use kubernetes_rs_common::resources::{ConfigMap, Secret, Service};
@@ -1207,7 +1208,8 @@ fn env_vars(
     config_maps: &HashMap<String, ConfigMap>,
     secrets: &HashMap<String, Secret>,
     node_allocatable: Option<&HashMap<String, String>>,
-) -> Vec<v1::KeyValue> {
+    host_paths: &HashMap<String, String>,
+) -> Result<Vec<v1::KeyValue>, String> {
     let mut out: Vec<v1::KeyValue> = Vec::new();
     // Mirror of `out` for `$(VAR)` lookups: upstream expands each literal env
     // value against the vars defined so far (`makeEnvironmentVariables`).
@@ -1271,6 +1273,14 @@ fn env_vars(
                         .and_then(|s| s.data.as_ref())
                         .and_then(|d| d.get(&skr.key))
                         .map(|v| v.to_vec())
+                } else if let Some(fkr) = src.file_key_ref.as_ref() {
+                    if feature_gates::enabled(Feature::EnvFiles) {
+                        file_key_value(fkr, host_paths)?
+                    } else {
+                        // Upstream's switch matches nothing and the variable
+                        // keeps its empty value.
+                        Some(Vec::new())
+                    }
                 } else {
                     None
                 }
@@ -1284,7 +1294,37 @@ fn env_vars(
         }
     }
 
-    out
+    Ok(out)
+}
+
+/// The `FileKeyRef` case of `makeEnvironmentVariables`
+/// (`pkg/kubelet/kubelet_pods.go:936-972`): the key's value in a file of one
+/// of the pod's volumes, `None` for an absent optional key.
+fn file_key_value(
+    selector: &kubernetes_rs_common::resources::pod::FileKeySelector,
+    host_paths: &HashMap<String, String>,
+) -> Result<Option<Vec<u8>>, String> {
+    let volume = &selector.volume_name;
+    let key = selector.key.as_deref().unwrap_or("");
+    let host_path = host_paths
+        .get(volume)
+        .ok_or_else(|| format!("cannot find the volume {volume:?} referenced by FileKeyRef"))?;
+    let file = super::env_file::secure_join(Path::new(host_path), &selector.path)
+        .map_err(|e| e.to_string())?;
+    let value = super::env_file::parse_env(&file, key).map_err(|e| {
+        tracing::error!("Failed to parse env file: {e}");
+        "couldn't parse env file".to_string()
+    })?;
+    if !value.is_empty() {
+        Ok(Some(value))
+    } else if selector.optional.unwrap_or(false) {
+        Ok(None)
+    } else {
+        Err(format!(
+            "environment variable key {key:?} not found in file \"{}\"",
+            file.display()
+        ))
+    }
 }
 
 /// Resolve a downward-API pod field path (`fieldRef`) to a string value. Only
@@ -2287,7 +2327,14 @@ pub fn container_config_with_mounts(
         }
     };
 
-    let envs = env_vars(pod, container, config_maps, secrets, node_allocatable);
+    let envs = env_vars(
+        pod,
+        container,
+        config_maps,
+        secrets,
+        node_allocatable,
+        host_paths,
+    )?;
     // command/args expand `$(VAR)` against the full container env (upstream
     // `expandContainerCommandAndArgs`).
     let env_bytes: HashMap<String, Vec<u8>> = envs

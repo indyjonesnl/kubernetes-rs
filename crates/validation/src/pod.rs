@@ -1018,6 +1018,7 @@ pub(crate) fn validate_pod_spec_for(
         ));
     }
 
+    errs.extend(validate_file_key_ref_volumes(spec, fld_path));
     errs
 }
 
@@ -3052,6 +3053,52 @@ fn validate_mount_recursive_read_only(mount: &VolumeMount, fld_path: &Path) -> E
                 &["Disabled", "IfPossible", "Enabled"],
             ));
         }
+    }
+    errs
+}
+
+/// `validateFileKeyRefVolumes` (validation.go:3959-3996): a `fileKeyRef`
+/// volume must exist and be an emptyDir.
+fn validate_file_key_ref_volumes(spec: &PodSpec, fld_path: &Path) -> ErrorList {
+    let mut errs: ErrorList = Vec::new();
+    let mut visit = |env: Option<&[EnvVar]>, container: Path| {
+        for (j, e) in env.unwrap_or_default().iter().enumerate() {
+            let Some(fkr) = e.value_from.as_ref().and_then(|v| v.file_key_ref.as_ref()) else {
+                continue;
+            };
+            let path = container
+                .child("env")
+                .index(j)
+                .child("valueFrom")
+                .child("fileKeyRef")
+                .child("volumeName");
+            match spec
+                .volumes
+                .iter()
+                .flatten()
+                .find(|v| v.name == fkr.volume_name)
+            {
+                None => errs.push(Error::not_found(&path, fkr.volume_name.clone())),
+                Some(v) if v.empty_dir.is_none() => errs.push(Error::invalid(
+                    &path,
+                    fkr.volume_name.clone(),
+                    "referenced volume must be of type emptyDir",
+                )),
+                Some(_) => {}
+            }
+        }
+    };
+    for (i, c) in spec.init_containers.iter().flatten().enumerate() {
+        visit(c.env.as_deref(), fld_path.child("initContainers").index(i));
+    }
+    for (i, c) in spec.containers.iter().enumerate() {
+        visit(c.env.as_deref(), fld_path.child("containers").index(i));
+    }
+    for (i, c) in spec.ephemeral_containers.iter().flatten().enumerate() {
+        visit(
+            c.env.as_deref(),
+            fld_path.child("ephemeralContainers").index(i),
+        );
     }
     errs
 }

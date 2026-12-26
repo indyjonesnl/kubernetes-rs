@@ -37,9 +37,9 @@ fn api_server() -> String {
 }
 
 /// A running `kubectl proxy`, and what it printed that it serves on.
-struct Proxy {
+pub(crate) struct Proxy {
     child: Child,
-    address: String,
+    pub(crate) address: String,
 }
 
 impl Drop for Proxy {
@@ -49,7 +49,7 @@ impl Drop for Proxy {
     }
 }
 
-fn command(args: &[&str]) -> Command {
+pub(crate) fn command(args: &[&str]) -> Command {
     let mut command = crate::kubectl();
     command
         .env("KUBECONFIG", "/dev/null")
@@ -58,7 +58,7 @@ fn command(args: &[&str]) -> Command {
     command
 }
 
-fn start(args: &[&str]) -> Proxy {
+pub(crate) fn start(args: &[&str]) -> Proxy {
     let mut child = command(args).stdout(Stdio::piped()).spawn().unwrap();
     let mut line = String::new();
     BufReader::new(child.stdout.take().unwrap())
@@ -85,7 +85,11 @@ fn get<S: Read + Write>(mut stream: S, path: &str) -> String {
 }
 
 impl Proxy {
-    fn get(&self, path: &str) -> String {
+    pub(crate) fn pid(&self) -> u32 {
+        self.child.id()
+    }
+
+    pub(crate) fn get(&self, path: &str) -> String {
         let stream = TcpStream::connect(&self.address).unwrap();
         stream
             .set_read_timeout(Some(Duration::from_secs(10)))

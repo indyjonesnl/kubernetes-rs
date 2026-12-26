@@ -3,7 +3,7 @@ use percent_encoding::{percent_decode_str, utf8_percent_encode, AsciiSet, NON_AL
 use std::borrow::Cow;
 use std::net::SocketAddr;
 use std::os::unix::fs::FileTypeExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::{TcpListener, UnixListener};
@@ -14,7 +14,9 @@ use hyper::service::service_fn;
 use hyper::{Request, Response};
 use hyper_util::rt::TokioIo;
 
-use http_body_util::{BodyExt, Full};
+use http_body_util::BodyExt;
+
+use super::file_server::{full, serve_file, FileRequest, ReplyBody};
 
 /// Configuration for the kubectl proxy server
 pub struct ProxyConfig {
@@ -32,10 +34,16 @@ pub struct ProxyConfig {
     pub api_prefix: String,
     /// Unix socket to serve on instead of `address` and `port`
     pub unix_socket: Option<String>,
+    /// Directory of static files to serve too (`--www`)
+    pub static_dir: Option<String>,
+    /// Prefix to serve them under (`--www-prefix`)
+    pub static_prefix: String,
 }
 
 /// `defaultAPIPrefix` (kubectl/pkg/cmd/proxy/proxy.go).
 pub const DEFAULT_API_PREFIX: &str = "/";
+/// `defaultStaticPrefix` (proxy.go).
+pub const DEFAULT_STATIC_PREFIX: &str = "/static/";
 /// `defaultPort` (proxy.go).
 pub const DEFAULT_PORT: u16 = 8001;
 
@@ -45,6 +53,21 @@ pub fn validate(port: u16, unix_socket: Option<&str>) -> Result<()> {
         anyhow::bail!("cannot set --unix-socket and --port at the same time");
     }
     Ok(())
+}
+
+/// The check of `ProxyOptions.Validate` (proxy.go) on `--www` that only
+/// warns.
+pub fn static_dir_warning(dir: &str) -> Option<String> {
+    if dir.is_empty() {
+        return None;
+    }
+    match std::fs::metadata(dir) {
+        Err(err) => Some(format!("Failed to stat static file directory {dir}: {err}")),
+        Ok(metadata) if !metadata.is_dir() => {
+            Some(format!("Static file directory {dir} is not a directory"))
+        }
+        Ok(_) => None,
+    }
 }
 
 /// `DefaultHostAcceptRE` (kubectl/pkg/proxy/proxy_server.go:39).
@@ -165,6 +188,8 @@ enum Route<'a> {
     /// 301 to this location.
     Redirect(String),
     NotFound,
+    /// The file handler: the unescaped path below `--www-prefix`.
+    Static(Vec<u8>),
     /// The API handler: the path its filter matches (`req.URL.Path`, which is
     /// unescaped) and the escaped path it proxies.
     Api {
@@ -177,24 +202,25 @@ fn unescape(s: &str) -> Cow<'_, str> {
     percent_decode_str(s).decode_utf8_lossy()
 }
 
-/// Go's `url.URL.EscapedPath` of a path without a usable `RawPath`
-/// (`shouldEscape` with `encodePath`, net/url/url.go).
+/// The bytes Go's `shouldEscape` escapes in `encodePath` (net/url/url.go).
+pub(super) const PATH_ESCAPED: AsciiSet = NON_ALPHANUMERIC
+    .remove(b'-')
+    .remove(b'_')
+    .remove(b'.')
+    .remove(b'~')
+    .remove(b'$')
+    .remove(b'&')
+    .remove(b'+')
+    .remove(b',')
+    .remove(b'/')
+    .remove(b':')
+    .remove(b';')
+    .remove(b'=')
+    .remove(b'@');
+
+/// Go's `url.URL.EscapedPath` of a path without a usable `RawPath`.
 fn escape_path(path: &str) -> String {
-    const ESCAPED: AsciiSet = NON_ALPHANUMERIC
-        .remove(b'-')
-        .remove(b'_')
-        .remove(b'.')
-        .remove(b'~')
-        .remove(b'$')
-        .remove(b'&')
-        .remove(b'+')
-        .remove(b',')
-        .remove(b'/')
-        .remove(b':')
-        .remove(b';')
-        .remove(b'=')
-        .remove(b'@');
-    utf8_percent_encode(path, &ESCAPED).to_string()
+    utf8_percent_encode(path, &PATH_ESCAPED).to_string()
 }
 
 /// Go's `pathUnescape` (net/http/pattern.go), which `parsePattern` applies to
@@ -228,14 +254,40 @@ fn after_prefix<'a>(path: &'a str, prefix: &str) -> Option<&'a str> {
     Some(rest)
 }
 
-/// `http.ServeMux` with the one pattern `prefix` (which ends in a slash), then
-/// `stripLeaveSlash` unless the prefix starts with `/api`
-/// (`NewProxyHandler`, proxy_server.go).
-fn route<'a>(method: &str, path: &'a str, prefix: &str) -> Route<'a> {
+/// Whether `ServeMux` takes the two patterns as one, which it panics on.
+fn same_pattern(a: &str, b: &str) -> bool {
+    a.split('/')
+        .map(pattern_segment)
+        .eq(b.split('/').map(pattern_segment))
+}
+
+/// `http.StripPrefix` of the file handler (`newFileHandler`).
+fn strip_static_prefix<'a>(path: &str, prefix: &str) -> Route<'a> {
+    let decoded: Vec<u8> = percent_decode_str(path).collect();
+    // Go sets `RawPath` when the path is not escaped its default way, and
+    // then the prefix has to be on that too.
+    let raw = std::str::from_utf8(&decoded).map_or(true, |d| escape_path(d) != path);
+    match decoded.strip_prefix(prefix.as_bytes()) {
+        Some(rest) if !raw || path.starts_with(prefix) => Route::Static(rest.to_vec()),
+        _ => Route::NotFound,
+    }
+}
+
+/// `http.ServeMux` with the pattern `prefix` for the API and `static_prefix`
+/// for the files (both ending in a slash; `NewServer`), the longer one that
+/// matches winning. The API's is followed by `stripLeaveSlash` unless the
+/// prefix starts with `/api` (`NewProxyHandler`, proxy_server.go).
+fn route<'a>(method: &str, path: &'a str, prefix: &str, static_prefix: Option<&str>) -> Route<'a> {
     // A CONNECT request's path is not canonicalized.
     let cleaned = (method != "CONNECT").then(|| clean_path(path));
     let asked = cleaned.as_deref().unwrap_or(path);
-    if after_prefix(&format!("{asked}/"), prefix) == Some("") {
+    let slashed = format!("{asked}/");
+    let patterns = [Some(prefix), static_prefix];
+    if patterns
+        .iter()
+        .flatten()
+        .any(|p| after_prefix(&slashed, p) == Some(""))
+    {
         // `matchOrRedirect`: `cleanPath(u.Path) + "/"`, from the request.
         let location = format!("{}/", clean_path(&unescape(path)));
         return Route::Redirect(escape_path(&location));
@@ -245,7 +297,16 @@ fn route<'a>(method: &str, path: &'a str, prefix: &str) -> Route<'a> {
         // once more.
         return Route::Redirect(cleaned.replace('%', "%25"));
     }
-    if after_prefix(path, prefix).is_none() {
+    let segments = |p: &str| p.matches('/').count();
+    let serves_api = after_prefix(path, prefix).is_some();
+    if let Some(files) = static_prefix {
+        if after_prefix(path, files).is_some()
+            && (!serves_api || segments(files) > segments(prefix))
+        {
+            return strip_static_prefix(path, files);
+        }
+    }
+    if !serves_api {
         return Route::NotFound;
     }
     // Nothing is stripped, so `RawPath` stays valid and is what is sent.
@@ -277,8 +338,8 @@ fn route<'a>(method: &str, path: &'a str, prefix: &str) -> Route<'a> {
 }
 
 /// A response that the proxy makes itself.
-fn reply(status: u16, body: &'static str) -> Response<Full<bytes::Bytes>> {
-    let mut response = Response::new(Full::new(bytes::Bytes::from_static(body.as_bytes())));
+fn reply(status: u16, body: &'static str) -> Response<ReplyBody> {
+    let mut response = Response::new(full(body));
     *response.status_mut() =
         hyper::StatusCode::from_u16(status).unwrap_or(hyper::StatusCode::INTERNAL_SERVER_ERROR);
     response.headers_mut().insert(
@@ -291,6 +352,8 @@ fn reply(status: u16, body: &'static str) -> Response<Full<bytes::Bytes>> {
 struct ProxyState {
     /// `--api-prefix`, ending in a slash.
     api_prefix: String,
+    /// `--www` and `--www-prefix`, the latter ending in a slash.
+    files: Option<(PathBuf, String)>,
     filter: Option<FilterServer>,
     api_server: String,
     token: Option<String>,
@@ -355,8 +418,26 @@ fn proxy_state(config: ProxyConfig, filter: Option<FilterServer>) -> Result<Arc<
         api_prefix.push('/');
     }
 
+    let mut static_prefix = config.static_prefix;
+    if !static_prefix.ends_with('/') {
+        static_prefix.push('/');
+    }
+    // `NewServer`: files are served only if asked for.
+    let files = config
+        .static_dir
+        .filter(|dir| !dir.is_empty())
+        .map(|dir| (PathBuf::from(dir), static_prefix));
+    if let Some((_, static_prefix)) = &files {
+        if same_pattern(static_prefix, &api_prefix) {
+            anyhow::bail!(
+                "--www-prefix {static_prefix:?} conflicts with --api-prefix {api_prefix:?}"
+            );
+        }
+    }
+
     Ok(Arc::new(ProxyState {
         api_prefix,
+        files,
         filter,
         api_server: config.api_server.trim_end_matches('/').to_string(),
         token: config.token,
@@ -410,11 +491,35 @@ pub async fn serve_unix(
 async fn handle_request(
     req: Request<Incoming>,
     state: &ProxyState,
-) -> Result<Response<Full<bytes::Bytes>>, hyper::Error> {
+) -> Result<Response<ReplyBody>, hyper::Error> {
     let method = req.method().clone();
     let uri = req.uri().clone();
-    let (path, forward) = match route(method.as_str(), uri.path(), &state.api_prefix) {
+    let static_prefix = state.files.as_ref().map(|(_, prefix)| prefix.as_str());
+    let routed = route(
+        method.as_str(),
+        uri.path(),
+        &state.api_prefix,
+        static_prefix,
+    );
+    let (path, forward) = match routed {
         Route::Api { path, forward } => (path, forward),
+        // The filter is around the API handler only.
+        Route::Static(path) => {
+            let Some((root, _)) = &state.files else {
+                return Ok(reply(404, "404 page not found\n"));
+            };
+            let root = root.clone();
+            let request = FileRequest {
+                method,
+                path,
+                query: uri.query().map(str::to_string),
+                headers: req.headers().clone(),
+            };
+            let served = tokio::task::spawn_blocking(move || serve_file(&root, &request));
+            return Ok(served
+                .await
+                .unwrap_or_else(|_| reply(500, "500 Internal Server Error\n")));
+        }
         Route::NotFound => return Ok(reply(404, "404 page not found\n")),
         Route::Redirect(mut location) => {
             if let Some(query) = uri.query() {
@@ -469,7 +574,7 @@ async fn handle_request(
             let error_body = format!("Failed to read request body: {}", e);
             let resp = Response::builder()
                 .status(502)
-                .body(Full::new(bytes::Bytes::from(error_body)))
+                .body(full(error_body))
                 .unwrap();
             return Ok(resp);
         }
@@ -486,7 +591,7 @@ async fn handle_request(
             let error_body = format!("Failed to proxy request to {}: {}", target_url, e);
             let resp = Response::builder()
                 .status(502)
-                .body(Full::new(bytes::Bytes::from(error_body)))
+                .body(full(error_body))
                 .unwrap();
             return Ok(resp);
         }
@@ -501,7 +606,7 @@ async fn handle_request(
             let error_body = format!("Failed to read upstream response: {}", e);
             let resp = Response::builder()
                 .status(502)
-                .body(Full::new(bytes::Bytes::from(error_body)))
+                .body(full(error_body))
                 .unwrap();
             return Ok(resp);
         }
@@ -512,7 +617,7 @@ async fn handle_request(
         response_builder = response_builder.header(key, value);
     }
 
-    let response = response_builder.body(Full::new(response_bytes)).unwrap();
+    let response = response_builder.body(full(response_bytes)).unwrap();
 
     Ok(response)
 }

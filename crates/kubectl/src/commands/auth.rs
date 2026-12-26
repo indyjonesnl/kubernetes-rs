@@ -393,7 +393,7 @@ pub async fn execute(
             if let Some(fmt) = output {
                 match super::get::canonical_format(fmt.as_str()).as_str() {
                     "json" => println!("{}", serde_json::to_string_pretty(&result)?),
-                    "yaml" => println!("{}", serde_yaml::to_string(&result)?),
+                    "yaml" => print!("{}", crate::printers::go_yaml::marshal(&result)?),
                     // A template that cannot be parsed fails the command
                     // (`ToPrinter` in whoami.go `Complete`).
                     o if (o == "kyaml" && super::get::kyaml_enabled())

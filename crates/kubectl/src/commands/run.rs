@@ -329,10 +329,10 @@ pub async fn execute(
                 if enforce_namespace {
                     service["metadata"]["namespace"] = json!(namespace);
                 }
-                println!("{}---", serde_yaml::to_string(service)?);
+                println!("{}---", crate::printers::go_yaml::marshal(service)?);
             }
             // Just print the resource
-            let yaml = serde_yaml::to_string(&pod)?;
+            let yaml = crate::printers::go_yaml::marshal(&pod)?;
             print!("{}", yaml);
             return Ok(());
         }

@@ -301,7 +301,7 @@ pub(crate) fn print_value(format: &OutputFormat, value: &Value, out: &mut dyn Wr
         OutputFormat::JsonPathAsJson(e) => {
             write!(out, "{}", evaluate_jsonpath_with(value, e, true)?)?
         }
-        _ => write!(out, "{}", serde_yaml::to_string(value)?)?,
+        _ => write!(out, "{}", crate::printers::go_yaml::marshal(value)?)?,
     }
     Ok(())
 }

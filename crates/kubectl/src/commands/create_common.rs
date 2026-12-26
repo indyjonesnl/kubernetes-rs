@@ -215,7 +215,7 @@ pub fn print_obj_with_operation(obj: &Value, output: &str, operation: &str) -> R
         "yaml" => {
             let mut o = obj.clone();
             omit_managed_fields(&mut o);
-            Ok(serde_yaml::to_string(&o)?)
+            Ok(crate::printers::go_yaml::marshal(&o)?)
         }
         "kyaml" if crate::commands::get::kyaml_enabled() => {
             let mut o = obj.clone();

@@ -115,8 +115,7 @@ pub async fn execute(
 
     match output {
         "json" => println!("{}", serde_json::to_string_pretty(&info)?),
-        // `sigs.k8s.io/yaml` goes through JSON, which sorts the keys.
-        "yaml" => println!("{}", serde_yaml::to_string(&serde_json::to_value(&info)?)?),
+        "yaml" => println!("{}", crate::printers::go_yaml::marshal(&info)?),
         _ => {
             println!("Client Version: {}", info.client_version.git_version);
             println!("Kustomize Version: {}", info.kustomize_version);

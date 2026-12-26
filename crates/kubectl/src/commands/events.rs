@@ -122,7 +122,7 @@ pub async fn execute(
                 "kind": "EventList",
                 "items": sorted,
             });
-            println!("{}", serde_yaml::to_string(&output_list)?);
+            print!("{}", crate::printers::go_yaml::marshal(&output_list)?);
         }
         Some(o)
             if (o == "kyaml" && super::get::kyaml_enabled())

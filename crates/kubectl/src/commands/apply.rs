@@ -464,9 +464,7 @@ pub fn format_output(result: &ApplyResult, options: &ApplyOptions) -> Result<()>
             }
         }
         Some("yaml") => {
-            if let Ok(yaml) = serde_yaml::to_string(&result.response) {
-                print!("{}", yaml);
-            }
+            print!("{}", crate::printers::go_yaml::marshal(&result.response)?);
         }
         Some("name") => {
             println!("{}", result.resource_label());
@@ -1251,7 +1249,7 @@ pub async fn execute_subcommand(
                             // Convert JSON annotation to YAML
                             let parsed: Value = serde_json::from_str(config)
                                 .unwrap_or_else(|_| Value::String(config.to_string()));
-                            println!("{}", serde_yaml::to_string(&parsed)?);
+                            print!("{}", crate::printers::go_yaml::marshal(&parsed)?);
                         }
                     }
                 }
@@ -1323,7 +1321,7 @@ pub async fn execute_subcommand(
 
             // Write to temp file for editing
             let parsed: Value = serde_json::from_str(&current_config)?;
-            let yaml_str = serde_yaml::to_string(&parsed)?;
+            let yaml_str = crate::printers::go_yaml::marshal(&parsed)?;
             // `editor.NewDefaultEditor(editorEnvs())`.
             let editor = Editor::new_default(&["KUBE_EDITOR", "EDITOR"]);
             let directive = get_validation_directive(validate.as_deref().unwrap_or("strict"))?;

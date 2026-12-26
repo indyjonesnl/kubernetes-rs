@@ -103,3 +103,4 @@ mod verbosity;
 mod version_command;
 mod wait_tests;
 mod warnings_as_errors;
+mod yaml_printers;

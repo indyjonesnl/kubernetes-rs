@@ -98,7 +98,7 @@ impl Differ {
 /// YAML into a new file; a missing object leaves an empty file.
 fn print_object(dir: &std::path::Path, name: &str, obj: Option<&Value>) -> Result<()> {
     let data = match obj {
-        Some(o) => serde_yaml::to_string(o)?,
+        Some(o) => crate::printers::go_yaml::marshal(o)?,
         None => String::new(),
     };
     std::fs::write(dir.join(name), data)?;

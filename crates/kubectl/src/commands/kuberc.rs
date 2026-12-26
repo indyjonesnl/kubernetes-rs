@@ -280,7 +280,7 @@ fn save(preference: &Preference, path: &Path, out: &mut dyn Write) -> Result<()>
             .with_context(|| format!("failed to create directory {}", dir.display()))?;
     }
     let data =
-        serde_yaml::to_string(&sorted(preference)?).context("failed to marshal preferences")?;
+        crate::printers::go_yaml::marshal(preference).context("failed to marshal preferences")?;
     std::fs::write(path, data).context("failed to write kuberc file")?;
     writeln!(out, "Updated {}", path.display())?;
     Ok(())

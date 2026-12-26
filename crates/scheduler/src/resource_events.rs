@@ -24,6 +24,7 @@ use crate::queue::dra_hints::ResourceClaimCache;
 use crate::queue::{
     ActionType, ClusterEvent, EventObject, EventResource, PriorityQueue, QueueingHintMapPerProfile,
 };
+use crate::resource_slice_cache::ResourceSliceCache;
 use futures::StreamExt;
 use kubernetes_rs_common::resources::{
     CSIDriver, CSINode, CSIStorageCapacity, DeviceClass, PersistentVolume, PersistentVolumeClaim,
@@ -324,6 +325,7 @@ pub fn add_resource_event_handlers<S: Storage + Send + Sync + 'static>(
     gvk_map: &HashMap<EventResource, ActionType>,
     retry: Duration,
     claims: &ResourceClaimCache,
+    slices: &Arc<ResourceSliceCache>,
     stop: &ShutdownContext,
 ) -> Vec<Arc<AtomicBool>> {
     use EventResource as R;
@@ -443,7 +445,16 @@ pub fn add_resource_event_handlers<S: Storage + Send + Sync + 'static>(
         "/apis/resource.k8s.io/v1/resourceslices",
         retry,
         &syncs,
-        None,
+        Some(Box::new({
+            let slices = Arc::clone(slices);
+            move |slice: &ResourceSlice, deleted| {
+                if deleted {
+                    slices.remove(slice)
+                } else {
+                    slices.insert(slice.clone())
+                }
+            }
+        })),
         stop,
     );
     start_feed::<DeviceClass, S>(

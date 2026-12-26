@@ -5,10 +5,14 @@ use std::collections::HashMap;
 
 use axum::http::StatusCode;
 use axum::response::Response;
+use kubernetes_rs_common::api_errors::{new_forbidden, new_internal_error};
 use kubernetes_rs_common::auth::UserInfo;
+use kubernetes_rs_common::authz::{Decision, RequestAttributes};
 use kubernetes_rs_common::deletion::DeleteOptions;
 use kubernetes_rs_common::{Error, List, Result, Status};
+use kubernetes_rs_storage::corrupt_obj::unsafe_deletion_enabled;
 use kubernetes_rs_validation::metav1::validate_delete_options;
+use kubernetes_rs_validation_base::field::{Error as FieldError, Path};
 
 use super::admission::{Admission, DeleteValidation, OperationOptions};
 use super::rest::{dry_run_param, is_dry_run, respond, respond_object, RequestScope};
@@ -16,6 +20,8 @@ use crate::state::ApiServerState;
 use kubernetes_rs_apiserver_core::list_options::validate_list_options;
 use kubernetes_rs_apiserver_registry::generic::Deleted;
 use kubernetes_rs_apiserver_registry::rest::{zero_delete_options, Object, RequestContext};
+
+const UNSAFE_DELETE_VERB: &str = "unsafe-delete-ignore-read-errors";
 
 /// `DeleteOptions` from the request (delete.go:86-126): a non-empty body is
 /// decoded as `DeleteOptions` and the query string ignored; an empty body
@@ -40,12 +46,16 @@ pub fn decode_delete_options(
                 .get("orphanDependents")
                 .map(|v| kubernetes_rs_common::query::k8s_query_bool(v)),
             dry_run: dry_run_param(params),
+            ignore_store_read_error_with_cluster_breaking_potential: params
+                .get("ignoreStoreReadErrorWithClusterBreakingPotential")
+                .map(|v| kubernetes_rs_common::query::k8s_query_bool(v)),
             ..zero_delete_options()
         }
     };
-    // The AllowUnsafeMalformedObjectDeletion gate is off, so the option is
-    // dropped (delete.go:127-129).
-    options.ignore_store_read_error_with_cluster_breaking_potential = None;
+    // delete.go:128-130: without the gate the option is dropped.
+    if !unsafe_deletion_enabled() {
+        options.ignore_store_read_error_with_cluster_breaking_potential = None;
+    }
 
     let errs = validate_delete_options(&options);
     if !errs.is_empty() {
@@ -77,6 +87,47 @@ fn log_delete_options<T: Object>(scope: &RequestScope<T>, options: &DeleteOption
             ),
             scope.subresource,
         );
+    }
+}
+
+/// Whether the request asks for the unsafe delete of a corrupt object. The
+/// option is only kept with the gate on.
+fn unsafe_delete_requested(options: &DeleteOptions) -> bool {
+    options.ignore_store_read_error_with_cluster_breaking_potential == Some(true)
+}
+
+/// `authorizeUnsafeDelete` (delete.go:352-425): on top of `delete`, the user
+/// needs `unsafe-delete-ignore-read-errors` on the object.
+async fn authorize_unsafe_delete<T: Object>(
+    state: &ApiServerState,
+    scope: &RequestScope<T>,
+    user: &UserInfo,
+    namespace: Option<&str>,
+    name: &str,
+) -> Result<()> {
+    let resource = &scope.resource;
+    let forbidden = |err: &str| new_forbidden(&resource.group, &resource.resource, name, err);
+    if scope.subresource.is_some() {
+        return Err(forbidden(
+            "ignoreStoreReadErrorWithClusterBreakingPotential delete option is not allowed \
+             on a subresource or non-resource request",
+        ));
+    }
+    let mut attrs = RequestAttributes::new(user.clone(), UNSAFE_DELETE_VERB, &resource.resource)
+        .with_api_group(resource.group.clone())
+        .with_api_version(resource.version.clone())
+        .with_name(name);
+    if let Some(ns) = namespace {
+        attrs = attrs.with_namespace(ns);
+    }
+    match state.authorizer.authorize(&attrs).await {
+        Ok(Decision::Allow) => Ok(()),
+        Ok(Decision::Deny(reason)) => Err(forbidden(&format!(
+            "not permitted to do \"{UNSAFE_DELETE_VERB}\", reason: {reason}"
+        ))),
+        Err(e) => Err(forbidden(&format!(
+            "error while checking permission for \"{UNSAFE_DELETE_VERB}\", {e}"
+        ))),
     }
 }
 
@@ -113,10 +164,30 @@ pub async fn delete_resource<T: Object>(
         admission: &admission,
     };
     let orphan_dependents = options.orphan_dependents;
-    let (result, deleted) = scope
-        .store
-        .delete(&ctx, name, Some(&validation), options)
-        .await?;
+    let (result, deleted) = if unsafe_delete_requested(&options) {
+        // delete.go:140-163. The audit event shows the attempt, allowed or
+        // not.
+        kubernetes_rs_apiserver_core::audit::add_audit_annotation(
+            "apiserver.k8s.io/unsafe-delete-ignore-read-error",
+            "",
+        );
+        if !scope.store.has_corrupt_object_deleter() {
+            return Err(new_internal_error(
+                "no unsafe deleter provided, can not honor \
+                 ignoreStoreReadErrorWithClusterBreakingPotential",
+            ));
+        }
+        authorize_unsafe_delete(state, scope, user, namespace, name).await?;
+        scope
+            .store
+            .delete_corrupt_object(&ctx, name, Some(&validation), options)
+            .await?
+    } else {
+        scope
+            .store
+            .delete(&ctx, name, Some(&validation), options)
+            .await?
+    };
 
     // delete.go:170-179: 202 only for a cascading delete that did not
     // complete.
@@ -127,7 +198,13 @@ pub async fn delete_resource<T: Object>(
     };
     Ok(match result {
         Deleted::Object(obj) => respond_object(scope, status, &obj, &ctx),
-        Deleted::Status(details) => {
+        Deleted::Status(mut details) => {
+            // delete.go:183-193: a deleter with no object to return gets the
+            // request's name and kind.
+            if details.name.is_none() && details.kind.is_none() {
+                details.name = Some(name.to_string());
+                details.kind = Some(scope.kind.kind.clone());
+            }
             let mut body = Status::success();
             body.details = Some(details);
             respond(status, &body, &ctx)
@@ -160,6 +237,15 @@ pub async fn delete_collection<T: Object>(
     super::rest::check_body_limit(body, super::rest::MAX_REQUEST_BODY_BYTES)?;
     let options = decode_delete_options(params, body)?;
     log_delete_options(scope, &options, body);
+    // delete.go:312-320.
+    if unsafe_delete_requested(&options) {
+        let errs = vec![FieldError::invalid(
+            &Path::new("ignoreStoreReadErrorWithClusterBreakingPotential"),
+            true,
+            "is not allowed with DELETECOLLECTION, try again after removing the option",
+        )];
+        return Err(Error::new_invalid("meta.k8s.io", "DeleteOptions", "", errs));
+    }
     let ctx =
         RequestContext::new(namespace).with_group_version(&scope.kind.group, &scope.kind.version);
 

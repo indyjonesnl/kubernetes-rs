@@ -155,15 +155,12 @@ async fn secrets_are_encrypted_in_etcd_and_plaintext_to_callers() {
 /// etcd3/store.go:816-822). Process-wide gate: nextest runs each test in its
 /// own process.
 #[tokio::test]
+#[serial_test::serial]
 async fn untransformable_values_are_collected_and_the_list_reads_on() {
     let Some((_c, ep)) = start().await else {
         return;
     };
-    kubernetes_rs_common::feature_gates::set_from_map(&[(
-        "AllowUnsafeMalformedObjectDeletion".to_string(),
-        true,
-    )])
-    .unwrap();
+    let _gate = crate::unsafe_deletion_gate::enabled();
     let storage = EtcdStorage::new(vec![ep.clone()])
         .await
         .unwrap()
@@ -204,11 +201,6 @@ async fn untransformable_values_are_collected_and_the_list_reads_on() {
             .unwrap()
             .contains("data from the storage is not transformable"));
     }
-    kubernetes_rs_common::feature_gates::set_from_map(&[(
-        "AllowUnsafeMalformedObjectDeletion".to_string(),
-        false,
-    )])
-    .unwrap();
 }
 
 #[tokio::test]

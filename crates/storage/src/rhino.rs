@@ -8,10 +8,11 @@
 
 use crate::busy::{map_backend_error, retry_busy, RetryPolicy};
 use crate::concurrency;
+use crate::corrupt_obj::{get_error, Corruption};
 use crate::{Storage, WatchEvent, WatchStream};
 use async_trait::async_trait;
 use kubernetes_rs_common::{authz::AuthzStorage, Error, Result};
-use rhino::backend::Backend;
+use rhino::backend::{Backend, BackendError};
 #[cfg(feature = "redis")]
 use rhino::{RedisBackend, RedisConfig};
 #[cfg(feature = "sqlite")]
@@ -36,10 +37,6 @@ pub struct RhinoStorage<B: Backend> {
     /// hold the encoded value.
     pub sizes: Arc<crate::size_estimator::SizeEstimator>,
 }
-
-/// Bound on guard-miss retries in `delete_with_preconditions`
-/// (mirrors `etcd::GUARANTEED_UPDATE_ATTEMPTS`).
-const DELETE_PRECONDITION_ATTEMPTS: usize = 5;
 
 #[cfg(feature = "sqlite")]
 impl RhinoStorage<SqliteBackend> {
@@ -437,14 +434,24 @@ impl<B: Backend + Send + Sync + 'static> Storage for RhinoStorage<B> {
             self.backend.get(key, "", 1, 0, false)
         })
         .await
-        .map_err(|e| map_backend_error(key, "get", "get resource", &e))?;
+        .map_err(|e| {
+            let untransformable = matches!(&e, BackendError::Internal(m)
+                if m.starts_with("failed to decode "));
+            let err = map_backend_error(key, "get", "get resource", &e);
+            if untransformable {
+                get_error(key, Corruption::Untransformable, err)
+            } else {
+                err
+            }
+        })?;
 
         match kv {
             Some(kv) => {
                 self.sizes.update_key(key, kv.value.len(), kv.mod_revision);
-                let json = crate::codec::decode_value(&kv.value)?;
+                let corrupt = |e| get_error(key, Corruption::Undecodable(kv.mod_revision), e);
+                let json = crate::codec::decode_value(&kv.value).map_err(corrupt)?;
                 let json_with_rv = Self::inject_resource_version(&json, kv.mod_revision);
-                serde_json::from_str(&json_with_rv).map_err(Error::Serialization)
+                serde_json::from_str(&json_with_rv).map_err(|e| corrupt(Error::Serialization(e)))
             }
             None => Err(Error::NotFound(key.to_string())),
         }
@@ -635,7 +642,8 @@ impl<B: Backend + Send + Sync + 'static> Storage for RhinoStorage<B> {
         .await
         .map_err(|e| map_backend_error(key, "get", "get resource", &e))?;
         let mut current = kv.ok_or_else(|| Error::NotFound(key.to_string()))?;
-        for _ in 0..DELETE_PRECONDITION_ATTEMPTS {
+        // `conditionalDelete` retries for as long as writers move the key.
+        loop {
             let json = crate::codec::decode_value(&current.value)?;
             let obj: serde_json::Value =
                 serde_json::from_str(&Self::inject_resource_version(&json, current.mod_revision))
@@ -646,10 +654,6 @@ impl<B: Backend + Send + Sync + 'static> Storage for RhinoStorage<B> {
                 Err(moved) => current = moved,
             }
         }
-        Err(Error::Conflict(format!(
-            "failed to delete {} after {} attempts: concurrent writers keep moving the revision",
-            key, DELETE_PRECONDITION_ATTEMPTS
-        )))
     }
 
     async fn list<T>(&self, prefix: &str) -> Result<Vec<T>>

@@ -404,7 +404,13 @@ impl Storage for MemoryStorage {
             .get(key)
             .ok_or_else(|| Error::NotFound(key.to_string()))?;
 
-        Ok(serde_json::from_str(value)?)
+        serde_json::from_str(value).map_err(|e| {
+            crate::corrupt_obj::get_error(
+                key,
+                crate::corrupt_obj::Corruption::Undecodable(0),
+                e.into(),
+            )
+        })
     }
 
     async fn update<T>(&self, key: &str, value: &T) -> Result<T>

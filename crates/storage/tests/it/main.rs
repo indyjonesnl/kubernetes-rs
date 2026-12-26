@@ -64,6 +64,7 @@ mod storage_codec_test;
 mod storage_media_type_backend_test;
 mod storageclass_handler_test;
 mod strategic_merge_applier_reachable;
+mod unsafe_deletion_gate;
 mod update_status_test;
 mod volumeattachment_handler_test;
 mod volumesnapshot_handler_test;

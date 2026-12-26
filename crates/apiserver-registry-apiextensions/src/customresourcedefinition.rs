@@ -1331,6 +1331,22 @@ impl RestStorage<CustomResourceDefinition> for CrdRest {
         Ok((updated, created))
     }
 
+    fn has_corrupt_object_deleter(&self) -> bool {
+        true
+    }
+
+    async fn delete_corrupt_object(
+        &self,
+        ctx: &RequestContext,
+        name: &str,
+        delete_validation: Option<&dyn ValidateObject<CustomResourceDefinition>>,
+        options: DeleteOptions,
+    ) -> Result<(Deleted<CustomResourceDefinition>, bool)> {
+        self.store
+            .delete_corrupt_object(ctx, name, delete_validation, options)
+            .await
+    }
+
     /// `REST.Delete` (etcd.go:84-176).
     async fn delete(
         &self,

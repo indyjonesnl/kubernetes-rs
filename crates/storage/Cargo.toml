@@ -51,6 +51,7 @@ rand = "0.9"
 rustls.workspace = true
 
 [dev-dependencies]
+serial_test = { workspace = true }
 # Paused-clock tests of the etcd compactor loops (`start_paused`).
 tokio = { workspace = true, features = ["test-util"] }
 # `testcontainers` spins up real etcd via Docker so the etcd backend tests

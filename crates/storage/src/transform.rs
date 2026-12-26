@@ -400,9 +400,38 @@ mod backend {
         }
 
         async fn delete(&self, key: &str, revision: i64) -> Result<(i64, Option<KeyValue>, bool)> {
-            let (rev, mut prev, ok) = self.inner.delete(key, revision).await?;
-            Self::decode_opt(&self.handle, &mut prev)?;
-            Ok((rev, prev, ok))
+            if crate::corrupt_obj::store_read_error_ignored() {
+                let (rev, mut prev, ok) = self.inner.delete(key, revision).await?;
+                // An unsafe delete removes values no transformer can read:
+                // hand those on empty rather than fail a delete that happened.
+                if Self::decode_opt(&self.handle, &mut prev).is_err() {
+                    if let Some(kv) = prev.as_mut() {
+                        kv.value.clear();
+                    }
+                }
+                return Ok((rev, prev, ok));
+            }
+            // `conditionalDelete` (etcd3/store.go:361-453): `getState`
+            // transforms the value before `OptimisticDelete` removes exactly
+            // the revision read, so an unreadable value is never removed. It
+            // retries for as long as writers move the key; the request context
+            // bounds it (`cancellable`).
+            loop {
+                let (rev, mut current) = self.inner.get(key, "", 0, 0, false).await?;
+                let Some(read) = current.as_ref().map(|kv| kv.mod_revision) else {
+                    return Ok((rev, None, false));
+                };
+                Self::decode_opt(&self.handle, &mut current)?;
+                if revision != 0 && revision != read {
+                    return Ok((rev, current, false));
+                }
+                let (rev, mut prev, ok) = self.inner.delete(key, read).await?;
+                if ok {
+                    Self::decode_opt(&self.handle, &mut prev)?;
+                    return Ok((rev, prev, ok));
+                }
+                // A writer moved the key: read the new value and go again.
+            }
         }
 
         async fn delete_prefix(&self, prefix: &str) -> Result<(i64, i64, Vec<KeyValue>)> {

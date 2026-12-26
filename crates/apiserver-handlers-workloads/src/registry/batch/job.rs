@@ -354,6 +354,22 @@ impl RestStorage<Job> for JobRest {
         .await
     }
 
+    fn has_corrupt_object_deleter(&self) -> bool {
+        true
+    }
+
+    async fn delete_corrupt_object(
+        &self,
+        ctx: &RequestContext,
+        name: &str,
+        delete_validation: Option<&dyn ValidateObject<Job>>,
+        options: DeleteOptions,
+    ) -> Result<(Deleted<Job>, bool)> {
+        self.store
+            .delete_corrupt_object(ctx, name, delete_validation, options)
+            .await
+    }
+
     async fn delete(
         &self,
         ctx: &RequestContext,

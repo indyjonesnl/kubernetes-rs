@@ -19,12 +19,14 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 
+use kubernetes_rs_common::api_errors::new_internal_error;
 pub use kubernetes_rs_common::deletion::mark_as_deleting;
 use kubernetes_rs_common::deletion::{
     deletion_finalizers_for_garbage_collection, DeleteOptions, Preconditions,
 };
 use kubernetes_rs_common::types::{ObjectMeta, StatusDetails};
 use kubernetes_rs_common::{Error, Result};
+use kubernetes_rs_storage::corrupt_obj::{self, Corruption};
 use kubernetes_rs_storage::{build_key, Preconditions as StoragePreconditions, Storage};
 use kubernetes_rs_validation::objectmeta::is_valid_path_segment_name;
 use kubernetes_rs_validation_base::field::{Error as FieldError, Path};
@@ -494,7 +496,17 @@ impl<T: Object, S: Storage> Store<T, S> {
         };
         let mut value: serde_json::Value = self.storage.get(key).await?;
         repair(&mut value);
-        serde_json::from_value(value).map_err(Error::Serialization)
+        let revision = value["metadata"]["resourceVersion"]
+            .as_str()
+            .and_then(|rv| rv.parse().ok())
+            .unwrap_or_default();
+        serde_json::from_value(value).map_err(|e| {
+            corrupt_obj::get_error(
+                key,
+                Corruption::Undecodable(revision),
+                Error::Serialization(e),
+            )
+        })
     }
 
     /// `storage.list`, decoded the way [`Store::read`] decodes.
@@ -1335,6 +1347,65 @@ impl<T: Object, S: Storage> Store<T, S> {
         }
     }
 
+    /// `corruptObjectDeleter.Delete`
+    /// (registry/generic/registry/corrupt_obj_deleter.go): the unsafe delete
+    /// of an object the store cannot read. It skips preconditions, delete
+    /// validation, finalizers and `AfterDelete`.
+    pub async fn delete_corrupt_object(
+        &self,
+        ctx: &RequestContext,
+        name: &str,
+        delete_validation: Option<&dyn ValidateObject<T>>,
+        options: DeleteOptions,
+    ) -> Result<(Deleted<T>, bool)> {
+        if options.ignore_store_read_error_with_cluster_breaking_potential != Some(true) {
+            return Err(new_internal_error(
+                "initialization error, expected normal deletion flow to be used",
+            ));
+        }
+        let key = self.key_func(ctx, name)?;
+        match self.read(&key).await {
+            Err(e) if corrupt_obj::is_corrupt_object(&e) => {}
+            _ => {
+                let resource = &self.qualified_resource;
+                let errs = vec![FieldError::invalid(
+                    &Path::new("ignoreStoreReadErrorWithClusterBreakingPotential"),
+                    true,
+                    "is exclusively used to delete corrupt object(s), try again by removing this option",
+                )];
+                return Err(Error::new_invalid(
+                    &resource.group,
+                    &resource.resource,
+                    name,
+                    errs,
+                ));
+            }
+        }
+        // Try the normal deletion anyway; it is expected to fail.
+        match self.delete(ctx, name, delete_validation, options).await {
+            Ok(deleted) => return Ok(deleted),
+            Err(e) if !corrupt_obj::is_corrupt_object(&e) => return Err(e),
+            Err(_) => {}
+        }
+        tracing::info!("Going to perform unsafe object deletion of {key}");
+        // There is no readable object to return, hence a `Status`.
+        let status = Deleted::Status(StatusDetails {
+            name: None,
+            group: None,
+            kind: None,
+            uid: None,
+            causes: None,
+            retry_after_seconds: None,
+        });
+        // `storage.DeleteOptions{IgnoreStoreReadError: true}`
+        // (corrupt_obj_deleter.go:109).
+        match corrupt_obj::ignoring_store_read_error(self.storage.delete(&key)).await {
+            Ok(()) => Ok((status, true)),
+            Err(e) if e.is_not_found() => Ok((status, false)),
+            Err(e) => Err(self.interpret_delete_error(e, name)),
+        }
+    }
+
     /// `updateForGracefulDeletionAndFinalizers` (store.go:1031-1128).
     #[allow(clippy::too_many_arguments)]
     async fn update_for_graceful_deletion_and_finalizers(
@@ -1869,6 +1940,20 @@ impl<T: Object, S: Storage + Send + Sync + 'static> crate::rest::RestStorage<T> 
         options: DeleteOptions,
     ) -> Result<(Deleted<T>, bool)> {
         Store::delete(self, ctx, name, delete_validation, options).await
+    }
+
+    fn has_corrupt_object_deleter(&self) -> bool {
+        true
+    }
+
+    async fn delete_corrupt_object(
+        &self,
+        ctx: &RequestContext,
+        name: &str,
+        delete_validation: Option<&dyn ValidateObject<T>>,
+        options: DeleteOptions,
+    ) -> Result<(Deleted<T>, bool)> {
+        Store::delete_corrupt_object(self, ctx, name, delete_validation, options).await
     }
 
     /// `Store.DeleteCollection` lists with the request's options, then

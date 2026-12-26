@@ -678,6 +678,10 @@ impl<S: Storage + 'static> DeploymentController<S> {
             .map(|s| s.strategy_type == "RollingUpdate")
             .unwrap_or(true); // Default strategy is RollingUpdate
 
+        if !is_rolling_update {
+            return self.rollout_recreate(deployment, &owned_replicasets).await;
+        }
+
         let max_surge = max_surge(deployment);
         let max_unavailable = max_unavailable(deployment);
 
@@ -714,7 +718,7 @@ impl<S: Storage + 'static> DeploymentController<S> {
                 return self.update_deployment_status(deployment).await;
             }
 
-            if is_rolling_update && active_replicas < desired_replicas && old_rs_total > 0 {
+            if active_replicas < desired_replicas && old_rs_total > 0 {
                 // Rolling update in progress: gradually scale new RS up and old RS down.
                 // K8s ref: pkg/controller/deployment/rolling.go — rolloutRolling()
                 //
@@ -782,40 +786,21 @@ impl<S: Storage + 'static> DeploymentController<S> {
                 }
 
                 // Scale down old ReplicaSets.
-                if is_rolling_update {
-                    // active >= desired: the new RS is at full count. Use the
-                    // same availability-gated two-phase reconcileOldReplicaSets
-                    // as the active<desired path, so old pods are never drained
-                    // below minAvailable while the new RS is still inside its
-                    // minReadySeconds window (conformance "deployment should
-                    // support rollover").
-                    self.reconcile_old_replicasets(
-                        deployment,
-                        &owned_replicasets,
-                        &active_name,
-                        desired_replicas,
-                        desired_replicas,
-                        max_unavailable,
-                    )
-                    .await?;
-                } else {
-                    // Recreate / non-rolling: once the new RS is fully available,
-                    // scale every old ReplicaSet to 0.
-                    let new_rs_available = self
-                        .count_available_pods_for_rs(&active_name, namespace)
-                        .await;
-                    if new_rs_available >= desired_replicas && old_rs_total > 0 {
-                        for rs in owned_replicasets.iter() {
-                            if rs.metadata.name != active_name && rs.spec.replicas > 0 {
-                                info!(
-                                    "Scaling down old ReplicaSet {}/{} to 0 (new RS available={})",
-                                    namespace, rs.metadata.name, new_rs_available
-                                );
-                                self.scale_if_resized(deployment, rs, 0).await?;
-                            }
-                        }
-                    }
-                }
+                // active >= desired: the new RS is at full count. Use the
+                // same availability-gated two-phase reconcileOldReplicaSets
+                // as the active<desired path, so old pods are never drained
+                // below minAvailable while the new RS is still inside its
+                // minReadySeconds window (conformance "deployment should
+                // support rollover").
+                self.reconcile_old_replicasets(
+                    deployment,
+                    &owned_replicasets,
+                    &active_name,
+                    desired_replicas,
+                    desired_replicas,
+                    max_unavailable,
+                )
+                .await?;
             }
         } else {
             // No active ReplicaSet, create one
@@ -824,50 +809,7 @@ impl<S: Storage + 'static> DeploymentController<S> {
                 namespace, deployment.metadata.name
             );
 
-            if !is_rolling_update && old_rs_total > 0 {
-                // Recreate strategy: scale down ALL old RSs to 0 FIRST
-                for rs in owned_replicasets.iter() {
-                    if rs.spec.replicas > 0 {
-                        info!(
-                            "Recreate: scaling down old ReplicaSet {}/{} to 0",
-                            namespace, rs.metadata.name
-                        );
-                        self.scale_if_resized(deployment, rs, 0).await?;
-                    }
-                }
-                // Wait for old pods to actually be gone before creating new RS.
-                // Count non-terminated pods owned by old ReplicaSets.
-                let pods_prefix = build_prefix("pods", Some(namespace));
-                let all_pods: Vec<Pod> = self.storage.list(&pods_prefix).await?;
-                let old_pods_remaining = all_pods
-                    .iter()
-                    .filter(|p| {
-                        p.metadata.deletion_timestamp.is_none()
-                            && p.metadata
-                                .owner_references
-                                .as_ref()
-                                .map(|refs| {
-                                    refs.iter().any(|r| {
-                                        r.kind == "ReplicaSet"
-                                            && owned_replicasets
-                                                .iter()
-                                                .any(|rs| r.uid == rs.metadata.uid)
-                                    })
-                                })
-                                .unwrap_or(false)
-                    })
-                    .count();
-                if old_pods_remaining > 0 {
-                    debug!(
-                        "Recreate: waiting for {} old pods to terminate before creating new RS",
-                        old_pods_remaining
-                    );
-                    // Don't create new RS yet — wait for next reconcile cycle
-                } else {
-                    // All old pods gone — create new RS at full desired count
-                    self.create_replicaset(deployment).await?;
-                }
-            } else if is_rolling_update && old_rs_total > 0 {
+            if old_rs_total > 0 {
                 // Start the rolling update: create new RS.
                 // K8s ref: pkg/controller/deployment/rolling.go — rolloutRolling()
                 //          pkg/controller/deployment/util/deployment_util.go — NewRSNewReplicas()
@@ -1075,7 +1017,10 @@ impl<S: Storage + 'static> DeploymentController<S> {
         matches
     }
 
-    async fn create_replicaset(&self, deployment: &Deployment) -> kubernetes_rs_common::Result<()> {
+    pub(crate) async fn create_replicaset(
+        &self,
+        deployment: &Deployment,
+    ) -> kubernetes_rs_common::Result<()> {
         self.create_replicaset_with_replicas(deployment, deployment.spec.replicas.unwrap_or(1))
             .await
     }
@@ -1497,34 +1442,6 @@ impl<S: Storage + 'static> DeploymentController<S> {
                     },
                     None => false,
                 }
-            })
-            .count() as i32
-    }
-
-    async fn count_available_pods_for_rs(&self, rs_name: &str, namespace: &str) -> i32 {
-        let pod_prefix = build_prefix("pods", Some(namespace));
-        let pods: Vec<Pod> = self.storage.list(&pod_prefix).await.unwrap_or_default();
-        pods.iter()
-            .filter(|pod| {
-                // Pod must be owned by this RS
-                let owned = pod
-                    .metadata
-                    .owner_references
-                    .as_ref()
-                    .map(|refs| refs.iter().any(|r| r.name == rs_name))
-                    .unwrap_or(false);
-                if !owned {
-                    return false;
-                }
-                // Pod must be Ready
-                pod.status
-                    .as_ref()
-                    .and_then(|s| s.conditions.as_ref())
-                    .map(|c| {
-                        c.iter()
-                            .any(|cond| cond.condition_type == "Ready" && cond.status == "True")
-                    })
-                    .unwrap_or(false)
             })
             .count() as i32
     }

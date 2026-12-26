@@ -333,12 +333,23 @@ async fn backend(client: &ApiClient, namespace: &str, name: &str) -> Backend {
     Ok((slices, service))
 }
 
-/// Go interpolates `StatusError.Error()`, the bare `Status.Message`.
-/// The server's own `Status.Message`, as `err.Error()` upstream.
+/// The server's own `Status.Message`, which is what Go's `%v` of a
+/// `StatusError` prints: the client's `StandardErrorMessage` text undone.
 pub(crate) fn status_message(rendered: &str) -> String {
+    if let Some(message) = rendered
+        .strip_prefix("error: You must be logged in to the server (")
+        .and_then(|rest| rest.strip_suffix(')'))
+    {
+        return message.to_string();
+    }
     rendered
-        .strip_prefix("Error from server (")
-        .and_then(|rest| rest.split_once("): "))
-        .map_or(rendered, |(_, message)| message)
+        .strip_prefix("Error from server: ")
+        .or_else(|| {
+            rendered
+                .strip_prefix("Error from server (")
+                .and_then(|rest| rest.split_once("): "))
+                .map(|(_, message)| message)
+        })
+        .unwrap_or(rendered)
         .to_string()
 }

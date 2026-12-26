@@ -50,7 +50,7 @@ mod tests {
             scale_down: None,
         };
         assert_eq!(
-            convert_with_behavior_rate(2, 17, 1, 20, &b, &(vec![], vec![]), now()),
+            convert_with_behavior_rate(2, 17, 1, 20, &b, &(vec![], vec![]), now()).0,
             4
         );
     }
@@ -63,7 +63,7 @@ mod tests {
             scale_down: None,
         };
         assert_eq!(
-            convert_with_behavior_rate(10, 50, 1, 100, &b, &(vec![], vec![]), now()),
+            convert_with_behavior_rate(10, 50, 1, 100, &b, &(vec![], vec![]), now()).0,
             20
         );
     }
@@ -76,7 +76,7 @@ mod tests {
             scale_down: None,
         };
         assert_eq!(
-            convert_with_behavior_rate(4, 100, 1, 100, &b, &(vec![], vec![]), now()),
+            convert_with_behavior_rate(4, 100, 1, 100, &b, &(vec![], vec![]), now()).0,
             8
         );
     }
@@ -88,7 +88,7 @@ mod tests {
             scale_down: None,
         };
         assert_eq!(
-            convert_with_behavior_rate(4, 100, 1, 100, &b, &(vec![], vec![]), now()),
+            convert_with_behavior_rate(4, 100, 1, 100, &b, &(vec![], vec![]), now()).0,
             5
         );
     }
@@ -101,7 +101,7 @@ mod tests {
         };
         // limit == current → capped to current.
         assert_eq!(
-            convert_with_behavior_rate(3, 17, 1, 20, &b, &(vec![], vec![]), now()),
+            convert_with_behavior_rate(3, 17, 1, 20, &b, &(vec![], vec![]), now()).0,
             3
         );
     }
@@ -119,7 +119,7 @@ mod tests {
             at: now() - Duration::seconds(10),
         }];
         assert_eq!(
-            convert_with_behavior_rate(4, 17, 1, 20, &b, &(up, vec![]), now()),
+            convert_with_behavior_rate(4, 17, 1, 20, &b, &(up, vec![]), now()).0,
             4
         );
     }
@@ -132,7 +132,7 @@ mod tests {
             scale_down: Some(rules("Max", vec![pods(3, 60)])),
         };
         assert_eq!(
-            convert_with_behavior_rate(10, 1, 1, 20, &b, &(vec![], vec![]), now()),
+            convert_with_behavior_rate(10, 1, 1, 20, &b, &(vec![], vec![]), now()).0,
             7
         );
     }
@@ -190,5 +190,21 @@ mod tests {
         let recs = store.snapshot("ns/h");
         assert_eq!(recs.len(), 1, "stale recommendation pruned: {recs:?}");
         assert_eq!(recs[0].1, 2);
+    }
+}
+
+/// Upstream `TestConvertDesiredReplicasWithRules` (horizontal_test.go:3941).
+#[test]
+fn convert_with_rules_bounds_and_reasons() {
+    use kubernetes_rs_controller_hpa::hpa_behavior::convert_with_rules;
+    for (current, desired, min, max, expected) in [
+        (5, 7, 3, 8, (7, "DesiredWithinRange")),
+        (3, 1, 2, 8, (2, "TooFewReplicas")),
+        (1, 0, 0, 10, (0, "DesiredWithinRange")),
+        (20, 1000, 1, 10, (10, "TooManyReplicas")),
+        (3, 1000, 1, 2000, (6, "ScaleUpLimit")),
+    ] {
+        let (replicas, reason, _) = convert_with_rules(current, desired, min, max);
+        assert_eq!((replicas, reason), expected, "{current} -> {desired}");
     }
 }

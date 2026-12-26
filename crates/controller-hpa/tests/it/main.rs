@@ -2,6 +2,7 @@
 #![allow(non_snake_case)]
 mod hpa;
 mod hpa_behavior;
+mod hpa_conditions;
 mod hpa_events;
 mod hpa_metrics_client;
 mod hpa_monitor;

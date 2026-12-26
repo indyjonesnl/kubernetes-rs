@@ -125,10 +125,61 @@ fn scale_down_limit(
     result
 }
 
+/// The normalized count, with the `ScalingLimited` reason and message.
+pub type Converted = (i32, &'static str, &'static str);
+
+const SCALE_UP_LIMIT: (&str, &str) = (
+    "ScaleUpLimit",
+    "the desired replica count is increasing faster than the maximum scale rate",
+);
+const SCALE_DOWN_LIMIT: (&str, &str) = (
+    "ScaleDownLimit",
+    "the desired replica count is decreasing faster than the maximum scale rate",
+);
+const TOO_MANY_REPLICAS: (&str, &str) = (
+    "TooManyReplicas",
+    "the desired replica count is more than the maximum replica count",
+);
+const TOO_FEW_REPLICAS: (&str, &str) = (
+    "TooFewReplicas",
+    "the desired replica count is less than the minimum replica count",
+);
+const DESIRED_WITHIN_RANGE: (&str, &str) = (
+    "DesiredWithinRange",
+    "the desired count is within the acceptable range",
+);
+
+fn converted(replicas: i32, (reason, message): (&'static str, &'static str)) -> Converted {
+    (replicas, reason, message)
+}
+
+/// Upstream `convertDesiredReplicasWithRules` (horizontal.go:1268-1299), the
+/// path used when the HPA has no `spec.behavior`: within min/max, and at most
+/// `calculateScaleUpLimit` = max(2 * current, 4) in one step.
+pub fn convert_with_rules(
+    current: i32,
+    desired: i32,
+    min_replicas: i32,
+    max_replicas: i32,
+) -> Converted {
+    let scale_up_limit = current.saturating_mul(2).max(4);
+    let (max_allowed, limit) = if max_replicas > scale_up_limit {
+        (scale_up_limit, SCALE_UP_LIMIT)
+    } else {
+        (max_replicas, TOO_MANY_REPLICAS)
+    };
+    if desired < min_replicas {
+        converted(min_replicas, TOO_FEW_REPLICAS)
+    } else if desired > max_allowed {
+        converted(max_allowed, limit)
+    } else {
+        converted(desired, DESIRED_WITHIN_RANGE)
+    }
+}
+
 /// Upstream `convertDesiredReplicasWithBehaviorRate`: rate-limit `desired`
-/// against `current` per the behavior policies and bound by min/max. Returns
-/// the metric-driven `desired` unchanged when no rule constrains it (the caller
-/// still applies the overall min/max clamp).
+/// against `current` per the behavior policies and bound by min/max. A
+/// direction without rules is not rate-limited.
 pub fn convert_with_behavior_rate(
     current: i32,
     desired: i32,
@@ -137,33 +188,35 @@ pub fn convert_with_behavior_rate(
     behavior: &HorizontalPodAutoscalerBehavior,
     events: &DirectionEvents,
     now: DateTime<Utc>,
-) -> i32 {
+) -> Converted {
     let (up, down) = (events.0.as_slice(), events.1.as_slice());
     if desired > current {
-        if let Some(rules) = behavior.scale_up.as_ref() {
-            let mut limit = scale_up_limit(current, up, down, rules, now);
-            // Don't scale up until the in-window events age out.
-            if limit < current {
-                limit = current;
-            }
-            let max_allowed = max_replicas.min(limit);
-            if desired > max_allowed {
-                return max_allowed;
-            }
+        // Don't scale up until the in-window events age out.
+        let limit = behavior
+            .scale_up
+            .as_ref()
+            .map(|rules| scale_up_limit(current, up, down, rules, now).max(current));
+        let (max_allowed, limit) = match limit {
+            Some(limit) if max_replicas > limit => (limit, SCALE_UP_LIMIT),
+            _ => (max_replicas, TOO_MANY_REPLICAS),
+        };
+        if desired > max_allowed {
+            return converted(max_allowed, limit);
         }
     } else if desired < current {
-        if let Some(rules) = behavior.scale_down.as_ref() {
-            let mut limit = scale_down_limit(current, up, down, rules, now);
-            if limit > current {
-                limit = current;
-            }
-            let min_allowed = min_replicas.max(limit);
-            if desired < min_allowed {
-                return min_allowed;
-            }
+        let limit = behavior
+            .scale_down
+            .as_ref()
+            .map(|rules| scale_down_limit(current, up, down, rules, now).min(current));
+        let (min_allowed, limit) = match limit {
+            Some(limit) if min_replicas < limit => (limit, SCALE_DOWN_LIMIT),
+            _ => (min_replicas, TOO_FEW_REPLICAS),
+        };
+        if desired < min_allowed {
+            return converted(min_allowed, limit);
         }
     }
-    desired
+    converted(desired, DESIRED_WITHIN_RANGE)
 }
 
 /// Per-HPA history of recent scale events, feeding the period windows. Mirrors

@@ -838,6 +838,33 @@ impl Storage for ApiStorage {
         Ok(Some(found))
     }
 
+    async fn kind_mapping(
+        &self,
+        group: &str,
+        version: &str,
+        kind: &str,
+    ) -> Result<Option<(String, bool)>> {
+        let root = if group.is_empty() {
+            format!("/api/{version}")
+        } else {
+            format!("/apis/{group}/{version}")
+        };
+        let list: Value = match self.reader().get(&root).await {
+            Ok(list) => list,
+            Err(GetError::NotFound(_)) => return Ok(None),
+            Err(e) => return Err(map_get_err(e)),
+        };
+        let found = list["resources"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|r| r["kind"] == kind && r["name"].as_str().is_some_and(|n| !n.contains('/')));
+        Ok(found.and_then(|r| {
+            let plural = r["name"].as_str()?.to_string();
+            Some((plural, r["namespaced"] == true))
+        }))
+    }
+
     /// The `DiscoveryRESTMapper`'s `RESTMappings` (restmapper/discovery.go):
     /// every version of the group that serves the kind, preferred first.
     async fn scale_mappings(&self, group: &str, kind: &str) -> Result<Vec<ScaleResource>> {

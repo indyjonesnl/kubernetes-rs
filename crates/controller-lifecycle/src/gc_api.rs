@@ -16,6 +16,8 @@
 //! The REST mapper is `kubernetes_rs_discovery::restmapper`, a port of
 //! `restmapper.NewDiscoveryRESTMapper`, over this server's discovery tables
 //! plus the established CRDs, so a custom resource is mapped once its CRD is.
+//! A kind they do not hold, an aggregated API's, is looked up in the
+//! api-server's discovery where storage has one.
 
 use crate::gc_graph::ObjectReference;
 use crate::gc_workers::{ApiError, GcApi, GcError, PatchType, Preconditions, Propagation};
@@ -79,26 +81,48 @@ impl<S: Storage + 'static> StorageGcApi<S> {
             })
     }
 
+    /// The storage segment of the kind's resource, and its scope: from the
+    /// mapper, else from the api-server's discovery, which has the aggregated
+    /// APIs' kinds.
+    async fn resource(&self, api_version: &str, kind: &str) -> Result<(String, Scope), GcError> {
+        let unmapped = match self.mapping(api_version, kind) {
+            Ok(m) => {
+                let segment = storage_resource(&m.resource.group, &m.resource.resource);
+                return Ok((segment, m.scope));
+            }
+            Err(e) => e,
+        };
+        let (group, version) = split_api_version(api_version);
+        match self.storage.kind_mapping(group, version, kind).await {
+            Ok(Some((plural, namespaced))) => {
+                let scope = if namespaced {
+                    Scope::Namespace
+                } else {
+                    Scope::Root
+                };
+                Ok((storage_resource(group, &plural), scope))
+            }
+            Ok(None) | Err(_) => Err(unmapped),
+        }
+    }
+
     /// The storage key of one object.
-    fn key(
+    async fn key(
         &self,
         api_version: &str,
         kind: &str,
         namespace: &str,
         name: &str,
     ) -> Result<String, ApiError> {
-        let m = self
-            .mapping(api_version, kind)
+        let (resource, scope) = self
+            .resource(api_version, kind)
+            .await
             .map_err(|e| ApiError::Other(e.to_string()))?;
-        let namespace = match m.scope {
+        let namespace = match scope {
             Scope::Namespace => Some(namespace),
             Scope::Root => None,
         };
-        Ok(build_key(
-            &storage_resource(&m.resource.group, &m.resource.resource),
-            namespace,
-            name,
-        ))
+        Ok(build_key(&resource, namespace, name))
     }
 }
 
@@ -135,7 +159,7 @@ fn object_meta(obj: &Value) -> Result<ObjectMeta, ApiError> {
 #[async_trait::async_trait]
 impl<S: Storage + 'static> GcApi for StorageGcApi<S> {
     async fn is_namespaced(&self, api_version: &str, kind: &str) -> Result<bool, GcError> {
-        Ok(self.mapping(api_version, kind)?.scope == Scope::Namespace)
+        Ok(self.resource(api_version, kind).await?.1 == Scope::Namespace)
     }
 
     /// The metadata client's GET. The namespaced-owner check of upstream's
@@ -150,7 +174,7 @@ impl<S: Storage + 'static> GcApi for StorageGcApi<S> {
         namespace: &str,
         name: &str,
     ) -> Result<ObjectMeta, ApiError> {
-        let key = self.key(api_version, kind, namespace, name)?;
+        let key = self.key(api_version, kind, namespace, name).await?;
         let obj: Value = self.storage.get(&key).await.map_err(api_error)?;
         object_meta(&obj)
     }
@@ -162,7 +186,9 @@ impl<S: Storage + 'static> GcApi for StorageGcApi<S> {
         preconditions: Preconditions,
         policy: Option<Propagation>,
     ) -> Result<(), ApiError> {
-        let key = self.key(&id.api_version, &id.kind, namespace, &id.name)?;
+        let key = self
+            .key(&id.api_version, &id.kind, namespace, &id.name)
+            .await?;
         let preconditions = StoragePreconditions {
             uid: (!preconditions.uid.is_empty()).then_some(preconditions.uid),
             resource_version: preconditions.resource_version,
@@ -185,7 +211,9 @@ impl<S: Storage + 'static> GcApi for StorageGcApi<S> {
         patch: Value,
         patch_type: PatchType,
     ) -> Result<ObjectMeta, ApiError> {
-        let key = self.key(&id.api_version, &id.kind, namespace, &id.name)?;
+        let key = self
+            .key(&id.api_version, &id.kind, namespace, &id.name)
+            .await?;
         let patch_type = match patch_type {
             PatchType::StrategicMerge => ServerPatchType::StrategicMergePatch,
             PatchType::Merge => ServerPatchType::JsonMergePatch,

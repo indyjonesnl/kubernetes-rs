@@ -41,11 +41,20 @@ async fn spawn_server() -> (String, mpsc::UnboundedReceiver<String>) {
                     {
                         WIDGET_CRDS
                     }
+                    "/api/v1" => {
+                        r#"{"resources":[{"name":"pods","namespaced":true,"verbs":["delete","list","watch"]}]}"#
+                    }
+                    "/apis/apps/v1" => {
+                        r#"{"resources":[{"name":"deployments","namespaced":true,"verbs":["delete","list","watch"]},{"name":"replicasets","namespaced":true,"verbs":["delete","list","watch"]}]}"#
+                    }
+                    "/apis/batch/v1" => {
+                        r#"{"resources":[{"name":"jobs","namespaced":true,"verbs":["delete","list","watch"]}]}"#
+                    }
                     "/apis" => {
-                        r#"{"groups":[{"name":"example.com","versions":[{"groupVersion":"example.com/v1","version":"v1"}],"preferredVersion":{"groupVersion":"example.com/v1","version":"v1"}}]}"#
+                        r#"{"groups":[{"name":"apps","versions":[{"groupVersion":"apps/v1","version":"v1"}],"preferredVersion":{"groupVersion":"apps/v1","version":"v1"}},{"name":"batch","versions":[{"groupVersion":"batch/v1","version":"v1"}],"preferredVersion":{"groupVersion":"batch/v1","version":"v1"}},{"name":"example.com","versions":[{"groupVersion":"example.com/v1","version":"v1"}],"preferredVersion":{"groupVersion":"example.com/v1","version":"v1"}}]}"#
                     }
                     "/apis/example.com/v1" => {
-                        r#"{"resources":[{"name":"widgets","namespaced":true}]}"#
+                        r#"{"resources":[{"name":"widgets","namespaced":true,"verbs":["delete","list","watch"]}]}"#
                     }
                     _ => r#"{"items":[]}"#,
                 };

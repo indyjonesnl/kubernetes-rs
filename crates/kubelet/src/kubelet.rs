@@ -1946,6 +1946,9 @@ impl Kubelet {
             return;
         };
         let pods = crate::static_pods::load_static_pods(dir, &self.node_name);
+        let pods = self
+            .filter_invalid_pods(pods, crate::static_pods::SOURCE_FILE)
+            .await;
         *self.file_static_pods.lock().unwrap() = pods;
         self.publish_static_pods().await;
         self.static_pod_file_delivered.store(true, Ordering::SeqCst);
@@ -1959,11 +1962,44 @@ impl Kubelet {
             return false;
         };
         if let Some(pods) = src.run().await {
+            let pods = self
+                .filter_invalid_pods(pods, crate::static_pods::SOURCE_HTTP)
+                .await;
             *self.http_static_pods.lock().unwrap() = pods;
             self.publish_static_pods().await;
             self.static_pod_url_delivered.store(true, Ordering::SeqCst);
         }
         true
+    }
+
+    /// `filterInvalidPods` over one source's update (`podStorage.merge`,
+    /// pkg/kubelet/config/config.go:242), with its `FailedValidation` event
+    /// on every refused pod.
+    async fn filter_invalid_pods(&self, pods: Vec<Pod>, source: &str) -> Vec<Pod> {
+        let (pods, refused) = crate::static_pods::filter_invalid_pods(pods);
+        for pod in &refused {
+            let name = &pod.metadata.name;
+            warn!("Pod {name} from {source} failed validation due to duplicate pod name, ignoring");
+            // `format.Pod` is `name_namespace(uid)`.
+            let message = format!(
+                "Error validating pod {}({}) from {source} due to duplicate pod name {name:?}, ignoring",
+                crate::static_pods::pod_full_name(pod),
+                pod.metadata.uid,
+            );
+            if let Err(e) = crate::events::emit_lifecycle_event(
+                &self.event_recorder.get(),
+                pod,
+                None,
+                crate::events::FAILED_VALIDATION,
+                kubernetes_rs_common::resources::EventType::Warning,
+                &message,
+            )
+            .await
+            {
+                warn!("Failed to record FailedValidation event: {e}");
+            }
+        }
+        pods
     }
 
     /// Merge the per-source pod sets, project mirror pods and publish the

@@ -2414,6 +2414,60 @@ mod tests {
         }
     }
 
+    /// `makeEnvironmentVariables` (kubelet_pods.go): `serviceEnv` is in the
+    /// `$(VAR)` mapping behind the declared variables, and what the container
+    /// does not declare is appended; command and args see all of it.
+    #[test]
+    fn service_env_is_visible_to_expansion() {
+        let var = |name: &str, value: &str| kubernetes_rs_common::resources::pod::EnvVar {
+            name: name.to_string(),
+            value: Some(value.to_string()),
+            value_from: None,
+        };
+        let (pod, mut c) = pod_with_env(vec![
+            var("ADDR", "$(DB_SERVICE_HOST):$(DB_SERVICE_PORT)"),
+            var("DB_SERVICE_PORT", "1"),
+            var("LOCAL", "$(DB_SERVICE_PORT)"),
+        ]);
+        c.command = Some(vec!["$(DB_SERVICE_HOST)".to_string()]);
+        c.args = Some(vec!["$(DB_SERVICE_PORT)".to_string()]);
+        let service_env = [
+            ("DB_SERVICE_HOST".to_string(), "10.0.0.7".to_string()),
+            ("DB_SERVICE_PORT".to_string(), "5432".to_string()),
+        ];
+        let cfg = container_config_with_mounts(
+            &pod,
+            &c,
+            "busybox",
+            &HashMap::new(),
+            &HashMap::new(),
+            &HashMap::new(),
+            None,
+            &HashMap::new(),
+            false,
+            &HashMap::new(),
+            None,
+            &service_env,
+        )
+        .unwrap();
+        let envs: Vec<(&str, &[u8])> = cfg
+            .envs
+            .iter()
+            .map(|kv| (kv.key.as_str(), kv.value.as_slice()))
+            .collect();
+        assert_eq!(
+            envs,
+            [
+                ("ADDR", b"10.0.0.7:5432".as_slice()),
+                ("DB_SERVICE_PORT", b"1"),
+                ("LOCAL", b"1"),
+                ("DB_SERVICE_HOST", b"10.0.0.7"),
+            ]
+        );
+        assert_eq!(cfg.command, ["10.0.0.7"]);
+        assert_eq!(cfg.args, ["1"]);
+    }
+
     #[test]
     fn config_map_and_secret_key_ref_env_resolved() {
         use kubernetes_rs_common::resources::pod::{ConfigMapKeySelector, SecretKeySelector};

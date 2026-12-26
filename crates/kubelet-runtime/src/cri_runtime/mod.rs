@@ -14,6 +14,7 @@ pub mod probe;
 pub mod probe_dialer;
 mod probe_http;
 pub mod runtime;
+pub mod service_lister;
 pub mod status;
 pub mod translate;
 

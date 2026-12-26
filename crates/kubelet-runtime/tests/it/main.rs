@@ -1,5 +1,6 @@
 mod cgroup_manager;
 mod dirs_unit;
+mod env_sources;
 mod legacy_logs;
 mod node_container_manager;
 mod pidlimit;

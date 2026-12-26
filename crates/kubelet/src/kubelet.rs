@@ -668,6 +668,15 @@ pub struct RestartBackoff {
     backoff: Duration,
 }
 
+impl RestartBackoff {
+    /// Count a restart made at `now` and double the delay, capped at `max`.
+    fn record_restart(&mut self, now: Instant, max: Duration) {
+        self.restart_count = self.restart_count.wrapping_add(1);
+        self.last_restart = now;
+        self.backoff = (self.backoff * 2).min(max);
+    }
+}
+
 /// Pod `(status.hostIP, status.hostIPs)`; `(None, None)` when the host IPs
 /// are unknown.
 type HostIpFields = (
@@ -5545,10 +5554,10 @@ impl Kubelet {
                                             if now.duration_since(entry.last_restart)
                                                 >= entry.backoff
                                             {
-                                                entry.restart_count += 1;
-                                                entry.last_restart = now;
-                                                entry.backoff = (entry.backoff * 2)
-                                                    .min(self.crash_loop_backoff_max);
+                                                entry.record_restart(
+                                                    now,
+                                                    self.crash_loop_backoff_max,
+                                                );
                                                 (true, entry.restart_count)
                                             } else {
                                                 (false, entry.restart_count)
@@ -7186,9 +7195,7 @@ impl Kubelet {
                     }
                     Some(entry) => {
                         if now.duration_since(entry.last_restart) >= entry.backoff {
-                            entry.restart_count += 1;
-                            entry.last_restart = now;
-                            entry.backoff = (entry.backoff * 2).min(self.crash_loop_backoff_max);
+                            entry.record_restart(now, self.crash_loop_backoff_max);
                             true
                         } else {
                             false // still within the backoff window
@@ -9081,5 +9088,26 @@ impl crate::eviction::NodeReclaimer for KubeletNodeReclaimer<'_> {
 
     async fn observe(&self) -> crate::eviction::NodeStats {
         self.kubelet.observe_node_stats().await
+    }
+}
+
+#[cfg(test)]
+mod restart_backoff_tests {
+    use super::*;
+
+    /// `restartCount` is an `int32` upstream
+    /// (kuberuntime_container.go:228 `containerStatus.RestartCount + 1`), which
+    /// wraps.
+    #[test]
+    fn record_restart_wraps_like_go() {
+        let now = Instant::now();
+        let mut entry = RestartBackoff {
+            restart_count: i32::MAX,
+            last_restart: now,
+            backoff: Duration::from_secs(10),
+        };
+        entry.record_restart(now, Duration::from_secs(15));
+        assert_eq!(entry.restart_count, i32::MIN);
+        assert_eq!(entry.backoff, Duration::from_secs(15));
     }
 }

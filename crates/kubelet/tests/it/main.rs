@@ -89,6 +89,7 @@ mod pods_endpoint_test;
 mod qos_policy;
 mod readiness_probe_lifecycle;
 mod reservation_test;
+mod restart_count_wrap_test;
 mod root_unit;
 mod runtime_prestop_exit_test;
 mod sandbox_condition;

@@ -234,10 +234,27 @@ pub fn validate_run(p: &RunPodParams) -> Result<String> {
 /// be an object, as upstream's decode would otherwise fail ("Requires that the
 /// object supply a valid apiVersion field").
 pub fn apply_overrides(obj: &Value, overrides: &str, override_type: &str) -> Result<Value> {
-    use kubernetes_rs_common::patch::{apply_patch_with_body, PatchSchema, PatchType};
     if overrides.is_empty() {
         return Ok(obj.clone());
     }
+    let patched = patch_overrides(obj, overrides, override_type)?;
+    // `runtime.Decode(codec, patched)` (helpers.go:580-586): the result must
+    // still be a registered kind. `run` creates a Pod, so only v1/Pod decodes
+    // here (upstream's decode would also accept another registered kind, which
+    // the pods endpoint then rejects).
+    let field = |k: &str| patched.get(k).and_then(Value::as_str).unwrap_or("");
+    let (api_version, kind) = (field("apiVersion"), field("kind"));
+    if api_version != "v1" || kind != "Pod" {
+        anyhow::bail!("no kind \"{kind}\" is registered for version \"{api_version}\" in scheme");
+    }
+    serde_json::from_value::<kubernetes_rs_common::resources::Pod>(patched.clone())
+        .map_err(|e| anyhow::anyhow!("couldn't decode the overridden Pod: {e}"))?;
+    Ok(patched)
+}
+
+/// The patch itself, before the result is decoded.
+pub(crate) fn patch_overrides(obj: &Value, overrides: &str, override_type: &str) -> Result<Value> {
+    use kubernetes_rs_common::patch::{apply_patch_with_body, PatchSchema, PatchType};
     let patch_type = match if override_type.is_empty() {
         "merge"
     } else {
@@ -261,20 +278,6 @@ pub fn apply_overrides(obj: &Value, overrides: &str, override_type: &str) -> Res
         schema.as_ref(),
     )
     .map_err(|e| anyhow::anyhow!("{e}"))?;
-    // `runtime.Decode(codec, patched)` (helpers.go:580-586): the result must
-    // still be a registered kind. `run` creates a Pod, so only v1/Pod decodes
-    // here (upstream's decode would also accept another registered kind, which
-    // the pods endpoint then rejects).
-    let api_version = patched
-        .get("apiVersion")
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    let kind = patched.get("kind").and_then(Value::as_str).unwrap_or("");
-    if api_version != "v1" || kind != "Pod" {
-        anyhow::bail!("no kind \"{kind}\" is registered for version \"{api_version}\" in scheme");
-    }
-    serde_json::from_value::<kubernetes_rs_common::resources::Pod>(patched.clone())
-        .map_err(|e| anyhow::anyhow!("couldn't decode the overridden Pod: {e}"))?;
     Ok(patched)
 }
 

@@ -4,7 +4,7 @@
 
 use kubernetes_rs_client::http::ApiClient;
 use kubernetes_rs_kubectl::commands::expose;
-use kubernetes_rs_kubectl::commands::expose::ExposeExtras;
+use kubernetes_rs_kubectl::commands::expose::ExposeOptions;
 use kubernetes_rs_kubectl::record::Recorder;
 use serde_json::{json, Value};
 use std::sync::{Arc, Mutex};
@@ -34,8 +34,23 @@ async fn start() -> (String, Arc<Mutex<Vec<Value>>>) {
                     let posted = posted.clone();
                     async move {
                         let post = req.method() == Method::POST;
+                        let path = req.uri().path().to_string();
                         let body = req.into_body().collect().await.unwrap().to_bytes();
-                        let reply = if post {
+                        let reply = if path == "/api" || path == "/apis" {
+                            let group = if path == "/api" { "" } else { "apps" };
+                            let resources = if path == "/api" {
+                                json!([])
+                            } else {
+                                json!([{"resource": "deployments", "scope": "Namespaced",
+                                    "singularResource": "deployment", "verbs": ["get"],
+                                    "responseKind": {"group": "apps", "version": "v1",
+                                        "kind": "Deployment"}}])
+                            };
+                            json!({"apiVersion": "apidiscovery.k8s.io/v2",
+                                "kind": "APIGroupDiscoveryList",
+                                "items": [{"metadata": {"name": group}, "versions": [
+                                    {"version": "v1", "resources": resources}]}]})
+                        } else if post {
                             let v: Value = serde_json::from_slice(&body).unwrap();
                             posted.lock().unwrap().push(v.clone());
                             v
@@ -82,24 +97,16 @@ async fn expose_records_the_command_on_the_service() {
         Recorder::change_cause("kubectl expose"),
         Recorder::default(),
     ] {
-        let extras = ExposeExtras {
+        let options = ExposeOptions {
             recorder,
+            args: vec!["deployment".into(), "web".into()],
+            namespace: "ns".into(),
+            port: "80".into(),
             ..Default::default()
         };
-        expose::execute_with(
-            &client,
-            "deployment",
-            "web",
-            "ns",
-            Some(80),
-            None,
-            "",
-            None,
-            None,
-            &extras,
-        )
-        .await
-        .unwrap();
+        expose::execute(&client, &options, &mut std::io::sink())
+            .await
+            .unwrap();
     }
     assert_eq!(
         change_cause(&posted),

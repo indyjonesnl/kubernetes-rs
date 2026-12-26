@@ -49,6 +49,7 @@ mod edit_editor_tests;
 mod exec_attach_portforward_tests;
 mod exec_websocket;
 mod explain_openapiv2;
+mod expose_builder;
 mod filename_param;
 mod get_category_all;
 mod get_chunked_watch;

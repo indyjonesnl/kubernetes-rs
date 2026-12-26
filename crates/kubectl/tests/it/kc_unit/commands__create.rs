@@ -445,7 +445,7 @@ mod tests {
     #[tokio::test]
     async fn test_execute_inline_empty_args() {
         let client = ApiClient::new("https://127.0.0.1:1", false, None).unwrap();
-        let result = execute_inline(&client, &[], "default").await;
+        let result = execute_inline(&client, &[], "default", false).await;
         assert_eq!(
             result.unwrap_err().to_string(),
             "must specify one of -f and -k"
@@ -456,7 +456,7 @@ mod tests {
     async fn test_execute_inline_unknown_resource() {
         let client = ApiClient::new("https://127.0.0.1:1", false, None).unwrap();
         let args = vec!["widget".to_string(), "x".to_string()];
-        let result = execute_inline(&client, &args, "default").await;
+        let result = execute_inline(&client, &args, "default", false).await;
         assert_eq!(
             result.unwrap_err().to_string(),
             "must specify one of -f and -k"

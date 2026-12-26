@@ -119,7 +119,7 @@ async fn create_subcommand_flags_client_dry_run_never_contacts_server() {
         "-o",
         "yaml",
     ]);
-    execute_subcommand(&dead_client(), &cmd, "default")
+    execute_subcommand(&dead_client(), &cmd, "default", false)
         .await
         .unwrap();
 }
@@ -127,11 +127,11 @@ async fn create_subcommand_flags_client_dry_run_never_contacts_server() {
 #[tokio::test]
 async fn create_subcommand_flags_real_create_needs_server() {
     let cmd = parse(&["namespace", "x"]);
-    assert!(execute_subcommand(&dead_client(), &cmd, "default")
+    assert!(execute_subcommand(&dead_client(), &cmd, "default", false)
         .await
         .is_err());
     let cmd = parse(&["namespace", "x", "--dry-run=server"]);
-    assert!(execute_subcommand(&dead_client(), &cmd, "default")
+    assert!(execute_subcommand(&dead_client(), &cmd, "default", false)
         .await
         .is_err());
 }
@@ -139,7 +139,7 @@ async fn create_subcommand_flags_real_create_needs_server() {
 #[tokio::test]
 async fn create_subcommand_flags_unknown_output_format_rejected() {
     let cmd = parse(&["namespace", "x", "--dry-run=client", "-o", "wide"]);
-    let e = execute_subcommand(&dead_client(), &cmd, "default")
+    let e = execute_subcommand(&dead_client(), &cmd, "default", false)
         .await
         .unwrap_err()
         .to_string();

@@ -632,4 +632,73 @@ mod output {
         let d = root("resources: [r.yaml]\n", nested);
         assert_eq!(build_yaml(d.path()).unwrap(), nested);
     }
+
+    /// `y: {<<: *anchor}` is merged, a key of the mapping itself winning
+    /// (go.yaml.in/yaml `merge`), as `kubectl kustomize` v1.35 prints it.
+    #[test]
+    fn merge_keys_are_expanded() {
+        let cm = "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: a\ndata: &d\n  k: v\nx: &x\n  p: \"1\"\nz:\n  <<: [*x, *d]\n  q: \"0\"\n  p: \"9\"\n";
+        let d = root("resources: [r.yaml]\n", cm);
+        let out = build_yaml(d.path()).unwrap();
+        assert!(!out.contains("<<"), "{out}");
+        assert!(out.contains("\nz:\n  k: v\n  p: '9'\n  q: '0'\n"), "{out}");
+    }
+
+    /// `RNode.SetAnnotations` (kyaml/yaml/rnode.go) writes every value as a
+    /// string holding the scalar's text, and removes an empty map.
+    #[test]
+    fn annotation_values_are_their_source_text() {
+        let cm = "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: a\n  annotations:\n    b: TRUE\n    i: 0x1A\n    f: 1.50\n    n: ~\n    e:\n---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: list\n  annotations:\n    l: [1, 2]\n---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: empty\n  annotations: {}\n---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: nul\n  annotations:\n  labels:\n";
+        let d = root("resources: [r.yaml]\n", cm);
+        let docs: Vec<serde_yaml::Value> =
+            serde_yaml::Deserializer::from_str(&build_yaml(d.path()).unwrap())
+                .map(|d| serde::Deserialize::deserialize(d).unwrap())
+                .collect();
+        let annotations = &docs[0]["metadata"]["annotations"];
+        for (key, text) in [
+            ("b", "TRUE"),
+            ("i", "0x1A"),
+            ("f", "1.50"),
+            ("n", "~"),
+            ("e", ""),
+        ] {
+            assert_eq!(annotations[key].as_str(), Some(text), "{key}");
+        }
+        // Sorted by name: a, empty, list, nul.
+        assert_eq!(docs[2]["metadata"]["annotations"]["l"].as_str(), Some(""));
+        for doc in [&docs[1], &docs[3]] {
+            assert!(doc["metadata"].get("annotations").is_none(), "{doc:?}");
+        }
+        assert!(docs[3]["metadata"].get("labels").is_some());
+    }
+
+    /// A list kept as it is has no metadata of its own; setting its
+    /// annotations creates the mapping.
+    #[test]
+    fn list_without_items_gets_empty_metadata() {
+        let d = root("resources: [r.yaml]\n", "apiVersion: v1\nkind: FooList\n");
+        assert_eq!(
+            build_yaml(d.path()).unwrap(),
+            "apiVersion: v1\nkind: FooList\nmetadata: {}\n"
+        );
+    }
+
+    /// Each annotation is read on its own, also one a merge key brings in
+    /// (`getMapFromMeta` reads the merged nodes).
+    #[test]
+    fn annotation_text_survives_lists_and_merge_keys() {
+        let cm = "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: a\n  annotations: &x\n    b: TRUE\n    i: 0x1A\n    bad: {n: v}\n---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: m\n  annotations:\n    <<: &y {feature: TRUE, revision: 0x1A}\n    own: 1.50\n";
+        let d = root("resources: [r.yaml]\n", cm);
+        let out = build_yaml(d.path()).unwrap();
+        for text in [
+            "    b: 'TRUE'\n",
+            "    i: '0x1A'\n",
+            "    bad: ''\n",
+            "    feature: 'TRUE'\n",
+            "    revision: '0x1A'\n",
+            "    own: '1.50'\n",
+        ] {
+            assert!(out.contains(text), "{text:?} in {out}");
+        }
+    }
 }

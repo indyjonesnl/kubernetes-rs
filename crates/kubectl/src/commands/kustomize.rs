@@ -260,11 +260,12 @@ fn build_at(
                 root.display()
             );
         }
-        let mut docs = inline_lists(
-            crate::manifest::read_documents(&p.to_string_lossy())
-                .with_context(|| format!("accumulating resources: accumulateFile {rel:?}"))?,
-        )?;
-        output::keep_scalar_text(&std::fs::read_to_string(&p)?, &mut docs);
+        let mut read = crate::manifest::read_documents(&p.to_string_lossy())
+            .with_context(|| format!("accumulating resources: accumulateFile {rel:?}"))?;
+        output::expand_merge_keys(&mut read)
+            .with_context(|| format!("accumulating resources: accumulateFile {rel:?}"))?;
+        let mut docs = inline_lists(read)?;
+        output::stringify_annotations(&std::fs::read_to_string(&p)?, &mut docs);
         out.extend(docs);
     }
     output::reject_duplicates(&out)?;

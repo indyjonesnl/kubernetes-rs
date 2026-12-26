@@ -319,7 +319,7 @@ mod tests {
                 "names": {"plural": "widgets", "singular": "widget", "kind": "Widget"},
                 "versions": [{"name": "v1", "served": true, "storage": true}],
             },
-            "status": {"conditions": [{
+            "status": {"acceptedNames":{"plural": "widgets", "singular": "widget", "kind": "Widget"},"conditions": [{
                 "type": "Established",
                 "status": if established { "True" } else { "False" },
             }]},
@@ -643,7 +643,7 @@ mod tests {
                     {"name": "v2", "served": false, "storage": false}
                 ]
             },
-            "status": {"conditions": [{"type": "Established",
+            "status": {"acceptedNames":{"plural": "widgets", "kind": "Widget"},"conditions": [{"type": "Established",
                 "status": if established { "True" } else { "False" }}]}
         })
     }

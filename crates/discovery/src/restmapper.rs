@@ -1158,7 +1158,9 @@ pub fn served_group_resources(crds: &[serde_json::Value]) -> Vec<ApiGroupResourc
     for crd in crds.iter().filter(|c| super::crd_established(c)) {
         let (Some(group), Some(names), Some(versions)) = (
             crd.pointer("/spec/group").and_then(|v| v.as_str()),
-            crd.pointer("/spec/names"),
+            // Discovery lists the accepted names
+            // (customresource_discovery_controller.go `sync`).
+            crd.pointer("/status/acceptedNames"),
             crd.pointer("/spec/versions").and_then(|v| v.as_array()),
         ) else {
             continue;
@@ -1280,7 +1282,10 @@ pub fn served_resources_for_group_version(
                         && v.get("served").and_then(|s| s.as_bool()).unwrap_or(false)
                 })
             });
-        let Some(plural) = crd.pointer("/spec/names/plural").and_then(|v| v.as_str()) else {
+        let Some(plural) = crd
+            .pointer("/status/acceptedNames/plural")
+            .and_then(|v| v.as_str())
+        else {
             continue;
         };
         if !serves_version {
@@ -1289,18 +1294,12 @@ pub fn served_resources_for_group_version(
         out.push(ServedResource {
             name: plural.to_string(),
             namespaced: crd.pointer("/spec/scope").and_then(|v| v.as_str()) != Some("Cluster"),
-            verbs: [
-                "create",
-                "delete",
-                "deletecollection",
-                "get",
-                "list",
-                "patch",
-                "update",
-                "watch",
-            ]
-            .map(String::from)
-            .to_vec(),
+            verbs: super::custom_resource_verbs(
+                kubernetes_rs_common::crd_established::crd_condition_true(crd, "Terminating"),
+            )
+            .iter()
+            .map(|v| v.to_string())
+            .collect(),
         });
     }
     if out.is_empty() {
@@ -1685,7 +1684,7 @@ mod tests {
                 "names": {"plural": "widgets", "singular": "widget", "kind": "Widget"},
                 "versions": [{"name": "v1", "served": true}]
             },
-            "status": {"conditions": [{"type": "Established", "status": "True"}]}
+            "status": {"acceptedNames":{"plural": "widgets", "singular": "widget", "kind": "Widget"},"conditions": [{"type": "Established", "status": "True"}]}
         });
         let m = new_discovery_rest_mapper(&served_group_resources(&[crd]));
         assert_eq!(

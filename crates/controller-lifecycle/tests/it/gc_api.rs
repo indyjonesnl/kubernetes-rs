@@ -395,7 +395,7 @@ fn crd(group: &str, plural: &str, kind: &str, scope: &str) -> Value {
             "names": {"plural": plural, "singular": plural, "kind": kind, "listKind": format!("{kind}List")},
             "versions": [{"name": "v1", "served": true, "storage": true}],
         },
-        "status": {"conditions": [{"type": "Established", "status": "True"}]},
+        "status": {"acceptedNames":{"plural": plural, "singular": plural, "kind": kind, "listKind": format!("{kind}List")},"conditions": [{"type": "Established", "status": "True"}]},
     })
 }
 

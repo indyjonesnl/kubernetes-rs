@@ -20,7 +20,7 @@ fn crd(
             "names": {"plural": plural, "singular": plural, "kind": "Widget", "listKind": "WidgetList"},
             "versions": [{"name": "v1", "served": served, "storage": true}],
         },
-        "status": {"conditions": [{
+        "status": {"acceptedNames":{"plural": plural, "singular": plural, "kind": "Widget", "listKind": "WidgetList"},"conditions": [{
             "type": "Established",
             "status": if established { "True" } else { "False" },
         }]},

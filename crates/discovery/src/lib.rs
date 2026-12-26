@@ -281,6 +281,27 @@ fn sort_aggregated_groups(
 
 pub use kubernetes_rs_common::crd_established::crd_established;
 
+/// The verbs discovery publishes for a custom resource
+/// (apiextensions-apiserver
+/// `pkg/apiserver/customresource_discovery_controller.go` `sync`): "if we're
+/// terminating we don't allow some verbs".
+pub fn custom_resource_verbs(terminating: bool) -> &'static [&'static str] {
+    if terminating {
+        &["delete", "deletecollection", "get", "list", "watch"]
+    } else {
+        &[
+            "create",
+            "delete",
+            "deletecollection",
+            "get",
+            "list",
+            "patch",
+            "update",
+            "watch",
+        ]
+    }
+}
+
 /// GET /apis
 /// Returns the list of API groups available
 pub async fn get_api_groups(
@@ -369,19 +390,10 @@ pub async fn get_api_groups(
                     (String, String),
                     Vec<serde_json::Value>,
                 > = std::collections::HashMap::new();
-                let all_verbs = vec![
-                    "create",
-                    "delete",
-                    "deletecollection",
-                    "get",
-                    "list",
-                    "patch",
-                    "update",
-                    "watch",
-                ];
                 for crd in crds.iter().filter(|c| crd_established(c)) {
                     let group = crd.pointer("/spec/group").and_then(|v| v.as_str());
-                    let names = crd.pointer("/spec/names");
+                    // `sync` publishes the accepted names, not the requested ones.
+                    let names = crd.pointer("/status/acceptedNames");
                     let versions_arr = crd.pointer("/spec/versions").and_then(|v| v.as_array());
                     if let (Some(group), Some(names), Some(versions_arr)) =
                         (group, names, versions_arr)
@@ -389,6 +401,12 @@ pub async fn get_api_groups(
                         let plural = names.get("plural").and_then(|v| v.as_str()).unwrap_or("");
                         let singular = names.get("singular").and_then(|v| v.as_str()).unwrap_or("");
                         let kind = names.get("kind").and_then(|v| v.as_str()).unwrap_or("");
+                        let verbs = custom_resource_verbs(
+                            kubernetes_rs_common::crd_established::crd_condition_true(
+                                crd,
+                                "Terminating",
+                            ),
+                        );
                         let scope = crd
                             .pointer("/spec/scope")
                             .and_then(|v| v.as_str())
@@ -422,8 +440,16 @@ pub async fn get_api_groups(
                                 let mut resource_entry = serde_json::json!({
                                     "resource": plural,
                                     "responseKind": { "group": group, "version": ver_name, "kind": kind },
-                                    "scope": scope, "singularResource": singular, "verbs": all_verbs
+                                    "scope": scope, "singularResource": singular, "verbs": verbs
                                 });
+                                for field in ["shortNames", "categories"] {
+                                    if let Some(v) = names
+                                        .get(field)
+                                        .filter(|v| v.as_array().is_some_and(|a| !a.is_empty()))
+                                    {
+                                        resource_entry[field] = v.clone();
+                                    }
+                                }
                                 if !subresources.is_empty() {
                                     resource_entry.as_object_mut().unwrap().insert(
                                         "subresources".to_string(),
@@ -3961,7 +3987,7 @@ mod tests {
                 "spec": {"group": "merge.example.com", "scope": "Namespaced",
                     "names": {"plural": plural, "singular": plural, "kind": kind},
                     "versions": versions},
-                "status": {"conditions": [{"type": "Established", "status": "True"}]}
+                "status": {"acceptedNames":{"plural": plural, "singular": plural, "kind": kind},"conditions": [{"type": "Established", "status": "True"}]}
             });
             let key = kubernetes_rs_storage::build_key("customresourcedefinitions", None, name);
             storage.create(&key, &crd).await.unwrap();
@@ -4009,7 +4035,7 @@ mod tests {
                     {"name": "v1", "served": true, "storage": true},
                     {"name": "v10", "served": false, "storage": false}
                 ]},
-            "status": {"conditions": [{"type": "Established", "status": "True"}]}
+            "status": {"acceptedNames":{"plural": "foos", "singular": "foo", "kind": "Foo"},"conditions": [{"type": "Established", "status": "True"}]}
         });
         let key = kubernetes_rs_storage::build_key(
             "customresourcedefinitions",
@@ -4110,7 +4136,7 @@ mod tests {
                 "spec": {"group": group, "scope": "Namespaced",
                     "names": {"plural": "foos", "kind": "Foo"},
                     "versions": [{"name": "v1", "served": true, "storage": true}]},
-                "status": {"conditions": [{"type": "Established", "status": established}]}
+                "status": {"acceptedNames":{"plural": "foos", "kind": "Foo"},"conditions": [{"type": "Established", "status": established}]}
             })
         };
         let k1 = kubernetes_rs_storage::build_key(

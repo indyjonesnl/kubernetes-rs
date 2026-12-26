@@ -38,7 +38,7 @@ async fn widget_crd(s: &MemoryStorage) {
             "names": {"plural": "widgets", "kind": "Widget"},
             "versions": [{"name": "v1", "served": true, "storage": true}],
         },
-        "status": {"conditions": [{"type": "Established", "status": "True"}]},
+        "status": {"acceptedNames":{"plural": "widgets", "kind": "Widget"},"conditions": [{"type": "Established", "status": "True"}]},
     });
     put(
         s,

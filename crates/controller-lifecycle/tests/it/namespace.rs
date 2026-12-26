@@ -1112,7 +1112,7 @@ mod tests {
                 "names": {"plural": plural, "singular": "widget", "kind": "Widget", "listKind": "WidgetList"},
                 "versions": [{"name": "v1", "served": true, "storage": true}],
             },
-            "status": {"conditions": [{"type": "Established", "status": "True"}]},
+            "status": {"acceptedNames":{"plural": plural, "singular": "widget", "kind": "Widget", "listKind": "WidgetList"},"conditions": [{"type": "Established", "status": "True"}]},
         })
     }
 

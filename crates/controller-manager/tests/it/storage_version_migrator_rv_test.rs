@@ -290,7 +290,9 @@ async fn storage_backed_seams_stamp_the_store_revision() {
             "names": {"plural": "widgets", "singular": "widget", "kind": "Widget"},
             "versions": [{"name": "v1", "served": true, "storage": true}],
         },
-        "status": {"conditions": [{"type": "Established", "status": "True"}]},
+        "status": {
+                "acceptedNames": {"plural": "widgets", "singular": "widget", "kind": "Widget"},
+                "conditions": [{"type": "Established", "status": "True"}]},
     });
     storage
         .create(

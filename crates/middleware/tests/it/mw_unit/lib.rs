@@ -705,15 +705,28 @@ mod tests {
         assert_eq!(body.as_ref(), format!("{STATUS}\n").as_bytes());
     }
 
+    /// Calls `restore(previous)` when dropped.
+    fn scopeguard<F: Fn(bool)>(previous: bool, restore: F) -> impl Drop {
+        struct Guard<F: Fn(bool)>(bool, F);
+        impl<F: Fn(bool)> Drop for Guard<F> {
+            fn drop(&mut self) {
+                (self.1)(self.0);
+            }
+        }
+        Guard(previous, restore)
+    }
+
     /// CBOR is the other wire the objects cannot be written on: the stream
     /// ends before the first object here too.
     #[tokio::test]
     async fn cbor_list_metadata_watch_ends_at_the_first_object() {
-        kubernetes_rs_common::feature_gates::set_from_map(&[(
-            "CBORServingAndStorage".to_string(),
-            true,
-        )])
-        .unwrap();
+        use kubernetes_rs_common::feature_gates;
+        const GATE: &str = "CBORServingAndStorage";
+        let set = |on| feature_gates::set_from_map(&[(GATE.to_string(), on)]).unwrap();
+        // The gate is process-global and has no `Feature` variant for
+        // `with_feature`: put it back when the test ends, passing or not.
+        let _restore = scopeguard(feature_gates::gate_enabled(GATE).unwrap_or(false), set);
+        set(true);
         let app = axum::Router::new()
             .route(
                 "/api/v1/pods",

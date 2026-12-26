@@ -245,6 +245,10 @@ pub enum Phase {
     Unknown,
     Active,
     Terminating,
+    /// A value outside the supported set. Upstream's field is a plain Go
+    /// `string`, so any string decodes (#6559).
+    #[serde(untagged)]
+    Other(String),
 }
 
 /// Label selector for matching resources

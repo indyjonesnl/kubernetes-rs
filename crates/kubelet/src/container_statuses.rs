@@ -57,7 +57,7 @@ pub struct RuntimeStatus {
     pub exit_code: i32,
     pub image: String,
     pub image_ref: String,
-    pub restart_count: u32,
+    pub restart_count: i32,
     pub reason: String,
     pub message: String,
     pub resources: Option<RuntimeResources>,

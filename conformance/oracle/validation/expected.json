@@ -15546,7 +15546,7 @@
     "volumeMode": "Filesystem"
    },
    "status": {
-    "lastPhaseTransitionTime": "2026-12-01T23:08:27Z",
+    "lastPhaseTransitionTime": "2026-12-26T00:48:33Z",
     "phase": "Pending"
    }
   },
@@ -15909,7 +15909,7 @@
     "volumeMode": "Filesystem"
    },
    "status": {
-    "lastPhaseTransitionTime": "2026-12-01T23:08:27Z",
+    "lastPhaseTransitionTime": "2026-12-26T00:48:33Z",
     "phase": "Pending"
    }
   },
@@ -16012,7 +16012,7 @@
     "volumeMode": "Filesystem"
    },
    "status": {
-    "lastPhaseTransitionTime": "2026-12-01T23:08:27Z",
+    "lastPhaseTransitionTime": "2026-12-26T00:48:33Z",
     "phase": "Pending"
    }
   },
@@ -16093,7 +16093,7 @@
     "volumeMode": "Filesystem"
    },
    "status": {
-    "lastPhaseTransitionTime": "2026-12-01T23:08:27Z",
+    "lastPhaseTransitionTime": "2026-12-26T00:48:33Z",
     "phase": "Pending"
    }
   },
@@ -16123,7 +16123,7 @@
     "volumeMode": "Filesystem"
    },
    "status": {
-    "lastPhaseTransitionTime": "2026-12-01T23:08:27Z",
+    "lastPhaseTransitionTime": "2026-12-26T00:48:33Z",
     "phase": "Pending"
    }
   },
@@ -16153,7 +16153,7 @@
     "volumeMode": "Filesystem"
    },
    "status": {
-    "lastPhaseTransitionTime": "2026-12-01T23:08:27Z",
+    "lastPhaseTransitionTime": "2026-12-26T00:48:33Z",
     "phase": "Pending"
    }
   },
@@ -16184,7 +16184,7 @@
     "volumeMode": "Filesystem"
    },
    "status": {
-    "lastPhaseTransitionTime": "2026-12-01T23:08:27Z",
+    "lastPhaseTransitionTime": "2026-12-26T00:48:33Z",
     "phase": "Pending"
    }
   },
@@ -16240,7 +16240,7 @@
     "volumeMode": "Filesystem"
    },
    "status": {
-    "lastPhaseTransitionTime": "2026-12-01T23:08:27Z",
+    "lastPhaseTransitionTime": "2026-12-26T00:48:33Z",
     "phase": "Pending"
    }
   },
@@ -16271,7 +16271,7 @@
     "volumeMode": "Filesystem"
    },
    "status": {
-    "lastPhaseTransitionTime": "2026-12-01T23:08:27Z",
+    "lastPhaseTransitionTime": "2026-12-26T00:48:33Z",
     "phase": "Pending"
    }
   },
@@ -16482,7 +16482,7 @@
     "volumeMode": "Filesystem"
    },
    "status": {
-    "lastPhaseTransitionTime": "2026-12-01T23:08:27Z",
+    "lastPhaseTransitionTime": "2026-12-26T00:48:33Z",
     "phase": "Pending"
    }
   },
@@ -16565,7 +16565,7 @@
     "volumeMode": "Filesystem"
    },
    "status": {
-    "lastPhaseTransitionTime": "2026-12-01T23:08:27Z",
+    "lastPhaseTransitionTime": "2026-12-26T00:48:33Z",
     "phase": "Pending"
    }
   },
@@ -16648,7 +16648,7 @@
     "volumeMode": "Filesystem"
    },
    "status": {
-    "lastPhaseTransitionTime": "2026-12-01T23:08:27Z",
+    "lastPhaseTransitionTime": "2026-12-26T00:48:33Z",
     "phase": "Pending"
    }
   },
@@ -16678,7 +16678,7 @@
     "volumeMode": "Filesystem"
    },
    "status": {
-    "lastPhaseTransitionTime": "2026-12-01T23:08:27Z",
+    "lastPhaseTransitionTime": "2026-12-26T00:48:33Z",
     "phase": "Pending"
    }
   },
@@ -16818,7 +16818,7 @@
     "volumeMode": "Filesystem"
    },
    "status": {
-    "lastPhaseTransitionTime": "2026-12-01T23:08:27Z",
+    "lastPhaseTransitionTime": "2026-12-26T00:48:33Z",
     "phase": "Pending"
    }
   },
@@ -17002,7 +17002,7 @@
     "volumeMode": "Filesystem"
    },
    "status": {
-    "lastPhaseTransitionTime": "2026-12-01T23:08:27Z",
+    "lastPhaseTransitionTime": "2026-12-26T00:48:33Z",
     "phase": "Pending"
    }
   },
@@ -17217,7 +17217,7 @@
     "volumeMode": "Filesystem"
    },
    "status": {
-    "lastPhaseTransitionTime": "2026-12-01T23:08:27Z",
+    "lastPhaseTransitionTime": "2026-12-26T00:48:33Z",
     "phase": "Pending"
    }
   },
@@ -22415,7 +22415,7 @@
    "apiVersion": "v1",
    "kind": "LimitRange",
    "metadata": {
-    "name": "c504d55c-1549-43a2-afa5-7487dfd1901c",
+    "name": "dcc08423-fdb9-41de-a45f-5c47c590beed",
     "namespace": "default"
    },
    "spec": {
@@ -41404,9 +41404,9 @@
     "generation": 1,
     "labels": {
      "a": "b",
-     "batch.kubernetes.io/controller-uid": "bd5a02cf-64d2-4bea-a2cb-839a4945b14f",
+     "batch.kubernetes.io/controller-uid": "8d6eba6d-0630-4523-9a62-de9fbbb0dca3",
      "batch.kubernetes.io/job-name": "x",
-     "controller-uid": "bd5a02cf-64d2-4bea-a2cb-839a4945b14f",
+     "controller-uid": "8d6eba6d-0630-4523-9a62-de9fbbb0dca3",
      "job-name": "x"
     },
     "name": "x",
@@ -41421,7 +41421,7 @@
     "podReplacementPolicy": "TerminatingOrFailed",
     "selector": {
      "matchLabels": {
-      "batch.kubernetes.io/controller-uid": "bd5a02cf-64d2-4bea-a2cb-839a4945b14f"
+      "batch.kubernetes.io/controller-uid": "8d6eba6d-0630-4523-9a62-de9fbbb0dca3"
      }
     },
     "suspend": false,
@@ -41429,9 +41429,9 @@
      "metadata": {
       "labels": {
        "a": "b",
-       "batch.kubernetes.io/controller-uid": "bd5a02cf-64d2-4bea-a2cb-839a4945b14f",
+       "batch.kubernetes.io/controller-uid": "8d6eba6d-0630-4523-9a62-de9fbbb0dca3",
        "batch.kubernetes.io/job-name": "x",
-       "controller-uid": "bd5a02cf-64d2-4bea-a2cb-839a4945b14f",
+       "controller-uid": "8d6eba6d-0630-4523-9a62-de9fbbb0dca3",
        "job-name": "x"
       }
      },
@@ -41874,9 +41874,9 @@
     "generation": 1,
     "labels": {
      "a": "b",
-     "batch.kubernetes.io/controller-uid": "792ab117-e5d7-4f3b-b444-d1175b60743d",
+     "batch.kubernetes.io/controller-uid": "c25175af-b660-40f4-bc99-7b0b927a537d",
      "batch.kubernetes.io/job-name": "x",
-     "controller-uid": "792ab117-e5d7-4f3b-b444-d1175b60743d",
+     "controller-uid": "c25175af-b660-40f4-bc99-7b0b927a537d",
      "job-name": "x"
     },
     "name": "x",
@@ -41891,7 +41891,7 @@
     "podReplacementPolicy": "TerminatingOrFailed",
     "selector": {
      "matchLabels": {
-      "batch.kubernetes.io/controller-uid": "792ab117-e5d7-4f3b-b444-d1175b60743d"
+      "batch.kubernetes.io/controller-uid": "c25175af-b660-40f4-bc99-7b0b927a537d"
      }
     },
     "suspend": false,
@@ -41899,9 +41899,9 @@
      "metadata": {
       "labels": {
        "a": "b",
-       "batch.kubernetes.io/controller-uid": "792ab117-e5d7-4f3b-b444-d1175b60743d",
+       "batch.kubernetes.io/controller-uid": "c25175af-b660-40f4-bc99-7b0b927a537d",
        "batch.kubernetes.io/job-name": "x",
-       "controller-uid": "792ab117-e5d7-4f3b-b444-d1175b60743d",
+       "controller-uid": "c25175af-b660-40f4-bc99-7b0b927a537d",
        "job-name": "x"
       }
      },
@@ -42005,9 +42005,9 @@
     "generation": 1,
     "labels": {
      "a": "b",
-     "batch.kubernetes.io/controller-uid": "ccf27531-5d6e-45a6-8341-b67c7e85a7f3",
+     "batch.kubernetes.io/controller-uid": "1d5e8273-8846-4fd6-8433-2a92beb7df20",
      "batch.kubernetes.io/job-name": "x",
-     "controller-uid": "ccf27531-5d6e-45a6-8341-b67c7e85a7f3",
+     "controller-uid": "1d5e8273-8846-4fd6-8433-2a92beb7df20",
      "job-name": "x"
     },
     "name": "x",
@@ -42030,7 +42030,7 @@
     "podReplacementPolicy": "TerminatingOrFailed",
     "selector": {
      "matchLabels": {
-      "batch.kubernetes.io/controller-uid": "ccf27531-5d6e-45a6-8341-b67c7e85a7f3"
+      "batch.kubernetes.io/controller-uid": "1d5e8273-8846-4fd6-8433-2a92beb7df20"
      }
     },
     "suspend": false,
@@ -42038,9 +42038,9 @@
      "metadata": {
       "labels": {
        "a": "b",
-       "batch.kubernetes.io/controller-uid": "ccf27531-5d6e-45a6-8341-b67c7e85a7f3",
+       "batch.kubernetes.io/controller-uid": "1d5e8273-8846-4fd6-8433-2a92beb7df20",
        "batch.kubernetes.io/job-name": "x",
-       "controller-uid": "ccf27531-5d6e-45a6-8341-b67c7e85a7f3",
+       "controller-uid": "1d5e8273-8846-4fd6-8433-2a92beb7df20",
        "job-name": "x"
       }
      },
@@ -42130,9 +42130,9 @@
     "generation": 1,
     "labels": {
      "a": "b",
-     "batch.kubernetes.io/controller-uid": "fd7d3da4-3ca8-4218-af22-88f4d7647262",
+     "batch.kubernetes.io/controller-uid": "d1e33e35-c653-4f62-a583-91b361ce4be1",
      "batch.kubernetes.io/job-name": "x",
-     "controller-uid": "fd7d3da4-3ca8-4218-af22-88f4d7647262",
+     "controller-uid": "d1e33e35-c653-4f62-a583-91b361ce4be1",
      "job-name": "x"
     },
     "name": "x",
@@ -42147,7 +42147,7 @@
     "podReplacementPolicy": "TerminatingOrFailed",
     "selector": {
      "matchLabels": {
-      "batch.kubernetes.io/controller-uid": "fd7d3da4-3ca8-4218-af22-88f4d7647262"
+      "batch.kubernetes.io/controller-uid": "d1e33e35-c653-4f62-a583-91b361ce4be1"
      }
     },
     "suspend": false,
@@ -42155,9 +42155,9 @@
      "metadata": {
       "labels": {
        "a": "b",
-       "batch.kubernetes.io/controller-uid": "fd7d3da4-3ca8-4218-af22-88f4d7647262",
+       "batch.kubernetes.io/controller-uid": "d1e33e35-c653-4f62-a583-91b361ce4be1",
        "batch.kubernetes.io/job-name": "x",
-       "controller-uid": "fd7d3da4-3ca8-4218-af22-88f4d7647262",
+       "controller-uid": "d1e33e35-c653-4f62-a583-91b361ce4be1",
        "job-name": "x"
       }
      },
@@ -42222,9 +42222,9 @@
     "generation": 1,
     "labels": {
      "a": "b",
-     "batch.kubernetes.io/controller-uid": "d79460e9-323f-4f14-8f4b-612ddbfdeb58",
+     "batch.kubernetes.io/controller-uid": "0464e00c-22a8-47fb-8dea-f84b14a42143",
      "batch.kubernetes.io/job-name": "x",
-     "controller-uid": "d79460e9-323f-4f14-8f4b-612ddbfdeb58",
+     "controller-uid": "0464e00c-22a8-47fb-8dea-f84b14a42143",
      "job-name": "x"
     },
     "name": "x",
@@ -42239,7 +42239,7 @@
     "podReplacementPolicy": "TerminatingOrFailed",
     "selector": {
      "matchLabels": {
-      "batch.kubernetes.io/controller-uid": "d79460e9-323f-4f14-8f4b-612ddbfdeb58"
+      "batch.kubernetes.io/controller-uid": "0464e00c-22a8-47fb-8dea-f84b14a42143"
      }
     },
     "suspend": false,
@@ -42247,9 +42247,9 @@
      "metadata": {
       "labels": {
        "a": "b",
-       "batch.kubernetes.io/controller-uid": "d79460e9-323f-4f14-8f4b-612ddbfdeb58",
+       "batch.kubernetes.io/controller-uid": "0464e00c-22a8-47fb-8dea-f84b14a42143",
        "batch.kubernetes.io/job-name": "x",
-       "controller-uid": "d79460e9-323f-4f14-8f4b-612ddbfdeb58",
+       "controller-uid": "0464e00c-22a8-47fb-8dea-f84b14a42143",
        "job-name": "x"
       }
      },
@@ -42312,9 +42312,9 @@
     "generation": 1,
     "labels": {
      "a": "b",
-     "batch.kubernetes.io/controller-uid": "4952693f-c63a-40d0-96fb-3c85381f237d",
+     "batch.kubernetes.io/controller-uid": "1f4c5512-c85d-475b-b132-573c0a2683d9",
      "batch.kubernetes.io/job-name": "x",
-     "controller-uid": "4952693f-c63a-40d0-96fb-3c85381f237d",
+     "controller-uid": "1f4c5512-c85d-475b-b132-573c0a2683d9",
      "job-name": "x"
     },
     "name": "x",
@@ -42330,7 +42330,7 @@
     "podReplacementPolicy": "TerminatingOrFailed",
     "selector": {
      "matchLabels": {
-      "batch.kubernetes.io/controller-uid": "4952693f-c63a-40d0-96fb-3c85381f237d"
+      "batch.kubernetes.io/controller-uid": "1f4c5512-c85d-475b-b132-573c0a2683d9"
      }
     },
     "suspend": false,
@@ -42338,9 +42338,9 @@
      "metadata": {
       "labels": {
        "a": "b",
-       "batch.kubernetes.io/controller-uid": "4952693f-c63a-40d0-96fb-3c85381f237d",
+       "batch.kubernetes.io/controller-uid": "1f4c5512-c85d-475b-b132-573c0a2683d9",
        "batch.kubernetes.io/job-name": "x",
-       "controller-uid": "4952693f-c63a-40d0-96fb-3c85381f237d",
+       "controller-uid": "1f4c5512-c85d-475b-b132-573c0a2683d9",
        "job-name": "x"
       }
      },
@@ -42378,9 +42378,9 @@
     "generation": 1,
     "labels": {
      "a": "b",
-     "batch.kubernetes.io/controller-uid": "ba4f929e-e15f-4641-a23f-5cc308c3a45c",
+     "batch.kubernetes.io/controller-uid": "2a98b8a0-41ea-430e-a1c0-1ea12f9b54a7",
      "batch.kubernetes.io/job-name": "x",
-     "controller-uid": "ba4f929e-e15f-4641-a23f-5cc308c3a45c",
+     "controller-uid": "2a98b8a0-41ea-430e-a1c0-1ea12f9b54a7",
      "job-name": "x"
     },
     "name": "x",
@@ -42395,7 +42395,7 @@
     "podReplacementPolicy": "TerminatingOrFailed",
     "selector": {
      "matchLabels": {
-      "batch.kubernetes.io/controller-uid": "ba4f929e-e15f-4641-a23f-5cc308c3a45c"
+      "batch.kubernetes.io/controller-uid": "2a98b8a0-41ea-430e-a1c0-1ea12f9b54a7"
      }
     },
     "suspend": false,
@@ -42403,9 +42403,9 @@
      "metadata": {
       "labels": {
        "a": "b",
-       "batch.kubernetes.io/controller-uid": "ba4f929e-e15f-4641-a23f-5cc308c3a45c",
+       "batch.kubernetes.io/controller-uid": "2a98b8a0-41ea-430e-a1c0-1ea12f9b54a7",
        "batch.kubernetes.io/job-name": "x",
-       "controller-uid": "ba4f929e-e15f-4641-a23f-5cc308c3a45c",
+       "controller-uid": "2a98b8a0-41ea-430e-a1c0-1ea12f9b54a7",
        "job-name": "x"
       }
      },
@@ -42572,9 +42572,9 @@
     "generation": 1,
     "labels": {
      "a": "b",
-     "batch.kubernetes.io/controller-uid": "4f064da9-0b09-4d6a-b739-847110af8907",
+     "batch.kubernetes.io/controller-uid": "e742f803-8b72-43e4-8348-ea9d7ef68720",
      "batch.kubernetes.io/job-name": "x",
-     "controller-uid": "4f064da9-0b09-4d6a-b739-847110af8907",
+     "controller-uid": "e742f803-8b72-43e4-8348-ea9d7ef68720",
      "job-name": "x"
     },
     "name": "x",
@@ -42590,7 +42590,7 @@
     "podReplacementPolicy": "TerminatingOrFailed",
     "selector": {
      "matchLabels": {
-      "batch.kubernetes.io/controller-uid": "4f064da9-0b09-4d6a-b739-847110af8907"
+      "batch.kubernetes.io/controller-uid": "e742f803-8b72-43e4-8348-ea9d7ef68720"
      }
     },
     "suspend": false,
@@ -42598,9 +42598,9 @@
      "metadata": {
       "labels": {
        "a": "b",
-       "batch.kubernetes.io/controller-uid": "4f064da9-0b09-4d6a-b739-847110af8907",
+       "batch.kubernetes.io/controller-uid": "e742f803-8b72-43e4-8348-ea9d7ef68720",
        "batch.kubernetes.io/job-name": "x",
-       "controller-uid": "4f064da9-0b09-4d6a-b739-847110af8907",
+       "controller-uid": "e742f803-8b72-43e4-8348-ea9d7ef68720",
        "job-name": "x"
       }
      },
@@ -42663,9 +42663,9 @@
     "generation": 1,
     "labels": {
      "a": "b",
-     "batch.kubernetes.io/controller-uid": "c2e19729-1828-46ab-bb4f-5f4d8d86bc00",
+     "batch.kubernetes.io/controller-uid": "1efe0b70-76fb-4016-ae6b-b1f52360732c",
      "batch.kubernetes.io/job-name": "x",
-     "controller-uid": "c2e19729-1828-46ab-bb4f-5f4d8d86bc00",
+     "controller-uid": "1efe0b70-76fb-4016-ae6b-b1f52360732c",
      "job-name": "x"
     },
     "name": "x",
@@ -42680,7 +42680,7 @@
     "podReplacementPolicy": "TerminatingOrFailed",
     "selector": {
      "matchLabels": {
-      "batch.kubernetes.io/controller-uid": "c2e19729-1828-46ab-bb4f-5f4d8d86bc00"
+      "batch.kubernetes.io/controller-uid": "1efe0b70-76fb-4016-ae6b-b1f52360732c"
      }
     },
     "suspend": false,
@@ -42688,9 +42688,9 @@
      "metadata": {
       "labels": {
        "a": "b",
-       "batch.kubernetes.io/controller-uid": "c2e19729-1828-46ab-bb4f-5f4d8d86bc00",
+       "batch.kubernetes.io/controller-uid": "1efe0b70-76fb-4016-ae6b-b1f52360732c",
        "batch.kubernetes.io/job-name": "x",
-       "controller-uid": "c2e19729-1828-46ab-bb4f-5f4d8d86bc00",
+       "controller-uid": "1efe0b70-76fb-4016-ae6b-b1f52360732c",
        "job-name": "x"
       }
      },
@@ -42727,9 +42727,9 @@
     "generation": 1,
     "labels": {
      "a": "b",
-     "batch.kubernetes.io/controller-uid": "81d34efa-c889-4ef2-a687-e6c2b3118aff",
+     "batch.kubernetes.io/controller-uid": "85e0bd6f-9d39-47f5-ba2f-aa3cb4881c07",
      "batch.kubernetes.io/job-name": "x",
-     "controller-uid": "81d34efa-c889-4ef2-a687-e6c2b3118aff",
+     "controller-uid": "85e0bd6f-9d39-47f5-ba2f-aa3cb4881c07",
      "job-name": "x"
     },
     "name": "x",
@@ -42744,7 +42744,7 @@
     "podReplacementPolicy": "TerminatingOrFailed",
     "selector": {
      "matchLabels": {
-      "batch.kubernetes.io/controller-uid": "81d34efa-c889-4ef2-a687-e6c2b3118aff"
+      "batch.kubernetes.io/controller-uid": "85e0bd6f-9d39-47f5-ba2f-aa3cb4881c07"
      }
     },
     "suspend": false,
@@ -42752,9 +42752,9 @@
      "metadata": {
       "labels": {
        "a": "b",
-       "batch.kubernetes.io/controller-uid": "81d34efa-c889-4ef2-a687-e6c2b3118aff",
+       "batch.kubernetes.io/controller-uid": "85e0bd6f-9d39-47f5-ba2f-aa3cb4881c07",
        "batch.kubernetes.io/job-name": "x",
-       "controller-uid": "81d34efa-c889-4ef2-a687-e6c2b3118aff",
+       "controller-uid": "85e0bd6f-9d39-47f5-ba2f-aa3cb4881c07",
        "job-name": "x"
       }
      },
@@ -42905,12 +42905,12 @@
     "causes": [
      {
       "field": "spec.selector",
-      "message": "Invalid value: {\"matchLabels\":{\"batch.kubernetes.io/controller-uid\":\"c41197e9-1cac-4b15-9eac-8ac12ac73936\",\"x\":\"y\"}}: `selector` not auto-generated",
+      "message": "Invalid value: {\"matchLabels\":{\"batch.kubernetes.io/controller-uid\":\"779797a7-0f4b-4b76-845a-2536ece16c76\",\"x\":\"y\"}}: `selector` not auto-generated",
       "reason": "FieldValueInvalid"
      },
      {
       "field": "spec.template.metadata.labels",
-      "message": "Invalid value: {\"a\":\"b\",\"batch.kubernetes.io/controller-uid\":\"c41197e9-1cac-4b15-9eac-8ac12ac73936\",\"batch.kubernetes.io/job-name\":\"x\",\"controller-uid\":\"c41197e9-1cac-4b15-9eac-8ac12ac73936\",\"job-name\":\"x\"}: `selector` does not match template `labels`",
+      "message": "Invalid value: {\"a\":\"b\",\"batch.kubernetes.io/controller-uid\":\"779797a7-0f4b-4b76-845a-2536ece16c76\",\"batch.kubernetes.io/job-name\":\"x\",\"controller-uid\":\"779797a7-0f4b-4b76-845a-2536ece16c76\",\"job-name\":\"x\"}: `selector` does not match template `labels`",
       "reason": "FieldValueInvalid"
      }
     ],
@@ -42919,7 +42919,7 @@
     "name": "x"
    },
    "kind": "Status",
-   "message": "Job.batch \"x\" is invalid: [spec.selector: Invalid value: {\"matchLabels\":{\"batch.kubernetes.io/controller-uid\":\"c41197e9-1cac-4b15-9eac-8ac12ac73936\",\"x\":\"y\"}}: `selector` not auto-generated, spec.template.metadata.labels: Invalid value: {\"a\":\"b\",\"batch.kubernetes.io/controller-uid\":\"c41197e9-1cac-4b15-9eac-8ac12ac73936\",\"batch.kubernetes.io/job-name\":\"x\",\"controller-uid\":\"c41197e9-1cac-4b15-9eac-8ac12ac73936\",\"job-name\":\"x\"}: `selector` does not match template `labels`]",
+   "message": "Job.batch \"x\" is invalid: [spec.selector: Invalid value: {\"matchLabels\":{\"batch.kubernetes.io/controller-uid\":\"779797a7-0f4b-4b76-845a-2536ece16c76\",\"x\":\"y\"}}: `selector` not auto-generated, spec.template.metadata.labels: Invalid value: {\"a\":\"b\",\"batch.kubernetes.io/controller-uid\":\"779797a7-0f4b-4b76-845a-2536ece16c76\",\"batch.kubernetes.io/job-name\":\"x\",\"controller-uid\":\"779797a7-0f4b-4b76-845a-2536ece16c76\",\"job-name\":\"x\"}: `selector` does not match template `labels`]",
    "metadata": {},
    "reason": "Invalid",
    "status": "Failure"
@@ -42935,9 +42935,9 @@
     "generation": 1,
     "labels": {
      "a": "b",
-     "batch.kubernetes.io/controller-uid": "7643c044-9433-4a75-9880-14a8ce05a928",
+     "batch.kubernetes.io/controller-uid": "7b18a013-394a-4ae0-b736-d85f985ca952",
      "batch.kubernetes.io/job-name": "x",
-     "controller-uid": "7643c044-9433-4a75-9880-14a8ce05a928",
+     "controller-uid": "7b18a013-394a-4ae0-b736-d85f985ca952",
      "job-name": "x"
     },
     "name": "x",
@@ -42952,7 +42952,7 @@
     "podReplacementPolicy": "TerminatingOrFailed",
     "selector": {
      "matchLabels": {
-      "batch.kubernetes.io/controller-uid": "7643c044-9433-4a75-9880-14a8ce05a928"
+      "batch.kubernetes.io/controller-uid": "7b18a013-394a-4ae0-b736-d85f985ca952"
      }
     },
     "suspend": true,
@@ -42960,9 +42960,9 @@
      "metadata": {
       "labels": {
        "a": "b",
-       "batch.kubernetes.io/controller-uid": "7643c044-9433-4a75-9880-14a8ce05a928",
+       "batch.kubernetes.io/controller-uid": "7b18a013-394a-4ae0-b736-d85f985ca952",
        "batch.kubernetes.io/job-name": "x",
-       "controller-uid": "7643c044-9433-4a75-9880-14a8ce05a928",
+       "controller-uid": "7b18a013-394a-4ae0-b736-d85f985ca952",
        "job-name": "x"
       }
      },
@@ -42999,9 +42999,9 @@
     "generation": 1,
     "labels": {
      "a": "b",
-     "batch.kubernetes.io/controller-uid": "6d48b59d-da9a-41ae-85ff-77e2581b3111",
+     "batch.kubernetes.io/controller-uid": "1975dae7-c562-4f28-aae2-e64665bf1a98",
      "batch.kubernetes.io/job-name": "x",
-     "controller-uid": "6d48b59d-da9a-41ae-85ff-77e2581b3111",
+     "controller-uid": "1975dae7-c562-4f28-aae2-e64665bf1a98",
      "job-name": "x"
     },
     "name": "x",
@@ -43029,7 +43029,7 @@
     "podReplacementPolicy": "Failed",
     "selector": {
      "matchLabels": {
-      "batch.kubernetes.io/controller-uid": "6d48b59d-da9a-41ae-85ff-77e2581b3111"
+      "batch.kubernetes.io/controller-uid": "1975dae7-c562-4f28-aae2-e64665bf1a98"
      }
     },
     "suspend": false,
@@ -43037,9 +43037,9 @@
      "metadata": {
       "labels": {
        "a": "b",
-       "batch.kubernetes.io/controller-uid": "6d48b59d-da9a-41ae-85ff-77e2581b3111",
+       "batch.kubernetes.io/controller-uid": "1975dae7-c562-4f28-aae2-e64665bf1a98",
        "batch.kubernetes.io/job-name": "x",
-       "controller-uid": "6d48b59d-da9a-41ae-85ff-77e2581b3111",
+       "controller-uid": "1975dae7-c562-4f28-aae2-e64665bf1a98",
        "job-name": "x"
       }
      },
@@ -43102,9 +43102,9 @@
     "generation": 1,
     "labels": {
      "a": "b",
-     "batch.kubernetes.io/controller-uid": "8417de99-1de3-40c8-adc2-f5f1fcc0fe4e",
+     "batch.kubernetes.io/controller-uid": "65306dfa-fbe0-477f-acb1-c715df362cfb",
      "batch.kubernetes.io/job-name": "x",
-     "controller-uid": "8417de99-1de3-40c8-adc2-f5f1fcc0fe4e",
+     "controller-uid": "65306dfa-fbe0-477f-acb1-c715df362cfb",
      "job-name": "x"
     },
     "name": "x",
@@ -43122,7 +43122,7 @@
     "podReplacementPolicy": "Failed",
     "selector": {
      "matchLabels": {
-      "batch.kubernetes.io/controller-uid": "8417de99-1de3-40c8-adc2-f5f1fcc0fe4e"
+      "batch.kubernetes.io/controller-uid": "65306dfa-fbe0-477f-acb1-c715df362cfb"
      }
     },
     "suspend": false,
@@ -43130,9 +43130,9 @@
      "metadata": {
       "labels": {
        "a": "b",
-       "batch.kubernetes.io/controller-uid": "8417de99-1de3-40c8-adc2-f5f1fcc0fe4e",
+       "batch.kubernetes.io/controller-uid": "65306dfa-fbe0-477f-acb1-c715df362cfb",
        "batch.kubernetes.io/job-name": "x",
-       "controller-uid": "8417de99-1de3-40c8-adc2-f5f1fcc0fe4e",
+       "controller-uid": "65306dfa-fbe0-477f-acb1-c715df362cfb",
        "job-name": "x"
       }
      },
@@ -43558,9 +43558,9 @@
    "metadata": {
     "generation": 1,
     "labels": {
-     "batch.kubernetes.io/controller-uid": "cce6469f-53eb-4792-b4b7-13dfbf18875a",
+     "batch.kubernetes.io/controller-uid": "f445367a-4050-40bd-9847-9535199f356f",
      "batch.kubernetes.io/job-name": "x",
-     "controller-uid": "cce6469f-53eb-4792-b4b7-13dfbf18875a",
+     "controller-uid": "f445367a-4050-40bd-9847-9535199f356f",
      "job-name": "x"
     },
     "name": "x",
@@ -43575,16 +43575,16 @@
     "podReplacementPolicy": "TerminatingOrFailed",
     "selector": {
      "matchLabels": {
-      "batch.kubernetes.io/controller-uid": "cce6469f-53eb-4792-b4b7-13dfbf18875a"
+      "batch.kubernetes.io/controller-uid": "f445367a-4050-40bd-9847-9535199f356f"
      }
     },
     "suspend": false,
     "template": {
      "metadata": {
       "labels": {
-       "batch.kubernetes.io/controller-uid": "cce6469f-53eb-4792-b4b7-13dfbf18875a",
+       "batch.kubernetes.io/controller-uid": "f445367a-4050-40bd-9847-9535199f356f",
        "batch.kubernetes.io/job-name": "x",
-       "controller-uid": "cce6469f-53eb-4792-b4b7-13dfbf18875a",
+       "controller-uid": "f445367a-4050-40bd-9847-9535199f356f",
        "job-name": "x"
       }
      },
@@ -43647,9 +43647,9 @@
     "generation": 1,
     "labels": {
      "a": "b",
-     "batch.kubernetes.io/controller-uid": "0263161b-afbd-4289-8636-61c6cce4c620",
+     "batch.kubernetes.io/controller-uid": "5c1d5b74-456a-4122-87b0-0d1f4eb82803",
      "batch.kubernetes.io/job-name": "x",
-     "controller-uid": "0263161b-afbd-4289-8636-61c6cce4c620",
+     "controller-uid": "5c1d5b74-456a-4122-87b0-0d1f4eb82803",
      "job-name": "x"
     },
     "name": "x",
@@ -43664,7 +43664,7 @@
     "podReplacementPolicy": "TerminatingOrFailed",
     "selector": {
      "matchLabels": {
-      "batch.kubernetes.io/controller-uid": "0263161b-afbd-4289-8636-61c6cce4c620"
+      "batch.kubernetes.io/controller-uid": "5c1d5b74-456a-4122-87b0-0d1f4eb82803"
      }
     },
     "suspend": false,
@@ -43672,9 +43672,9 @@
      "metadata": {
       "labels": {
        "a": "b",
-       "batch.kubernetes.io/controller-uid": "0263161b-afbd-4289-8636-61c6cce4c620",
+       "batch.kubernetes.io/controller-uid": "5c1d5b74-456a-4122-87b0-0d1f4eb82803",
        "batch.kubernetes.io/job-name": "x",
-       "controller-uid": "0263161b-afbd-4289-8636-61c6cce4c620",
+       "controller-uid": "5c1d5b74-456a-4122-87b0-0d1f4eb82803",
        "job-name": "x"
       },
       "name": "n"
@@ -43915,7 +43915,7 @@
     "causes": [
      {
       "field": "spec.selector",
-      "message": "Invalid value: {\"matchLabels\":{\"batch.kubernetes.io/controller-uid\":\"44f68291-be54-4b80-a1b7-588344d435e7\",\"x\":\"y\"}}: `selector` not auto-generated",
+      "message": "Invalid value: {\"matchLabels\":{\"batch.kubernetes.io/controller-uid\":\"54a16e0f-c06c-4906-9cb9-f9092dfae9ad\",\"x\":\"y\"}}: `selector` not auto-generated",
       "reason": "FieldValueInvalid"
      },
      {
@@ -43925,7 +43925,7 @@
      },
      {
       "field": "spec.template.metadata.labels",
-      "message": "Invalid value: {\"a\":\"b\",\"batch.kubernetes.io/controller-uid\":\"44f68291-be54-4b80-a1b7-588344d435e7\",\"batch.kubernetes.io/job-name\":\"x\",\"controller-uid\":\"44f68291-be54-4b80-a1b7-588344d435e7\",\"job-name\":\"x\"}: `selector` does not match template `labels`",
+      "message": "Invalid value: {\"a\":\"b\",\"batch.kubernetes.io/controller-uid\":\"54a16e0f-c06c-4906-9cb9-f9092dfae9ad\",\"batch.kubernetes.io/job-name\":\"x\",\"controller-uid\":\"54a16e0f-c06c-4906-9cb9-f9092dfae9ad\",\"job-name\":\"x\"}: `selector` does not match template `labels`",
       "reason": "FieldValueInvalid"
      }
     ],
@@ -43934,7 +43934,7 @@
     "name": "x"
    },
    "kind": "Status",
-   "message": "Job.batch \"x\" is invalid: [spec.selector: Invalid value: {\"matchLabels\":{\"batch.kubernetes.io/controller-uid\":\"44f68291-be54-4b80-a1b7-588344d435e7\",\"x\":\"y\"}}: `selector` not auto-generated, spec.successPolicy.rules[0].succeededIndexes: Invalid value: \"a-b\": error parsing succeededIndexes: cannot convert string to integer for index: \"a\", spec.template.metadata.labels: Invalid value: {\"a\":\"b\",\"batch.kubernetes.io/controller-uid\":\"44f68291-be54-4b80-a1b7-588344d435e7\",\"batch.kubernetes.io/job-name\":\"x\",\"controller-uid\":\"44f68291-be54-4b80-a1b7-588344d435e7\",\"job-name\":\"x\"}: `selector` does not match template `labels`]",
+   "message": "Job.batch \"x\" is invalid: [spec.selector: Invalid value: {\"matchLabels\":{\"batch.kubernetes.io/controller-uid\":\"54a16e0f-c06c-4906-9cb9-f9092dfae9ad\",\"x\":\"y\"}}: `selector` not auto-generated, spec.successPolicy.rules[0].succeededIndexes: Invalid value: \"a-b\": error parsing succeededIndexes: cannot convert string to integer for index: \"a\", spec.template.metadata.labels: Invalid value: {\"a\":\"b\",\"batch.kubernetes.io/controller-uid\":\"54a16e0f-c06c-4906-9cb9-f9092dfae9ad\",\"batch.kubernetes.io/job-name\":\"x\",\"controller-uid\":\"54a16e0f-c06c-4906-9cb9-f9092dfae9ad\",\"job-name\":\"x\"}: `selector` does not match template `labels`]",
    "metadata": {},
    "reason": "Invalid",
    "status": "Failure"
@@ -43951,12 +43951,12 @@
     "causes": [
      {
       "field": "spec.selector",
-      "message": "Invalid value: {\"matchLabels\":{\"batch.kubernetes.io/controller-uid\":\"4275827b-ac71-4cad-b9c6-ab8e851060a9\",\"x\":\"y\"}}: `selector` not auto-generated",
+      "message": "Invalid value: {\"matchLabels\":{\"batch.kubernetes.io/controller-uid\":\"934a6550-150a-46a1-8746-44f9a2fd03fc\",\"x\":\"y\"}}: `selector` not auto-generated",
       "reason": "FieldValueInvalid"
      },
      {
       "field": "spec.template.metadata.labels",
-      "message": "Invalid value: {\"a\":\"b\",\"batch.kubernetes.io/controller-uid\":\"4275827b-ac71-4cad-b9c6-ab8e851060a9\",\"batch.kubernetes.io/job-name\":\"x\",\"controller-uid\":\"4275827b-ac71-4cad-b9c6-ab8e851060a9\",\"job-name\":\"x\"}: `selector` does not match template `labels`",
+      "message": "Invalid value: {\"a\":\"b\",\"batch.kubernetes.io/controller-uid\":\"934a6550-150a-46a1-8746-44f9a2fd03fc\",\"batch.kubernetes.io/job-name\":\"x\",\"controller-uid\":\"934a6550-150a-46a1-8746-44f9a2fd03fc\",\"job-name\":\"x\"}: `selector` does not match template `labels`",
       "reason": "FieldValueInvalid"
      }
     ],
@@ -43965,7 +43965,7 @@
     "name": "x"
    },
    "kind": "Status",
-   "message": "Job.batch \"x\" is invalid: [spec.selector: Invalid value: {\"matchLabels\":{\"batch.kubernetes.io/controller-uid\":\"4275827b-ac71-4cad-b9c6-ab8e851060a9\",\"x\":\"y\"}}: `selector` not auto-generated, spec.template.metadata.labels: Invalid value: {\"a\":\"b\",\"batch.kubernetes.io/controller-uid\":\"4275827b-ac71-4cad-b9c6-ab8e851060a9\",\"batch.kubernetes.io/job-name\":\"x\",\"controller-uid\":\"4275827b-ac71-4cad-b9c6-ab8e851060a9\",\"job-name\":\"x\"}: `selector` does not match template `labels`]",
+   "message": "Job.batch \"x\" is invalid: [spec.selector: Invalid value: {\"matchLabels\":{\"batch.kubernetes.io/controller-uid\":\"934a6550-150a-46a1-8746-44f9a2fd03fc\",\"x\":\"y\"}}: `selector` not auto-generated, spec.template.metadata.labels: Invalid value: {\"a\":\"b\",\"batch.kubernetes.io/controller-uid\":\"934a6550-150a-46a1-8746-44f9a2fd03fc\",\"batch.kubernetes.io/job-name\":\"x\",\"controller-uid\":\"934a6550-150a-46a1-8746-44f9a2fd03fc\",\"job-name\":\"x\"}: `selector` does not match template `labels`]",
    "metadata": {},
    "reason": "Invalid",
    "status": "Failure"
@@ -44070,7 +44070,7 @@
     "causes": [
      {
       "field": "spec.selector",
-      "message": "Invalid value: {\"matchLabels\":{\"batch.kubernetes.io/controller-uid\":\"b62cb2ce-074c-498a-ba5f-886117ca5ef0\",\"x\":\"y\"}}: `selector` not auto-generated",
+      "message": "Invalid value: {\"matchLabels\":{\"batch.kubernetes.io/controller-uid\":\"ec5f3bc2-14e9-47a1-a4a7-3d5310f198e8\",\"x\":\"y\"}}: `selector` not auto-generated",
       "reason": "FieldValueInvalid"
      },
      {
@@ -44085,7 +44085,7 @@
      },
      {
       "field": "spec.template.metadata.labels",
-      "message": "Invalid value: {\"a\":\"b\",\"batch.kubernetes.io/controller-uid\":\"b62cb2ce-074c-498a-ba5f-886117ca5ef0\",\"batch.kubernetes.io/job-name\":\"x\",\"controller-uid\":\"b62cb2ce-074c-498a-ba5f-886117ca5ef0\",\"job-name\":\"x\"}: `selector` does not match template `labels`",
+      "message": "Invalid value: {\"a\":\"b\",\"batch.kubernetes.io/controller-uid\":\"ec5f3bc2-14e9-47a1-a4a7-3d5310f198e8\",\"batch.kubernetes.io/job-name\":\"x\",\"controller-uid\":\"ec5f3bc2-14e9-47a1-a4a7-3d5310f198e8\",\"job-name\":\"x\"}: `selector` does not match template `labels`",
       "reason": "FieldValueInvalid"
      }
     ],
@@ -44094,7 +44094,7 @@
     "name": "x"
    },
    "kind": "Status",
-   "message": "Job.batch \"x\" is invalid: [spec.selector: Invalid value: {\"matchLabels\":{\"batch.kubernetes.io/controller-uid\":\"b62cb2ce-074c-498a-ba5f-886117ca5ef0\",\"x\":\"y\"}}: `selector` not auto-generated, spec.podFailurePolicy.rules[0].onExitCodes.values[0]: Invalid value: 0: must not be 0 for the In operator, spec.template.spec.restartPolicy: Required value: valid values: \"OnFailure\", \"Never\", spec.template.metadata.labels: Invalid value: {\"a\":\"b\",\"batch.kubernetes.io/controller-uid\":\"b62cb2ce-074c-498a-ba5f-886117ca5ef0\",\"batch.kubernetes.io/job-name\":\"x\",\"controller-uid\":\"b62cb2ce-074c-498a-ba5f-886117ca5ef0\",\"job-name\":\"x\"}: `selector` does not match template `labels`]",
+   "message": "Job.batch \"x\" is invalid: [spec.selector: Invalid value: {\"matchLabels\":{\"batch.kubernetes.io/controller-uid\":\"ec5f3bc2-14e9-47a1-a4a7-3d5310f198e8\",\"x\":\"y\"}}: `selector` not auto-generated, spec.podFailurePolicy.rules[0].onExitCodes.values[0]: Invalid value: 0: must not be 0 for the In operator, spec.template.spec.restartPolicy: Required value: valid values: \"OnFailure\", \"Never\", spec.template.metadata.labels: Invalid value: {\"a\":\"b\",\"batch.kubernetes.io/controller-uid\":\"ec5f3bc2-14e9-47a1-a4a7-3d5310f198e8\",\"batch.kubernetes.io/job-name\":\"x\",\"controller-uid\":\"ec5f3bc2-14e9-47a1-a4a7-3d5310f198e8\",\"job-name\":\"x\"}: `selector` does not match template `labels`]",
    "metadata": {},
    "reason": "Invalid",
    "status": "Failure"
@@ -44359,12 +44359,12 @@
     "causes": [
      {
       "field": "spec.selector",
-      "message": "Invalid value: {\"matchLabels\":{\"batch.kubernetes.io/controller-uid\":\"fe04e9ad-d8be-477e-b233-eba8c1a620b7\",\"x\":\"y\"}}: `selector` not auto-generated",
+      "message": "Invalid value: {\"matchLabels\":{\"batch.kubernetes.io/controller-uid\":\"ce003bc0-3d35-488e-b43c-785fe437666b\",\"x\":\"y\"}}: `selector` not auto-generated",
       "reason": "FieldValueInvalid"
      },
      {
       "field": "spec.template.metadata.labels",
-      "message": "Invalid value: {\"a\":\"b\",\"batch.kubernetes.io/controller-uid\":\"fe04e9ad-d8be-477e-b233-eba8c1a620b7\",\"batch.kubernetes.io/job-name\":\"x\",\"controller-uid\":\"fe04e9ad-d8be-477e-b233-eba8c1a620b7\",\"job-name\":\"x\"}: `selector` does not match template `labels`",
+      "message": "Invalid value: {\"a\":\"b\",\"batch.kubernetes.io/controller-uid\":\"ce003bc0-3d35-488e-b43c-785fe437666b\",\"batch.kubernetes.io/job-name\":\"x\",\"controller-uid\":\"ce003bc0-3d35-488e-b43c-785fe437666b\",\"job-name\":\"x\"}: `selector` does not match template `labels`",
       "reason": "FieldValueInvalid"
      }
     ],
@@ -44373,7 +44373,7 @@
     "name": "x"
    },
    "kind": "Status",
-   "message": "Job.batch \"x\" is invalid: [spec.selector: Invalid value: {\"matchLabels\":{\"batch.kubernetes.io/controller-uid\":\"fe04e9ad-d8be-477e-b233-eba8c1a620b7\",\"x\":\"y\"}}: `selector` not auto-generated, spec.template.metadata.labels: Invalid value: {\"a\":\"b\",\"batch.kubernetes.io/controller-uid\":\"fe04e9ad-d8be-477e-b233-eba8c1a620b7\",\"batch.kubernetes.io/job-name\":\"x\",\"controller-uid\":\"fe04e9ad-d8be-477e-b233-eba8c1a620b7\",\"job-name\":\"x\"}: `selector` does not match template `labels`]",
+   "message": "Job.batch \"x\" is invalid: [spec.selector: Invalid value: {\"matchLabels\":{\"batch.kubernetes.io/controller-uid\":\"ce003bc0-3d35-488e-b43c-785fe437666b\",\"x\":\"y\"}}: `selector` not auto-generated, spec.template.metadata.labels: Invalid value: {\"a\":\"b\",\"batch.kubernetes.io/controller-uid\":\"ce003bc0-3d35-488e-b43c-785fe437666b\",\"batch.kubernetes.io/job-name\":\"x\",\"controller-uid\":\"ce003bc0-3d35-488e-b43c-785fe437666b\",\"job-name\":\"x\"}: `selector` does not match template `labels`]",
    "metadata": {},
    "reason": "Invalid",
    "status": "Failure"
@@ -44389,9 +44389,9 @@
     "generation": 1,
     "labels": {
      "a": "b",
-     "batch.kubernetes.io/controller-uid": "ad0f3eba-ea05-4a01-998f-e686789b3a63",
+     "batch.kubernetes.io/controller-uid": "a77f4e29-0777-4d40-97da-ac7a90b3f7ba",
      "batch.kubernetes.io/job-name": "x",
-     "controller-uid": "ad0f3eba-ea05-4a01-998f-e686789b3a63",
+     "controller-uid": "a77f4e29-0777-4d40-97da-ac7a90b3f7ba",
      "job-name": "x"
     },
     "name": "x",
@@ -44409,7 +44409,7 @@
     "podReplacementPolicy": "Failed",
     "selector": {
      "matchLabels": {
-      "batch.kubernetes.io/controller-uid": "ad0f3eba-ea05-4a01-998f-e686789b3a63"
+      "batch.kubernetes.io/controller-uid": "a77f4e29-0777-4d40-97da-ac7a90b3f7ba"
      }
     },
     "suspend": false,
@@ -44417,9 +44417,9 @@
      "metadata": {
       "labels": {
        "a": "b",
-       "batch.kubernetes.io/controller-uid": "ad0f3eba-ea05-4a01-998f-e686789b3a63",
+       "batch.kubernetes.io/controller-uid": "a77f4e29-0777-4d40-97da-ac7a90b3f7ba",
        "batch.kubernetes.io/job-name": "x",
-       "controller-uid": "ad0f3eba-ea05-4a01-998f-e686789b3a63",
+       "controller-uid": "a77f4e29-0777-4d40-97da-ac7a90b3f7ba",
        "job-name": "x"
       }
      },
@@ -44457,7 +44457,7 @@
     "causes": [
      {
       "field": "spec.selector",
-      "message": "Invalid value: {\"matchLabels\":{\"batch.kubernetes.io/controller-uid\":\"87c47065-6ff1-417f-9e62-94972af0c9ee\",\"x\":\"y\"}}: `selector` not auto-generated",
+      "message": "Invalid value: {\"matchLabels\":{\"batch.kubernetes.io/controller-uid\":\"0c466362-6582-43de-9b10-90f38e2f24a0\",\"x\":\"y\"}}: `selector` not auto-generated",
       "reason": "FieldValueInvalid"
      },
      {
@@ -44472,7 +44472,7 @@
      },
      {
       "field": "spec.template.metadata.labels",
-      "message": "Invalid value: {\"a\":\"b\",\"batch.kubernetes.io/controller-uid\":\"87c47065-6ff1-417f-9e62-94972af0c9ee\",\"batch.kubernetes.io/job-name\":\"x\",\"controller-uid\":\"87c47065-6ff1-417f-9e62-94972af0c9ee\",\"job-name\":\"x\"}: `selector` does not match template `labels`",
+      "message": "Invalid value: {\"a\":\"b\",\"batch.kubernetes.io/controller-uid\":\"0c466362-6582-43de-9b10-90f38e2f24a0\",\"batch.kubernetes.io/job-name\":\"x\",\"controller-uid\":\"0c466362-6582-43de-9b10-90f38e2f24a0\",\"job-name\":\"x\"}: `selector` does not match template `labels`",
       "reason": "FieldValueInvalid"
      }
     ],
@@ -44481,7 +44481,7 @@
     "name": "x"
    },
    "kind": "Status",
-   "message": "Job.batch \"x\" is invalid: [spec.selector: Invalid value: {\"matchLabels\":{\"batch.kubernetes.io/controller-uid\":\"87c47065-6ff1-417f-9e62-94972af0c9ee\",\"x\":\"y\"}}: `selector` not auto-generated, spec.backoffLimitPerIndex: Invalid value: -1: must be greater than or equal to 0, spec.podFailurePolicy.rules[0].onExitCodes.containerName: Invalid value: \"nope\": must be one of the container or initContainer names in the pod template, spec.template.metadata.labels: Invalid value: {\"a\":\"b\",\"batch.kubernetes.io/controller-uid\":\"87c47065-6ff1-417f-9e62-94972af0c9ee\",\"batch.kubernetes.io/job-name\":\"x\",\"controller-uid\":\"87c47065-6ff1-417f-9e62-94972af0c9ee\",\"job-name\":\"x\"}: `selector` does not match template `labels`]",
+   "message": "Job.batch \"x\" is invalid: [spec.selector: Invalid value: {\"matchLabels\":{\"batch.kubernetes.io/controller-uid\":\"0c466362-6582-43de-9b10-90f38e2f24a0\",\"x\":\"y\"}}: `selector` not auto-generated, spec.backoffLimitPerIndex: Invalid value: -1: must be greater than or equal to 0, spec.podFailurePolicy.rules[0].onExitCodes.containerName: Invalid value: \"nope\": must be one of the container or initContainer names in the pod template, spec.template.metadata.labels: Invalid value: {\"a\":\"b\",\"batch.kubernetes.io/controller-uid\":\"0c466362-6582-43de-9b10-90f38e2f24a0\",\"batch.kubernetes.io/job-name\":\"x\",\"controller-uid\":\"0c466362-6582-43de-9b10-90f38e2f24a0\",\"job-name\":\"x\"}: `selector` does not match template `labels`]",
    "metadata": {},
    "reason": "Invalid",
    "status": "Failure"
@@ -44713,9 +44713,9 @@
    "metadata": {
     "generation": 1,
     "labels": {
-     "batch.kubernetes.io/controller-uid": "fa4e7b9a-df70-44af-b676-d3c64dc274a0",
+     "batch.kubernetes.io/controller-uid": "526557eb-e84d-4106-acbe-11778a849b5c",
      "batch.kubernetes.io/job-name": "x",
-     "controller-uid": "fa4e7b9a-df70-44af-b676-d3c64dc274a0",
+     "controller-uid": "526557eb-e84d-4106-acbe-11778a849b5c",
      "job-name": "x"
     },
     "name": "x",
@@ -44733,16 +44733,16 @@
     "podReplacementPolicy": "Failed",
     "selector": {
      "matchLabels": {
-      "batch.kubernetes.io/controller-uid": "fa4e7b9a-df70-44af-b676-d3c64dc274a0"
+      "batch.kubernetes.io/controller-uid": "526557eb-e84d-4106-acbe-11778a849b5c"
      }
     },
     "suspend": false,
     "template": {
      "metadata": {
       "labels": {
-       "batch.kubernetes.io/controller-uid": "fa4e7b9a-df70-44af-b676-d3c64dc274a0",
+       "batch.kubernetes.io/controller-uid": "526557eb-e84d-4106-acbe-11778a849b5c",
        "batch.kubernetes.io/job-name": "x",
-       "controller-uid": "fa4e7b9a-df70-44af-b676-d3c64dc274a0",
+       "controller-uid": "526557eb-e84d-4106-acbe-11778a849b5c",
        "job-name": "x"
       }
      },
@@ -44779,9 +44779,9 @@
     "generation": 1,
     "labels": {
      "a": "b",
-     "batch.kubernetes.io/controller-uid": "e020da47-5ce2-4025-bfc7-570b61246c24",
+     "batch.kubernetes.io/controller-uid": "7286fbc6-013b-42a9-94c0-2e4932e3f273",
      "batch.kubernetes.io/job-name": "x",
-     "controller-uid": "e020da47-5ce2-4025-bfc7-570b61246c24",
+     "controller-uid": "7286fbc6-013b-42a9-94c0-2e4932e3f273",
      "job-name": "x"
     },
     "name": "x",
@@ -44809,7 +44809,7 @@
     "podReplacementPolicy": "Failed",
     "selector": {
      "matchLabels": {
-      "batch.kubernetes.io/controller-uid": "e020da47-5ce2-4025-bfc7-570b61246c24"
+      "batch.kubernetes.io/controller-uid": "7286fbc6-013b-42a9-94c0-2e4932e3f273"
      }
     },
     "suspend": true,
@@ -44817,9 +44817,9 @@
      "metadata": {
       "labels": {
        "a": "b",
-       "batch.kubernetes.io/controller-uid": "e020da47-5ce2-4025-bfc7-570b61246c24",
+       "batch.kubernetes.io/controller-uid": "7286fbc6-013b-42a9-94c0-2e4932e3f273",
        "batch.kubernetes.io/job-name": "x",
-       "controller-uid": "e020da47-5ce2-4025-bfc7-570b61246c24",
+       "controller-uid": "7286fbc6-013b-42a9-94c0-2e4932e3f273",
        "job-name": "x"
       }
      },
@@ -44954,9 +44954,9 @@
     "generation": 1,
     "labels": {
      "a": "b",
-     "batch.kubernetes.io/controller-uid": "bcafd2c0-232f-4ca0-abd4-45919cd91002",
+     "batch.kubernetes.io/controller-uid": "bc7a8932-dfcd-4a88-9410-55ab74055682",
      "batch.kubernetes.io/job-name": "x",
-     "controller-uid": "bcafd2c0-232f-4ca0-abd4-45919cd91002",
+     "controller-uid": "bc7a8932-dfcd-4a88-9410-55ab74055682",
      "job-name": "x"
     },
     "name": "x",
@@ -44984,7 +44984,7 @@
     "podReplacementPolicy": "Failed",
     "selector": {
      "matchLabels": {
-      "batch.kubernetes.io/controller-uid": "bcafd2c0-232f-4ca0-abd4-45919cd91002"
+      "batch.kubernetes.io/controller-uid": "bc7a8932-dfcd-4a88-9410-55ab74055682"
      }
     },
     "suspend": false,
@@ -44992,9 +44992,9 @@
      "metadata": {
       "labels": {
        "a": "b",
-       "batch.kubernetes.io/controller-uid": "bcafd2c0-232f-4ca0-abd4-45919cd91002",
+       "batch.kubernetes.io/controller-uid": "bc7a8932-dfcd-4a88-9410-55ab74055682",
        "batch.kubernetes.io/job-name": "x",
-       "controller-uid": "bcafd2c0-232f-4ca0-abd4-45919cd91002",
+       "controller-uid": "bc7a8932-dfcd-4a88-9410-55ab74055682",
        "job-name": "x"
       }
      },
@@ -45227,7 +45227,7 @@
     "causes": [
      {
       "field": "spec.template.metadata.labels[controller-uid]",
-      "message": "Required value: must be '273ab300-2b96-4899-92f3-f85444e1d0ed'",
+      "message": "Required value: must be '427cc739-58e6-4919-b4b8-776c88480a23'",
       "reason": "FieldValueRequired"
      },
      {
@@ -45261,7 +45261,7 @@
     "name": "x"
    },
    "kind": "Status",
-   "message": "Job.batch \"x\" is invalid: [spec.template.metadata.labels[controller-uid]: Required value: must be '273ab300-2b96-4899-92f3-f85444e1d0ed', spec.template.metadata.labels[job-name]: Required value: must be 'x', spec.selector: Invalid value: {\"matchLabels\":{\"x\":\"y\"}}: `selector` not auto-generated, spec.template.metadata.labels: Invalid value: {\"a\":\"b\"}: `selector` does not match template `labels`, spec.selector: Invalid value: {\"matchLabels\":{\"x\":\"y\"}}: field is immutable]",
+   "message": "Job.batch \"x\" is invalid: [spec.template.metadata.labels[controller-uid]: Required value: must be '427cc739-58e6-4919-b4b8-776c88480a23', spec.template.metadata.labels[job-name]: Required value: must be 'x', spec.selector: Invalid value: {\"matchLabels\":{\"x\":\"y\"}}: `selector` not auto-generated, spec.template.metadata.labels: Invalid value: {\"a\":\"b\"}: `selector` does not match template `labels`, spec.selector: Invalid value: {\"matchLabels\":{\"x\":\"y\"}}: field is immutable]",
    "metadata": {},
    "reason": "Invalid",
    "status": "Failure"
@@ -89855,6 +89855,91 @@
   "warnings": []
  },
  {
+  "id": "Pod/update-status/phase-unknown-value",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "name": "x",
+    "namespace": "default",
+    "resourceVersion": "1"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "imagePullPolicy": "Always",
+      "name": "c",
+      "resources": {},
+      "terminationMessagePath": "/dev/termination-log",
+      "terminationMessagePolicy": "File"
+     }
+    ],
+    "dnsPolicy": "ClusterFirst",
+    "enableServiceLinks": true,
+    "restartPolicy": "Always",
+    "schedulerName": "default-scheduler",
+    "securityContext": {},
+    "terminationGracePeriodSeconds": 30
+   },
+   "status": {
+    "phase": "Bogus"
+   }
+  },
+  "ok": true,
+  "warnings": []
+ },
+ {
+  "id": "Pod/update-status/restart-count-negative",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "name": "x",
+    "namespace": "default",
+    "resourceVersion": "1"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "imagePullPolicy": "Always",
+      "name": "c",
+      "resources": {},
+      "terminationMessagePath": "/dev/termination-log",
+      "terminationMessagePolicy": "File"
+     }
+    ],
+    "dnsPolicy": "ClusterFirst",
+    "enableServiceLinks": true,
+    "restartPolicy": "Always",
+    "schedulerName": "default-scheduler",
+    "securityContext": {},
+    "terminationGracePeriodSeconds": 30
+   },
+   "status": {
+    "containerStatuses": [
+     {
+      "image": "busybox",
+      "imageID": "i",
+      "lastState": {},
+      "name": "c",
+      "ready": true,
+      "restartCount": -1,
+      "state": {
+       "running": {
+        "startedAt": "2026-01-01T00:00:00Z"
+       }
+      }
+     }
+    ],
+    "phase": "Running"
+   }
+  },
+  "ok": true,
+  "warnings": []
+ },
+ {
   "id": "Pod/update-status/conditions",
   "object": {
    "apiVersion": "v1",
@@ -90894,6 +90979,31 @@
   "warnings": []
  },
  {
+  "id": "Namespace/update-status/phase-unknown-value",
+  "ok": false,
+  "status": {
+   "apiVersion": "v1",
+   "code": 422,
+   "details": {
+    "causes": [
+     {
+      "field": "status.Phase",
+      "message": "Invalid value: \"Bogus\": may only be 'Active' if `deletionTimestamp` is empty",
+      "reason": "FieldValueInvalid"
+     }
+    ],
+    "kind": "Namespace",
+    "name": "x"
+   },
+   "kind": "Status",
+   "message": "Namespace \"x\" is invalid: status.Phase: Invalid value: \"Bogus\": may only be 'Active' if `deletionTimestamp` is empty",
+   "metadata": {},
+   "reason": "Invalid",
+   "status": "Failure"
+  },
+  "warnings": []
+ },
+ {
   "id": "PersistentVolume/update-status/noop",
   "object": {
    "apiVersion": "v1",
@@ -91153,6 +91263,37 @@
   "warnings": []
  },
  {
+  "id": "PersistentVolume/update-status/phase-unknown-value",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "PersistentVolume",
+   "metadata": {
+    "name": "x",
+    "resourceVersion": "1"
+   },
+   "spec": {
+    "accessModes": [
+     "ReadWriteOnce"
+    ],
+    "capacity": {
+     "storage": "1Gi"
+    },
+    "hostPath": {
+     "path": "/x",
+     "type": ""
+    },
+    "persistentVolumeReclaimPolicy": "Retain",
+    "volumeMode": "Filesystem"
+   },
+   "status": {
+    "lastPhaseTransitionTime": "2026-01-01T00:00:00Z",
+    "phase": "Bogus"
+   }
+  },
+  "ok": true,
+  "warnings": []
+ },
+ {
   "id": "PersistentVolumeClaim/update-status/noop",
   "object": {
    "apiVersion": "v1",
@@ -91394,6 +91535,34 @@
    "reason": "Invalid",
    "status": "Failure"
   },
+  "warnings": []
+ },
+ {
+  "id": "PersistentVolumeClaim/update-status/phase-unknown-value",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "PersistentVolumeClaim",
+   "metadata": {
+    "name": "x",
+    "namespace": "default",
+    "resourceVersion": "1"
+   },
+   "spec": {
+    "accessModes": [
+     "ReadWriteOnce"
+    ],
+    "resources": {
+     "requests": {
+      "storage": "1Gi"
+     }
+    },
+    "volumeMode": "Filesystem"
+   },
+   "status": {
+    "phase": "Bogus"
+   }
+  },
+  "ok": true,
   "warnings": []
  },
  {

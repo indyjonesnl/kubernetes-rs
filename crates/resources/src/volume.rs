@@ -405,6 +405,10 @@ pub enum PersistentVolumePhase {
     Bound,
     Released,
     Failed,
+    /// A value outside the supported set. Upstream's field is a plain Go
+    /// `string`, so any string decodes (#6559).
+    #[serde(untagged)]
+    Other(String),
 }
 
 /// PersistentVolumeClaim is a request for storage by a user
@@ -603,6 +607,10 @@ pub enum PersistentVolumeClaimPhase {
     Pending,
     Bound,
     Lost,
+    /// A value outside the supported set. Upstream's field is a plain Go
+    /// `string`, so any string decodes (#6559).
+    #[serde(untagged)]
+    Other(String),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

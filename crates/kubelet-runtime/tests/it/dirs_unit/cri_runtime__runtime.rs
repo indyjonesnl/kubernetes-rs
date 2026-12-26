@@ -178,7 +178,7 @@ mod tests {
     /// Build a minimal `ContainerStatus` for the restart-attempt tests.
     fn test_container_status(
         name: &str,
-        restart_count: u32,
+        restart_count: i32,
         state: Option<ContainerState>,
         container_id: Option<String>,
     ) -> ContainerStatus {
@@ -237,6 +237,33 @@ mod tests {
         );
         let pod = pod_with_statuses(vec![waiting], vec![]);
         assert_eq!(next_restart_attempt(&pod, "c"), 0);
+    }
+
+    /// `uint32(containerStatus.RestartCount + 1)` (kuberuntime_container.go):
+    /// a negative or extreme prior count converts as in Go, without a panic.
+    #[test]
+    fn next_restart_attempt_converts_a_signed_count_as_upstream_does() {
+        for (prior, next) in [(i32::MAX, 1 << 31), (-2, u32::MAX), (-1, 0), (0, 1)] {
+            let terminated = test_container_status(
+                "c",
+                prior,
+                Some(ContainerState {
+                    terminated: Some(ContainerStateTerminated {
+                        exit_code: 1,
+                        signal: None,
+                        reason: None,
+                        message: None,
+                        started_at: None,
+                        finished_at: None,
+                        container_id: None,
+                    }),
+                    ..Default::default()
+                }),
+                Some("cid-0".to_string()),
+            );
+            let pod = pod_with_statuses(vec![terminated], vec![]);
+            assert_eq!(next_restart_attempt(&pod, "c"), next, "{prior}");
+        }
     }
 
     #[test]

@@ -635,13 +635,21 @@ async fn handle_request(
     let sent = state.client.forward(method, &target_url, headers, body);
     let upstream_response = match sent.await {
         Ok(resp) => resp,
+        // `responder.Error` (kubectl/pkg/proxy/proxy_server.go), the reverse
+        // proxy's `ErrorHandler`: log it and answer as `http.Error` does.
         Err(e) => {
-            let error_body = format!("Failed to proxy request to {}: {:#}", target_url, e);
-            let resp = Response::builder()
-                .status(502)
-                .body(full(error_body))
-                .unwrap();
-            return Ok(resp);
+            eprintln!("Error while proxying request: {e:#}");
+            let mut response = Response::new(full(format!("{e:#}\n")));
+            *response.status_mut() = hyper::StatusCode::INTERNAL_SERVER_ERROR;
+            for (name, value) in [
+                ("content-type", "text/plain; charset=utf-8"),
+                ("x-content-type-options", "nosniff"),
+            ] {
+                response
+                    .headers_mut()
+                    .insert(name, hyper::header::HeaderValue::from_static(value));
+            }
+            return Ok(response);
         }
     };
 

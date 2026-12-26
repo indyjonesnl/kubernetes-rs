@@ -25,6 +25,7 @@ mod cel_string_conversions;
 mod cel_struct_literals_test;
 mod cel_two_var;
 mod cel_typed_env;
+mod cel_uncosted_optional;
 mod cel_unit;
 mod cel_urls;
 mod oracle_crdratchet;

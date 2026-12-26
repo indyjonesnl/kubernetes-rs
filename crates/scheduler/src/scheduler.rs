@@ -10,6 +10,7 @@ use std::{collections::HashMap, sync::Arc, time::Duration};
 use tracing::{debug, error, info, warn};
 
 use crate::advanced::parse_resource_quantity;
+use crate::api_calls::sync_status;
 use crate::async_preemption::{async_preemption_enabled, AsyncPreemption};
 use crate::data_plane::{ApiBackend, DataPlane};
 use crate::diagnosis::{fit_error_message, Diagnosis};
@@ -648,22 +649,6 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
     /// `frameworkForPod` (schedule_one.go:390-396).
     pub fn profile_for(&self, pod: &Pod) -> Result<&crate::profile::Profile, String> {
         self.profiles.framework_for_pod(pod)
-    }
-
-    /// Record a preemption nomination and persist it to
-    /// `status.nominatedNodeName` via the `/status` subresource.
-    ///
-    /// The queue's nominator (`AddNominatedPod`, scheduling_queue.go:628-632,
-    /// nominator.go:70-107) is updated BEFORE the API write, "to avoid races
-    /// with the following scheduling cycles" (nominator.go:62-65). Deviation:
-    /// upstream calls it from `handleSchedulingFailure` with the PostFilter
-    /// result (schedule_one.go:1095-1101); here eviction and the status write
-    /// happen inside `try_schedule_pod`, so the nomination is recorded at the
-    /// same point.
-    async fn nominate(&self, queue: &PriorityQueue, pod: &Pod, pod_key: &str, node_name: &str) {
-        queue.add_nominated_pod(pod, Some(&NominatingInfo::override_node(node_name)));
-        self.write_nominated_node_name(pod, pod_key, node_name)
-            .await;
     }
 
     /// Persist `status.nominatedNodeName`, through the APICacher when set.
@@ -1740,7 +1725,6 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
             _ => return Ok(ScheduleOutcome::Done), // invalid key
         };
 
-        let pod_key = build_key("pods", Some(ns), name);
         let pod: Pod = match self.data.get_pod(ns, name).await {
             Ok(p) => p,
             // Gone → nothing to do; a transient read error is an error
@@ -1791,8 +1775,15 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
                 "Unable to schedule pod; no nodes are registered to the cluster; waiting"
             );
             // `ScheduleResult{nominatingInfo: clearNominatedNode}`
-            // (schedule_one.go:155-157).
-            self.clear_nominated_node(queue, &pod, &pod_key).await;
+            // (schedule_one.go:154-157).
+            self.record_scheduling_failure(
+                queue,
+                &pod,
+                true,
+                "no nodes available to schedule pods",
+                Some(NominatingInfo::override_node("")),
+            )
+            .await;
             return Ok(ScheduleOutcome::Unschedulable(
                 Default::default(),
                 Default::default(),
@@ -1869,6 +1860,7 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
             if let Err(f) = self.binding_cycle(&assumed, None).await {
                 error!("Failed to bind pod {}/{} to node: {}", ns, name, f.error);
                 self.abort_assumed(&assumed).await;
+                self.record_binding_failure(queue, &assumed, &f).await;
                 // Return the error so the work queue retries with backoff
                 // (handleBindingCycleError re-queues the pod upstream).
                 return Err(f.error);
@@ -1880,10 +1872,15 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
             // records the error with reason SchedulerError (:1045-1068) and
             // requeues with backoff (no UnschedulablePlugins).
             error!("Error selecting node for pod {}/{}: {}", ns, name, msg);
-            self.emit_pod_event(&pod, EventType::Warning, "FailedScheduling", &msg)
-                .await;
             // `clearNominatedNode` (schedule_one.go:160-163).
-            self.clear_nominated_node(queue, &pod, &pod_key).await;
+            self.record_scheduling_failure(
+                queue,
+                &pod,
+                false,
+                &msg,
+                Some(NominatingInfo::override_node("")),
+            )
+            .await;
             return Err(kubernetes_rs_common::Error::Internal(msg));
         } else {
             let outcome = self
@@ -1897,77 +1894,57 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
                     &diagnosis,
                 )
                 .await;
-            if let PostFilterOutcome::Preempt(node_name, victims) = &outcome {
-                // No node fits — preempt lower-priority pods. The production
-                // watch/work-queue path (this method) previously never attempted
-                // preemption; it only existed in the test-only schedule_pending_pods,
-                // so [sig-scheduling] SchedulerPreemption never worked. Evict the
-                // victims and set nominatedNodeName; once the victims terminate, the
-                // resync re-enqueues this pod and select_node binds it to the node.
-                info!(
-                    "Preempting {} pod(s) on node {} for higher-priority pod {}/{}",
-                    victims.len(),
-                    node_name,
-                    ns,
-                    name
-                );
-                // `if ev.enableAsyncPreemption { prepareCandidateAsync .. }
-                // else { prepareCandidate .. }` (preemption.go:330-338). Async
-                // needs this scheduler as an `Arc` to hand to the task, which
-                // only `run` provides.
-                let async_self = async_preemption_enabled()
-                    .then(|| self.weak_self.get().and_then(std::sync::Weak::upgrade))
-                    .flatten();
-                if let Some(this) = async_self {
-                    this.prepare_candidate_async(queue, &pod, node_name, victims);
-                } else if let Err(e) = self
-                    .prepare_candidate(Some(queue), &pod, node_name, victims)
-                    .await
-                {
-                    // `prepareCandidate` (preemption.go:464-500): a failed
-                    // eviction is a scheduling error and nothing is nominated.
-                    error!("Error preempting for pod {}/{}: {}", ns, name, e);
-                    return Err(e);
+            // `FitError.Error()`: the same message whatever PostFilter did.
+            let msg = fit_error_message(nodes.len(), &diagnosis);
+            // The result's `NominatingInfo`: nil keeps the nomination.
+            let nominating_info = match &outcome {
+                PostFilterOutcome::Preempt(node_name, victims) => {
+                    info!(
+                        "Preempting {} pod(s) on node {} for higher-priority pod {}/{}",
+                        victims.len(),
+                        node_name,
+                        ns,
+                        name
+                    );
+                    // `if ev.enableAsyncPreemption { prepareCandidateAsync .. }
+                    // else { prepareCandidate .. }` (preemption.go:330-338).
+                    // Async needs this scheduler as an `Arc` to hand to the
+                    // task, which only `run` provides.
+                    let async_self = async_preemption_enabled()
+                        .then(|| self.weak_self.get().and_then(std::sync::Weak::upgrade))
+                        .flatten();
+                    if let Some(this) = async_self {
+                        this.prepare_candidate_async(queue, &pod, node_name, victims);
+                        Some(NominatingInfo::override_node(node_name))
+                    } else if let Err(e) = self
+                        .prepare_candidate(Some(queue), &pod, node_name, victims)
+                        .await
+                    {
+                        // `prepareCandidate` (preemption.go:464-500): a failed
+                        // eviction is an Error from PostFilter and nothing is
+                        // nominated.
+                        error!("Error preempting for pod {}/{}: {}", ns, name, e);
+                        self.record_scheduling_failure(queue, &pod, true, &msg, None)
+                            .await;
+                        return Err(e);
+                    } else {
+                        Some(NominatingInfo::override_node(node_name))
+                    }
                 }
-                self.nominate(queue, &pod, &pod_key, node_name).await;
-                // The preemptor stays unschedulable this cycle (PostFilter only
-                // nominates); the victims' Pod/Delete events requeue it.
-                return Ok(ScheduleOutcome::Unschedulable(
-                    diagnosis.unschedulable_plugins,
-                    diagnosis.pending_plugins,
-                ));
-            } else {
-                // No node fits and preemption can't help — surface FailedScheduling.
-                // The production path previously stayed silent here; the
-                // [sig-scheduling] SchedulerPredicates specs perform an action and
-                // wait (via WaitForSchedulerAfterAction) for a Warning/
-                // FailedScheduling event for the pod, so without it they time out.
-                // The recorder's correlator dedups across cycles, matching upstream
-                // recorder.Eventf(pod, Warning, "FailedScheduling", …).
-                // Aggregate per-plugin reasons (VolumeBinding etc.) the way
-                // upstream FitError.Error() does; fall back to the generic text
-                // when no plugin recorded a reason.
-                let msg = if diagnosis.is_empty() {
-                    format!(
-                    "0/{} nodes are available: no nodes match the pod's scheduling requirements.",
-                    nodes.len()
-                )
-                } else {
-                    fit_error_message(nodes.len(), &diagnosis)
-                };
-                self.emit_pod_event(&pod, EventType::Warning, "FailedScheduling", &msg)
-                    .await;
-                // A PostFilter that found nothing to preempt clears the nomination
-                // (`NewPostFilterResultWithNominatedNode("")`); a pod that must
-                // wait or is ineligible keeps it.
-                if matches!(outcome, PostFilterOutcome::ClearNomination) {
-                    self.clear_nominated_node(queue, &pod, &pod_key).await;
-                }
-                return Ok(ScheduleOutcome::Unschedulable(
-                    diagnosis.unschedulable_plugins,
-                    diagnosis.pending_plugins,
-                ));
-            }
+                // A PostFilter that found nothing to preempt clears the
+                // nomination (`NewPostFilterResultWithNominatedNode("")`).
+                PostFilterOutcome::ClearNomination => Some(NominatingInfo::override_node("")),
+                // A pod that must wait or is ineligible keeps it.
+                PostFilterOutcome::Wait => None,
+            };
+            self.record_scheduling_failure(queue, &pod, true, &msg, nominating_info)
+                .await;
+            // The pod stays unschedulable this cycle (PostFilter only
+            // nominates); the victims' Pod/Delete events requeue it.
+            return Ok(ScheduleOutcome::Unschedulable(
+                diagnosis.unschedulable_plugins,
+                diagnosis.pending_plugins,
+            ));
         }
 
         Ok(ScheduleOutcome::Done)
@@ -2384,6 +2361,21 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
                     error!(error = %e, "Scheduler cache ForgetPod failed");
                 }
             }
+            // `handleSchedulingFailure` with `clearNominatedNode`
+            // (schedule_one.go:213-231).
+            let message = if status.is_rejected() {
+                rejected_on_node_message(node_name, &status)
+            } else {
+                status.message()
+            };
+            self.record_scheduling_failure(
+                queue,
+                &pod,
+                status.is_rejected(),
+                &message,
+                Some(NominatingInfo::override_node("")),
+            )
+            .await;
             return Err(kubernetes_rs_common::Error::Internal(status.message()));
         }
 
@@ -2402,6 +2394,19 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
                     error!(error = %e, "Scheduler cache ForgetPod failed");
                 }
             }
+            let message = if permit.is_rejected() {
+                rejected_on_node_message(node_name, &permit)
+            } else {
+                permit.message()
+            };
+            self.record_scheduling_failure(
+                queue,
+                &pod,
+                permit.is_rejected(),
+                &message,
+                Some(NominatingInfo::override_node("")),
+            )
+            .await;
             if permit.is_rejected() {
                 let mut diag = Diagnosis::default();
                 diag.set_node_code(node_name, permit.code());
@@ -2681,11 +2686,40 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
         // `FailureHandler` (`handleSchedulingFailure`): only a WaitOnPermit
         // rejection is a FitError, which records its plugin; otherwise no
         // plugins are recorded and the pod backs off.
+        self.record_binding_failure(queue, assumed, &failure).await;
         p_info.unschedulable_plugins = failure.unschedulable_plugins;
         self.handle_scheduling_failure(queue, p_info).await;
         if forgotten && failure.rejected {
             mv(Some(&not_self));
         }
+    }
+
+    /// `FailureHandler(.., status, clearNominatedNode, ..)` at the end of
+    /// `handleBindingCycleError` (schedule_one.go:387).
+    async fn record_binding_failure(
+        &self,
+        queue: &PriorityQueue,
+        assumed: &AssumedPod,
+        failure: &BindingFailure,
+    ) {
+        let mut message = match &failure.error {
+            kubernetes_rs_common::Error::Internal(m) => m.clone(),
+            e => e.to_string(),
+        };
+        // Only a WaitOnPermit rejection names plugins, and is a `FitError`.
+        if !failure.unschedulable_plugins.is_empty() {
+            let mut diagnosis = Diagnosis::default();
+            diagnosis.add_node_reasons([message]);
+            message = fit_error_message(1, &diagnosis);
+        }
+        self.record_scheduling_failure(
+            queue,
+            &assumed.pod,
+            failure.rejected,
+            &message,
+            Some(NominatingInfo::override_node("")),
+        )
+        .await;
     }
 
     pub async fn select_node_inner(
@@ -3611,31 +3645,72 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
         )
     }
 
-    /// Drop the pod's `nominatedNodeName` in the queue's nominator and on the
-    /// pod: `handleSchedulingFailure` with `nominatingInfo = clearNominatedNode`
-    /// (schedule_one.go:1103-1105 and `updatePod`'s `nnnNeedsUpdate`, :1161-1170,
-    /// which writes only when the value differs).
-    async fn clear_nominated_node(&self, queue: &PriorityQueue, pod: &Pod, pod_key: &str) {
-        queue.add_nominated_pod(pod, Some(&NominatingInfo::override_node("")));
+    /// The rest of `handleSchedulingFailure` (schedule_one.go:1093-1112; the
+    /// queue half is [`Scheduler::handle_scheduling_failure`]): nominate in
+    /// the queue, record `FailedScheduling`, and `updatePod` (:1140-1180) the
+    /// `PodScheduled` condition and `nominatedNodeName`. `rejected` is
+    /// `status.IsRejected()`: `Unschedulable`, else `SchedulerError`.
+    /// `nominating_info` `None` is `ModeNoop`.
+    async fn record_scheduling_failure(
+        &self,
+        queue: &PriorityQueue,
+        pod: &Pod,
+        rejected: bool,
+        message: &str,
+        nominating_info: Option<NominatingInfo>,
+    ) {
+        queue.add_nominated_pod(pod, nominating_info.as_ref());
+        self.emit_pod_event(pod, EventType::Warning, "FailedScheduling", message)
+            .await;
+        let condition = kubernetes_rs_common::resources::PodCondition {
+            condition_type: "PodScheduled".to_string(),
+            status: "False".to_string(),
+            reason: Some(
+                if rejected {
+                    "Unschedulable"
+                } else {
+                    "SchedulerError"
+                }
+                .to_string(),
+            ),
+            message: Some(message.to_string()),
+            last_probe_time: None,
+            last_transition_time: None,
+            // `CalculatePodConditionObservedGeneration`
+            // (pkg/api/v1/pod/util.go:533-546):
+            // PodObservedGenerationTracking is GA and locked on.
+            observed_generation: pod.metadata.generation,
+        };
         if let Some(queued) =
-            self.patch_through_api_cache(pod, None, Some(NominatingInfo::override_node("")))
+            self.patch_through_api_cache(pod, Some(condition.clone()), nominating_info.clone())
         {
             log_status_patch_error(pod, queued);
             return;
         }
-        let nominated = pod
-            .status
-            .as_ref()
-            .and_then(|s| s.nominated_node_name.as_deref())
-            .is_some_and(|n| !n.is_empty());
-        if nominated {
-            self.update_pod_status_with_retry(pod_key, |p| {
-                if let Some(ref mut status) = p.status {
-                    status.nominated_node_name = None;
-                }
-            })
-            .await;
+        // `nnnNeedsUpdate` (:1153-1154) compares with the cycle's pod, not
+        // with what the binding cycle may have written since.
+        let nominating_info = nominating_info.filter(|i| {
+            i.nominated_node_name
+                != pod
+                    .status
+                    .as_ref()
+                    .and_then(|s| s.nominated_node_name.as_deref())
+                    .unwrap_or_default()
+        });
+        let mut status = pod.status.clone().unwrap_or_default();
+        if !sync_status(&mut status, Some(&condition), nominating_info.as_ref()) {
+            return;
         }
+        let ns = pod.metadata.namespace.as_deref().unwrap_or("default");
+        let pod_key = build_key("pods", Some(ns), &pod.metadata.name);
+        self.update_pod_status_with_retry(&pod_key, |p| {
+            sync_status(
+                p.status.get_or_insert_with(Default::default),
+                Some(&condition),
+                nominating_info.as_ref(),
+            );
+        })
+        .await;
     }
 
     /// `prepareCandidate` (preemption.go:464-500): evict the victims in
@@ -4308,6 +4383,15 @@ fn record_node_status(diag: &mut Diagnosis, node: &str, status: &crate::fwk::Sta
 /// while filtering.
 struct NodeEval<'a> {
     node: &'a Node,
+}
+
+/// The `FitError` of a rejection after Filter (schedule_one.go:221-229,
+/// :303-313): one node, the rejecting plugin's reasons.
+fn rejected_on_node_message(node_name: &str, status: &crate::fwk::Status) -> String {
+    let mut diagnosis = Diagnosis::default();
+    diagnosis.set_node_code(node_name, status.code());
+    diagnosis.add_node_reasons(status.reasons());
+    fit_error_message(1, &diagnosis)
 }
 
 /// The caller's log of a failed `updatePod` (`schedule_one.go`:

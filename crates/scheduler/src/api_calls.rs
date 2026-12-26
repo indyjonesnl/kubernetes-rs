@@ -129,7 +129,7 @@ fn update_pod_condition(status: &mut PodStatus, mut condition: PodCondition) -> 
 
 /// `syncStatus` (pod_status_patch.go:68-81): apply the condition and nominating
 /// info to `status`; true if anything was actually updated.
-fn sync_status(
+pub(crate) fn sync_status(
     status: &mut PodStatus,
     condition: Option<&PodCondition>,
     nominating_info: Option<&NominatingInfo>,

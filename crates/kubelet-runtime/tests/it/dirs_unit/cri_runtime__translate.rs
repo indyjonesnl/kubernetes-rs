@@ -148,6 +148,70 @@ mod tests {
         assert!(container_userns(&cfg).is_none());
     }
 
+    /// `applyPlatformSpecificContainerConfig`
+    /// (kuberuntime_container_linux.go:68-76).
+    #[test]
+    fn mounts_of_a_user_namespaced_container_carry_the_id_mappings() {
+        let pod = pod_with(PodSpec::default());
+        let m = v1::IdMapping {
+            host_id: 131072,
+            container_id: 0,
+            length: 65536,
+        };
+        let mount = v1::Mount {
+            container_path: "/data".to_string(),
+            ..Default::default()
+        };
+
+        let mut cfg = container_cfg(&pod);
+        cfg.mounts = vec![mount.clone()];
+        set_mount_id_mappings(&mut cfg);
+        assert!(cfg.mounts[0].uid_mappings.is_empty(), "no user namespace");
+
+        set_container_user_namespace(
+            &mut cfg,
+            Some(v1::UserNamespace {
+                mode: v1::NamespaceMode::Pod as i32,
+                uids: vec![m],
+                gids: vec![m],
+            }),
+        );
+        cfg.mounts = vec![mount.clone(), mount];
+        set_mount_id_mappings(&mut cfg);
+        for mount in &cfg.mounts {
+            assert_eq!(mount.uid_mappings, vec![m]);
+            assert_eq!(mount.gid_mappings, vec![m]);
+        }
+    }
+
+    /// `generateLinuxContainerConfig` (kuberuntime_container_linux.go:91-94): a
+    /// target only replaces a per-container PID namespace.
+    #[test]
+    fn a_target_does_not_replace_a_shared_or_host_pid_namespace() {
+        for (share, host, want) in [
+            (Some(true), None, v1::NamespaceMode::Pod),
+            (None, Some(true), v1::NamespaceMode::Node),
+            (None, None, v1::NamespaceMode::Target),
+        ] {
+            let pod = pod_with(PodSpec {
+                share_process_namespace: share,
+                host_pid: host,
+                ..Default::default()
+            });
+            let mut cfg = container_cfg(&pod);
+            set_container_namespaces(&mut cfg, &pod, Some("abc"));
+            let ns = cfg
+                .linux
+                .unwrap()
+                .security_context
+                .unwrap()
+                .namespace_options
+                .unwrap();
+            assert_eq!(ns.pid, want as i32);
+            assert_eq!(ns.target_id.is_empty(), want != v1::NamespaceMode::Target);
+        }
+    }
+
     fn cgroup_parent_of(pod: &Pod, root: &str, per_qos: bool, driver: &str) -> String {
         let parent = PodCgroupParent::new(root, per_qos, driver).unwrap();
         sandbox_config_with_cgroup_parent(pod, "/log", parent.as_ref())
@@ -967,6 +1031,29 @@ mod tests {
         assert_eq!(ns.pid, v1::NamespaceMode::Node as i32);
         assert_eq!(ns.ipc, v1::NamespaceMode::Node as i32);
         assert_eq!(ns.network, v1::NamespaceMode::Pod as i32);
+    }
+
+    /// `PidNamespaceForPod` (kuberuntime/util/util.go:89-102): "PID does not
+    /// default to the zero value".
+    #[test]
+    fn sandbox_pid_namespace_follows_share_process_namespace() {
+        let pid = |share: Option<bool>| {
+            let pod = pod_with(PodSpec {
+                share_process_namespace: share,
+                ..Default::default()
+            });
+            sandbox_config(&pod, "/log")
+                .linux
+                .unwrap()
+                .security_context
+                .unwrap()
+                .namespace_options
+                .unwrap()
+                .pid
+        };
+        assert_eq!(pid(None), v1::NamespaceMode::Container as i32);
+        assert_eq!(pid(Some(false)), v1::NamespaceMode::Container as i32);
+        assert_eq!(pid(Some(true)), v1::NamespaceMode::Pod as i32);
     }
 
     #[test]

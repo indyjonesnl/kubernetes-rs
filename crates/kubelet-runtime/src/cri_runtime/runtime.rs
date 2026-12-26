@@ -2891,6 +2891,30 @@ impl CriContainerRuntime {
         }
     }
 
+    /// `startSpec.getTargetID` (kuberuntime_container.go:130-140): the newest
+    /// instance of an ephemeral container's `targetContainerName`, which must
+    /// exist.
+    async fn target_container_id(
+        &self,
+        pod: &Pod,
+        container_name: &str,
+    ) -> anyhow::Result<Option<String>> {
+        let Some(target) = pod
+            .spec
+            .as_ref()
+            .and_then(|s| s.ephemeral_containers.as_ref())
+            .and_then(|ecs| ecs.iter().find(|ec| ec.name == container_name))
+            .and_then(|ec| ec.target_container_name.as_deref())
+            .filter(|t| !t.is_empty())
+        else {
+            return Ok(None);
+        };
+        let newest = self.newest_container(&self.pod_uid(pod), target).await?;
+        newest
+            .map(|c| Some(c.id))
+            .ok_or_else(|| anyhow::anyhow!("unable to find target container {target}"))
+    }
+
     /// Create and start one container from its translated config, returning its
     /// id. Pulls the image on behalf of the sandbox first.
     #[allow(clippy::too_many_arguments)]
@@ -3061,6 +3085,7 @@ impl CriContainerRuntime {
         } else {
             Some(&allocatable_snapshot)
         };
+        let target_id = boxed(|| self.target_container_id(pod, &container.name)).await?;
         // Container config is fallible for the same reason upstream's
         // `generateContainerConfig`/`makeMounts` are: a `subPathExpr` that
         // cannot be expanded, or that resolves to an absolute path or one
@@ -3147,10 +3172,11 @@ impl CriContainerRuntime {
             }
         }
         // `determineEffectiveSecurityContext` sets the container's
-        // `NamespaceOptions` from `NamespacesForPod` (security_context.go:60-64),
-        // the same user namespace the sandbox carries; the runtime rejects a
-        // container whose userns config differs from its sandbox's (#5552). An
-        // error is `ErrCreateContainerConfig`, like the rest of the config build.
+        // `NamespaceOptions` from `NamespacesForPod` (security_context.go:60-64).
+        translate::set_container_namespaces(&mut cfg, pod, target_id.as_deref());
+        // It carries the same user namespace as the sandbox; the runtime rejects
+        // a container whose userns config differs (#5552). An error is
+        // `ErrCreateContainerConfig`, like the rest of the config build.
         let userns = boxed(|| self.sandbox_user_namespace(pod))
             .await
             .map_err(|e| {
@@ -3353,6 +3379,7 @@ impl CriContainerRuntime {
         // mode and a containment check; the full `PrepareSafeSubpath` bind-mount
         // dance (which also defends against symlink races) is not ported here.
         create_sub_path_dirs(&container.name, host_paths, &cfg);
+        translate::set_mount_id_mappings(&mut cfg);
 
         let container_log = Path::new(&sandbox_cfg.log_directory).join(&cfg.log_path);
         let container_id = boxed(|| cri.create_container(sandbox_id, cfg, sandbox_cfg.clone()))

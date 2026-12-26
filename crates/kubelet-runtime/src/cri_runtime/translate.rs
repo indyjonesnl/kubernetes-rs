@@ -51,24 +51,72 @@ fn host_network(pod: &Pod) -> bool {
         .unwrap_or(false)
 }
 
-/// Build the sandbox-level namespace options (host vs pod network/pid/ipc).
+/// `NamespacesForPod` (`kuberuntime/util/util.go:73-131`) without the user
+/// namespace, which [`set_sandbox_user_namespace`] adds. The PID namespace does
+/// not default to the CRI zero value: without `shareProcessNamespace` every
+/// container has its own.
 fn namespace_options(pod: &Pod) -> v1::NamespaceOption {
     let spec = pod.spec.as_ref();
-    let host = |f: fn(&kubernetes_rs_common::resources::pod::PodSpec) -> Option<bool>| {
+    let flag = |f: fn(&kubernetes_rs_common::resources::pod::PodSpec) -> Option<bool>| {
         spec.and_then(f).unwrap_or(false)
     };
-    let mode = |on: bool| {
-        if on {
+    let mode = |host: bool| {
+        if host {
             v1::NamespaceMode::Node as i32
         } else {
             v1::NamespaceMode::Pod as i32
         }
     };
+    let pid = if flag(|s| s.host_pid) {
+        v1::NamespaceMode::Node
+    } else if flag(|s| s.share_process_namespace) {
+        v1::NamespaceMode::Pod
+    } else {
+        v1::NamespaceMode::Container
+    };
     v1::NamespaceOption {
         network: mode(host_network(pod)),
-        pid: mode(host(|s| s.host_pid)),
-        ipc: mode(host(|s| s.host_ipc)),
+        pid: pid as i32,
+        ipc: mode(flag(|s| s.host_ipc)),
         ..Default::default()
+    }
+}
+
+/// The container half of `NamespacesForPod` (security_context.go:60-64).
+/// `target_id` is the container an ephemeral container targets: it replaces a
+/// per-container PID namespace only (`kuberuntime_container_linux.go:91-94`).
+pub fn set_container_namespaces(cfg: &mut v1::ContainerConfig, pod: &Pod, target_id: Option<&str>) {
+    let mut ns = namespace_options(pod);
+    if let Some(id) = target_id {
+        if ns.pid == v1::NamespaceMode::Container as i32 {
+            ns.pid = v1::NamespaceMode::Target as i32;
+            ns.target_id = id.to_string();
+        }
+    }
+    cfg.linux
+        .get_or_insert_with(Default::default)
+        .security_context
+        .get_or_insert_with(Default::default)
+        .namespace_options = Some(ns);
+}
+
+/// Every mount of a container in a user namespace carries its ID mappings
+/// (`applyPlatformSpecificContainerConfig`,
+/// `kuberuntime_container_linux.go:68-76`). Call once all mounts are added.
+pub fn set_mount_id_mappings(cfg: &mut v1::ContainerConfig) {
+    let Some(userns) = cfg
+        .linux
+        .as_ref()
+        .and_then(|l| l.security_context.as_ref())
+        .and_then(|sc| sc.namespace_options.as_ref())
+        .and_then(|ns| ns.userns_options.as_ref())
+    else {
+        return;
+    };
+    let (uids, gids) = (userns.uids.clone(), userns.gids.clone());
+    for mount in &mut cfg.mounts {
+        mount.uid_mappings.clone_from(&uids);
+        mount.gid_mappings.clone_from(&gids);
     }
 }
 
@@ -916,8 +964,8 @@ pub fn set_sandbox_user_namespace(
 /// sandbox with `mode: NODE` and a container with none fails every
 /// `CreateContainer` (#5552).
 ///
-/// Only `userns_options` is set: the container's ipc/network/pid modes keep
-/// their existing defaults. `None` leaves the options unset, as upstream does
+/// Only `userns_options` is set, the other modes are
+/// [`set_container_namespaces`]'. `None` leaves the options unset, as upstream does
 /// when the feature is off (the sandbox carries none either).
 pub fn set_container_user_namespace(
     cfg: &mut v1::ContainerConfig,

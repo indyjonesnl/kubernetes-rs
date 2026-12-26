@@ -1,6 +1,7 @@
 //! Unit tests moved out of `src/` so the lib is not compiled a second time as a test target.
 #![allow(non_snake_case)]
 mod cri_runtime;
+mod cri_runtime__env_file;
 mod cri_runtime__host_policy;
 mod cri_runtime__image_volume_metrics;
 mod cri_runtime__probe;

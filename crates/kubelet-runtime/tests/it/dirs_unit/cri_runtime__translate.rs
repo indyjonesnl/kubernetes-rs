@@ -2297,6 +2297,123 @@ mod tests {
         );
     }
 
+    /// Env of a container whose one variable reads `key` from `path` in the
+    /// emptyDir `volume` (`makeEnvironmentVariables`, `FileKeyRef` case,
+    /// kubelet_pods.go:936-972).
+    fn file_key_env(
+        host: &std::path::Path,
+        volume: &str,
+        path: &str,
+        key: &str,
+        optional: bool,
+    ) -> Result<Vec<(String, String)>, String> {
+        use kubernetes_rs_common::resources::pod::{EnvVarSource, FileKeySelector};
+        let (pod, c) = pod_with_env(vec![env_from(
+            "FROM_FILE",
+            EnvVarSource {
+                file_key_ref: Some(FileKeySelector {
+                    volume_name: volume.to_string(),
+                    path: path.to_string(),
+                    key: Some(key.to_string()),
+                    optional: Some(optional),
+                }),
+                ..empty_source()
+            },
+        )]);
+        let host_paths = HashMap::from([("work".to_string(), host.display().to_string())]);
+        let cfg = container_config(
+            &pod,
+            &c,
+            "busybox",
+            &host_paths,
+            &HashMap::new(),
+            &HashMap::new(),
+        )?;
+        Ok(cfg
+            .envs
+            .iter()
+            .map(|kv| {
+                (
+                    kv.key.clone(),
+                    String::from_utf8_lossy(&kv.value).into_owned(),
+                )
+            })
+            .collect())
+    }
+
+    #[test]
+    fn file_key_ref_env_is_read_from_the_volume() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("vars.env"), "A='one'\nKEY='two words'\n").unwrap();
+        assert_eq!(
+            file_key_env(dir.path(), "work", "vars.env", "KEY", false).unwrap(),
+            [("FROM_FILE".to_string(), "two words".to_string())]
+        );
+    }
+
+    #[test]
+    fn file_key_ref_env_missing_key() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("vars.env"), "A='one'\n").unwrap();
+        assert!(file_key_env(dir.path(), "work", "vars.env", "KEY", true)
+            .unwrap()
+            .is_empty());
+        let err = file_key_env(dir.path(), "work", "vars.env", "KEY", false).unwrap_err();
+        assert_eq!(
+            err,
+            format!(
+                "environment variable key \"KEY\" not found in file \"{}\"",
+                dir.path().join("vars.env").display()
+            )
+        );
+    }
+
+    #[test]
+    fn file_key_ref_env_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("bad.env"), "KEY=unquoted\n").unwrap();
+        assert_eq!(
+            file_key_env(dir.path(), "gone", "bad.env", "KEY", false).unwrap_err(),
+            "cannot find the volume \"gone\" referenced by FileKeyRef"
+        );
+        // An unparsable or missing file fails even an optional reference.
+        for path in ["bad.env", "none.env"] {
+            assert_eq!(
+                file_key_env(dir.path(), "work", path, "KEY", true).unwrap_err(),
+                "couldn't parse env file",
+                "{path}"
+            );
+        }
+    }
+
+    /// The volume's content is the containers': `securejoin.SecureJoin` keeps
+    /// symlinks and `..` inside the volume.
+    #[test]
+    fn file_key_ref_env_stays_inside_the_volume() {
+        let dir = tempfile::tempdir().unwrap();
+        let volume = dir.path().join("volume");
+        std::fs::create_dir(&volume).unwrap();
+        std::fs::write(dir.path().join("host.env"), "KEY='host'\n").unwrap();
+        std::os::unix::fs::symlink(dir.path().join("host.env"), volume.join("abs.env")).unwrap();
+        std::os::unix::fs::symlink("../host.env", volume.join("rel.env")).unwrap();
+        for path in ["abs.env", "rel.env", "../host.env"] {
+            assert!(
+                file_key_env(&volume, "work", path, "KEY", true).is_err(),
+                "{path}"
+            );
+        }
+        // Inside the volume, links are followed and `/` is the volume's root.
+        std::fs::write(volume.join("host.env"), "KEY='volume'\n").unwrap();
+        std::os::unix::fs::symlink("/host.env", volume.join("root.env")).unwrap();
+        for path in ["rel.env", "root.env", "../host.env"] {
+            assert_eq!(
+                file_key_env(&volume, "work", path, "KEY", false).unwrap()[0].1,
+                "volume",
+                "{path}"
+            );
+        }
+    }
+
     #[test]
     fn config_map_and_secret_key_ref_env_resolved() {
         use kubernetes_rs_common::resources::pod::{ConfigMapKeySelector, SecretKeySelector};

@@ -902,7 +902,8 @@ mod tests {
     fn env_pod(env: serde_json::Value) -> Pod {
         serde_json::from_value(serde_json::json!({
             "metadata": {"name": "p", "namespace": "default"},
-            "spec": {"terminationGracePeriodSeconds": 30, "containers": [{"name": "c", "image": "i", "env": env}]}
+            "spec": {"terminationGracePeriodSeconds": 30, "containers": [{"name": "c", "image": "i", "env": env}],
+                "volumes": [{"name": "volume-name", "emptyDir": {}}, {"name": "v", "emptyDir": {}}]}
         }))
         .unwrap()
     }
@@ -985,15 +986,49 @@ mod tests {
         assert!(upd.iter().any(|e| e.contains("or `fileKeyRef`")), "{upd:?}");
     }
 
+    /// `validateFileKeyRefVolumes` (validation.go:3959-3996), expected as in
+    /// validation_test.go:28939 onwards.
+    #[test]
+    fn file_key_ref_volume_must_be_an_empty_dir() {
+        let pod: Pod = serde_json::from_value(serde_json::json!({
+            "metadata": {"name": "p", "namespace": "default"},
+            "spec": {
+                "terminationGracePeriodSeconds": 30,
+                "volumes": [{"name": "host", "hostPath": {"path": "/etc"}}],
+                "initContainers": [{"name": "i", "image": "i", "env": [{"name": "A", "valueFrom":
+                    {"fileKeyRef": {"volumeName": "host", "path": "p", "key": "K"}}}]}],
+                "containers": [{"name": "c", "image": "i", "env": [{"name": "B", "valueFrom":
+                    {"fileKeyRef": {"volumeName": "gone", "path": "p", "key": "K"}}}]}]
+            }
+        }))
+        .unwrap();
+        let errs: Vec<String> = validate_pod_create(&pod, false)
+            .into_iter()
+            .map(|e| e.to_string())
+            .filter(|e| e.contains("fileKeyRef"))
+            .collect();
+        assert_eq!(
+            errs,
+            vec![
+                "spec.initContainers[0].env[0].valueFrom.fileKeyRef.volumeName: Invalid value: \"host\": referenced volume must be of type emptyDir".to_string(),
+                "spec.containers[0].env[0].valueFrom.fileKeyRef.volumeName: Not found: \"gone\"".to_string(),
+            ]
+        );
+    }
+
     /// `TestValidateEnvVarValueFromFileKeyRef` (validation_test.go:7011) via
     /// `validateFileKeySelector` (validation.go:3056).
     #[test]
     fn file_key_ref_is_validated() {
+        // `ValidateEnv` only: the pod-level emptyDir check is
+        // `file_key_ref_volume_must_be_an_empty_dir`.
         let errs = |fkr: serde_json::Value| {
-            env_only(validate_pod_create(
+            let mut errs = env_only(validate_pod_create(
                 &env_pod(serde_json::json!([{"name": "foo", "valueFrom": {"fileKeyRef": fkr}}])),
                 false,
-            ))
+            ));
+            errs.retain(|e| !e.contains("volumeName: Not found"));
+            errs
         };
         let p = "spec.containers[0].env[0].valueFrom.fileKeyRef";
         assert!(errs(serde_json::json!({"volumeName": "volume-name", "path": "path/to/file.env", "key": "MY_VAR"})).is_empty());

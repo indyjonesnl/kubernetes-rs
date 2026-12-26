@@ -23,8 +23,8 @@
 //!
 //! The parallel/serial pullers of `puller.go` are in [`image_puller`].
 //!
-//! Not ported: `podPullingTimeRecorder` (there is no pod startup latency
-//! tracker yet).
+//! `podPullingTimeRecorder` is [`PodPullingTimeRecorder`], implemented by the
+//! pod startup latency tracker of `kubernetes-rs-kubelet`.
 
 // Declared here (not in lib.rs) to avoid a lib.rs edit collision; file is src/image_pull_manager.rs.
 #[path = "image_pull_manager.rs"]

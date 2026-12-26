@@ -173,7 +173,7 @@ impl Printer {
                 if self.printed > 0 {
                     writeln!(out, "---")?;
                 }
-                write!(out, "{}", serde_yaml::to_string(&list)?)?;
+                write!(out, "{}", crate::printers::go_yaml::marshal(&list)?)?;
             }
             OutputFormat::Name => {
                 let kind = list

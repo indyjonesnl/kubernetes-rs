@@ -67,7 +67,7 @@ fn run() -> anyhow::Result<()> {
     )?;
     match args.output.as_str() {
         "json" => println!("{}", serde_json::to_string_pretty(&out)?),
-        "yaml" => print!("{}", serde_yaml::to_string(&out)?),
+        "yaml" => print!("{}", kubernetes_rs_kubectl::printers::go_yaml::marshal(&out)?),
         o => anyhow::bail!("unable to match a printer suitable for the output format {o:?}, allowed formats are: json,yaml"),
     }
     Ok(())

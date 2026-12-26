@@ -203,7 +203,7 @@ impl ApiResourceOptions {
                 return Ok(if self.output == "json" {
                     format!("{}\n", serde_json::to_string_pretty(&list)?)
                 } else {
-                    serde_yaml::to_string(&list)?
+                    crate::printers::go_yaml::marshal(&list)?
                 });
             }
             "name" => {

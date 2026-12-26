@@ -207,7 +207,7 @@ pub(crate) fn print_object(
         }
         Some(OutputFormat::Name) => writeln!(out, "{}", resource_name(&obj))?,
         Some(OutputFormat::Json) => writeln!(out, "{}", serde_json::to_string_pretty(&obj)?)?,
-        Some(OutputFormat::Yaml) => write!(out, "{}", serde_yaml::to_string(&obj)?)?,
+        Some(OutputFormat::Yaml) => write!(out, "{}", crate::printers::go_yaml::marshal(&obj)?)?,
         Some(OutputFormat::Kyaml) => write!(out, "{}", crate::printers::kyaml::to_kyaml(&obj)?)?,
         Some(OutputFormat::KyamlTyped) => {
             write!(out, "{}", crate::printers::kyaml::to_kyaml_typed(&obj)?)?

@@ -159,7 +159,7 @@ async fn set_writes_new_defaults() {
         file,
         "aliases: null\napiVersion: kubectl.config.k8s.io/v1beta1\ndefaults:\n\
          - command: set env\n  options:\n  - default: yaml\n    name: output\n\
-         \x20 - default: 'true'\n    name: local\nkind: Preference\n"
+         \x20 - default: \"true\"\n    name: local\nkind: Preference\n"
     );
 }
 
@@ -256,7 +256,7 @@ async fn view_prints_the_preferences() {
     assert!(out.status.success(), "{}", text(&out.stderr));
     assert!(
         text(&out.stdout).starts_with(
-            "aliases:\n- command: version\n  name: ver\n  options:\n  - default: 'true'\n"
+            "aliases:\n- command: version\n  name: ver\n  options:\n  - default: \"true\"\n"
         ),
         "{}",
         text(&out.stdout)

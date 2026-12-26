@@ -487,7 +487,7 @@ fn serialize(infos: &[Info], format: Option<&OutputFormat>) -> Result<String> {
     Ok(match format {
         Some(OutputFormat::Json) => format!("{}\n", serde_json::to_string_pretty(&object)?),
         Some(OutputFormat::Kyaml) => crate::printers::kyaml::to_kyaml(&object)?,
-        _ => serde_yaml::to_string(&object)?,
+        _ => crate::printers::go_yaml::marshal(&object)?,
     })
 }
 

@@ -2,15 +2,13 @@
 //! `applySortOrder`, `AsYaml`, and the objects the loader and `ResMap.Append`
 //! reject. Paths below are under vendor/sigs.k8s.io/kustomize/.
 
+use crate::printers::go_yaml;
 use anyhow::{bail, Result};
-use regex::Regex;
 use serde::de::{DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde::Deserialize;
 use serde_yaml::{Mapping, Value};
-use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::fmt;
-use std::sync::LazyLock;
 
 /// `konfig.IgnoredByKustomizeAnnotation`.
 const LOCAL_CONFIG: &str = "config.kubernetes.io/local-config";
@@ -468,55 +466,6 @@ fn sort_by_kind(docs: &mut [Value], first: &[&str], last: &[&str]) {
     });
 }
 
-/// A Unicode general category, as Go's `unicode` package tests it.
-struct Category(LazyLock<Regex>);
-
-impl Category {
-    fn has(&self, c: char) -> bool {
-        self.0.is_match(c.encode_utf8(&mut [0; 4]))
-    }
-}
-
-/// `unicode.IsLetter`.
-static LETTER: Category = Category(LazyLock::new(|| Regex::new(r"^\p{L}$").unwrap()));
-/// `unicode.IsDigit`.
-static DIGIT: Category = Category(LazyLock::new(|| Regex::new(r"^\p{Nd}$").unwrap()));
-
-/// `keyList.Less` (go.yaml.in/yaml/v2/sorter.go) on two string keys: letters
-/// after other characters, and runs of digits by their value.
-fn go_key_order(a: &str, b: &str) -> Ordering {
-    let a: Vec<char> = a.chars().collect();
-    let b: Vec<char> = b.chars().collect();
-    for i in 0..a.len().min(b.len()) {
-        if a[i] == b[i] {
-            continue;
-        }
-        match (LETTER.has(a[i]), LETTER.has(b[i])) {
-            (true, true) => return a[i].cmp(&b[i]),
-            (true, false) => return Ordering::Greater,
-            (false, true) => return Ordering::Less,
-            (false, false) => {}
-        }
-        // A leading zero counts only after a non-zero digit.
-        let zero = (a[i] == '0' || b[i] == '0')
-            && a[..i]
-                .iter()
-                .rev()
-                .take_while(|c| DIGIT.has(**c))
-                .any(|c| *c != '0');
-        let number = |s: &[char]| {
-            let digits = s[i..].iter().take_while(|c| DIGIT.has(**c));
-            digits.fold((i64::from(zero), 0usize), |(n, len), c| {
-                // `int64(r - '0')`, for digits of any script.
-                let d = i64::from(u32::from(*c)) - i64::from(b'0');
-                (n.wrapping_mul(10).wrapping_add(d), len + 1)
-            })
-        };
-        return number(&a).cmp(&number(&b)).then(a[i].cmp(&b[i]));
-    }
-    a.len().cmp(&b.len())
-}
-
 /// The keys of `AsYaml`. `RNode.MarshalJSON` (kyaml/yaml/rnode.go) decodes into
 /// `map[string]interface{}`, so a key of the object itself is taken as text,
 /// while a nested mapping with any other key becomes a `map[interface{}]`
@@ -534,37 +483,5 @@ pub(super) fn sort_keys(doc: &mut Value) -> Result<()> {
             })
             .collect();
     }
-    sort_string_keys(doc)
-}
-
-fn sort_string_keys(value: &mut Value) -> Result<()> {
-    match value {
-        Value::Mapping(map) => {
-            let mut entries = std::mem::take(map)
-                .into_iter()
-                .map(|(key, value)| match key {
-                    Value::String(key) => Ok((key, value)),
-                    _ => bail!("json: unsupported type: map[interface {{}}]interface {{}}"),
-                })
-                .collect::<Result<Vec<_>>>()?;
-            // `keyList.Less` is not transitive ("a1b2" < "a9" < "a10" <
-            // "a1b2"), which `slice::sort_by` may panic on. Insertion sort is
-            // what Go's `sort.Sort` runs on up to 12 keys; above that upstream's
-            // order for such keys follows its random map iteration.
-            for i in 1..entries.len() {
-                let mut j = i;
-                while j > 0 && go_key_order(&entries[j].0, &entries[j - 1].0).is_lt() {
-                    entries.swap(j, j - 1);
-                    j -= 1;
-                }
-            }
-            for (key, mut child) in entries {
-                sort_string_keys(&mut child)?;
-                map.insert(Value::String(key), child);
-            }
-        }
-        Value::Sequence(items) => items.iter_mut().try_for_each(sort_string_keys)?,
-        _ => {}
-    }
-    Ok(())
+    go_yaml::sort_keys(doc)
 }

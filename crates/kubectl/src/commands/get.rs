@@ -254,7 +254,7 @@ pub fn format_output<T: Serialize>(resource: &T, format: &OutputFormat) -> Resul
             println!("{}", serde_json::to_string_pretty(resource)?);
         }
         OutputFormat::Yaml => {
-            println!("{}", serde_yaml::to_string(resource)?);
+            print!("{}", crate::printers::go_yaml::marshal(resource)?);
         }
         OutputFormat::Kyaml => {
             let value = serde_json::to_value(resource)?;

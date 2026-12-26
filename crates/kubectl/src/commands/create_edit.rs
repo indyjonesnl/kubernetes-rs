@@ -156,7 +156,7 @@ impl Create<'_> {
         Ok(if self.json {
             format!("{}\n", serde_json::to_string_pretty(&object)?)
         } else {
-            serde_yaml::to_string(&object)?
+            crate::printers::go_yaml::marshal(&object)?
         })
     }
 

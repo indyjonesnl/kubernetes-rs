@@ -149,3 +149,65 @@ async fn each_redirect_hop_is_logged() {
     );
     assert!(lines[1].contains("/version\" status=\"200 OK\""), "{log}");
 }
+
+/// klog's `-vmodule` (`parseModuleSpec`, klog.go): `V()` in a file is enabled
+/// by the global `-v` or by the first pattern matching the file's name, so
+/// `round_trippers` turns the request log on without `-v`.
+#[tokio::test]
+async fn vmodule_enables_the_round_tripper_alone() {
+    let (_, log) = run(&["--vmodule=round_trippers=8"], &["version"]).await;
+    assert!(log.contains("] \"Request\" verb=\"GET\""), "{log}");
+    assert!(log.contains("] \"Response\" status=\"200 OK\""), "{log}");
+    assert!(!log.contains("Body\" body="), "{log}");
+}
+
+/// `logBody` is in `rest/request.go`: the pattern `request` selects it, and
+/// nothing of the round tripper.
+#[tokio::test]
+async fn vmodule_enables_the_body_log_alone() {
+    let (_, log) = run(&["--vmodule", "requ*=8"], &["version"]).await;
+    assert!(log.contains("] \"Response Body\" body="), "{log}");
+    assert!(!log.contains("] \"Response\" "), "{log}");
+    assert!(!log.contains("] \"Request\" "), "{log}");
+}
+
+/// A later `--vmodule` replaces the earlier one (`moduleSpec.Set`), and `-v`
+/// still applies to the files no pattern raises.
+#[tokio::test]
+async fn the_last_vmodule_wins_and_adds_to_v() {
+    let log = stderr(&["--vmodule=round_trippers=7", "--vmodule=other=9"]).await;
+    assert_eq!(log, "");
+    let log = stderr(&["-v=6", "--vmodule=round_trippers=1"]).await;
+    assert_eq!(log.lines().count(), 1, "{log}");
+}
+
+#[tokio::test]
+async fn log_flush_frequency_is_a_duration() {
+    assert_eq!(stderr(&["--log-flush-frequency=1m30s"]).await, "");
+}
+
+/// The flag errors of klog's `parseModuleSpec` and of `DurationVar`.
+#[tokio::test]
+async fn bad_logging_flag_values_are_refused() {
+    for (flag, want) in [
+        (
+            "--vmodule=round_trippers",
+            "syntax error: expect comma-separated list of filename=N",
+        ),
+        (
+            "--vmodule=a=x",
+            "syntax error: expect comma-separated list of filename=N",
+        ),
+        ("--vmodule=a=-1", "negative value for vmodule level"),
+        ("--log-flush-frequency=5", "missing unit in duration"),
+    ] {
+        let out = tokio::process::Command::from(crate::kubectl())
+            .args([flag, "options"])
+            .output()
+            .await
+            .unwrap();
+        let stderr = String::from_utf8(out.stderr).unwrap();
+        assert!(!out.status.success(), "{flag}");
+        assert!(stderr.contains(want), "{flag}: {stderr}");
+    }
+}

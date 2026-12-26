@@ -6,7 +6,7 @@
 static GLOBAL_ALLOC: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 use kubernetes_rs_kubectl::record::{parse_command_arguments, Recorder};
-use kubernetes_rs_kubectl::{commands, types};
+use kubernetes_rs_kubectl::{commands, log_flags, types};
 
 use anyhow::Result;
 use clap::{FromArgMatches, Parser, Subcommand};
@@ -42,6 +42,27 @@ struct Cli {
         value_name = "Level"
     )]
     verbosity: i32,
+
+    /// comma-separated list of pattern=N settings for file-filtered logging (only works for the default text log format)
+    #[arg(
+        long,
+        global = true,
+        value_name = "pattern=N,...",
+        value_parser = log_flags::parse_vmodule,
+        action = clap::ArgAction::Append
+    )]
+    vmodule: Vec<log_flags::VModule>,
+
+    /// Maximum number of seconds between log flushes
+    // Accepted and checked only: every log line is flushed as it is written.
+    #[arg(
+        long,
+        global = true,
+        default_value = "5s",
+        value_name = "duration",
+        value_parser = kubernetes_rs_common::go_duration::parse_go_duration
+    )]
+    log_flush_frequency: Vec<i64>,
 
     /// If true, ignore any errors in templates when a field or map key is
     /// missing in the template. Only applies to golang and jsonpath output
@@ -2423,7 +2444,10 @@ async fn main() -> Result<()> {
     kubernetes_rs_client::warnings::set_default_warning_handler(Some(warning_writer.clone()));
 
     // `cmd.go`: the `PersistentPreRunE` that traces what kuberc rewrote.
-    if cli.verbosity >= 1 {
+    // klog's `Set` replaces the filter: the last `--vmodule` wins.
+    let vmodule = cli.vmodule.last().cloned().unwrap_or_default();
+    // cmd.go logs the line, so `--vmodule=cmd=1` enables it too.
+    if vmodule.verbosity(cli.verbosity, "cmd") >= 1 {
         if let Some(original) = &kuberc.original_command {
             eprintln!(
                 "{}",
@@ -2481,8 +2505,13 @@ async fn main() -> Result<()> {
         .with_default_user_agent(
             kubernetes_rs_common::compatibility::default_kubernetes_user_agent(),
         )
-        // klog's `-v`, which kubectl adds to its root flags (cmd.go).
-        .with_debugging(cli.verbosity, Box::new(std::io::stderr()))?;
+        // klog's `-v` and `-vmodule`, which `cli.Run` adds to kubectl's root
+        // flags (component-base/logs/klogflags).
+        .with_file_debugging(
+            vmodule.verbosity(cli.verbosity, "round_trippers"),
+            vmodule.verbosity(cli.verbosity, "request"),
+            Box::new(std::io::stderr()),
+        )?;
 
     // `addCmdHeaderHooks`; `proxy` is incompatible with these headers.
     let client = match command {

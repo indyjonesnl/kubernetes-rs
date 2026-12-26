@@ -23,6 +23,7 @@ regex = "1.10"
 mimalloc = { version = "0.1", optional = true }
 kubernetes-rs-common = { path = "../common" }
 kubernetes-rs-client = { path = "../client" }
+kubernetes-rs-logging = { path = "../logging" }
 tokio = { workspace = true, features = ["full", "io-util", "io-std"] }
 serde.workspace = true
 serde_json.workspace = true

@@ -20,15 +20,25 @@ enum Value<'a> {
 }
 
 pub(crate) struct Debugger {
-    verbosity: i32,
+    /// The `V()` level enabled in `transport/round_trippers.go`.
+    round_trippers: i32,
+    /// The `V()` level enabled in `rest/request.go`.
+    request: i32,
     out: Mutex<Box<dyn Write + Send>>,
 }
 
 impl Debugger {
-    /// `None` below `-v=6`: neither `DebugWrappers` nor `logBody` logs then.
-    pub(crate) fn new(verbosity: i32, out: Box<dyn Write + Send>) -> Option<Self> {
-        (verbosity >= 6).then(|| Self {
-            verbosity,
+    /// `None` when neither `DebugWrappers` (`round_trippers` 6) nor `logBody`
+    /// (`request` 8) would log. The two levels differ only under `--vmodule`,
+    /// which klog applies per source file.
+    pub(crate) fn new(
+        round_trippers: i32,
+        request: i32,
+        out: Box<dyn Write + Send>,
+    ) -> Option<Self> {
+        (round_trippers >= 6 || request >= 8).then(|| Self {
+            round_trippers,
+            request,
             out: Mutex::new(out),
         })
     }
@@ -59,10 +69,10 @@ impl Debugger {
     pub(crate) fn request(&self, request: &reqwest::Request) {
         let method = request.method().as_str();
         let url = request.url().as_str();
-        if self.verbosity >= 9 {
+        if self.round_trippers >= 9 {
             let curl = to_curl(method, url, request.headers());
             self.info(line!(), "Request", &[("curlCommand", Value::Str(&curl))]);
-        } else if self.verbosity >= 7 {
+        } else if self.round_trippers >= 7 {
             let headers = headers_string(request.headers());
             self.info(
                 line!(),
@@ -85,18 +95,21 @@ impl Debugger {
         response: Option<&reqwest::Response>,
         duration: Duration,
     ) {
+        if self.round_trippers < 6 {
+            return;
+        }
         let status = response.map(|r| r.status().to_string()).unwrap_or_default();
         let headers = response
             .map(|r| headers_string(r.headers()))
             .unwrap_or_default();
         let mut kvs = Vec::new();
         // `DebugURLTiming`: levels 6 and 9.
-        if self.verbosity == 6 || self.verbosity >= 9 {
+        if self.round_trippers == 6 || self.round_trippers >= 9 {
             kvs.push(("verb", Value::Str(method)));
             kvs.push(("url", Value::Str(url)));
         }
         kvs.push(("status", Value::Str(&status)));
-        if self.verbosity >= 8 {
+        if self.round_trippers >= 8 {
             kvs.push(("headers", Value::Str(&headers)));
         }
         kvs.push(("milliseconds", Value::Int(duration.as_millis())));
@@ -105,13 +118,13 @@ impl Debugger {
 
     /// `logBody`.
     pub(crate) fn body(&self, prefix: &str, body: &[u8]) {
-        if self.verbosity < 8 {
+        if self.request < 8 {
             return;
         }
         let text = if body.iter().any(|&b| b < 0x0a) {
-            truncate_body(self.verbosity, hex_dump(body).as_bytes())
+            truncate_body(self.request, hex_dump(body).as_bytes())
         } else {
-            truncate_body(self.verbosity, body)
+            truncate_body(self.request, body)
         };
         self.info(line!(), prefix, &[("body", Value::Str(&text))]);
     }

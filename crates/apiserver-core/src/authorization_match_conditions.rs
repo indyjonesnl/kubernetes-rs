@@ -4,14 +4,10 @@
 //! (`matcher.go` `CELMatcher.Eval`, `compile.go` `convertObjectToUnstructured`)
 //! and `pkg/apis/apiserver/validation/validation.go` `compileMatchConditions`
 //! :778-820. The typed environment is `kubernetes_rs_cel::cel_authz`
-//! (`compile.go` `mustBuildEnv`, :173-268): declarations, field selection and
-//! selector-usage detection are ported; cel-go's type inference is not (the
-//! `cel` crate has no checker), so an expression whose output type needs
-//! inference is still reported at evaluation, which `Eval` treats as an error.
+//! (`compile.go` `mustBuildEnv`, :173-268, and `CompileCELExpression`).
 
-use kubernetes_rs_cel::cel::{compile_failure, CELContext, CELEvaluator};
+use kubernetes_rs_cel::cel::{CELContext, CELEvaluator};
 use kubernetes_rs_cel::cel_authz::compile_authorization_expression;
-use kubernetes_rs_cel::cel_versions::{self, EnvSet, EnvType};
 use kubernetes_rs_validation_base::field::{Error as FieldError, ErrorList, Path};
 use std::collections::HashSet;
 use std::sync::Mutex;
@@ -64,9 +60,6 @@ impl CelMatcher {
         fld_path: &Path,
     ) -> (Option<Self>, ErrorList) {
         let mut errs = ErrorList::new();
-        // `NewDefaultCompiler` (compile.go:70-72):
-        // `NewCompiler(MustBaseEnvSet(DefaultCompatibilityVersion()))`.
-        let env_set = EnvSet::must_base_env_set(cel_versions::default_compatibility_version());
         let match_conditions = fld_path.child("matchConditions");
         if conditions.len() > 64 {
             // `field.TooMany(fldPath.Child("matchConditions"), len, 64)` (validation.go:785)
@@ -90,10 +83,6 @@ impl CelMatcher {
                 errs.push(FieldError::duplicate(&path, c.expression.as_str()));
                 continue;
             }
-            if let Some(e) = compile_failure(&c.expression) {
-                errs.push(FieldError::invalid(&path, c.expression.as_str(), e));
-                continue;
-            }
             // compile.go:81-171 against the typed environment.
             match compile_authorization_expression(&c.expression) {
                 Ok(u) => {
@@ -104,15 +93,6 @@ impl CelMatcher {
                     errs.push(FieldError::invalid(&path, c.expression.as_str(), e));
                     continue;
                 }
-            }
-            // `CompileCELExpression` always compiles against
-            // `envSet.Env(environment.StoredExpressions)` (compile.go:91):
-            // a function no library declares is an undeclared reference.
-            if let Some(e) =
-                cel_versions::compile_failure(&c.expression, &env_set, EnvType::StoredExpressions)
-            {
-                errs.push(FieldError::invalid(&path, c.expression.as_str(), e));
-                continue;
             }
             // `env.Program` (compile.go:161-164).
             if let Some(e) = kubernetes_rs_cel::cel_regex::program_failure(&c.expression) {

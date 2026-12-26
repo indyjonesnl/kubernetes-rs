@@ -10,13 +10,8 @@
 //! (:81-171) compiles with it, enforces `ReturnTypes()` (`[bool]`) and walks
 //! the AST for `fieldSelector` / `labelSelector` (:128-159).
 //!
-//! The `cel` crate has no checker (see `cel_env`), so the type inference of
-//! cel-go cannot be ported. The declaration half that needs no inference is:
-//! identifier resolution (only `request` and the CEL type identifiers), field
-//! selection on the declared object types (`undefined field 'x'`), and the
-//! output type of a pure select chain over those types. Field types of
-//! comprehension variables (`r` in `requirements.exists(r, ...)`) are not
-//! checked.
+//! The compile is cel-go's: `kubernetes_rs_cel_checker` type-checks the
+//! expression against that environment.
 
 use crate::cel_checker_shadow::checker_env_set;
 use crate::cel_policy_types::{DeclType, PolicyCheck};
@@ -37,52 +32,6 @@ const LABEL_SELECTOR: &str = "labelSelector";
 /// `operators.OptSelect`.
 const OPT_SELECT: &str = "_?._";
 
-/// CEL type identifiers every environment declares.
-const TYPE_IDENTS: &[&str] = &[
-    "int",
-    "uint",
-    "double",
-    "bool",
-    "string",
-    "bytes",
-    "list",
-    "map",
-    "null_type",
-    "type",
-    "dyn",
-    "optional_type",
-];
-
-/// `buildRequestType` (compile.go:207-218).
-const REQUEST_FIELDS: &[(&str, &str)] = &[
-    ("resourceAttributes", "kubernetes.ResourceAttributes"),
-    ("nonResourceAttributes", "kubernetes.NonResourceAttributes"),
-    ("user", "string"),
-    ("groups", "list(string)"),
-    ("extra", "map(string, list(string))"),
-    ("uid", "string"),
-];
-
-/// `buildResourceAttributesType` (compile.go:222-237), without the selectors.
-const RESOURCE_ATTRIBUTES_FIELDS: &[(&str, &str)] = &[
-    ("namespace", "string"),
-    ("verb", "string"),
-    ("group", "string"),
-    ("version", "string"),
-    ("resource", "string"),
-    ("subresource", "string"),
-    ("name", "string"),
-];
-
-/// `buildFieldSelectorType` / `buildLabelSelectorType` (compile.go:239-251).
-const SELECTOR_FIELDS: &[(&str, &str)] = &[
-    ("rawSelector", "string"),
-    ("requirements", "list(kubernetes.SelectorRequirement)"),
-];
-
-/// `buildNonResourceAttributesType` (compile.go:263-268).
-const NON_RESOURCE_ATTRIBUTES_FIELDS: &[(&str, &str)] = &[("path", "string"), ("verb", "string")];
-
 /// What a successful compile records (`CompilationResult.UsesFieldSelector` /
 /// `UsesLabelSelector`, compile.go:47-51).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -91,237 +40,43 @@ pub struct SelectorUsage {
     pub uses_label_selector: bool,
 }
 
-/// The declared fields of a type of the environment, `None` for a type the
-/// environment does not model field by field.
-fn fields_of(type_name: &str) -> Option<Vec<(&'static str, &'static str)>> {
-    match type_name {
-        "kubernetes.SubjectAccessReviewSpec" => Some(REQUEST_FIELDS.to_vec()),
-        "kubernetes.ResourceAttributes" => {
-            let mut f = RESOURCE_ATTRIBUTES_FIELDS.to_vec();
-            // compile.go:232-235.
-            if feature_gates::enabled(Feature::AuthorizeWithSelectors) {
-                f.push((FIELD_SELECTOR, "kubernetes.FieldSelectorAttributes"));
-                f.push((LABEL_SELECTOR, "kubernetes.LabelSelectorAttributes"));
-            }
-            Some(f)
-        }
-        "kubernetes.NonResourceAttributes" => Some(NON_RESOURCE_ATTRIBUTES_FIELDS.to_vec()),
-        "kubernetes.FieldSelectorAttributes" | "kubernetes.LabelSelectorAttributes" => {
-            Some(SELECTOR_FIELDS.to_vec())
-        }
-        _ => None,
-    }
-}
-
 /// `CompileCELExpression` (compile.go:81-171) for an expression whose
 /// `ReturnTypes()` is `[bool]` (`SubjectAccessReviewMatchCondition`,
 /// interface.go): the selector usage, or the `Detail` of the compile error.
 pub fn compile_authorization_expression(expression: &str) -> Result<SelectorUsage, String> {
-    let result = compile_authorization_expression_hand(expression);
-    observe_authorization_compile(expression, &result);
-    result
-}
-
-/// Shadow comparison of the hand-rolled compile above with the typed-`request`
-/// checker ([`check_authorization_compile`]) under
-/// `KUBERNETES_RS_CEL_CHECKER=shadow` (`cel_checker_shadow.rs`): a
-/// disagreement on accept/reject is logged (target `cel_checker_shadow`) and
-/// never changes the result.
-fn observe_authorization_compile(expression: &str, hand: &Result<SelectorUsage, String>) {
-    if crate::cel_checker_shadow::Mode::current() != crate::cel_checker_shadow::Mode::Shadow {
-        return;
-    }
+    // `NewDefaultCompiler` (compile.go:70-72).
     let set = EnvSet::must_base_env_set(crate::cel_versions::default_compatibility_version());
     let selectors = feature_gates::enabled(Feature::AuthorizeWithSelectors);
-    if let Some(d) = authorization_divergence(&set, selectors, expression, hand) {
-        tracing::warn!(
-            target: "cel_checker_shadow",
-            expression,
-            env = "authorization",
-            hand = ?d.0,
-            checker = ?d.1,
-            "cel checker disagrees with the authorization compile"
-        );
-    }
+    check_authorization_compile(&set, selectors, expression)
 }
 
-/// `(hand-rolled error, checker error)` when exactly one of them rejects.
-pub fn authorization_divergence(
+/// [`compile_authorization_expression`] against the environment of `set`.
+pub fn check_authorization_compile(
     set: &EnvSet,
-    selectors: bool,
+    authorize_with_selectors: bool,
     expression: &str,
-    hand: &Result<SelectorUsage, String>,
-) -> Option<(Option<String>, Option<String>)> {
-    let checker = check_authorization_compile(set, selectors, expression);
-    match (hand, &checker) {
-        (Ok(_), Err(e)) => Some((None, Some(e.clone()))),
-        (Err(h), Ok(())) => Some((Some(h.clone()), None)),
-        _ => None,
-    }
-}
-
-fn compile_authorization_expression_hand(expression: &str) -> Result<SelectorUsage, String> {
-    let source = expression.to_string();
-    let program = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        crate::cel_struct::compile_program(&source, true)
-    })) {
-        Ok(Ok(p)) => p,
-        Ok(Err(e)) => return Err(format!("compilation failed: {e}")),
-        Err(_) => {
-            return Err(format!(
-                "compilation failed: invalid CEL expression '{expression}'"
-            ))
-        }
+) -> Result<SelectorUsage, String> {
+    let Some((root, check)) = check_parsed(set, authorize_with_selectors, expression) else {
+        return Err(syntax_error(expression));
     };
-    let root = program.expression();
-    let mut checker = Checker { scope: Vec::new() };
-    if let Err(issue) = checker.check(root) {
-        return Err(format!("compilation failed: ERROR: <input>: {issue}"));
+    if !check.errors.is_empty() {
+        return Err(format!("compilation failed: {}", check.display));
     }
-    if let Some(got) = output_type(root) {
-        // compile.go:107-115: `ReturnTypes()` is `[bool]`.
-        if got != "bool" && got != "dyn" {
-            return Err(format!("must evaluate to bool but got {got}"));
-        }
+    // compile.go:97-115: `ReturnTypes()` is `[bool]`.
+    let output = check.output.unwrap_or(DType::Dyn);
+    if output != DType::Bool {
+        return Err(format!("must evaluate to bool but got {}", output.name()));
     }
     let mut usage = SelectorUsage::default();
-    detect_selector_usage(root, &mut usage);
+    detect_selector_usage(&root, &mut usage);
     Ok(usage)
 }
 
-/// The declared type of a pure select chain rooted at `request`, or `None`
-/// when it is not one (no inference).
-fn chain_type(e: &IdedExpr, scope: &[String]) -> Option<String> {
-    match &e.expr {
-        Expr::Ident(n) if n == REQUEST && !scope.iter().any(|s| s == REQUEST) => {
-            Some("kubernetes.SubjectAccessReviewSpec".to_string())
-        }
-        Expr::Select(s) if !s.test => {
-            let parent = chain_type(&s.operand, scope)?;
-            fields_of(&parent)?
-                .into_iter()
-                .find(|(n, _)| *n == s.field)
-                .map(|(_, t)| t.to_string())
-        }
-        _ => None,
-    }
-}
-
-/// The output type where it is known without inference: a select chain over
-/// the declared types, or the shapes `cel_env::output_type_failure` knows.
-fn output_type(root: &IdedExpr) -> Option<String> {
-    if let Some(t) = chain_type(root, &[]) {
-        return Some(t);
-    }
-    match &root.expr {
-        Expr::Literal(l) => Some(
-            match l {
-                LiteralValue::Boolean(_) => "bool",
-                LiteralValue::Bytes(_) => "bytes",
-                LiteralValue::Double(_) => "double",
-                LiteralValue::Int(_) => "int",
-                LiteralValue::Null => "null_type",
-                LiteralValue::String(_) => "string",
-                LiteralValue::UInt(_) => "uint",
-            }
-            .to_string(),
-        ),
-        Expr::Map(_) => Some("map(dyn, dyn)".to_string()),
-        Expr::List(_) => Some("list(dyn)".to_string()),
-        Expr::Call(c) if is_bool_operator(&c.func_name) => Some("bool".to_string()),
-        _ => None,
-    }
-}
-
-fn is_bool_operator(name: &str) -> bool {
-    matches!(
-        name,
-        "_<_" | "_<=_" | "_>_" | "_>=_" | "_==_" | "_!=_" | "_&&_" | "_||_" | "!_" | "@in"
-    )
-}
-
-struct Checker {
-    /// Comprehension variables in scope, innermost last.
-    scope: Vec<String>,
-}
-
-impl Checker {
-    fn declared(&self, name: &str) -> bool {
-        self.scope.iter().any(|s| s == name) || name == REQUEST || TYPE_IDENTS.contains(&name)
-    }
-
-    /// `undefined field` when `field` is not declared on the chain type of
-    /// `operand`.
-    fn check_field(&self, operand: &IdedExpr, field: &str) -> Result<(), String> {
-        if let Some(parent) = chain_type(operand, &self.scope) {
-            if let Some(fields) = fields_of(&parent) {
-                if !fields.iter().any(|(n, _)| *n == field) {
-                    return Err(format!("undefined field '{field}'"));
-                }
-            }
-        }
-        Ok(())
-    }
-
-    fn check(&mut self, e: &IdedExpr) -> Result<(), String> {
-        match &e.expr {
-            Expr::Unspecified | Expr::Literal(_) => Ok(()),
-            Expr::Ident(name) => {
-                if self.declared(name) {
-                    Ok(())
-                } else {
-                    Err(format!(
-                        "undeclared reference to '{name}' (in container '')"
-                    ))
-                }
-            }
-            Expr::Select(s) => {
-                self.check(&s.operand)?;
-                self.check_field(&s.operand, &s.field)
-            }
-            Expr::Call(c) => {
-                if let Some(t) = &c.target {
-                    self.check(t)?;
-                }
-                c.args.iter().try_for_each(|a| self.check(a))?;
-                // `.?field`: args are [operand, "field"].
-                if c.func_name == OPT_SELECT && c.args.len() == 2 {
-                    if let Expr::Literal(LiteralValue::String(f)) = &c.args[1].expr {
-                        return self.check_field(&c.args[0], f.as_ref());
-                    }
-                }
-                Ok(())
-            }
-            Expr::List(l) => l.elements.iter().try_for_each(|a| self.check(a)),
-            Expr::Map(m) => m.entries.iter().try_for_each(|en| self.check_entry(en)),
-            Expr::Struct(s) => Err(format!(
-                "undeclared reference to '{}' (in container '')",
-                s.type_name
-            )),
-            Expr::Comprehension(c) => {
-                self.check(&c.iter_range)?;
-                self.check(&c.accu_init)?;
-                let depth = self.scope.len();
-                self.scope.push(c.iter_var.clone());
-                if let Some(v2) = &c.iter_var2 {
-                    self.scope.push(v2.clone());
-                }
-                self.scope.push(c.accu_var.clone());
-                let r = self
-                    .check(&c.loop_cond)
-                    .and_then(|_| self.check(&c.loop_step))
-                    .and_then(|_| self.check(&c.result));
-                self.scope.truncate(depth);
-                r
-            }
-        }
-    }
-
-    fn check_entry(&mut self, en: &cel::common::ast::IdedEntryExpr) -> Result<(), String> {
-        match &en.expr {
-            EntryExpr::StructField(f) => self.check(&f.value),
-            EntryExpr::MapEntry(m) => self.check(&m.key).and_then(|_| self.check(&m.value)),
-        }
+/// The `Detail` of an expression that does not parse.
+fn syntax_error(expression: &str) -> String {
+    match std::panic::catch_unwind(|| crate::cel_struct::compile(expression)) {
+        Ok(Err(e)) => format!("compilation failed: {e}"),
+        _ => format!("compilation failed: invalid CEL expression '{expression}'"),
     }
 }
 
@@ -507,14 +262,23 @@ pub fn build_request_type(authorize_with_selectors: bool) -> DeclType {
 }
 
 /// `mustBuildEnv` (compile.go:173-205) and the check half of
-/// `CompileCELExpression`: the `StoredExpressions` environment of `set` with
-/// the single variable `request`, then the checker. `None` when the expression
-/// does not parse.
+/// `CompileCELExpression`: the `StoredExpressions` environment of `set`
+/// (compile.go:91) with the single variable `request`, then the checker.
+/// `None` when the expression does not parse.
 pub fn check_authorization_expression(
     set: &EnvSet,
     authorize_with_selectors: bool,
     expression: &str,
 ) -> Option<PolicyCheck> {
+    check_parsed(set, authorize_with_selectors, expression).map(|(_, check)| check)
+}
+
+/// [`check_authorization_expression`] with the tree it checked.
+fn check_parsed(
+    set: &EnvSet,
+    authorize_with_selectors: bool,
+    expression: &str,
+) -> Option<(IdedExpr, PolicyCheck)> {
     let env_type = EnvType::StoredExpressions;
     let (env_set, ct) = checker_env_set(set, env_type);
     let source = expression.to_string();
@@ -541,32 +305,10 @@ pub fn check_authorization_expression(
         .is_empty()
         .then(|| ast.output_type().cloned())
         .flatten();
-    Some(PolicyCheck {
+    let check = PolicyCheck {
         display: errs.to_display_string(Some(expression)),
         errors,
         output,
-    })
-}
-
-/// `CompileCELExpression` (compile.go:81-115) as far as the checker goes: the
-/// compile issues, then the `ReturnTypes()` check (`[bool]`).
-pub fn check_authorization_compile(
-    set: &EnvSet,
-    authorize_with_selectors: bool,
-    expression: &str,
-) -> Result<(), String> {
-    let Some(check) = check_authorization_expression(set, authorize_with_selectors, expression)
-    else {
-        return Err(format!(
-            "compilation failed: Syntax error in '{expression}'"
-        ));
     };
-    if !check.errors.is_empty() {
-        return Err(format!("compilation failed: {}", check.display));
-    }
-    let output = check.output.unwrap_or(DType::Dyn);
-    if output != DType::Bool {
-        return Err(format!("must evaluate to bool but got {}", output.name()));
-    }
-    Ok(())
+    Some((parsed, check))
 }

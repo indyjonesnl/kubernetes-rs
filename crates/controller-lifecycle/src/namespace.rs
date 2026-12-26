@@ -5,7 +5,8 @@ use futures::StreamExt;
 use kubernetes_rs_common::resources::{Namespace, NamespaceCondition, NamespaceStatus};
 use kubernetes_rs_common::types::Phase;
 use kubernetes_rs_storage::{
-    build_key, build_prefix, extract_key, ServerResources, Storage, WorkQueue, WorkQueueConfig,
+    build_key, build_prefix, extract_key, ServerResources, Storage, WatchEvent, WorkQueue,
+    WorkQueueConfig,
 };
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -197,6 +198,11 @@ pub fn requeue_delay_for_estimate(estimate: i64) -> Duration {
 /// namespace termination, but more CPU (and network) load".
 const CONCURRENT_NAMESPACE_SYNCS: usize = 10;
 
+/// `namespaceDeletionGracePeriod` (namespace_controller.go:44-50): wait before
+/// processing a namespace event, so that API servers and storage members have
+/// observed the deletion and last-minute creations are cleaned up too.
+const NAMESPACE_DELETION_GRACE_PERIOD: Duration = Duration::from_secs(5);
+
 /// NamespaceController handles namespace lifecycle and finalization.
 /// When a namespace is marked for deletion, it:
 /// 1. Discovers all resources in the namespace
@@ -314,10 +320,7 @@ impl<S: Storage + 'static> NamespaceController<S> {
                 tokio::select! {
                     event = watch.next() => {
                         match event {
-                            Some(Ok(ev)) => {
-                                let key = extract_key(&ev);
-                                queue.add(key).await;
-                            }
+                            Some(Ok(ev)) => self.enqueue_event(&queue, &ev).await,
                             Some(Err(e)) => {
                                 warn!("Watch error: {}, reconnecting", e);
                                 watch_broken = true;
@@ -336,7 +339,29 @@ impl<S: Storage + 'static> NamespaceController<S> {
         }
     }
 
-    /// Enqueue all existing namespace keys for reconciliation.
+    /// The informer's `AddFunc` / `UpdateFunc` (there is no `DeleteFunc`).
+    async fn enqueue_event(&self, queue: &WorkQueue, event: &WatchEvent) {
+        let (WatchEvent::Added(_, value) | WatchEvent::Modified(_, value)) = event else {
+            return;
+        };
+        match serde_json::from_str::<Namespace>(value) {
+            Ok(ns) => self.enqueue_namespace(queue, &ns).await,
+            Err(e) => error!("Couldn't decode namespace {}: {}", extract_key(event), e),
+        }
+    }
+
+    /// `enqueueNamespace` (namespace_controller.go:120-137): only a namespace
+    /// being deleted is queued, after [`NAMESPACE_DELETION_GRACE_PERIOD`].
+    async fn enqueue_namespace(&self, queue: &WorkQueue, namespace: &Namespace) {
+        if namespace.metadata.deletion_timestamp.is_none() {
+            return;
+        }
+        let key = format!("namespaces/{}", namespace.metadata.name);
+        queue.add_after(key, NAMESPACE_DELETION_GRACE_PERIOD).await;
+    }
+
+    /// Enqueue all existing terminating namespaces (the informer's initial
+    /// list and resync).
     async fn enqueue_all(&self, queue: &WorkQueue) {
         match self
             .storage
@@ -345,8 +370,7 @@ impl<S: Storage + 'static> NamespaceController<S> {
         {
             Ok(namespaces) => {
                 for ns in &namespaces {
-                    let key = format!("namespaces/{}", ns.metadata.name);
-                    queue.add(key).await;
+                    self.enqueue_namespace(queue, ns).await;
                 }
             }
             Err(e) => {
@@ -366,7 +390,6 @@ impl<S: Storage + 'static> NamespaceController<S> {
                 Ok(ns) => match self.reconcile_namespace(&ns).await {
                     Ok(estimate) if estimate > 0 => {
                         // namespace_controller.go:157-160
-                        queue.forget(&key).await;
                         queue
                             .add_after(key.clone(), requeue_delay_for_estimate(estimate))
                             .await;
@@ -382,9 +405,11 @@ impl<S: Storage + 'static> NamespaceController<S> {
                         queue.requeue_rate_limited(key.clone()).await;
                     }
                 },
-                Err(_) => {
-                    // Namespace was deleted or not found — nothing to reconcile
-                    queue.forget(&key).await;
+                // "Namespace has been deleted" (namespace_controller.go:185-188).
+                Err(kubernetes_rs_common::Error::NotFound(_)) => queue.forget(&key).await,
+                Err(e) => {
+                    error!("Unable to retrieve namespace {} from store: {}", name, e);
+                    queue.requeue_rate_limited(key.clone()).await;
                 }
             }
             queue.done(&key).await;

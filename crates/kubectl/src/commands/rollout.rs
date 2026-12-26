@@ -1,8 +1,15 @@
 use super::rollout_resources::{self, Action, Scope};
-use crate::types::RolloutCommands;
+use crate::resource_builder::aggregate;
+use crate::types::{RolloutCommands, RolloutResourceArgs};
 use anyhow::Result;
 use kubernetes_rs_client::http::ApiClient;
+use kubernetes_rs_client::reflector::ApiListWatch;
+use kubernetes_rs_client::watch::WatchEvent;
+use kubernetes_rs_client::watch_until::{
+    until_with_sync, Context as WaitContext, UntilError, WatchItem,
+};
 use serde_json::Value;
+use std::sync::Arc;
 
 /// Execute rollout commands
 pub async fn execute(
@@ -40,18 +47,28 @@ pub async fn run(
             args,
             namespace,
             filename,
+            recursive,
+            kustomize,
             watch,
             revision,
             timeout,
             selector,
         } => {
-            let ns = namespace.as_deref().unwrap_or(default_namespace);
+            let scope = scope(&namespace);
+            let resources = RolloutResourceArgs {
+                args,
+                filename,
+                recursive,
+                kustomize,
+                selector,
+                ..Default::default()
+            };
             let opts = RolloutStatusOptions {
                 watch,
                 revision,
                 timeout: Some(super::exec::parse_go_duration(&timeout)?),
             };
-            rollout_status_run(client, &args, &filename, selector.as_deref(), ns, &opts).await
+            rollout_status_run(client, &resources, &scope, &opts).await
         }
         RolloutCommands::History {
             resources,
@@ -344,14 +361,6 @@ fn stateful_set_status(obj: &Value) -> std::result::Result<(String, bool), Strin
     ))
 }
 
-fn rollout_kind(resource_type: &str) -> &'static str {
-    match resource_type {
-        "deployment" | "deployments" | "deploy" => "Deployment",
-        "statefulset" | "statefulsets" | "sts" => "StatefulSet",
-        _ => "DaemonSet",
-    }
-}
-
 /// `RolloutStatusOptions.Validate` (rollout_status.go:147).
 pub fn validate_status_args(args: &[String], filenames: &[String], revision: i64) -> Result<()> {
     if args.is_empty() && filenames.is_empty() {
@@ -363,226 +372,79 @@ pub fn validate_status_args(args: &[String], filenames: &[String], revision: i64
     Ok(())
 }
 
-/// `ResourceTypeOrNameArgs(true, args...)`: `TYPE NAME`, `TYPE/NAME` and
-/// `TYPE` (every object of the type, narrowed by `-l`) as (type, name?).
-pub fn split_status_args(args: &[String]) -> Result<Vec<(String, Option<String>)>> {
-    match args {
-        [] => Ok(vec![]),
-        [one] => Ok(match one.split_once('/') {
-            Some((t, n)) => vec![(t.to_string(), Some(n.to_string()))],
-            None => vec![(one.clone(), None)],
-        }),
-        [t, rest @ ..] if !t.contains('/') => {
-            Ok(rest.iter().map(|n| (t.clone(), Some(n.clone()))).collect())
-        }
-        _ => args
-            .iter()
-            .map(|a| match a.split_once('/') {
-                Some((t, n)) => Ok((t.to_string(), Some(n.to_string()))),
-                None => anyhow::bail!(
-                    "there is no need to specify a resource type as a separate argument when passing arguments in resource/name form (e.g. 'kubectl get resource/<resource_name>' instead of 'kubectl get resource resource/<resource_name>'"
-                ),
-            })
-            .collect(),
-    }
-}
-
-/// `RolloutStatusOptions.Run` over every resource the builder yields
-/// (rollout_status.go:160-200): named args, `-l` listing, and `-f` files.
+/// `RolloutStatusOptions.Run` (rollout_status.go:160): every resource the
+/// builder yields, `ContinueOnError`.
 pub async fn rollout_status_run(
     client: &ApiClient,
-    args: &[String],
-    filenames: &[String],
-    selector: Option<&str>,
-    namespace: &str,
+    r: &RolloutResourceArgs,
+    scope: &Scope,
     opts: &RolloutStatusOptions,
 ) -> Result<()> {
-    validate_status_args(args, filenames, opts.revision)?;
-    // (resource type, name, namespace)
-    let mut targets: Vec<(String, String, String)> = Vec::new();
-    for (t, n) in split_status_args(args)? {
-        match n {
-            Some(n) => targets.push((t, n, namespace.to_string())),
-            None => {
-                let (probe, _) = get_resource_api_path(&t, namespace, "x")?;
-                let coll = probe.rsplit_once('/').map(|(c, _)| c).unwrap_or_default();
-                let q = crate::ops::label_selector_query(selector);
-                let list: Value = client
-                    .get(&format!("{coll}{q}"))
-                    .await
-                    .map_err(|e| anyhow::anyhow!("Failed to list {t}: {e}"))?;
-                for item in list
-                    .get("items")
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-                {
-                    targets.push((
-                        t.clone(),
-                        str_at(item, &["metadata", "name"]).to_string(),
-                        namespace.to_string(),
-                    ));
-                }
-            }
-        }
+    let files: Vec<String> = r.filename.iter().chain(&r.kustomize).cloned().collect();
+    validate_status_args(&r.args, &files, opts.revision)?;
+    let (found, mut errors) = rollout_resources::resources(client, r, scope).await?;
+    if found.is_empty() && errors.is_empty() {
+        eprintln!("No resources found in {} namespace.", scope.namespace);
     }
-    for f in crate::commands::apply::collect_files(filenames, false)? {
-        for doc in crate::manifest::read_documents(&f)? {
-            let doc: Value = serde_json::to_value(doc)?;
-            let kind = str_at(&doc, &["kind"]).to_string();
-            let ns = match str_at(&doc, &["metadata", "namespace"]) {
-                "" => namespace,
-                n => n,
-            };
-            targets.push((
-                kind.to_lowercase(),
-                str_at(&doc, &["metadata", "name"]).to_string(),
-                ns.to_string(),
-            ));
-        }
-    }
-    if targets.is_empty() {
-        eprintln!("No resources found in {namespace} namespace.");
-        return Ok(());
-    }
-    for (t, n, ns) in targets {
-        rollout_status_with(client, &t, &n, &ns, opts).await?;
-    }
-    Ok(())
-}
-
-pub async fn rollout_status(
-    client: &ApiClient,
-    resource_type: &str,
-    name: &str,
-    namespace: &str,
-) -> Result<()> {
-    rollout_status_with(
-        client,
-        resource_type,
-        name,
-        namespace,
-        &RolloutStatusOptions::default(),
-    )
-    .await
-}
-
-/// `RolloutStatusOptions.Run` (cmd/rollout/rollout_status.go:160): list+watch
-/// the object by `metadata.name` (`UntilWithSync`), print each status message
-/// and stop when done, when `--watch=false`, on delete (an error) or timeout.
-pub async fn rollout_status_with(
-    client: &ApiClient,
-    resource_type: &str,
-    name: &str,
-    namespace: &str,
-    opts: &RolloutStatusOptions,
-) -> Result<()> {
-    use futures::StreamExt;
-    use kubernetes_rs_client::watch::{watch_stream, WatchEvent};
-
-    if opts.revision < 0 {
-        anyhow::bail!("revision must be a positive integer: {}", opts.revision);
-    }
-    let kind = rollout_kind(resource_type);
-    let (obj_path, _) = get_resource_api_path(resource_type, namespace, name)?;
-    let coll_path = obj_path
-        .rsplit_once('/')
-        .map(|(c, _)| c.to_string())
-        .unwrap_or_default();
-    let selector = format!("?fieldSelector=metadata.name%3D{name}");
-
-    let run = async {
-        // The reflector's initial list; each item arrives as an Added event.
-        let list: Value = client
-            .get(&format!("{coll_path}{selector}"))
-            .await
-            .map_err(|e| anyhow::anyhow!("Failed to get {resource_type} {name}: {e}"))?;
-        let mut rv = str_at(&list, &["metadata", "resourceVersion"]).to_string();
-        let handle = |obj: &Value| -> Result<bool> {
-            let (msg, done) =
-                rollout_status_message(kind, obj, opts.revision).map_err(anyhow::Error::msg)?;
-            print!("{msg}");
-            Ok(done || !opts.watch)
+    for info in found {
+        let watched = match info.path {
+            Some(path) => watch_status(client, &path, &info.object, opts).await,
+            None => Err(anyhow::anyhow!("resource has no server path")),
         };
-        for item in list
-            .get("items")
-            .and_then(|i| i.as_array())
-            .into_iter()
-            .flatten()
-        {
-            if handle(item)? {
-                return Ok(());
-            }
-        }
-        loop {
-            let mut stream = std::pin::pin!(
-                watch_stream::<Value>(
-                    client,
-                    &format!("{coll_path}{selector}"),
-                    (!rv.is_empty()).then_some(rv.as_str())
-                )
-                .await?
-            );
-            while let Some(ev) = stream.next().await {
-                match ev? {
-                    WatchEvent::Added(o) | WatchEvent::Modified(o) => {
-                        let v = str_at(&o, &["metadata", "resourceVersion"]);
-                        if !v.is_empty() {
-                            rv = v.to_string();
-                        }
-                        if handle(&o)? {
-                            return Ok(());
-                        }
-                    }
-                    WatchEvent::Bookmark(o) => {
-                        let v = str_at(&o, &["metadata", "resourceVersion"]);
-                        if !v.is_empty() {
-                            rv = v.to_string();
-                        }
-                    }
-                    WatchEvent::BookmarkResourceVersion(v) => {
-                        if !v.is_empty() {
-                            rv = v;
-                        }
-                    }
-                    WatchEvent::Deleted(_) => anyhow::bail!("object has been deleted"),
-                }
-            }
-            // server closed the watch: re-watch from the last seen version
-        }
-    };
-    match opts.timeout {
-        Some(t) if !t.is_zero() => tokio::time::timeout(t, run)
-            .await
-            .map_err(|_| anyhow::anyhow!("timed out waiting for the condition"))?,
-        _ => run.await,
+        errors.extend(watched.err());
     }
+    aggregate(errors).map_or(Ok(()), Err)
 }
 
-pub fn get_resource_api_path(
-    resource_type: &str,
-    namespace: &str,
-    name: &str,
-) -> Result<(String, String)> {
-    match resource_type {
-        "deployment" | "deployments" | "deploy" => Ok((
-            format!(
-                "/apis/apps/v1/namespaces/{}/deployments/{}",
-                namespace, name
-            ),
-            "apps/v1".to_string(),
-        )),
-        "statefulset" | "statefulsets" | "sts" => Ok((
-            format!(
-                "/apis/apps/v1/namespaces/{}/statefulsets/{}",
-                namespace, name
-            ),
-            "apps/v1".to_string(),
-        )),
-        "daemonset" | "daemonsets" | "ds" => Ok((
-            format!("/apis/apps/v1/namespaces/{}/daemonsets/{}", namespace, name),
-            "apps/v1".to_string(),
-        )),
-        _ => anyhow::bail!("Unsupported resource type for rollout: {}", resource_type),
+/// `StatusViewerFor` (polymorphichelpers/rollout_status.go:35), then
+/// `UntilWithSync` over the object selected by `metadata.name`: print each
+/// status message and stop when done, or at once with `--watch=false`.
+async fn watch_status(
+    client: &ApiClient,
+    path: &str,
+    object: &Value,
+    opts: &RolloutStatusOptions,
+) -> Result<()> {
+    let group_kind = rollout_resources::group_kind(object);
+    let kind = match group_kind.as_str() {
+        "Deployment.apps" => "Deployment",
+        "DaemonSet.apps" => "DaemonSet",
+        "StatefulSet.apps" => "StatefulSet",
+        other => anyhow::bail!("no status viewer has been implemented for {other}"),
+    };
+    let (collection, name) = path.rsplit_once('/').unwrap_or(("", path));
+    let lw = ApiListWatch::new(
+        Arc::new(client.shared()),
+        format!("{collection}?fieldSelector=metadata.name%3D{name}"),
+    );
+    let (watch, revision) = (opts.watch, opts.revision);
+    let condition = Box::new(move |item: &WatchItem<Value>| match item {
+        Ok(WatchEvent::Added(o) | WatchEvent::Modified(o)) => {
+            let (msg, done) =
+                rollout_status_message(kind, o, revision).map_err(anyhow::Error::msg)?;
+            print!("{msg}");
+            Ok(done || !watch)
+        }
+        // Not to silently watch a recreated object.
+        Ok(WatchEvent::Deleted(_)) => Err(anyhow::anyhow!("object has been deleted")),
+        _ => Ok(false),
+    });
+    // `ContextWithOptionalTimeout`: one per resource.
+    let mut context = WaitContext::background();
+    if let Some(timeout) = opts.timeout.filter(|t| !t.is_zero()) {
+        context = context.with_timeout(timeout);
+    }
+    let (_, result) = until_with_sync(
+        context,
+        Arc::new(lw),
+        |o: &Value| crate::ops::value_name(o).unwrap_or_default(),
+        None,
+        vec![condition],
+    )
+    .await;
+    match result {
+        Ok(()) => Ok(()),
+        Err(UntilError::Condition(e)) => Err(e),
+        Err(e) => Err(e.into()),
     }
 }

@@ -27,7 +27,7 @@ fn text<'a>(obj: &'a Value, pointer: &str) -> &'a str {
 
 /// The builder chain all five commands share. `ResourceTypeOrNameArgs(true,
 /// ...)`: a lone type selects every object of it.
-async fn resources(
+pub(super) async fn resources(
     client: &ApiClient,
     r: &RolloutResourceArgs,
     scope: &Scope,
@@ -52,7 +52,7 @@ async fn resources(
 }
 
 /// `schema.GroupKind.String()`.
-fn group_kind(obj: &Value) -> String {
+pub(super) fn group_kind(obj: &Value) -> String {
     let group = text(obj, "/apiVersion")
         .rsplit_once('/')
         .map_or("", |(g, _)| g);

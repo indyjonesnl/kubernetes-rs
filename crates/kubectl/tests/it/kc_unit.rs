@@ -39,7 +39,6 @@ mod commands__plugin;
 mod commands__port_forward;
 mod commands__proxy;
 mod commands__replace;
-mod commands__rollout;
 mod commands__run;
 mod commands__scale;
 mod commands__set;

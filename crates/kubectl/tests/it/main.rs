@@ -140,6 +140,7 @@ mod record_create;
 mod record_edit;
 mod replace_wiring;
 mod rollout_builder;
+mod rollout_builder_status;
 mod rollout_controller_revision;
 mod rollout_status_flags;
 mod rollout_status_tests;

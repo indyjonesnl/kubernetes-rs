@@ -584,8 +584,14 @@ pub enum RolloutCommands {
         #[arg(short = 'n', long)]
         namespace: Option<String>,
         /// Filename identifying the resource to get from a server
-        #[arg(short = 'f', long = "filename")]
+        #[arg(short = 'f', long = "filename", value_delimiter = ',')]
         filename: Vec<String>,
+        /// Process the directory used in -f, --filename recursively
+        #[arg(short = 'R', long)]
+        recursive: bool,
+        /// Process the kustomization directory
+        #[arg(short = 'k', long)]
+        kustomize: Option<String>,
         /// Watch the status of the rollout until it's done
         #[arg(
             short = 'w',

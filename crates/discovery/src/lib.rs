@@ -1273,22 +1273,33 @@ pub fn runtime_config_generation() -> u64 {
 static RUNTIME_CONFIG_GENERATION: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(0);
 
-/// `APIResourceConfigSource` gate for `group/version` (genericapiserver.go
-/// `InstallAPIGroups` only installs a group version with storage): the version
-/// is enabled, or one of its resources is. `true` when no `--runtime-config`
-/// was given.
+/// `APIResourceConfigSource` gate for `group/version`: each `NewRESTStorage`
+/// installs a version only when its storage map is not empty
+/// (`len(storageMap) > 0`), so it is served while one of its resources is
+/// enabled. `true` when no `--runtime-config` was given.
 pub fn runtime_config_serves_version(group: &str, version: &str) -> bool {
-    runtime_config().is_none_or(|c| {
-        if (group, version) == ("networking.k8s.io", "v1beta1") {
-            // Its storage map is known, so the version goes with the last of
-            // them (`len(storageMap) > 0`, storage_settings.go).
-            ["ipaddresses", "servicecidrs"]
-                .iter()
-                .any(|r| !c.resource_disabled(group, version, r))
-        } else {
-            c.serves_any_of_version(group, version)
-        }
-    })
+    runtime_config().is_none_or(|c| config_serves_version(&c, group, version))
+}
+
+fn config_serves_version(c: &resource_config::ResourceConfig, group: &str, version: &str) -> bool {
+    // Only a setting for one of its resources can differ from the version's
+    // own, and listing the resources is not free.
+    let has_resource_setting = c
+        .resource_configs
+        .keys()
+        .chain(c.explicit_resource_configs.keys())
+        .any(|r| r.0 == group && r.1 == version);
+    if !has_resource_setting {
+        return c.serves_any_of_version(group, version);
+    }
+    let resources = get_aggregated_resources_for_group_unfiltered(group, version);
+    if resources.is_empty() {
+        return c.serves_any_of_version(group, version);
+    }
+    resources
+        .iter()
+        .filter_map(|r| r["resource"].as_str())
+        .any(|r| !c.resource_disabled(group, version, r))
 }
 
 /// Per-resource gate (`apiResourceConfigSource.ResourceEnabled` in each
@@ -1341,18 +1352,97 @@ fn filter_resource_list_with(
     resources.len() != before
 }
 
-/// Drop the `paths` of an OpenAPI document (v2 or a v3 group-version document)
-/// that `--runtime-config` disables: upstream builds the spec from the
-/// installed web services only, so a disabled version or resource has no path.
-/// `serves` decides per path; the api-server passes its `NewRequestInfo`
-/// based gate, since resource extraction lives with `RequestInfo`.
+/// [`retain_openapi_paths`] for what `--runtime-config` disables: upstream
+/// builds the spec from the installed web services only, so a disabled version
+/// or resource has no path and no definition. `serves` decides per path; the
+/// api-server passes its `NewRequestInfo` based gate, since resource
+/// extraction lives with `RequestInfo`.
 pub fn filter_openapi_paths(doc: &mut serde_json::Value, serves: impl Fn(&str) -> bool) {
     if runtime_config().is_none() {
         return;
     }
-    if let Some(paths) = doc.get_mut("paths").and_then(|p| p.as_object_mut()) {
-        paths.retain(|path, _| serves(path));
+    retain_openapi_paths(doc, serves);
+}
+
+/// Drop the unserved `paths` of an OpenAPI document (v2 or a v3 group-version
+/// document) and the definitions only they refer to: kube-openapi builds
+/// definitions from the types of the routes it is given
+/// (`pkg/builder/openapi.go` `buildPaths`, `buildDefinitionForType`).
+pub fn retain_openapi_paths(doc: &mut serde_json::Value, serves: impl Fn(&str) -> bool) {
+    let Some(paths) = doc.get_mut("paths").and_then(|p| p.as_object_mut()) else {
+        return;
+    };
+    let mut dropped = Vec::new();
+    paths.retain(|path, item| {
+        let keep = serves(path);
+        if !keep {
+            dropped.push(item.take());
+        }
+        keep
+    });
+    if dropped.is_empty() {
+        return;
     }
+    let (pointer, prefix) = if doc.get("definitions").is_some() {
+        ("/definitions", "#/definitions/")
+    } else {
+        ("/components/schemas", "#/components/schemas/")
+    };
+    let Some(definitions) = doc.pointer(pointer).and_then(|d| d.as_object()) else {
+        return;
+    };
+    let orphaned = {
+        let was_used = referenced_definitions(dropped.iter(), definitions, prefix);
+        // Whatever the dropped paths did not use stays, with all it refers to.
+        let kept = definitions
+            .iter()
+            .filter(|(name, _)| !was_used.contains(name.as_str()));
+        let kept_names = kept.clone().map(|(name, _)| name.as_str());
+        let mut needed = referenced_definitions(
+            doc.get("paths").into_iter().chain(kept.map(|(_, def)| def)),
+            definitions,
+            prefix,
+        );
+        needed.extend(kept_names);
+        was_used
+            .difference(&needed)
+            .map(|name| name.to_string())
+            .collect::<Vec<_>>()
+    };
+    if let Some(definitions) = doc.pointer_mut(pointer).and_then(|d| d.as_object_mut()) {
+        for name in orphaned {
+            definitions.remove(&name);
+        }
+    }
+}
+
+/// The definitions `roots` refer to, directly or through other definitions.
+fn referenced_definitions<'a>(
+    roots: impl Iterator<Item = &'a serde_json::Value>,
+    definitions: &'a serde_json::Map<String, serde_json::Value>,
+    prefix: &str,
+) -> std::collections::HashSet<&'a str> {
+    let mut seen = std::collections::HashSet::new();
+    let mut pending: Vec<&serde_json::Value> = roots.collect();
+    while let Some(value) = pending.pop() {
+        match value {
+            serde_json::Value::Array(items) => pending.extend(items),
+            serde_json::Value::Object(fields) => {
+                let name = fields
+                    .get("$ref")
+                    .and_then(|r| r.as_str())
+                    .and_then(|r| r.strip_prefix(prefix));
+                if let Some((name, def)) = name.and_then(|n| definitions.get_key_value(n)) {
+                    if seen.insert(name.as_str()) {
+                        pending.push(def);
+                    }
+                }
+                pending.extend(fields.values());
+            }
+            _ => {}
+        }
+    }
+    seen
 }
 
 #[cfg(test)]
@@ -1377,6 +1467,54 @@ mod runtime_config_gate_tests {
             .collect();
         assert_eq!(names, ["deployments", "deployments/scale"]);
         assert!(!filter_resource_list_with(&c, "apps", "v1", &mut list));
+    }
+
+    /// `len(storageMap) > 0` (each `NewRESTStorage`): a version whose
+    /// resources are all disabled one by one is not installed.
+    #[test]
+    fn version_goes_with_its_last_resource() {
+        let mut c = resource_config::ResourceConfig::new();
+        let gv = |v: &str| ("apps".to_string(), v.to_string());
+        c.enable_versions(&[gv("v1")]);
+        let resources = [
+            "controllerrevisions",
+            "daemonsets",
+            "deployments",
+            "replicasets",
+            "statefulsets",
+        ];
+        let disabled: Vec<_> = resources
+            .iter()
+            .map(|r| ("apps".to_string(), "v1".to_string(), r.to_string()))
+            .collect();
+        c.disable_resources(&disabled[1..]);
+        // Not through `set_runtime_config`: other tests read that global.
+        assert!(config_serves_version(&c, "apps", "v1"));
+        c.disable_resources(&disabled);
+        assert!(!config_serves_version(&c, "apps", "v1"));
+    }
+
+    /// `v1beta1Storage` (pkg/registry/networking/rest/storage_settings.go) has
+    /// only `ipaddresses` and `servicecidrs`, so the three other v1 resources
+    /// do not keep v1beta1 installed.
+    #[test]
+    fn version_storage_is_that_of_the_version_not_of_the_group() {
+        let mut c = resource_config::ResourceConfig::new();
+        let gv = |v: &str| ("networking.k8s.io".to_string(), v.to_string());
+        c.enable_versions(&[gv("v1"), gv("v1beta1")]);
+        let disabled = |v: &str| {
+            ["ipaddresses", "servicecidrs"].map(|r| {
+                (
+                    "networking.k8s.io".to_string(),
+                    v.to_string(),
+                    r.to_string(),
+                )
+            })
+        };
+        c.disable_resources(&disabled("v1beta1"));
+        assert!(!config_serves_version(&c, "networking.k8s.io", "v1beta1"));
+        c.disable_resources(&disabled("v1"));
+        assert!(config_serves_version(&c, "networking.k8s.io", "v1"));
     }
 
     #[test]

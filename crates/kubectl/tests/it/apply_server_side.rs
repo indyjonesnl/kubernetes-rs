@@ -353,14 +353,37 @@ fn a_conflict_explains_how_to_resolve_it() {
     let out = apply(&url, CM, &[]);
     assert!(!out.status.success());
     let stderr = text(&out.stderr);
+    // `%v` of the `StatusError` is `Status.Message` alone (apply.go
+    // `applyOneObject`).
+    assert!(
+        stderr.starts_with("error: conflict with \"x\"\nPlease review"),
+        "{stderr}"
+    );
     for want in [
-        "conflict with \"x\"",
         "Please review the fields above--they currently have other managers.",
         "command with the `--force-conflicts` flag.",
         "See https://kubernetes.io/docs/reference/using-api/server-side-apply/#conflicts",
     ] {
         assert!(stderr.contains(want), "{stderr}");
     }
+}
+
+/// apply.go `isIncompatibleServerError`.
+#[test]
+fn an_unsupported_media_type_means_no_server_side_apply() {
+    let (url, _) = serve(|_, _| {
+        (
+            "415 Unsupported Media Type",
+            json!({"apiVersion": "v1", "kind": "Status", "status": "Failure",
+                "reason": "UnsupportedMediaType", "message": "no apply-patch", "code": 415}),
+        )
+    });
+    let out = apply(&url, CM, &[]);
+    assert!(!out.status.success());
+    assert_eq!(
+        text(&out.stderr),
+        "error: Server-side apply not available on the server: (no apply-patch)\n"
+    );
 }
 
 #[test]

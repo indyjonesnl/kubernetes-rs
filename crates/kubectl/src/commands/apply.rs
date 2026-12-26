@@ -1,6 +1,7 @@
 use super::apply_patcher::{self, Applied, DeleteSettings, Force, OpenApiPatch};
 use crate::commands::apply_prune;
 use crate::commands::create_common::get_validation_directive;
+use crate::commands::describe::typed::status_message;
 use crate::commands::edit::{preserve_on_error, resource_of, EditSession, Editor};
 use crate::discovery::RestMapper;
 use crate::record::Recorder;
@@ -1055,15 +1056,17 @@ async fn server_side_apply(
 
 fn server_side_apply_error(err: anyhow::Error) -> anyhow::Error {
     use kubernetes_rs_client::api_status::{is_conflict, reason_and_code_for_error};
+    // `%v` in `applyOneObject` leaves `Status.Message` alone.
+    let message = status_message(&err.to_string());
     // `isIncompatibleServerError`.
     if reason_and_code_for_error(&err).1 == 415 {
-        return anyhow::anyhow!("Server-side apply not available on the server: ({err})");
+        return anyhow::anyhow!("Server-side apply not available on the server: ({message})");
     }
     if !is_conflict(&err) {
         return err;
     }
     anyhow::anyhow!(
-        "{err}
+        "{message}
 Please review the fields above--they currently have other managers. Here
 are the ways you can resolve this warning:
 * If you intend to manage all of these fields, please re-run the apply

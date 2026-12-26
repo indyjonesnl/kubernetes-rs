@@ -6,7 +6,7 @@
 
 use std::sync::Arc;
 
-use kubernetes_rs_cel::cel_regex::{compile_field_error, program_failure};
+use kubernetes_rs_cel::cel_regex::{compile_field_error, literal_failure, program_failure};
 use kubernetes_rs_cel::cel_versions::{self, EnvSet, EnvType};
 use kubernetes_rs_common::resources::admission_webhook::MatchCondition;
 use kubernetes_rs_common::resources::{
@@ -79,6 +79,7 @@ pub fn match_condition_compile_errors_in<'a>(
                 .child("expression");
             let probe = match_condition_type_failure(env_set, env_type, expression, false)
                 .or_else(|| compile_failure(expression))
+                .or_else(|| literal_failure(expression))
                 .or_else(|| output_type_failure(expression, ExpectedOutput::Bool))
                 .or_else(|| cel_versions::compile_failure(expression, env_set, env_type))
                 .or_else(|| program_failure(expression));

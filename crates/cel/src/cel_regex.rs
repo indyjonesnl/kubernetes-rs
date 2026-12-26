@@ -20,6 +20,8 @@
 //! the `cel` crate has no program-creation hook, so the compile paths call
 //! [`constant_pattern_error`]. Compiled patterns are cached.
 
+use kubernetes_rs_cel_checker::validator::validate_format_literals;
+use kubernetes_rs_cel_checker::{Errors, SourceLocator};
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, RwLock};
 
@@ -265,6 +267,27 @@ pub fn program_failure(expression: &str) -> Option<String> {
     // calls; it never panics.
     let compiled = crate::cel_struct::compile(expression).ok()?;
     constant_pattern_error(compiled.expression()).map(|e| format!("{PROGRAM_FAILED}{e}"))
+}
+
+/// `ValidateDurationLiterals`, `ValidateTimestampLiterals` and
+/// `ValidateRegexLiterals` (cel-go `cel/validator.go`) for the paths that do
+/// not run the typed checker: part of the check
+/// (`environment/base.go:105-112`, compatibility version 1.29 and later, so
+/// always on here), so reported before the output type and the program build.
+pub fn literal_failure(expression: &str) -> Option<String> {
+    use kubernetes_rs_cel_checker::parser::{parse_for_check, parser};
+    // The antlr4rust parser panics on some invalid expressions.
+    let (expr, info) =
+        std::panic::catch_unwind(|| parse_for_check(parser(true, true), expression).ok())
+            .ok()??;
+    let mut errors = Errors::default();
+    validate_format_literals(&expr, &SourceLocator::new(&info, expression), &mut errors);
+    (!errors.is_empty()).then(|| {
+        format!(
+            "compilation failed: {}",
+            errors.to_display_string(Some(expression))
+        )
+    })
 }
 
 /// `convertCELErrorToValidationError` (admissionregistration

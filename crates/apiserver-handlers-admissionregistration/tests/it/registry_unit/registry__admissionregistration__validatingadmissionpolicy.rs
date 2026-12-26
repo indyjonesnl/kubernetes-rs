@@ -337,6 +337,47 @@ mod expression_compile_tests {
         );
     }
 
+    /// `ValidateDurationLiterals` and its siblings
+    /// (`environment/base.go:105-112`); the detail is cel-go v0.26.0's.
+    #[test]
+    fn rejects_an_invalid_literal() {
+        for (expression, column, function) in [
+            ("duration('1x') == duration('1s')", 10, "duration"),
+            ("timestamp('nope') == timestamp(0)", 11, "timestamp"),
+            ("'a'.matches('(')", 13, "matches"),
+            // the check fails before the output type is looked at
+            ("duration('1x')", 10, "duration"),
+        ] {
+            let m = msgs(&policy(
+                json!({"validations": [{"expression": expression}]}),
+            ));
+            let detail = format!(
+                "compilation failed: ERROR: <input>:1:{column}: invalid {function} argument\n | {expression}\n | {}^",
+                ".".repeat(column - 1)
+            );
+            assert!(
+                m.contains(&format!(
+                    "spec.validations[0].expression: Invalid value: \"{expression}\": {detail}"
+                )),
+                "{m}"
+            );
+        }
+    }
+
+    /// Match conditions go through the typed check, which runs the literal
+    /// validators before the output type (`ReturnTypes()`) is looked at.
+    #[test]
+    fn rejects_an_invalid_literal_in_a_match_condition() {
+        let m = msgs(&policy(json!({
+            "validations": [{"expression": "true"}],
+            "matchConditions": [{"name": "a", "expression": "duration('1x')"}]})));
+        assert!(
+            m.contains("spec.matchConditions[0].expression: Invalid value: \"duration('1x')\": compilation failed: ERROR: <input>:1:10: invalid duration argument"),
+            "{m}"
+        );
+        assert!(!m.contains("must evaluate to"), "{m}");
+    }
+
     /// `env.Program` fails on a constant pattern that does not compile
     /// (`cel/library/regex.go` `FindRegexOptimization`), and `compile.go:216`
     /// makes that an internal error.

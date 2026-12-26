@@ -133,7 +133,7 @@ pub fn mutation_env_failure(
     if let Err(issue) = checker.check(root) {
         return Some(format!("compilation failed: ERROR: <input>: {issue}"));
     }
-    output_mismatch(root, expected)
+    crate::cel_regex::literal_failure(expression).or_else(|| output_mismatch(root, expected))
 }
 
 struct Checker<'a> {

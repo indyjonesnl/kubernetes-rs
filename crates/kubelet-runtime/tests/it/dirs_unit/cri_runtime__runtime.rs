@@ -1480,6 +1480,88 @@ mod tests {
         (pod, container)
     }
 
+    /// `handlerRunner.Run` (handlers.go) has no `tcpSocket` case: the hook
+    /// fails with "invalid handler", even when the port is open.
+    #[tokio::test]
+    async fn lifecycle_tcp_socket_hook_is_an_invalid_handler() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let runtime = CriContainerRuntime::connect(
+            "/tmp/kubernetes-rs-test-missing-cri.sock",
+            "/tmp/kubernetes-rs-test-logs",
+        )
+        .await
+        .unwrap();
+        let (pod, container) = lifecycle_test_pod_and_container();
+        let handler = kubernetes_rs_common::resources::pod::LifecycleHandler {
+            exec: None,
+            http_get: None,
+            tcp_socket: Some(kubernetes_rs_common::resources::pod::TCPSocketAction {
+                port: IntOrString::Int(i32::from(port)),
+                host: Some("127.0.0.1".to_string()),
+            }),
+            sleep: None,
+        };
+
+        let err = runtime
+            .run_lifecycle_handler(&pod, &container, "unused", &handler)
+            .await
+            .expect_err("tcpSocket is not a lifecycle handler");
+        assert!(err.to_string().contains("invalid handler"), "{err}");
+    }
+
+    /// The lifecycle `http.Client` has no `Timeout` (kubelet.go:591-596).
+    #[tokio::test]
+    async fn lifecycle_http_hook_has_no_deadline_of_its_own() {
+        use tokio::io::AsyncReadExt;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (received, request) = tokio::sync::oneshot::channel();
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0_u8; 1024];
+            let _ = socket.read(&mut buf).await;
+            let _ = received.send(());
+            // Never answer, keep the connection open.
+            std::future::pending::<()>().await;
+        });
+        let runtime = CriContainerRuntime::connect(
+            "/tmp/kubernetes-rs-test-missing-cri.sock",
+            "/tmp/kubernetes-rs-test-logs",
+        )
+        .await
+        .unwrap();
+        let (pod, container) = lifecycle_test_pod_and_container();
+        let handler = kubernetes_rs_common::resources::pod::LifecycleHandler {
+            exec: None,
+            http_get: Some(HTTPGetAction {
+                path: None,
+                port: IntOrString::Int(i32::from(port)),
+                host: Some("127.0.0.1".to_string()),
+                scheme: None,
+                http_headers: None,
+            }),
+            tcp_socket: None,
+            sleep: None,
+        };
+
+        let handle = tokio::spawn(async move {
+            runtime
+                .run_lifecycle_handler(&pod, &container, "unused", &handler)
+                .await
+        });
+        request.await.unwrap();
+        tokio::time::pause();
+        tokio::time::advance(std::time::Duration::from_secs(3600)).await;
+        for _ in 0..16 {
+            tokio::task::yield_now().await;
+        }
+
+        assert!(!handle.is_finished(), "the request is still waiting");
+        handle.abort();
+    }
+
     #[tokio::test]
     async fn lifecycle_http_hook_ignores_non_2xx_status() {
         let port =
@@ -2418,23 +2500,13 @@ mod tests {
         }
     }
 
-    /// Regression test: an exec postStart lifecycle handler MUST return an error
-    /// within `HANDLER_TIMEOUT` when the CRI runtime is unresponsive (accepts the
-    /// TCP connection but never sends a gRPC response).
-    ///
-    /// Without an outer `tokio::time::timeout` guard in `run_lifecycle_handler`,
-    /// `exec_sync` blocks indefinitely — `start_pod` hangs, and `CreateSync`
-    /// times out after 300 s in the conformance suite, causing the NC test
-    /// "[sig-node] Container Lifecycle Hook … should execute poststart exec hook
-    /// properly [NodeConformance]" to fail.
-    ///
-    /// Upstream ref:
-    ///   `pkg/kubelet/lifecycle/handlers.go:82` — the exec hook is called via
-    ///   `hr.commandRunner.RunInContainer(ctx, containerID, handler.Exec.Command, 0)`;
-    ///   the context carries the deadline that bounds the call.  Our Rust
-    ///   equivalent is the outer `tokio::time::timeout(HANDLER_TIMEOUT, exec_sync)`.
+    /// `handlerRunner.Run` puts no deadline on a hook: exec is
+    /// `RunInContainer(ctx, id, cmd, 0)` (pkg/kubelet/lifecycle/handlers.go),
+    /// and `ExecSync` sets none for a timeout of 0 (cri-client
+    /// remote_runtime.go:508-516). preStop is bounded by the grace period in
+    /// `executePreStopHook`, not here.
     #[tokio::test(start_paused = true)]
-    async fn exec_lifecycle_hook_returns_error_when_cri_hangs() {
+    async fn exec_lifecycle_hook_has_no_deadline_of_its_own() {
         use kubernetes_rs_common::resources::pod::ExecAction;
         use std::time::Duration;
         use tokio::io::AsyncReadExt;
@@ -2490,26 +2562,13 @@ mod tests {
             tokio::task::yield_now().await;
         }
 
-        // Advance tokio's simulated time past HANDLER_TIMEOUT (60 s).
-        // With the fix in place, the inner `tokio::time::timeout(HANDLER_TIMEOUT,
-        // exec_sync)` fires here and the handler task returns Err.  Without the
-        // fix there is no timer around exec_sync, so advancing time does not
-        // unblock it and `handle.await` below hangs indefinitely (the test would
-        // deadlock / time-out in CI).
-        tokio::time::advance(Duration::from_secs(61)).await;
-
-        // Give the task one more turn to process the fired timeout.
-        for _ in 0..4 {
+        tokio::time::advance(Duration::from_secs(3600)).await;
+        for _ in 0..16 {
             tokio::task::yield_now().await;
         }
 
-        let result = handle
-            .await
-            .expect("spawned task must complete after HANDLER_TIMEOUT");
-        assert!(
-            result.is_err(),
-            "exec lifecycle handler must return Err when CRI is unresponsive for HANDLER_TIMEOUT"
-        );
+        assert!(!handle.is_finished(), "the hook is still running");
+        handle.abort();
     }
 
     /// Port of `TestToKubeContainerImageVolumes`

@@ -20,6 +20,7 @@ use crate::eviction::ContainerDiskUsage;
 use crate::lifecycle::set_termination_grace_period;
 use crate::reason_cache::{ReasonCache, ReasonItem};
 use crate::server_metrics_endpoints::{observe_probe, ProbeResult, ProbeType};
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -747,6 +748,34 @@ pub fn find_container<'a>(pod: &'a Pod, name: &str) -> Option<&'a Container> {
         .iter()
         .chain(spec.init_containers.iter().flatten())
         .find(|c| c.name == name)
+}
+
+fn has_init_containers(pod: &Pod) -> bool {
+    pod.spec
+        .as_ref()
+        .and_then(|s| s.init_containers.as_ref())
+        .is_some_and(|ic| !ic.is_empty())
+}
+
+/// [`find_container`], or an ephemeral container as the `v1.Container` upstream
+/// converts it to. It has no restart policy of its own, so only the name
+/// matters to the restart decision.
+fn started_container<'a>(pod: &'a Pod, name: &str) -> Option<Cow<'a, Container>> {
+    if let Some(container) = find_container(pod, name) {
+        return Some(Cow::Borrowed(container));
+    }
+    pod.spec
+        .as_ref()?
+        .ephemeral_containers
+        .iter()
+        .flatten()
+        .find(|c| c.name == name)
+        .map(|c| {
+            Cow::Owned(Container {
+                name: c.name.clone(),
+                ..Default::default()
+            })
+        })
 }
 
 /// The runtime state behind an API status; `None` for a container the runtime
@@ -4185,11 +4214,7 @@ impl CriContainerRuntime {
         // must likewise report `PodInitializing`, not `ContainerCreating`
         // ("should not start app containers if init containers fail on a
         // RestartAlways pod" asserts this for the app container `run1`).
-        if spec
-            .init_containers
-            .as_ref()
-            .is_some_and(|ic| !ic.is_empty())
-        {
+        if has_init_containers(pod) {
             fix_not_started_init_waiting_reason(&mut statuses);
         }
         self.apply_start_failures(pod, &mut statuses);
@@ -4204,9 +4229,10 @@ impl CriContainerRuntime {
         let uid = self.pod_uid(pod);
         let runtime: Vec<_> = statuses.iter().filter_map(runtime_status_of).collect();
         for status in statuses {
-            let Some(container) = find_container(pod, &status.name) else {
+            let Some(container) = started_container(pod, &status.name) else {
                 continue;
             };
+            let container = container.as_ref();
             let terminated = status.state.as_ref().and_then(|s| s.terminated.as_ref());
             // An init container that exited 0 is not restarted. Upstream gates
             // this on `isInitContainer` alone (kubelet_pods.go:2632-2637), so
@@ -4322,7 +4348,15 @@ impl CriContainerRuntime {
             return Ok(None);
         }
         let names: Vec<String> = ecs.iter().map(|c| c.name.clone()).collect();
-        Ok(Some(self.statuses_for(pod, &names).await?))
+        let mut statuses = self.statuses_for(pod, &names).await?;
+        // The ephemeral conversion is given `hasInitContainers` too
+        // (kubelet_pods.go:2141-2147, :2446-2448), and the start failures
+        // (:2630-2668).
+        if has_init_containers(pod) {
+            fix_not_started_init_waiting_reason(&mut statuses);
+        }
+        self.apply_start_failures(pod, &mut statuses);
+        Ok(Some(statuses))
     }
 
     /// Decide init-container progress: `(all_init_done, next_index_to_start,

@@ -3,14 +3,18 @@
 //! This module implements Kubernetes-compatible conversion webhooks that allow
 //! automatic conversion between different versions of custom resources.
 
+use crate::conversion_metrics::ConversionWebhookFailure;
 use kubernetes_rs_common::resources::{
     CustomResource, CustomResourceDefinition, WebhookClientConfig,
 };
 use kubernetes_rs_common::Result;
 use kubernetes_rs_storage::Storage;
+use kubernetes_rs_validation::objectmeta::validate_annotations;
+use kubernetes_rs_validation_base::field::Path;
+use kubernetes_rs_validation_base::metav1::validate_labels;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tracing::{debug, info};
 
 /// ConversionReview is the request/response object for conversion webhooks
@@ -54,9 +58,14 @@ pub struct ConversionRequest {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ConversionResponse {
-    /// UID echoes the request UID
+    /// UID echoes the request UID (a v1beta1 webhook need not).
+    #[serde(default)]
     pub uid: String,
     /// ConvertedObjects is the list of converted custom resources
+    #[serde(
+        default,
+        deserialize_with = "kubernetes_rs_common::serde_helpers::null_default"
+    )]
     pub converted_objects: Vec<serde_json::Value>,
     /// Result indicates whether the conversion succeeded
     pub result: ConversionResult,
@@ -98,6 +107,100 @@ impl ConversionResult {
 /// Conversion webhook client
 pub struct ConversionWebhookClient {}
 
+/// `getConvertedObjectsFromResponse` (webhook_converter.go). A v1beta1
+/// response is not checked for GVK or UID, as upstream.
+fn converted_objects(
+    review: ConversionReview,
+    review_version: &str,
+    uid: &str,
+) -> std::result::Result<Vec<serde_json::Value>, String> {
+    let v1 = review_version == "v1";
+    if v1 && (review.api_version != "apiextensions.k8s.io/v1" || review.kind != "ConversionReview")
+    {
+        return Err(format!(
+            "expected webhook response of apiextensions.k8s.io/v1, Kind=ConversionReview, got {}, Kind={}",
+            review.api_version, review.kind
+        ));
+    }
+    let response = review.response.ok_or("no response provided")?;
+    if v1 && response.uid != uid {
+        return Err(format!(
+            "expected response.uid={uid:?}, got {:?}",
+            response.uid
+        ));
+    }
+    if response.result.status != "Success" {
+        return Err(match response.result.message {
+            Some(message) if !message.is_empty() => message,
+            _ => format!(
+                "response.result.status was '{}', not 'Success'",
+                response.result.status
+            ),
+        });
+    }
+    Ok(response.converted_objects)
+}
+
+/// The per-object checks of `webhookConverter.Convert`, then
+/// `validateConvertedObject` and `restoreObjectMeta`: the webhook may change
+/// the labels and annotations, nothing else in `metadata`.
+fn accept_converted(
+    original: &CustomResource,
+    value: serde_json::Value,
+    desired_api_version: &str,
+) -> std::result::Result<CustomResource, String> {
+    let mut converted: CustomResource = serde_json::from_value(value).map_err(|e| e.to_string())?;
+    if converted.api_version != desired_api_version {
+        return Err(format!(
+            "invalid groupVersion (expected {desired_api_version}, received {})",
+            converted.api_version
+        ));
+    }
+    if converted.kind != original.kind {
+        return Err(format!(
+            "invalid kind (expected {}, received {})",
+            original.kind, converted.kind
+        ));
+    }
+    let (was, is) = (&original.metadata, &converted.metadata);
+    for (field, before, after) in [
+        ("name", was.name.as_str(), is.name.as_str()),
+        (
+            "namespace",
+            was.namespace.as_deref().unwrap_or(""),
+            is.namespace.as_deref().unwrap_or(""),
+        ),
+        ("UID", was.uid.as_str(), is.uid.as_str()),
+    ] {
+        if before != after {
+            return Err(format!("must have the same {field}: {before} != {after}"));
+        }
+    }
+
+    let labels = converted.metadata.labels.take();
+    let annotations = converted.metadata.annotations.take();
+    // Only what the webhook changed is validated.
+    if let Some(labels) = labels.as_ref().filter(|&l| Some(l) != was.labels.as_ref()) {
+        let errs = validate_labels(labels, &Path::new("metadata").child("labels"));
+        if !errs.is_empty() {
+            return Err(kubernetes_rs_common::Error::aggregate_message(&errs));
+        }
+    }
+    if let Some(annotations) = annotations
+        .as_ref()
+        .filter(|&a| Some(a) != was.annotations.as_ref())
+    {
+        let errs = validate_annotations(annotations, &Path::new("metadata").child("annotation"));
+        if !errs.is_empty() {
+            return Err(kubernetes_rs_common::Error::aggregate_message(&errs));
+        }
+    }
+    converted.metadata = original.metadata.clone();
+    converted.metadata.labels = labels;
+    converted.metadata.annotations = annotations;
+    Ok(converted)
+}
+
 impl ConversionWebhookClient {
     /// Create a new conversion webhook client
     pub fn new() -> Self {
@@ -126,6 +229,17 @@ impl ConversionWebhookClient {
             )
         })?;
 
+        // `createConversionReviewObjects`: the first listed version we know.
+        let review_version = webhook
+            .conversion_review_versions
+            .iter()
+            .find(|v| matches!(v.as_str(), "v1" | "v1beta1"))
+            .ok_or_else(|| {
+                kubernetes_rs_common::Error::Internal(
+                    "no supported conversion review versions".to_string(),
+                )
+            })?;
+
         // `webhookConverter`'s client (apiextensions-apiserver
         // pkg/apiserver/conversion/webhook_converter.go) is
         // `ClientManager.HookClient`: a service is dialed at the address
@@ -145,6 +259,11 @@ impl ConversionWebhookClient {
         );
 
         // Prepare conversion request
+        let started = Instant::now();
+        let gvk = objects
+            .first()
+            .map(|o| format!("{}, Kind={}", o.api_version, o.kind))
+            .unwrap_or_default();
         let request = ConversionRequest {
             uid: uuid::Uuid::new_v4().to_string(),
             desired_api_version: format!("{}/{}", crd.spec.group, desired_version),
@@ -155,7 +274,7 @@ impl ConversionWebhookClient {
         };
 
         let review = ConversionReview {
-            api_version: "apiextensions.k8s.io/v1".to_string(),
+            api_version: format!("apiextensions.k8s.io/{review_version}"),
             kind: "ConversionReview".to_string(),
             request: Some(request.clone()),
             response: None,
@@ -191,6 +310,12 @@ impl ConversionWebhookClient {
                 "Conversion webhook {url}: could not get REST client: {e}"
             ))
         })?;
+        let failed = |failure: ConversionWebhookFailure, message: String| {
+            crate::conversion_metrics::observe_failure(started.elapsed(), failure);
+            kubernetes_rs_common::Error::Network(format!("conversion webhook for {gvk} {message}"))
+        };
+        use ConversionWebhookFailure::{Call, InvalidConvertedObject, Malformed, Partial};
+
         let response = kubernetes_rs_admission_webhook::transport::post_json_with_retries(
             kubernetes_rs_admission_webhook::transport::transport().as_ref(),
             kubernetes_rs_admission_webhook::transport::WebhookHttpRequest {
@@ -202,19 +327,14 @@ impl ConversionWebhookClient {
             },
         )
         .await
-        .map_err(|e| {
-            kubernetes_rs_common::Error::Network(format!(
-                "Conversion webhook {url} unreachable: {}",
-                e.message
-            ))
-        })?;
+        .map_err(|e| failed(Call, format!("failed: {url} unreachable: {}", e.message)))?;
         credentials.on_unauthorized(response.status);
 
         if !(200..300).contains(&response.status) {
-            return Err(kubernetes_rs_common::Error::Network(format!(
-                "Conversion webhook {url} returned status {}",
-                response.status
-            )));
+            return Err(failed(
+                Call,
+                format!("failed: {url} returned status {}", response.status),
+            ));
         }
 
         // Parse with a universal deserializer: K8s webhooks (notably the e2e
@@ -222,43 +342,40 @@ impl ConversionWebhookClient {
         // upstream apiserver tolerates both. serde_yaml accepts JSON too (JSON
         // is a YAML subset), so it covers both content types.
         let body = String::from_utf8_lossy(&response.body).into_owned();
-        let review_response: ConversionReview = serde_yaml::from_str(&body).map_err(|e| {
-            kubernetes_rs_common::Error::Network(format!("Failed to parse webhook response: {e}"))
-        })?;
+        let review_response: ConversionReview = serde_yaml::from_str(&body)
+            .map_err(|e| failed(Call, format!("failed: invalid response: {e}")))?;
 
         debug!("Received conversion response: {:?}", review_response);
 
-        // Extract response
-        let conv_response = review_response.response.ok_or_else(|| {
-            kubernetes_rs_common::Error::Network(
-                "Webhook response missing response field".to_string(),
-            )
-        })?;
+        let converted = converted_objects(review_response, review_version, &request.uid)
+            .map_err(|e| failed(Malformed, format!("failed: {e}")))?;
 
-        // Check result
-        if conv_response.result.status != "Success" {
-            return Err(kubernetes_rs_common::Error::Network(format!(
-                "Conversion failed: {}",
-                conv_response
-                    .result
-                    .message
-                    .unwrap_or_else(|| "Unknown error".to_string())
-            )));
+        if converted.len() != objects.len() {
+            return Err(failed(
+                Partial,
+                format!(
+                    "returned {} objects, expected {}",
+                    converted.len(),
+                    objects.len()
+                ),
+            ));
         }
 
-        // Deserialize converted objects
-        let converted_objects: Vec<CustomResource> = conv_response
-            .converted_objects
-            .into_iter()
-            .map(serde_json::from_value)
-            .collect::<std::result::Result<Vec<_>, _>>()
-            .map_err(|e| {
-                kubernetes_rs_common::Error::Network(format!(
-                    "Failed to deserialize converted objects: {}",
-                    e
-                ))
-            })?;
+        let converted_objects = objects
+            .iter()
+            .zip(converted)
+            .enumerate()
+            .map(|(i, (original, value))| {
+                accept_converted(original, value, &request.desired_api_version).map_err(|e| {
+                    failed(
+                        InvalidConvertedObject,
+                        format!("returned invalid converted object at index {i}: {e}"),
+                    )
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
 
+        crate::conversion_metrics::observe_success(started.elapsed());
         info!(
             "Successfully converted {} objects to version {}",
             converted_objects.len(),
@@ -360,11 +477,24 @@ pub async fn convert_custom_resources<S: Storage>(
             }
 
             let converted = if needs_obj.is_empty() {
+                // `objCount == 0` is a success too.
+                crate::conversion_metrics::observe_success(Duration::ZERO);
                 Vec::new()
             } else {
-                ConversionWebhookClient::new()
+                // `converterMetric.Convert` (conversion/metrics.go).
+                let from = extract_version(&needs_obj[0].api_version).to_string();
+                let started = Instant::now();
+                let converted = ConversionWebhookClient::new()
                     .convert(crd, needs_obj, target_version, storage)
-                    .await?
+                    .await;
+                crate::conversion_metrics::observe_crd_conversion(
+                    &crd.metadata.name,
+                    &from,
+                    target_version,
+                    converted.is_ok(),
+                    started.elapsed(),
+                );
+                converted?
             };
 
             let mut indexed: Vec<(usize, CustomResource)> = passthrough;

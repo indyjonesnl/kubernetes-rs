@@ -21,6 +21,7 @@ async-trait.workspace = true
 base64 = "0.22"
 chrono.workspace = true
 futures.workspace = true
+prometheus.workspace = true
 kubernetes-rs-admission-webhook = { path = "../admission-webhook" }
 kubernetes-rs-apiserver-defaults = { path = "../apiserver-defaults" }
 kubernetes-rs-discovery = { path = "../discovery" }
@@ -33,6 +34,7 @@ tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+prometheus = { workspace = true }
 serial_test = { workspace = true }
 axum.workspace = true
 tokio = { workspace = true, features = ["test-util"] } # start_paused tests

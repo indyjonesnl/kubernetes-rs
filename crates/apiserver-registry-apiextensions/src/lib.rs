@@ -6,6 +6,7 @@ pub mod condition_controllers;
 pub mod controller_queue;
 pub mod controllers;
 pub mod conversion;
+mod conversion_metrics;
 pub mod crd_schema;
 pub mod customresource;
 pub mod customresourcedefinition;

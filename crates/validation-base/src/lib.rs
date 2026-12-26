@@ -14,5 +14,6 @@ mod isprint;
 pub mod metav1;
 pub mod node_labels;
 pub mod objectmeta;
+pub mod pod_log_options;
 pub mod resourceversion;
 pub mod sloppy;

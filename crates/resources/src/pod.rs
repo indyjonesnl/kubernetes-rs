@@ -2128,9 +2128,8 @@ impl PodLogOptions {
     /// integers `strconv.ParseInt`, `sinceTime` RFC 3339.
     pub fn from_query(params: &HashMap<String, String>) -> Result<Self, String> {
         let get = |k: &str| params.get(k);
-        let boolean = |k: &str| {
-            get(k).is_some_and(|v| !(v.eq_ignore_ascii_case("false") || v == "0" || v.is_empty()))
-        };
+        let boolean =
+            |k: &str| get(k).is_some_and(|v| !(v.eq_ignore_ascii_case("false") || v == "0"));
         let int = |k: &str| -> Result<Option<i64>, String> {
             get(k)
                 .map(|v| {

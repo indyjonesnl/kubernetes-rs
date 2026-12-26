@@ -334,7 +334,8 @@ async fn backend(client: &ApiClient, namespace: &str, name: &str) -> Backend {
 }
 
 /// Go interpolates `StatusError.Error()`, the bare `Status.Message`.
-fn status_message(rendered: &str) -> String {
+/// The server's own `Status.Message`, as `err.Error()` upstream.
+pub(crate) fn status_message(rendered: &str) -> String {
     rendered
         .strip_prefix("Error from server (")
         .and_then(|rest| rest.split_once("): "))

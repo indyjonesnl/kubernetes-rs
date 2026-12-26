@@ -790,19 +790,40 @@ enum Commands {
 
     /// Edit a resource
     Edit {
-        /// Resource type
-        resource_type: String,
-
-        /// Resource name
-        name: String,
+        /// TYPE NAME..., or TYPE/NAME...
+        args: Vec<String>,
 
         /// Namespace
         #[arg(skip)]
         namespace: Option<String>,
 
-        /// Output format (json or yaml)
-        #[arg(short = 'o', long, default_value = "yaml")]
-        output: String,
+        /// Filename, directory, or URL to files to use to edit the resource
+        #[arg(short = 'f', long = "filename", value_delimiter = ',')]
+        filename: Vec<String>,
+
+        /// Process the directory used in -f, --filename recursively
+        #[arg(short = 'R', long)]
+        recursive: bool,
+
+        /// Process the kustomization directory
+        #[arg(short = 'k', long)]
+        kustomize: Option<String>,
+
+        /// Output format: json, yaml or kyaml
+        #[arg(short = 'o', long)]
+        output: Option<String>,
+
+        /// If true, keep the managedFields when printing objects in JSON or YAML format.
+        #[arg(long)]
+        show_managed_fields: bool,
+
+        /// Output the patch if the resource is edited.
+        #[arg(long)]
+        output_patch: bool,
+
+        /// Name of the manager used to track field ownership.
+        #[arg(long, default_value = "kubectl-edit")]
+        field_manager: String,
 
         /// Defaults to the line ending native to your platform.
         #[arg(long, default_value_t = cfg!(windows), num_args = 0..=1, default_missing_value = "true", require_equals = true)]
@@ -2893,31 +2914,41 @@ async fn main() -> Result<()> {
             .map_err(remote_command_exit)?;
         }
         Commands::Edit {
-            resource_type,
-            name,
+            args,
             namespace,
+            filename,
+            recursive,
+            kustomize,
             output,
+            show_managed_fields,
+            output_patch,
+            field_manager,
             windows_line_endings,
             subresource,
             record,
             save_config,
             validate,
         } => {
-            commands::edit::execute_with(
-                &client,
-                &resource_type,
-                &name,
-                namespace.as_deref().unwrap_or(&default_namespace),
-                &output,
-                &commands::edit::EditFlags {
-                    windows_line_endings,
-                    subresource,
-                    recorder: recorder(record),
-                    save_config,
-                    validate,
-                },
-            )
-            .await?;
+            let a = commands::edit::EditArgs {
+                args,
+                namespace: namespace.unwrap_or_else(|| default_namespace.clone()),
+                enforce_namespace,
+                filenames: filename,
+                recursive,
+                kustomize,
+                output,
+                show_managed_fields,
+                output_patch,
+                windows_line_endings,
+                subresource,
+                recorder: recorder(record),
+                save_config,
+                validate,
+                field_manager,
+            };
+            if !commands::edit::execute(&client, &a, &mut std::io::stdout()).await? {
+                std::process::exit(1);
+            }
         }
         Commands::Patch {
             args,

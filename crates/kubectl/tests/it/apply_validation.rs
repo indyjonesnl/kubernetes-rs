@@ -110,7 +110,7 @@ async fn edit_reopens_the_editor_until_the_object_is_valid() {
     let run = kubectl(&[], BREAK_THEN_FIX, &["edit", "configmap", "a"]).await;
     assert!(run.ok, "{}", run.stderr);
     assert_reopened(&run, "# Please edit the object below.");
-    assert_eq!(run.sent("PUT"), 1, "{:?}", run.seen);
+    assert_eq!(run.sent("PATCH"), 1, "{:?}", run.seen);
 
     let run = kubectl(&[], BREAK_AND_KEEP, &["edit", "configmap", "a"]).await;
     assert!(!run.ok);
@@ -120,7 +120,7 @@ async fn edit_reopens_the_editor_until_the_object_is_valid() {
         "{}",
         run.stderr
     );
-    assert_eq!(run.sent("PUT"), 0, "{:?}", run.seen);
+    assert_eq!(run.sent("PATCH"), 0, "{:?}", run.seen);
 }
 
 #[tokio::test]

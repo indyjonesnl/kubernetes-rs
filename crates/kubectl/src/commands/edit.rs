@@ -115,23 +115,54 @@ impl Editor {
     }
 }
 
-use crate::commands::create_common::get_validation_directive;
+use crate::commands::create_common::{create_or_update_annotation, get_validation_directive};
+use crate::commands::describe::typed::status_message;
+use crate::commands::get::OutputFormat;
+use crate::commands::label::patch_url;
+use crate::commands::patch::{print_object, printer};
+use crate::discovery::{ResourceMapping, RestMapper};
+use crate::ops::build_path;
 use crate::record::Recorder;
+use crate::resource_builder::{
+    aggregate, build_targets, file_target, resource_requests, Selection, Target,
+};
 use crate::validation::Validator;
-use anyhow::{anyhow, Context, Result};
-use kubernetes_rs_client::http::ApiClient;
+use anyhow::{anyhow, bail, Context, Result};
+use kubernetes_rs_client::api_status::{self, ApiStatusError};
+use kubernetes_rs_client::http::{ApiClient, GetError};
+use kubernetes_rs_common::patch::three_way::{
+    create_merge_patch, create_two_way_merge_patch, require_key_unchanged,
+    require_metadata_key_unchanged, CreatePatchError,
+};
+use kubernetes_rs_common::patch::{PatchSchema, PatchType};
 use serde_json::Value;
 use std::fs;
+use std::io::Write;
 use std::path::PathBuf;
 use std::process::Command;
 
-/// `EditOptions` flags (kubectl/pkg/cmd/util/editor/editoptions.go,
-/// cmd/edit/edit.go): `--windows-line-endings`, `--subresource`.
+/// `EditOptions` (kubectl/pkg/cmd/util/editor/editoptions.go) as the flags of
+/// cmd/edit/edit.go fill it.
 #[derive(Debug, Clone, Default)]
-pub struct EditFlags {
+pub struct EditArgs {
+    /// `TYPE NAME...`, `TYPE/NAME...` or `TYPE1,TYPE2`.
+    pub args: Vec<String>,
+    pub namespace: String,
+    pub enforce_namespace: bool,
+    /// `-f/--filename`.
+    pub filenames: Vec<String>,
+    /// `-R/--recursive`.
+    pub recursive: bool,
+    /// `-k/--kustomize`.
+    pub kustomize: Option<String>,
+    /// `-o/--output`: json edits JSON; also the format of the result.
+    pub output: Option<String>,
+    pub show_managed_fields: bool,
+    /// `--output-patch`.
+    pub output_patch: bool,
     /// Defaults to `true` on Windows (`edit.go`: `WindowsLineEndings: goruntime.GOOS == "windows"`).
     pub windows_line_endings: bool,
-    /// `--subresource`: edit e.g. `status` or `scale` of the object.
+    /// `--subresource`: edit e.g. `status` of the object.
     pub subresource: Option<String>,
     /// `--record`: `Recorder.Record` in `EditOptions.visitAnnotation`.
     pub recorder: Recorder,
@@ -139,6 +170,8 @@ pub struct EditFlags {
     pub save_config: bool,
     /// `--validate`; `None` is its default, strict.
     pub validate: Option<String>,
+    /// `--field-manager`, default `kubectl-edit`.
+    pub field_manager: String,
 }
 
 /// Finish with the file the user edited, as `EditOptions.Run`: removed on
@@ -314,182 +347,460 @@ impl EditSession<'_> {
     }
 }
 
-/// Edit a resource in an editor
-pub async fn execute(
-    client: &ApiClient,
-    resource_type: &str,
-    name: &str,
-    namespace: &str,
-    output_format: &str,
-) -> Result<()> {
-    execute_with(
-        client,
-        resource_type,
-        name,
-        namespace,
-        output_format,
-        &EditFlags::default(),
-    )
-    .await
+/// `info.Object` of the builder and the mapping it was found through.
+struct Info {
+    target: Target,
+    object: Value,
 }
 
-/// [`execute`] with the `--windows-line-endings` / `--subresource` flags. A
-/// resource type outside the built-in table (e.g. a CRD) is resolved through
-/// discovery, as the resource builder does upstream.
-pub async fn execute_with(
-    client: &ApiClient,
-    resource_type: &str,
-    name: &str,
-    namespace: &str,
-    output_format: &str,
-    flags: &EditFlags,
-) -> Result<()> {
-    // `editor.NewDefaultEditor(editorEnvs())`: KUBE_EDITOR, then EDITOR
-    // (editoptions.go `editorEnvs`).
-    let editor = Editor::new_default(&["KUBE_EDITOR", "EDITOR"]);
-
-    // Get API path for resource
-    let mut api_path = match get_resource_api_path(resource_type, namespace, name) {
-        Ok(p) => p,
-        Err(_) => {
-            let mut mapper = crate::discovery::RestMapper::from_server(client).await?;
-            let m = mapper
-                .resolve_or_refresh(client, resource_type)
-                .await
-                .ok_or_else(|| {
-                    anyhow::anyhow!("the server doesn't have a resource type \"{resource_type}\"")
-                })?;
-            crate::ops::build_path(m, Some(namespace), Some(name))
-        }
-    };
-    let object_path = api_path.clone();
-    if let Some(sub) = flags.subresource.as_deref().filter(|s| !s.is_empty()) {
-        api_path = format!("{api_path}/{sub}");
+/// `<resource>[.<group>]`, as `editResults.addError` names it.
+fn resource_string(mapping: &ResourceMapping) -> String {
+    match mapping.group.as_str() {
+        "" => mapping.plural.clone(),
+        group => format!("{}.{group}", mapping.plural),
     }
+}
 
-    // Fetch current resource
-    let resource: serde_json::Value = client
-        .get(&api_path)
-        .await
-        .map_err(|e| anyhow::anyhow!("Failed to get {} {}: {}", resource_type, name, e))?;
+fn object_path(info: &Info, subresource: &str) -> String {
+    let mut path = build_path(
+        &info.target.mapping,
+        Some(&info.target.namespace),
+        Some(&info.target.name),
+    );
+    if !subresource.is_empty() {
+        path = format!("{path}/{subresource}");
+    }
+    path
+}
 
-    // Convert to desired format
-    let content = if output_format == "json" {
-        serde_json::to_string_pretty(&resource)?
-    } else {
-        serde_yaml::to_string(&resource)?
+/// The builder of `EditOptions.Complete`:
+/// `ResourceTypeOrNameArgs(true, args...).FilenameParam(..).Latest().Flatten()`.
+/// Objects from files are fetched again; any failure ends the command.
+async fn originals(
+    client: &ApiClient,
+    a: &EditArgs,
+    mapper: &mut RestMapper,
+    subresource: &str,
+) -> Result<Vec<Info>> {
+    let mut selection = Selection {
+        args: &a.args,
+        namespace: &a.namespace,
+        enforce_namespace: a.enforce_namespace,
+        filenames: &a.filenames,
+        recursive: a.recursive,
+        kustomize: a.kustomize.as_deref(),
+        ..Selection::default()
     };
-
-    // `GetValidationDirective`: `--validate` defaults to strict.
-    let directive = get_validation_directive(flags.validate.as_deref().unwrap_or("strict"))?;
-    let mut session = EditSession {
-        editor: &editor,
-        validator: Validator::new(client, directive),
-        apply_mode: false,
-        json: output_format == "json",
-        windows_line_endings: flags.windows_line_endings,
-        resource: resource_of(&object_path),
-        name,
-    };
-    let Some((edited_content, temp_path)) = session.run(&content).await? else {
-        return Ok(());
-    };
-    let saved = async {
-        // Parse edited content
-        let mut edited_resource: serde_json::Value = if output_format == "json" {
-            serde_json::from_str(&edited_content).context("Failed to parse edited JSON")?
-        } else {
-            serde_yaml::from_str(&edited_content).context("Failed to parse edited YAML")?
+    // `allowEmptySelector`: types without a name select everything.
+    if !selection.from_files() {
+        let pairs = resource_requests(&a.args)?;
+        selection.all = !pairs.is_empty() && pairs.iter().all(|(_, name)| name.is_none());
+    }
+    let from_files = selection.from_files();
+    let (targets, mut errs) = build_targets(client, &selection, mapper).await?;
+    let mut infos = Vec::new();
+    for mut target in targets {
+        let listed = target.object.take().filter(|_| !from_files);
+        let mut info = Info {
+            target,
+            object: Value::Null,
         };
-
-        // `visitAnnotation` (editoptions.go), after the no-change check:
-        // `CreateOrUpdateAnnotation` under `--save-config`, then the recorder.
-        if flags.save_config {
-            crate::commands::apply::set_last_applied_annotation(&mut edited_resource);
+        info.object = match listed {
+            Some(object) => object,
+            None => match client.get::<Value>(&object_path(&info, subresource)).await {
+                Ok(object) => object,
+                Err(GetError::NotFound(status)) => {
+                    errs.push(status.into());
+                    continue;
+                }
+                Err(GetError::Other(e)) => {
+                    errs.push(e);
+                    continue;
+                }
+            },
+        };
+        // A typed list's items carry no type of their own.
+        if let Some(object) = info.object.as_object_mut() {
+            let m = &info.target.mapping;
+            let api_version = match m.group.as_str() {
+                "" => m.version.clone(),
+                group => format!("{group}/{}", m.version),
+            };
+            object
+                .entry("apiVersion")
+                .or_insert_with(|| api_version.into());
+            object
+                .entry("kind")
+                .or_insert_with(|| m.kind.clone().into());
         }
-        flags.recorder.record(&mut edited_resource);
-
-        // Update resource
-        let _updated: serde_json::Value = client
-            .put(
-                &format!("{api_path}?fieldValidation={directive}"),
-                &edited_resource,
-            )
-            .await
-            .context("Failed to update resource")?;
-        anyhow::Ok(())
+        infos.push(info);
     }
-    .await;
-    preserve_on_error(saved, &temp_path)?;
-
-    println!("{}/{} edited", resource_type, name);
-
-    Ok(())
+    match aggregate(errs) {
+        Some(e) => Err(e),
+        None if infos.is_empty() => Err(anyhow!("edit cancelled, no objects found")),
+        None => Ok(infos),
+    }
 }
 
-pub fn get_resource_api_path(resource_type: &str, namespace: &str, name: &str) -> Result<String> {
-    Ok(match resource_type {
-        "pod" | "pods" | "po" => format!("/api/v1/namespaces/{}/pods/{}", namespace, name),
-        "service" | "services" | "svc" => {
-            format!("/api/v1/namespaces/{}/services/{}", namespace, name)
+fn uid(object: &Value) -> Option<&Value> {
+    object.pointer("/metadata/uid")
+}
+
+/// `restoreManagedFields`: the edited object gets back what the object of the
+/// same uid had, whatever was typed in the editor.
+pub(crate) fn restore_managed_fields<'a>(
+    originals: impl IntoIterator<Item = &'a Value>,
+    edited: &mut Value,
+) {
+    let saved = originals
+        .into_iter()
+        .find(|o| uid(o) == uid(edited))
+        .and_then(|o| o.pointer("/metadata/managedFields"))
+        .cloned();
+    if let Some(m) = edited.get_mut("metadata").and_then(Value::as_object_mut) {
+        match saved {
+            Some(fields) => {
+                m.insert("managedFields".into(), fields);
+            }
+            None => {
+                m.remove("managedFields");
+            }
         }
-        "deployment" | "deployments" | "deploy" => format!(
-            "/apis/apps/v1/namespaces/{}/deployments/{}",
-            namespace, name
-        ),
-        "statefulset" | "statefulsets" | "sts" => format!(
-            "/apis/apps/v1/namespaces/{}/statefulsets/{}",
-            namespace, name
-        ),
-        "daemonset" | "daemonsets" | "ds" => {
-            format!("/apis/apps/v1/namespaces/{}/daemonsets/{}", namespace, name)
+    }
+}
+
+/// The text the editor is given, without the header (`extractManagedFields`,
+/// then `editPrinterOptions.PrintObj`): several objects are a `List`.
+fn serialize(infos: &[Info], format: Option<&OutputFormat>) -> Result<String> {
+    let mut objects: Vec<Value> = infos.iter().map(|i| i.object.clone()).collect();
+    for object in &mut objects {
+        if let Some(m) = object.get_mut("metadata").and_then(Value::as_object_mut) {
+            m.remove("managedFields");
         }
-        "replicaset" | "replicasets" | "rs" => format!(
-            "/apis/apps/v1/namespaces/{}/replicasets/{}",
-            namespace, name
-        ),
-        "job" | "jobs" => format!("/apis/batch/v1/namespaces/{}/jobs/{}", namespace, name),
-        "cronjob" | "cronjobs" | "cj" => {
-            format!("/apis/batch/v1/namespaces/{}/cronjobs/{}", namespace, name)
-        }
-        "configmap" | "configmaps" | "cm" => {
-            format!("/api/v1/namespaces/{}/configmaps/{}", namespace, name)
-        }
-        "secret" | "secrets" => format!("/api/v1/namespaces/{}/secrets/{}", namespace, name),
-        "serviceaccount" | "serviceaccounts" | "sa" => {
-            format!("/api/v1/namespaces/{}/serviceaccounts/{}", namespace, name)
-        }
-        "ingress" | "ingresses" | "ing" => format!(
-            "/apis/networking.k8s.io/v1/namespaces/{}/ingresses/{}",
-            namespace, name
-        ),
-        "persistentvolumeclaim" | "persistentvolumeclaims" | "pvc" => format!(
-            "/api/v1/namespaces/{}/persistentvolumeclaims/{}",
-            namespace, name
-        ),
-        "persistentvolume" | "persistentvolumes" | "pv" => {
-            format!("/api/v1/persistentvolumes/{}", name)
-        }
-        "storageclass" | "storageclasses" | "sc" => {
-            format!("/apis/storage.k8s.io/v1/storageclasses/{}", name)
-        }
-        "namespace" | "namespaces" | "ns" => format!("/api/v1/namespaces/{}", name),
-        "node" | "nodes" | "no" => format!("/api/v1/nodes/{}", name),
-        "role" | "roles" => format!(
-            "/apis/rbac.authorization.k8s.io/v1/namespaces/{}/roles/{}",
-            namespace, name
-        ),
-        "rolebinding" | "rolebindings" => format!(
-            "/apis/rbac.authorization.k8s.io/v1/namespaces/{}/rolebindings/{}",
-            namespace, name
-        ),
-        "clusterrole" | "clusterroles" => {
-            format!("/apis/rbac.authorization.k8s.io/v1/clusterroles/{}", name)
-        }
-        "clusterrolebinding" | "clusterrolebindings" => format!(
-            "/apis/rbac.authorization.k8s.io/v1/clusterrolebindings/{}",
-            name
-        ),
-        _ => anyhow::bail!("Unsupported resource type: {}", resource_type),
+    }
+    let object = match objects.len() {
+        1 => objects.remove(0),
+        _ => serde_json::json!({
+            "apiVersion": "v1", "items": objects, "kind": "List", "metadata": {}
+        }),
+    };
+    Ok(match format {
+        Some(OutputFormat::Json) => format!("{}\n", serde_json::to_string_pretty(&object)?),
+        Some(OutputFormat::Kyaml) => crate::printers::kyaml::to_kyaml(&object)?,
+        _ => serde_yaml::to_string(&object)?,
     })
+}
+
+/// `updatedResultGetter`: the objects of the edited text.
+async fn parse(
+    client: &ApiClient,
+    a: &EditArgs,
+    mapper: &mut RestMapper,
+    text: &str,
+) -> Result<Vec<Info>> {
+    let selection = Selection {
+        namespace: &a.namespace,
+        ..Selection::default()
+    };
+    let mut infos = Vec::new();
+    for object in crate::manifest::parse_objects(text)? {
+        let namespace = crate::ops::value_namespace(&object).unwrap_or_default();
+        let name = crate::ops::value_name(&object).unwrap_or_default();
+        let mut target = file_target(client, &selection, mapper, object)
+            .await
+            .map_err(|e| {
+                anyhow!("resource mapping not found for name: {name:?} namespace: {namespace:?} from \"edited-file\": {e}\nensure CRDs are installed first")
+            })?;
+        let object = target.object.take().context("missing object")?;
+        infos.push(Info { target, object });
+    }
+    Ok(infos)
+}
+
+/// `editResults`: why objects could not be saved.
+#[derive(Default)]
+struct Results {
+    /// The header of the next session.
+    reasons: Vec<String>,
+    retryable: usize,
+    not_found: usize,
+    invalid: usize,
+}
+
+impl Results {
+    /// `editResults.addError`.
+    fn add_error(&mut self, error: &anyhow::Error, info: &Info) -> String {
+        let resource = resource_string(&info.target.mapping);
+        let name = &info.target.name;
+        if api_status::is_invalid(error) {
+            self.invalid += 1;
+            let mut reason = format!("{resource} \"{name}\" was not valid");
+            if let Some(status) = error.downcast_ref::<ApiStatusError>() {
+                let causes: String = status
+                    .cause_fields
+                    .iter()
+                    .flat_map(|fields| fields.iter())
+                    .zip(&status.cause_messages)
+                    .map(|(field, message)| format!("\n* {field}: {message}"))
+                    .collect();
+                if !causes.is_empty() {
+                    reason = format!("{reason}:{causes}");
+                }
+            }
+            self.reasons.push(reason);
+            format!("error: {resource} \"{name}\" is invalid")
+        } else if api_status::is_not_found(error) {
+            self.not_found += 1;
+            format!("error: {resource} \"{name}\" could not be found on the server")
+        } else {
+            self.retryable += 1;
+            format!(
+                "error: {resource} \"{name}\" could not be patched: {}",
+                status_message(&error.to_string())
+            )
+        }
+    }
+}
+
+/// The patch of `visitToPatch`: strategic for a kind with patch metadata, else
+/// a JSON merge patch.
+fn create_patch(
+    mapping: &ResourceMapping,
+    original: &Value,
+    edited: &Value,
+) -> Result<(Value, PatchType)> {
+    const CHANGED: &str = "At least one of apiVersion, kind and name was changed";
+    let preconditions = [
+        require_key_unchanged("apiVersion"),
+        require_key_unchanged("kind"),
+        require_metadata_key_unchanged("name"),
+        require_key_unchanged("managedFields"),
+    ];
+    match PatchSchema::for_kind(&mapping.group, &mapping.version, &mapping.kind) {
+        Some(schema) => {
+            let patch = create_two_way_merge_patch(
+                &serde_json::to_vec(original)?,
+                &serde_json::to_vec(edited)?,
+                &schema,
+                &preconditions,
+            )
+            .map_err(|e| match e {
+                CreatePatchError::PreconditionFailed(_) => anyhow!(CHANGED),
+                e => e.into(),
+            })?;
+            Ok((patch, PatchType::StrategicMergePatch))
+        }
+        None => {
+            let (Some(original), Some(edited)) = (original.as_object(), edited.as_object()) else {
+                return Err(anyhow!("the object is not a JSON object"));
+            };
+            let patch = create_merge_patch(original, edited);
+            if !preconditions.iter().all(|holds| holds(&patch)) {
+                return Err(anyhow!(CHANGED));
+            }
+            Ok((Value::Object(patch), PatchType::JsonMergePatch))
+        }
+    }
+}
+
+/// How the edited objects are saved and printed.
+struct Save<'a> {
+    client: &'a ApiClient,
+    args: &'a EditArgs,
+    validation: &'a str,
+    format: Option<&'a OutputFormat>,
+    subresource: &'a str,
+}
+
+impl Save<'_> {
+    fn print(&self, out: &mut dyn Write, object: Value, operation: &str) -> Result<()> {
+        print_object(
+            out,
+            self.format,
+            object,
+            operation,
+            "none",
+            self.args.show_managed_fields,
+        )
+    }
+
+    /// `visitToPatch`.
+    async fn patch(
+        &self,
+        originals: &[Info],
+        updated: &[Info],
+        results: &mut Results,
+        out: &mut dyn Write,
+    ) -> Result<()> {
+        for info in updated {
+            let original = originals
+                .iter()
+                .find(|o| uid(&o.object) == uid(&info.object))
+                .ok_or_else(|| anyhow!("no original object found for {}", info.object))?;
+            if original.object == info.object {
+                self.print(out, info.object.clone(), "skipped")?;
+                continue;
+            }
+            let (patch, patch_type) =
+                create_patch(&info.target.mapping, &original.object, &info.object)?;
+            if self.args.output_patch {
+                writeln!(out, "Patch: {patch}")?;
+            }
+            let path = patch_url(
+                &object_path(info, self.subresource),
+                false,
+                &self.args.field_manager,
+            );
+            let separator = if path.contains('?') { '&' } else { '?' };
+            let path = format!("{path}{separator}fieldValidation={}", self.validation);
+            match self
+                .client
+                .patch::<_, Value>(&path, &patch, patch_type.content_type())
+                .await
+            {
+                Ok(patched) => self.print(out, patched, "edited")?,
+                Err(e) => eprintln!("{}", results.add_error(&e, info)),
+            }
+        }
+        Ok(())
+    }
+}
+
+/// `EditOptions.Run` in `NormalEditMode`. `false` is `cmdutil.ErrExit`: the
+/// command failed and has said why.
+pub async fn execute(client: &ApiClient, a: &EditArgs, out: &mut dyn Write) -> Result<bool> {
+    let format = printer(a.output.as_deref())?;
+    // `editPrinterOptions`: the editor's printer knows these only.
+    if !matches!(
+        format,
+        None | Some(OutputFormat::Json | OutputFormat::Yaml | OutputFormat::Kyaml)
+    ) {
+        bail!(
+            "unable to match a printer suitable for the output format \"{}\", allowed formats are: json,kyaml,yaml",
+            a.output.as_deref().unwrap_or_default()
+        );
+    }
+    let json = format == Some(OutputFormat::Json);
+    // `GetValidationDirective`: `--validate` defaults to strict.
+    let validation = get_validation_directive(a.validate.as_deref().unwrap_or("strict"))?;
+    let subresource = a.subresource.as_deref().unwrap_or("");
+    let mut mapper = RestMapper::from_server(client).await?;
+    let originals = originals(client, a, &mut mapper, subresource).await?;
+    let save = Save {
+        client,
+        args: a,
+        validation,
+        format: format.as_ref(),
+        subresource,
+    };
+    // `editor.NewDefaultEditor(editorEnvs())`: KUBE_EDITOR, then EDITOR.
+    let editor = Editor::new_default(&["KUBE_EDITOR", "EDITOR"]);
+    let suffix = if json { ".json" } else { ".yaml" };
+    let mut validator = Validator::new(client, validation);
+
+    let original = serialize(&originals, format.as_ref())?;
+    let mut reasons: Vec<String> = Vec::new();
+    let mut contains_error = false;
+    let mut edited = String::new();
+    let mut file: Option<PathBuf> = None;
+    loop {
+        let mut text = if json {
+            String::new()
+        } else {
+            header(&reasons, false)
+        };
+        // After an error the user's edits are reopened.
+        if contains_error {
+            text.push_str(&manual_strip(&edited));
+        } else {
+            text.push_str(&original);
+        }
+        if a.windows_line_endings {
+            text = to_crlf(&text);
+        }
+        let (bytes, path) = editor
+            .launch_temp_file("kubectl-edit-", suffix, text.as_bytes())
+            .map_err(|e| preserved(e, file.as_ref()))?;
+        let previous = std::mem::replace(&mut edited, String::from_utf8_lossy(&bytes).into());
+        if contains_error && strip_comments(&previous) == strip_comments(&edited) {
+            return Err(preserved(
+                anyhow!("Edit cancelled, no valid changes were saved."),
+                Some(&path),
+            ));
+        }
+        if let Some(old) = file.replace(path.clone()) {
+            let _ = fs::remove_file(old);
+        }
+        if let Err(e) = validator.validate_bytes(&edited).await {
+            let info = &originals[0];
+            let resource = resource_string(&info.target.mapping);
+            eprintln!("error: {resource} \"{}\" is invalid", info.target.name);
+            reasons = vec![invalid_reason(&resource, &info.target.name, &e)];
+            contains_error = true;
+            continue;
+        }
+        if strip_comments(&original) == strip_comments(&edited) {
+            let _ = fs::remove_file(path);
+            eprintln!("Edit cancelled, no changes made.");
+            return Ok(true);
+        }
+        if !has_lines(&edited) {
+            let _ = fs::remove_file(path);
+            eprintln!("Edit cancelled, saved file was empty.");
+            return Ok(true);
+        }
+        let mut updated = match parse(client, a, &mut mapper, &edited).await {
+            Ok(updated) => updated,
+            Err(e) => {
+                reasons = vec![format!("The edited file had a syntax error: {e}")];
+                contains_error = true;
+                continue;
+            }
+        };
+        let mut results = Results::default();
+        let saved = async {
+            for info in &mut updated {
+                restore_managed_fields(originals.iter().map(|o| &o.object), &mut info.object);
+                // `RequireNamespace`.
+                if info.target.mapping.namespaced {
+                    let ns = &info.target.namespace;
+                    if *ns != a.namespace {
+                        bail!("the namespace from the provided object \"{ns}\" does not match the namespace \"{}\". You must pass '--namespace={ns}' to perform this operation.", a.namespace);
+                    }
+                    info.object["metadata"]["namespace"] = a.namespace.clone().into();
+                }
+            }
+            // `visitAnnotation`.
+            for info in &mut updated {
+                if a.save_config {
+                    create_or_update_annotation(true, &mut info.object);
+                }
+                a.recorder.record(&mut info.object);
+            }
+            save.patch(&originals, &updated, &mut results, out).await
+        }
+        .await;
+        saved.map_err(|e| preserved(e, file.as_ref()))?;
+
+        if results.retryable > 0 {
+            eprintln!(
+                "You can run `kubectl replace -f {}` to try this update again.",
+                path.display()
+            );
+            return Ok(false);
+        }
+        if results.not_found > 0 {
+            eprintln!(
+                "The edits you made on deleted resources have been saved to \"{}\"",
+                path.display()
+            );
+            return Ok(false);
+        }
+        if results.invalid == 0 {
+            let _ = fs::remove_file(path);
+            return Ok(true);
+        }
+        contains_error = !results.reasons.is_empty();
+        reasons = results.reasons;
+    }
 }

@@ -57,6 +57,10 @@ pub struct ApiStatusError {
     /// `Status.Details.Causes[].Message`, index-aligned with `causes`, for the
     /// legacy-server fallback of `isTooLargeResourceVersionError`.
     pub cause_messages: Vec<String>,
+    /// `Status.Details.Causes[].Field`, index-aligned with `causes`.
+    /// `None` when there is no cause; shared to keep the error small
+    /// (`clippy::result_large_err`).
+    pub cause_fields: Option<std::sync::Arc<Vec<String>>>,
 }
 
 impl fmt::Display for ApiStatusError {
@@ -258,6 +262,14 @@ pub fn parse_causes(status: &serde_json::Value) -> (Vec<String>, Vec<String>) {
     (types, messages)
 }
 
+/// `Status.Details.Causes[].Field`, index-aligned with [`parse_causes`].
+pub fn parse_cause_fields(status: &serde_json::Value) -> Option<std::sync::Arc<Vec<String>>> {
+    let causes = status.pointer("/details/causes")?.as_array()?;
+    let field =
+        |c: &serde_json::Value| c.get("field").and_then(|v| v.as_str()).unwrap_or("").into();
+    Some(std::sync::Arc::new(causes.iter().map(field).collect()))
+}
+
 /// `isTooLargeResourceVersionError` (tools/cache/reflector.go:1060-1089).
 /// `HasStatusCause(err, CauseTypeResourceVersionTooLarge)` first; then, for
 /// servers before 1.18.5 that do not set that cause, a Timeout error whose
@@ -319,6 +331,7 @@ pub fn from_status_object(obj: &serde_json::Value) -> anyhow::Result<ApiStatusEr
         }),
         causes,
         cause_messages,
+        cause_fields: parse_cause_fields(obj),
     })
 }
 
@@ -339,6 +352,7 @@ mod tests {
             retry_after_seconds: None,
             causes: Vec::new(),
             cause_messages: Vec::new(),
+            cause_fields: None,
         })
         .context("outer")
     }
@@ -409,6 +423,7 @@ mod tests {
             retry_after_seconds: secs,
             causes: Vec::new(),
             cause_messages: Vec::new(),
+            cause_fields: None,
         })
         .context("outer")
     }

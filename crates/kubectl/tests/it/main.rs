@@ -45,6 +45,7 @@ mod describe_tests;
 mod describe_wiring;
 mod describe_workloads;
 mod drain_tests;
+mod edit_command;
 mod edit_editor_tests;
 mod exec_attach_portforward_tests;
 mod exec_websocket;

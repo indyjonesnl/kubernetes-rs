@@ -7,6 +7,9 @@ license.workspace = true
 description = "Workload (apps) controllers: Deployment, ReplicaSet, ReplicationController, DaemonSet and StatefulSet with their shared "
 
 [dependencies]
+# `legacyscheme.Scheme.Default`, which the StatefulSet controller runs on a
+# restored revision (pkg/controller/statefulset/stateful_set_control.go:248).
+kubernetes-rs-apiserver-defaults = { path = "../apiserver-defaults" }
 kubernetes-rs-client = { path = "../client" }
 kubernetes-rs-controller-core = { path = "../controller-core" }
 kubernetes-rs-controller-support = { path = "../controller-support" }

@@ -4,29 +4,30 @@
 //! `stateful_set_utils.go`).
 
 use crate::controller_history::{
-    create_controller_revision, equal_revision, find_equal_revisions, new_controller_revision,
-    sort_controller_revisions, ControllerRevisionClient, CreateRevisionError, RevisionParent,
+    create_controller_revision, equal_revision, new_controller_revision, sort_controller_revisions,
+    ControllerRevisionClient, CreateRevisionError, RevisionParent,
 };
 use crate::controller_ref_manager::get_controller_of;
 use anyhow::Result;
+use kubernetes_rs_apiserver_defaults::defaults::apply_statefulset_defaults;
+use kubernetes_rs_common::feature_gates;
+use kubernetes_rs_common::lru_expire_cache::LruExpireCache;
 use kubernetes_rs_common::resources::{ControllerRevision, Pod, PodTemplateSpec, StatefulSet};
 use kubernetes_rs_common::types::Selector;
 use kubernetes_rs_storage::{build_key, build_prefix, Storage};
 use std::collections::HashSet;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 /// `apps.StatefulSetRevisionLabel`; its value is the revision's name.
 pub const STATEFUL_SET_REVISION_LABEL: &str = "controller-revision-hash";
 
 /// `getPatch`: the strategic merge patch that restores the set's pod template.
 pub fn get_patch(set: &StatefulSet) -> Result<serde_json::Value> {
-    patch_for_template(&set.spec.template)
-}
-
-fn patch_for_template(template: &PodTemplateSpec) -> Result<serde_json::Value> {
     // Without the `serviceAccount` alias, which only repeats the name: the
     // revision must not move when a stored template gains it.
-    let template = kubernetes_rs_common::defaults::template_without_service_account_alias(template);
+    let template =
+        kubernetes_rs_common::defaults::template_without_service_account_alias(&set.spec.template);
     let mut template = serde_json::to_value(template)?;
     numbers_as_float64(&mut template);
     template["$patch"] = "replace".into();
@@ -113,19 +114,95 @@ pub fn apply_revision(set: &StatefulSet, revision: &ControllerRevision) -> Resul
     Ok(clone)
 }
 
-/// `setMatchesLatestExistingRevision` (gate
-/// `StatefulSetSemanticRevisionComparison`, on by default): a stored revision
-/// that only differs in serialization is not a template change.
+/// `maxRevisionEqualityCacheEntries` (stateful_set_control.go:224).
+const MAX_REVISION_EQUALITY_CACHE_ENTRIES: usize = 10_000;
+
+/// `revisionEqualityCache`: the (set uid, set generation, revision
+/// resourceVersion) triples found equal, "to minimize expensive comparisons in
+/// steady state" (stateful_set_control.go:226-232, :253-256).
+pub struct RevisionEqualityCache(LruExpireCache<()>);
+
+impl Default for RevisionEqualityCache {
+    fn default() -> Self {
+        Self(LruExpireCache::new(MAX_REVISION_EQUALITY_CACHE_ENTRIES))
+    }
+}
+
+/// Upstream's `lru.Cache` has no expiry.
+const NO_EXPIRY: Duration = Duration::from_secs(100 * 365 * 24 * 60 * 60);
+
+/// `Container.Resources` is a struct in Go, so upstream encodes an unset one
+/// and `{}` alike (staging/src/k8s.io/api/core/v1/types.go, `resources`); ours
+/// is an `Option` and keeps them apart.
+fn drop_empty_container_resources(data: &mut serde_json::Value) {
+    let Some(spec) = data.pointer_mut("/spec/template/spec") else {
+        return;
+    };
+    for list in ["containers", "initContainers", "ephemeralContainers"] {
+        let containers = spec.get_mut(list).and_then(|c| c.as_array_mut());
+        for container in containers.into_iter().flatten() {
+            if let Some(fields) = container.as_object_mut() {
+                if fields.get("resources") == Some(&serde_json::json!({})) {
+                    fields.remove("resources");
+                }
+            }
+        }
+    }
+}
+
+/// `history.EqualRevision` (controller_history.go:111-118) for StatefulSet
+/// revisions. Upstream compares the encoded bytes, which are the same for unset
+/// and empty container resources; the stored data is left as it is, so both
+/// sides are normalized here.
+fn equal_stateful_set_revision(lhs: &ControllerRevision, rhs: &ControllerRevision) -> bool {
+    let comparable = |revision: &ControllerRevision| {
+        let mut revision = revision.clone();
+        if let Some(data) = revision.data.as_mut() {
+            drop_empty_container_resources(data);
+        }
+        revision
+    };
+    equal_revision(&comparable(lhs), &comparable(rhs))
+}
+
+/// `setMatchesLatestExistingRevision` (stateful_set_control.go:234-259, gate
+/// `StatefulSetSemanticRevisionComparison`): restoring the latest revision and
+/// defaulting the result gives the proposed revision, so a stored revision that
+/// differs only in serialization or lacks a since-added default is not a
+/// template change.
 fn set_matches_latest_existing_revision(
+    set: &StatefulSet,
     proposed: &ControllerRevision,
     latest: &ControllerRevision,
+    memory: &RevisionEqualityCache,
 ) -> bool {
-    let Ok(data) = revision_template(latest).and_then(|t| patch_for_template(&t)) else {
+    if feature_gates::gate_enabled("StatefulSetSemanticRevisionComparison") != Some(true) {
+        return false;
+    }
+    let key = format!(
+        "{}/{}/{}",
+        set.metadata.uid,
+        set.metadata.generation.unwrap_or(0),
+        latest.metadata.resource_version.as_deref().unwrap_or(""),
+    );
+    if memory.0.get(&key, Instant::now()).is_some() {
+        return true;
+    }
+    let Ok(mut latest_set) = apply_revision(set, latest) else {
+        return false;
+    };
+    // `legacyscheme.Scheme.Default(latestSet)`.
+    apply_statefulset_defaults(&mut latest_set);
+    let Ok(data) = get_patch(&latest_set) else {
         return false;
     };
     let mut reconstructed = proposed.clone();
     reconstructed.data = Some(data);
-    equal_revision(proposed, &reconstructed)
+    let equal = equal_stateful_set_revision(proposed, &reconstructed);
+    if equal {
+        memory.0.add(key, (), NO_EXPIRY, Instant::now());
+    }
+    equal
 }
 
 /// `realHistory.ListControllerRevisions`: the revisions the selector matches
@@ -189,6 +266,7 @@ pub async fn get_stateful_set_revisions<S: Storage + 'static>(
     storage: &Arc<S>,
     set: &StatefulSet,
     revisions: &mut [ControllerRevision],
+    equality_cache: &RevisionEqualityCache,
 ) -> Result<StatefulSetRevisions> {
     sort_controller_revisions(revisions);
     let status = set.status.as_ref();
@@ -196,11 +274,17 @@ pub async fn get_stateful_set_revisions<S: Storage + 'static>(
     let next = revisions.last().map_or(1, |r| r.revision + 1);
     let mut update = new_revision(set, next, Some(collision_count))?;
 
-    let equal = find_equal_revisions(revisions, &update);
+    // `FindEqualRevisions`.
+    let equal: Vec<&ControllerRevision> = revisions
+        .iter()
+        .filter(|r| equal_stateful_set_revision(r, &update))
+        .collect();
     let latest = revisions.last();
     match (equal.last(), latest) {
         // The equivalent revision is immediately prior: nothing changed.
-        (Some(equal), Some(latest)) if equal_revision(latest, equal) => update = latest.clone(),
+        (Some(equal), Some(latest)) if equal_stateful_set_revision(latest, equal) => {
+            update = latest.clone()
+        }
         // A rollback: the equivalent revision takes the next number
         // (`UpdateControllerRevision`).
         (Some(equal), _) => {
@@ -216,7 +300,9 @@ pub async fn get_stateful_set_revisions<S: Storage + 'static>(
             }
             update = renumbered;
         }
-        (None, Some(latest)) if set_matches_latest_existing_revision(&update, latest) => {
+        (None, Some(latest))
+            if set_matches_latest_existing_revision(set, &update, latest, equality_cache) =>
+        {
             update = latest.clone()
         }
         _ => {

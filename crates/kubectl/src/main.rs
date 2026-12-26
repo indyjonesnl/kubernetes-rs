@@ -1602,7 +1602,7 @@ enum Commands {
     /// Display available API resources
     ApiResources {
         /// Show namespaced resources
-        #[arg(long)]
+        #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
         namespaced: Option<bool>,
 
         /// API group to filter
@@ -1632,6 +1632,10 @@ enum Commands {
         /// Limit to resources that belong to the specified categories
         #[arg(long, value_delimiter = ',')]
         categories: Vec<String>,
+
+        /// None are accepted; taken so that `Complete` can name them.
+        #[arg(hide = true)]
+        args: Vec<String>,
     },
 
     /// Print supported API versions
@@ -3679,7 +3683,16 @@ async fn run() -> Result<()> {
             sort_by,
             cached,
             categories,
+            args,
         } => {
+            // `APIResourceOptions.Complete`
+            if !args.is_empty() {
+                eprintln!(
+                    "error: unexpected arguments: [{}]\nSee 'kubectl api-resources -h' for help and examples",
+                    args.join(" ")
+                );
+                std::process::exit(1);
+            }
             let options = commands::api_resources::ApiResourceOptions {
                 namespaced: namespaced.unwrap_or(true),
                 ns_changed: namespaced.is_some(),

@@ -1655,6 +1655,10 @@ enum Commands {
         #[arg(long = "api-prefix", default_value = commands::proxy::DEFAULT_API_PREFIX)]
         api_prefix: String,
 
+        /// If true, enables automatic path appending of the kube context server path to each request
+        #[arg(long = "append-server-path")]
+        append_server_path: bool,
+
         /// Unix socket on which to run the proxy
         #[arg(short = 'u', long = "unix-socket")]
         unix_socket: Option<String>,
@@ -3678,6 +3682,7 @@ async fn main() -> Result<()> {
             reject_methods,
             disable_filter,
             api_prefix,
+            append_server_path,
             unix_socket,
             www,
             www_prefix,
@@ -3686,13 +3691,17 @@ async fn main() -> Result<()> {
             if let Some(warning) = www.as_deref().and_then(commands::proxy::static_dir_warning) {
                 eprintln!("{warning}");
             }
+            if let Some(warning) =
+                commands::proxy::server_path_warning(client.base_url(), append_server_path)
+            {
+                eprintln!("{warning}");
+            }
             let on_unix_socket = unix_socket.as_deref().is_some_and(|s| !s.is_empty());
             let proxy_config = commands::proxy::ProxyConfig {
                 address,
                 port,
-                api_server: client.get_base_url().to_string(),
-                token: client.get_token().cloned(),
-                skip_tls_verify: resolved.cluster.insecure_skip_tls_verify,
+                client: client.shared(),
+                append_server_path,
                 api_prefix,
                 unix_socket,
                 static_dir: www,

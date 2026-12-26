@@ -1,7 +1,8 @@
 use anyhow::{Context, Result};
+use kubernetes_rs_client::http::ApiClient;
 use percent_encoding::{percent_decode_str, utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use std::borrow::Cow;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::os::unix::fs::FileTypeExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -9,6 +10,7 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::{TcpListener, UnixListener};
 
 use hyper::body::Incoming;
+use hyper::header::{self, HeaderMap, HeaderValue};
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper::{Request, Response};
@@ -24,12 +26,11 @@ pub struct ProxyConfig {
     pub address: String,
     /// Port to bind to (default: 8001, 0 = random)
     pub port: u16,
-    /// API server URL to proxy to
-    pub api_server: String,
-    /// Bearer token for authentication
-    pub token: Option<String>,
-    /// Skip TLS verification when connecting to API server
-    pub skip_tls_verify: bool,
+    /// The client of the kubeconfig's server: requests are sent to it with
+    /// its TLS settings and credentials
+    pub client: ApiClient,
+    /// Append the server URL's path to each request (`--append-server-path`)
+    pub append_server_path: bool,
     /// Prefix to serve the proxied API under (`--api-prefix`)
     pub api_prefix: String,
     /// Unix socket to serve on instead of `address` and `port`
@@ -46,6 +47,17 @@ pub const DEFAULT_API_PREFIX: &str = "/";
 pub const DEFAULT_STATIC_PREFIX: &str = "/static/";
 /// `defaultPort` (proxy.go).
 pub const DEFAULT_PORT: u16 = 8001;
+
+/// The warning of `ProxyOptions.Complete` (proxy.go) about a server path that
+/// is going to be dropped.
+pub fn server_path_warning(server: &str, append_server_path: bool) -> Option<String> {
+    let path = reqwest::Url::parse(server).ok()?.path().to_string();
+    (!append_server_path && path != "/").then(|| {
+        format!(
+            "Your kube context contains a server path {path}, use --append-server-path to automatically append the path to each request"
+        )
+    })
+}
 
 /// `ProxyOptions.Validate` (proxy.go), the check that fails.
 pub fn validate(port: u16, unix_socket: Option<&str>) -> Result<()> {
@@ -355,9 +367,9 @@ struct ProxyState {
     /// `--www` and `--www-prefix`, the latter ending in a slash.
     files: Option<(PathBuf, String)>,
     filter: Option<FilterServer>,
-    api_server: String,
-    token: Option<String>,
-    client: reqwest::Client,
+    /// The server URL requests are appended to.
+    target: String,
+    client: ApiClient,
 }
 
 /// Execute the proxy command: bind, print the address, and serve forever.
@@ -404,14 +416,6 @@ pub fn listen_unix(path: &Path) -> Result<UnixListener> {
 }
 
 fn proxy_state(config: ProxyConfig, filter: Option<FilterServer>) -> Result<Arc<ProxyState>> {
-    let client = if config.skip_tls_verify {
-        reqwest::Client::builder()
-            .danger_accept_invalid_certs(true)
-            .build()
-            .context("Failed to build HTTP client")?
-    } else {
-        reqwest::Client::new()
-    };
     // `ProxyOptions.Complete`.
     let mut api_prefix = config.api_prefix;
     if !api_prefix.ends_with('/') {
@@ -435,24 +439,92 @@ fn proxy_state(config: ProxyConfig, filter: Option<FilterServer>) -> Result<Arc<
         }
     }
 
+    // `AppendLocationPath` (upgradeaware.go): without it only the scheme and
+    // host of the server are used.
+    let server = reqwest::Url::parse(config.client.base_url()).context("invalid server URL")?;
+    let target = if config.append_server_path {
+        server.as_str()
+    } else {
+        &server[..url::Position::BeforePath]
+    };
+    let target = target.trim_end_matches('/').to_string();
+
     Ok(Arc::new(ProxyState {
         api_prefix,
         files,
         filter,
-        api_server: config.api_server.trim_end_matches('/').to_string(),
-        token: config.token,
-        client,
+        target,
+        client: config.client.into_forwarding()?,
     }))
 }
 
-fn serve_connection<S>(stream: S, state: Arc<ProxyState>)
+/// `removeHopByHopHeaders` (net/http/httputil/reverseproxy.go): the headers
+/// named by `Connection`, then the standard hop-by-hop set.
+fn remove_hop_headers(headers: &mut HeaderMap) {
+    let nominated: Vec<String> = headers
+        .get_all(header::CONNECTION)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(','))
+        .map(|name| name.trim().to_ascii_lowercase())
+        .filter(|name| !name.is_empty())
+        .collect();
+    let standard = [
+        "connection",
+        "proxy-connection",
+        "keep-alive",
+        "proxy-authenticate",
+        "proxy-authorization",
+        "te",
+        "trailer",
+        "transfer-encoding",
+        "upgrade",
+    ];
+    for name in nominated.iter().map(String::as_str).chain(standard) {
+        headers.remove(name);
+    }
+}
+
+/// The outgoing headers as `httputil.ReverseProxy.ServeHTTP` builds them for
+/// `UpgradeAwareHandler`: no hop-by-hop headers except `Te: trailers`, and the
+/// caller's address appended to `X-Forwarded-For`.
+fn outgoing_headers(incoming: &HeaderMap, client_ip: Option<IpAddr>) -> HeaderMap {
+    let mut headers = incoming.clone();
+    // The server's host is sent, not the caller's (`UseLocationHost`).
+    headers.remove(header::HOST);
+    remove_hop_headers(&mut headers);
+    let wants_trailers = incoming
+        .get_all(header::TE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(','))
+        .any(|token| token.trim().eq_ignore_ascii_case("trailers"));
+    if wants_trailers {
+        headers.insert(header::TE, HeaderValue::from_static("trailers"));
+    }
+    if let Some(ip) = client_ip {
+        let mut chain: Vec<&[u8]> = incoming
+            .get_all("x-forwarded-for")
+            .iter()
+            .map(HeaderValue::as_bytes)
+            .collect();
+        let ip = ip.to_canonical().to_string();
+        chain.push(ip.as_bytes());
+        if let Ok(value) = HeaderValue::from_bytes(&chain.join(&b", "[..])) {
+            headers.insert("x-forwarded-for", value);
+        }
+    }
+    headers
+}
+
+fn serve_connection<S>(stream: S, state: Arc<ProxyState>, client_ip: Option<IpAddr>)
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
     tokio::spawn(async move {
         let service = service_fn(move |req: Request<Incoming>| {
             let state = Arc::clone(&state);
-            async move { handle_request(req, &state).await }
+            async move { handle_request(req, &state, client_ip).await }
         });
 
         let connection = http1::Builder::new().serve_connection(TokioIo::new(stream), service);
@@ -470,8 +542,8 @@ pub async fn serve(
 ) -> Result<()> {
     let state = proxy_state(config, filter)?;
     loop {
-        let (stream, _remote_addr) = listener.accept().await?;
-        serve_connection(stream, Arc::clone(&state));
+        let (stream, remote_addr) = listener.accept().await?;
+        serve_connection(stream, Arc::clone(&state), Some(remote_addr.ip()));
     }
 }
 
@@ -484,13 +556,14 @@ pub async fn serve_unix(
     let state = proxy_state(config, filter)?;
     loop {
         let (stream, _remote_addr) = listener.accept().await?;
-        serve_connection(stream, Arc::clone(&state));
+        serve_connection(stream, Arc::clone(&state), None);
     }
 }
 
 async fn handle_request(
     req: Request<Incoming>,
     state: &ProxyState,
+    client_ip: Option<IpAddr>,
 ) -> Result<Response<ReplyBody>, hyper::Error> {
     let method = req.method().clone();
     let uri = req.uri().clone();
@@ -550,22 +623,9 @@ async fn handle_request(
     }
     let query = uri.query().map(|q| format!("?{q}")).unwrap_or_default();
 
-    let target_url = format!("{}{forward}{query}", state.api_server);
+    let target_url = format!("{}{forward}{query}", state.target);
 
-    // Build the outgoing request
-    let mut builder = state.client.request(method, &target_url);
-
-    // Copy headers from the incoming request (skip host)
-    for (key, value) in req.headers() {
-        if key != hyper::header::HOST {
-            builder = builder.header(key.clone(), value.clone());
-        }
-    }
-
-    // Add authentication
-    if let Some(ref token) = state.token {
-        builder = builder.header("Authorization", format!("Bearer {}", token));
-    }
+    let headers = outgoing_headers(req.headers(), client_ip);
 
     // Read the request body
     let body_bytes = match req.into_body().collect().await {
@@ -580,15 +640,14 @@ async fn handle_request(
         }
     };
 
-    if !body_bytes.is_empty() {
-        builder = builder.body(body_bytes.to_vec());
-    }
-
     // Send the request to the API server
-    let upstream_response = match builder.send().await {
+    let sent = state
+        .client
+        .forward(method, &target_url, headers, body_bytes.to_vec());
+    let upstream_response = match sent.await {
         Ok(resp) => resp,
         Err(e) => {
-            let error_body = format!("Failed to proxy request to {}: {}", target_url, e);
+            let error_body = format!("Failed to proxy request to {}: {:#}", target_url, e);
             let resp = Response::builder()
                 .status(502)
                 .body(full(error_body))
@@ -599,7 +658,8 @@ async fn handle_request(
 
     // Build the response back to the client
     let status = upstream_response.status();
-    let headers = upstream_response.headers().clone();
+    let mut headers = upstream_response.headers().clone();
+    remove_hop_headers(&mut headers);
     let response_bytes = match upstream_response.bytes().await {
         Ok(b) => b,
         Err(e) => {

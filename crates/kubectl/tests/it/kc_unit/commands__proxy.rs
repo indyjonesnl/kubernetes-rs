@@ -23,9 +23,13 @@ mod tests {
         let config = ProxyConfig {
             address: "127.0.0.1".to_string(),
             port: 0,
-            api_server: "https://localhost:6443".to_string(),
-            token: Some("test-token".to_string()),
-            skip_tls_verify: true,
+            client: kubernetes_rs_client::http::ApiClient::new(
+                "https://localhost:6443",
+                true,
+                Some("test-token".to_string()),
+            )
+            .unwrap(),
+            append_server_path: false,
             static_dir: None,
             static_prefix: "/static/".to_string(),
             api_prefix: "/".to_string(),
@@ -89,9 +93,13 @@ mod tests {
         let config = ProxyConfig {
             address: "127.0.0.1".to_string(),
             port: 8001,
-            api_server: "https://localhost:6443".to_string(),
-            token: None,
-            skip_tls_verify: false,
+            client: kubernetes_rs_client::http::ApiClient::new(
+                "https://localhost:6443",
+                false,
+                None,
+            )
+            .unwrap(),
+            append_server_path: false,
             static_dir: None,
             static_prefix: "/static/".to_string(),
             api_prefix: "/".to_string(),
@@ -99,8 +107,6 @@ mod tests {
         };
         assert_eq!(config.address, "127.0.0.1");
         assert_eq!(config.port, 8001);
-        assert!(config.token.is_none());
-        assert!(!config.skip_tls_verify);
     }
 
     #[test]
@@ -123,9 +129,13 @@ mod tests {
         let config = ProxyConfig {
             address: "127.0.0.1".to_string(),
             port: 0,
-            api_server: "https://localhost:6443".to_string(),
-            token: None,
-            skip_tls_verify: false,
+            client: kubernetes_rs_client::http::ApiClient::new(
+                "https://localhost:6443",
+                false,
+                None,
+            )
+            .unwrap(),
+            append_server_path: false,
             static_dir: None,
             static_prefix: "/static/".to_string(),
             api_prefix: "/".to_string(),
@@ -141,9 +151,13 @@ mod tests {
         let config = ProxyConfig {
             address: "999.999.999.999".to_string(),
             port: 0,
-            api_server: "https://localhost:6443".to_string(),
-            token: None,
-            skip_tls_verify: false,
+            client: kubernetes_rs_client::http::ApiClient::new(
+                "https://localhost:6443",
+                false,
+                None,
+            )
+            .unwrap(),
+            append_server_path: false,
             static_dir: None,
             static_prefix: "/static/".to_string(),
             api_prefix: "/".to_string(),
@@ -166,20 +180,21 @@ mod tests {
 
     #[test]
     fn test_proxy_config_with_token() {
-        let config = ProxyConfig {
+        let _config = ProxyConfig {
             address: "127.0.0.1".to_string(),
             port: 8001,
-            api_server: "https://localhost:6443".to_string(),
-            token: Some("my-secret-token".to_string()),
-            skip_tls_verify: true,
+            client: kubernetes_rs_client::http::ApiClient::new(
+                "https://localhost:6443",
+                true,
+                Some("my-secret-token".to_string()),
+            )
+            .unwrap(),
+            append_server_path: false,
             static_dir: None,
             static_prefix: "/static/".to_string(),
             api_prefix: "/".to_string(),
             unix_socket: None,
         };
-        assert!(config.token.is_some());
-        assert_eq!(config.token.unwrap(), "my-secret-token");
-        assert!(config.skip_tls_verify);
     }
 
     #[test]
@@ -194,9 +209,13 @@ mod tests {
         let config1 = ProxyConfig {
             address: "127.0.0.1".to_string(),
             port: 0,
-            api_server: "https://localhost:6443".to_string(),
-            token: None,
-            skip_tls_verify: false,
+            client: kubernetes_rs_client::http::ApiClient::new(
+                "https://localhost:6443",
+                false,
+                None,
+            )
+            .unwrap(),
+            append_server_path: false,
             static_dir: None,
             static_prefix: "/static/".to_string(),
             api_prefix: "/".to_string(),
@@ -208,9 +227,13 @@ mod tests {
         let config2 = ProxyConfig {
             address: "127.0.0.1".to_string(),
             port: bound_port,
-            api_server: "https://localhost:6443".to_string(),
-            token: None,
-            skip_tls_verify: false,
+            client: kubernetes_rs_client::http::ApiClient::new(
+                "https://localhost:6443",
+                false,
+                None,
+            )
+            .unwrap(),
+            append_server_path: false,
             static_dir: None,
             static_prefix: "/static/".to_string(),
             api_prefix: "/".to_string(),
@@ -348,9 +371,9 @@ mod proxy_filter {
         let cfg = ProxyConfig {
             address: "127.0.0.1".to_string(),
             port: 0,
-            api_server: "http://127.0.0.1:1".to_string(),
-            token: None,
-            skip_tls_verify: false,
+            client: kubernetes_rs_client::http::ApiClient::new("http://127.0.0.1:1", false, None)
+                .unwrap(),
+            append_server_path: false,
             static_dir: None,
             static_prefix: "/static/".to_string(),
             api_prefix: "/".to_string(),
@@ -454,9 +477,9 @@ mod proxy_flag_filters {
         let cfg = ProxyConfig {
             address: "127.0.0.1".to_string(),
             port: 0,
-            api_server: "http://127.0.0.1:1".to_string(),
-            token: None,
-            skip_tls_verify: false,
+            client: kubernetes_rs_client::http::ApiClient::new("http://127.0.0.1:1", false, None)
+                .unwrap(),
+            append_server_path: false,
             static_dir: None,
             static_prefix: "/static/".to_string(),
             api_prefix: "/".to_string(),

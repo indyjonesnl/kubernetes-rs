@@ -462,6 +462,25 @@ async fn node_of(storage: &MemoryStorage) -> Option<String> {
     p.spec.and_then(|s| s.node_name)
 }
 
+/// The `PodScheduled` condition's status, reason and message.
+async fn scheduled(storage: &MemoryStorage) -> (String, String, String) {
+    let p: Pod = storage.get("/registry/pods/default/p").await.unwrap();
+    let c = p
+        .status
+        .and_then(|s| s.conditions)
+        .and_then(|c| c.into_iter().find(|c| c.condition_type == "PodScheduled"))
+        .expect("PodScheduled condition");
+    (
+        c.status,
+        c.reason.unwrap_or_default(),
+        c.message.unwrap_or_default(),
+    )
+}
+
+fn unscheduled(reason: &str, message: &str) -> (String, String, String) {
+    ("False".to_string(), reason.to_string(), message.to_string())
+}
+
 async fn wait_for_waiting_pod(
     c: &Cluster,
 ) -> Arc<kubernetes_rs_scheduler::waiting_pods::WaitingPod> {
@@ -525,6 +544,13 @@ async fn permit_rejection_is_unschedulable_and_names_the_plugin() {
     }
     assert_eq!(node_of(&c.storage).await, None);
     assert_eq!(*log.lock().unwrap(), ["permit:Gate:p:n1"]);
+    assert_eq!(
+        scheduled(&c.storage).await,
+        unscheduled(
+            "Unschedulable",
+            "0/1 nodes are available: 1 injected status."
+        )
+    );
 }
 
 /// A Permit plugin that errors is a scheduling error, not a rejection.
@@ -546,6 +572,13 @@ async fn permit_error_is_a_scheduling_error() {
         "{err}"
     );
     assert_eq!(node_of(&c.storage).await, None);
+    assert_eq!(
+        scheduled(&c.storage).await,
+        unscheduled(
+            "SchedulerError",
+            "running Permit plugin \"Gate\": injected status"
+        )
+    );
 }
 
 /// A waiting pod is held in the binding cycle until it is allowed, then
@@ -599,6 +632,10 @@ async fn waiting_pod_rejected_is_not_bound() {
     assert!(err.contains("no thanks"), "{err}");
     assert_eq!(node_of(&c.storage).await, None);
     assert_eq!(*log.lock().unwrap(), ["permit:Gate:p:n1"]);
+    assert_eq!(
+        scheduled(&c.storage).await,
+        unscheduled("Unschedulable", "0/1 nodes are available: 1 no thanks.")
+    );
 }
 
 /// `PermitWaitDuration.WithLabelValues(s.Code().String())` (framework.go:1758)

@@ -46,5 +46,6 @@ mod scheduler_metrics_cache;
 mod scheduler_metrics_queue;
 mod scheduler_preemption_test;
 mod scheduler_test;
+mod scheduling_failure_condition;
 mod score_plugins;
 mod skip_pod_schedule;

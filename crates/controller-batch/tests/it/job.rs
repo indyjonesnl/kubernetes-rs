@@ -1014,6 +1014,104 @@ mod tests {
         );
     }
 
+    /// `matchOnExitCodes` / `getFailJobMessage`, with cases from
+    /// `TestMatchPodFailurePolicy` (`pod_failure_policy_test.go`).
+    #[tokio::test]
+    async fn fail_job_rules_match_exit_codes_as_upstream() {
+        let exited = |name: &str, code: i32| {
+            serde_json::json!({"name": name, "ready": false, "restartCount": 0,
+                "state": {"terminated": {"exitCode": code}}})
+        };
+        let message = |container: &str, code: i32| {
+            Some(format!(
+                "Container {container} for pod default/mypod failed with exit code {code} \
+                 matching FailJob rule at index 0"
+            ))
+        };
+        let not_111 = serde_json::json!({"operator": "NotIn", "values": [111]});
+        let cases = [
+            (
+                "successful containers are skipped",
+                not_111.clone(),
+                Phase::Failed,
+                vec![exited("init", 0)],
+                vec![exited("main", 111), exited("support", 0)],
+                None,
+            ),
+            (
+                "only the named container is checked",
+                serde_json::json!({"containerName": "main", "operator": "In", "values": [7]}),
+                Phase::Failed,
+                vec![],
+                vec![exited("support", 7), exited("main", 1)],
+                None,
+            ),
+            (
+                "init containers are checked",
+                serde_json::json!({"operator": "In", "values": [7]}),
+                Phase::Failed,
+                vec![exited("init", 7)],
+                vec![],
+                message("init", 7),
+            ),
+            (
+                "the message names the container and the code",
+                not_111.clone(),
+                Phase::Failed,
+                vec![],
+                vec![exited("support", 0), exited("main", 1)],
+                message("main", 1),
+            ),
+            (
+                "a succeeded pod is not matched",
+                not_111,
+                Phase::Succeeded,
+                vec![exited("sidecar", 137)],
+                vec![exited("main", 0)],
+                None,
+            ),
+        ];
+
+        let mut wrong = Vec::new();
+        for (case, on_exit_codes, phase, init, containers, want) in cases {
+            let mut job = make_job("j", "default", 1, 1);
+            job.spec.pod_failure_policy = Some(
+                serde_json::from_value(serde_json::json!({"rules": [
+                    {"action": "FailJob", "onExitCodes": on_exit_codes}
+                ]}))
+                .unwrap(),
+            );
+            let mut pod = make_pod("mypod", "default", phase, "j", "job-uid-1");
+            let status = pod.status.as_mut().unwrap();
+            status.init_container_statuses = Some(serde_json::from_value(init.into()).unwrap());
+            status.container_statuses = Some(serde_json::from_value(containers.into()).unwrap());
+            let storage = Arc::new(MemoryStorage::new());
+            let key = "/registry/jobs/default/j";
+            storage.create(key, &job).await.unwrap();
+            storage
+                .create("/registry/pods/default/mypod", &pod)
+                .await
+                .unwrap();
+            JobController::new(storage.clone())
+                .reconcile(&mut job)
+                .await
+                .unwrap();
+
+            let got: Job = storage.get(key).await.unwrap();
+            let got = got
+                .status
+                .and_then(|s| s.conditions)
+                .into_iter()
+                .flatten()
+                .find(|c| c.reason.as_deref() == Some("PodFailurePolicy"))
+                .and_then(|c| c.message);
+            if got != want {
+                wrong.push(format!("{case}: got {got:?}, want {want:?}"));
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
     #[tokio::test]
     async fn test_pod_failure_policy_fail_job() {
         let storage = Arc::new(MemoryStorage::new());

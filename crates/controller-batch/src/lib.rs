@@ -6,3 +6,4 @@ pub mod cronjob;
 mod cronjob_metrics;
 pub mod job;
 mod job_metrics;
+mod pod_failure_policy;

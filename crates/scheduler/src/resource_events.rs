@@ -20,6 +20,7 @@
 
 use crate::data_plane::spawn_until_stopped;
 use crate::data_plane::DataPlane;
+use crate::default_selector_listers::DefaultSelectorListers;
 use crate::queue::dra_hints::ResourceClaimCache;
 use crate::queue::{
     ActionType, ClusterEvent, EventObject, EventResource, PriorityQueue, QueueingHintMapPerProfile,
@@ -30,7 +31,8 @@ use kubernetes_rs_common::feature_gates::{enabled, Feature};
 use kubernetes_rs_common::resources::devicetaintrule::DeviceTaintRule;
 use kubernetes_rs_common::resources::{
     CSIDriver, CSINode, CSIStorageCapacity, DeviceClass, PersistentVolume, PersistentVolumeClaim,
-    ResourceClaim, ResourceSlice, StorageClass, VolumeAttachment,
+    ReplicaSet, ReplicationController, ResourceClaim, ResourceSlice, Service, StatefulSet,
+    StorageClass, VolumeAttachment,
 };
 use kubernetes_rs_common::signal::ShutdownContext;
 use kubernetes_rs_common::types::ObjectMeta;
@@ -73,7 +75,11 @@ watched!(
     ResourceClaim,
     ResourceSlice,
     DeviceClass,
-    DeviceTaintRule
+    DeviceTaintRule,
+    Service,
+    ReplicationController,
+    ReplicaSet,
+    StatefulSet
 );
 
 fn object_key(m: &ObjectMeta) -> String {
@@ -378,6 +384,62 @@ fn start_feed<T: Watched, S: Storage + Send + Sync + 'static>(
             );
         }
     }
+}
+
+/// The informers of `PodTopologySpread.setListers` (`plugin.go:128-133`),
+/// feeding the listers the queueing hints read. Like any informer of the
+/// factory they sync before scheduling starts: add the returned flags to the
+/// ones given to [`wait_for_handlers_sync`]. No queue event is registered for
+/// these resources, so the handlers only keep `listers` current.
+pub fn start_default_selector_feeds<S: Storage + Send + Sync + 'static>(
+    data: &DataPlane<S>,
+    queue: &Arc<PriorityQueue>,
+    listers: &DefaultSelectorListers,
+    retry: Duration,
+    stop: &ShutdownContext,
+) -> Vec<Arc<AtomicBool>> {
+    let syncs = RefCell::new(Vec::new());
+    // `ActionType::NONE` under any resource: nothing is ever dispatched.
+    let resource = EventResource::Pod;
+    let none = HashMap::from([(resource, ActionType::NONE)]);
+    macro_rules! feed {
+        ($t:ty, $store:ident, $prefix:literal, $path:literal) => {{
+            let listers = listers.clone();
+            let store: StoreFn<$t> = Box::new(move |o, deleted| listers.$store(o, deleted));
+            start_feed::<$t, S>(
+                data,
+                queue,
+                &none,
+                resource,
+                $prefix,
+                $path,
+                retry,
+                &syncs,
+                Some(store),
+                stop,
+            );
+        }};
+    }
+    feed!(Service, service, "services", "/api/v1/services");
+    feed!(
+        ReplicationController,
+        replication_controller,
+        "replicationcontrollers",
+        "/api/v1/replicationcontrollers"
+    );
+    feed!(
+        ReplicaSet,
+        replica_set,
+        "replicasets",
+        "/apis/apps/v1/replicasets"
+    );
+    feed!(
+        StatefulSet,
+        stateful_set,
+        "statefulsets",
+        "/apis/apps/v1/statefulsets"
+    );
+    syncs.into_inner()
 }
 
 /// The resource arms of `addAllEventHandlers`' `switch gvk`

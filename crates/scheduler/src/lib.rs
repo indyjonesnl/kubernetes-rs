@@ -14,6 +14,7 @@ pub mod configz;
 pub mod data_plane;
 pub mod debugger;
 pub mod default_preemption;
+pub mod default_selector_listers;
 pub mod device_taint_rules;
 pub mod diagnosis;
 pub mod dra_allocate;

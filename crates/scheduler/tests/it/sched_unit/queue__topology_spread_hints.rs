@@ -13,8 +13,46 @@ mod __parent {
 
 mod tests {
     use super::__parent::*;
-    use kubernetes_rs_scheduler::queue::topology_spread_hints::*;
+    use kubernetes_rs_scheduler::pod_topology_spread_score::Args;
+    use kubernetes_rs_scheduler::queue::topology_spread_hints;
     use serde_json::{json, Value};
+
+    /// The plugin upstream's tables set up: `ListDefaulting` with no default
+    /// constraints (`plugin_test.go:160`, `:368`).
+    fn list_defaulting() -> Args {
+        Args {
+            default_constraints: Vec::new(),
+            system_defaulted: false,
+        }
+    }
+
+    fn is_schedulable_after_pod_change(
+        p: &Pod,
+        old: Option<&EventObject>,
+        new: Option<&EventObject>,
+    ) -> Result<QueueingHint, String> {
+        topology_spread_hints::is_schedulable_after_pod_change(
+            &list_defaulting(),
+            &Default::default(),
+            p,
+            old,
+            new,
+        )
+    }
+
+    fn is_schedulable_after_node_change(
+        p: &Pod,
+        old: Option<&EventObject>,
+        new: Option<&EventObject>,
+    ) -> Result<QueueingHint, String> {
+        topology_spread_hints::is_schedulable_after_node_change(
+            &list_defaulting(),
+            &Default::default(),
+            p,
+            old,
+            new,
+        )
+    }
 
     fn obj<T: Send + Sync + 'static>(t: T) -> Box<EventObject> {
         Box::new(t)
@@ -470,5 +508,236 @@ mod tests {
         for (name, p, old, new, want) in cases {
             assert_eq!(run_node(&p, old, new), want, "{name}");
         }
+    }
+}
+
+/// The queueing hints see the `List` default constraints (`getConstraints` ->
+/// `buildDefaultConstraints`, `plugin.go:254-275`, `common.go:57-71`), so the
+/// event that satisfies them requeues the pod long before the periodic flush.
+#[tokio::test]
+async fn pod_rejected_by_a_default_constraint_is_requeued_by_a_pod_add() {
+    use kubernetes_rs_common::resources::{Node, Pod, Service};
+    use kubernetes_rs_scheduler::profile::{Map, Profile};
+    use kubernetes_rs_scheduler::scheduler::Scheduler;
+    use kubernetes_rs_storage::memory::MemoryStorage;
+    use kubernetes_rs_storage::{build_key, Storage};
+    use serde_json::json;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    let storage = Arc::new(MemoryStorage::new());
+    for (name, zone) in [("n-a", "a"), ("n-b", "b")] {
+        let node: Node = serde_json::from_value(json!({
+            "apiVersion": "v1", "kind": "Node",
+            "metadata": {"name": name, "uid": name, "labels": {"zone": zone}},
+            "status": {"allocatable": {"cpu": "4", "memory": "8Gi", "pods": "110"}}
+        }))
+        .unwrap();
+        storage
+            .create(&build_key("nodes", None, name), &node)
+            .await
+            .unwrap();
+    }
+    let service: Service = serde_json::from_value(json!({
+        "apiVersion": "v1", "kind": "Service",
+        "metadata": {"name": "s", "namespace": "default", "uid": "s"},
+        "spec": {"selector": {"app": "x"}, "ports": [{"port": 80}]}
+    }))
+    .unwrap();
+    storage
+        .create(&build_key("services", Some("default"), "s"), &service)
+        .await
+        .unwrap();
+
+    let pod = |name: &str, node: Option<&str>| -> Pod {
+        let mut spec = json!({"containers": [{"name": "c", "image": "busybox"}]});
+        match node {
+            Some(n) => spec["nodeName"] = json!(n),
+            None => spec["nodeSelector"] = json!({"zone": "a"}),
+        }
+        serde_json::from_value(json!({
+            "apiVersion": "v1", "kind": "Pod",
+            "metadata": {"name": name, "namespace": "default", "uid": name,
+                         "labels": {"app": "x"}},
+            "spec": spec,
+            "status": {"phase": "Pending"}
+        }))
+        .unwrap()
+    };
+    let key = |name: &str| build_key("pods", Some("default"), name);
+    storage
+        .create(&key("existing"), &pod("existing", Some("n-a")))
+        .await
+        .unwrap();
+
+    // `defaultingType: List` with one hard constraint. Zone b counts for the
+    // skew although the pod's nodeSelector excludes it.
+    let mut profile = Profile::named("default-scheduler");
+    profile.pod_topology_spread.system_defaulted = false;
+    profile.pod_topology_spread.default_constraints = vec![serde_json::from_value(json!({
+        "maxSkew": 1, "topologyKey": "zone", "whenUnsatisfiable": "DoNotSchedule",
+        "nodeAffinityPolicy": "Ignore"
+    }))
+    .unwrap()];
+    let scheduler = Arc::new(Scheduler::new_with_profiles(
+        Arc::clone(&storage),
+        3600,
+        Map::new_map(vec![profile]).unwrap(),
+    ));
+    // Created first, so the informers' initial list queues it.
+    storage
+        .create(&key("incoming"), &pod("incoming", None))
+        .await
+        .unwrap();
+    scheduler.start_informers().await;
+    let running = tokio::spawn(Arc::clone(&scheduler).run());
+
+    let wait_for = |done: fn(&Pod) -> bool| {
+        let storage = Arc::clone(&storage);
+        let key = key("incoming");
+        async move {
+            tokio::time::timeout(Duration::from_secs(10), async {
+                loop {
+                    let p: Pod = storage.get(&key).await.unwrap();
+                    if done(&p) {
+                        return p;
+                    }
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await
+        }
+    };
+    wait_for(|p| {
+        p.status
+            .as_ref()
+            .and_then(|s| s.conditions.as_ref())
+            .is_some_and(|c| {
+                c.iter()
+                    .any(|c| c.condition_type == "PodScheduled" && c.status == "False")
+            })
+    })
+    .await
+    .expect("incoming is rejected by the default constraint");
+
+    storage
+        .create(&key("other"), &pod("other", Some("n-b")))
+        .await
+        .unwrap();
+    let scheduled = wait_for(|p| p.spec.as_ref().is_some_and(|s| s.node_name.is_some())).await;
+    running.abort();
+    let scheduled = scheduled.expect("the assigned pod add requeues incoming");
+    assert_eq!(scheduled.spec.unwrap().node_name.as_deref(), Some("n-a"));
+}
+
+/// `DefaultSelector` (`helper/spread.go:39-84`) reads all four listers
+/// `setListers` (`plugin.go:128-133`) creates: each one's feed must deliver
+/// adds and deletes to the hints.
+#[tokio::test]
+async fn default_selector_listers_follow_services_and_controllers() {
+    use kubernetes_rs_common::resources::Pod;
+    use kubernetes_rs_common::signal::ShutdownContext;
+    use kubernetes_rs_scheduler::data_plane::DataPlane;
+    use kubernetes_rs_scheduler::default_selector_listers::DefaultSelectorListers;
+    use kubernetes_rs_scheduler::pod_topology_spread_score::Args;
+    use kubernetes_rs_scheduler::queue::events::QueueingHint;
+    use kubernetes_rs_scheduler::queue::topology_spread_hints::is_schedulable_after_pod_change;
+    use kubernetes_rs_scheduler::queue::{priority_sort_less, PriorityQueue, PriorityQueueOptions};
+    use kubernetes_rs_scheduler::resource_events::{
+        start_default_selector_feeds, wait_for_handlers_sync,
+    };
+    use kubernetes_rs_storage::memory::MemoryStorage;
+    use kubernetes_rs_storage::{build_key, Storage};
+    use serde_json::{json, Value};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    let storage = Arc::new(MemoryStorage::new());
+    let queue = PriorityQueue::new(priority_sort_less(), PriorityQueueOptions::default());
+    let listers = DefaultSelectorListers::default();
+    let syncs = start_default_selector_feeds(
+        &DataPlane::Storage(Arc::clone(&storage)),
+        &queue,
+        &listers,
+        Duration::from_millis(10),
+        &ShutdownContext::default(),
+    );
+    assert_eq!(syncs.len(), 4);
+    wait_for_handlers_sync(&syncs).await;
+
+    let args = Args {
+        default_constraints: vec![serde_json::from_value(json!({
+            "maxSkew": 1, "topologyKey": "zone", "whenUnsatisfiable": "DoNotSchedule"
+        }))
+        .unwrap()],
+        system_defaulted: false,
+    };
+    let added: Pod = serde_json::from_value(json!({
+        "metadata": {"name": "o", "namespace": "default", "uid": "o",
+                     "labels": {"app": "x"}},
+        "spec": {"nodeName": "n"}
+    }))
+    .unwrap();
+
+    let selector = json!({"matchLabels": {"app": "x"}});
+    let cases: [(&str, &str, &str, Value); 4] = [
+        (
+            "services",
+            "v1",
+            "Service",
+            json!({"selector": {"app": "x"}}),
+        ),
+        (
+            "replicationcontrollers",
+            "v1",
+            "ReplicationController",
+            json!({"selector": {"app": "x"}}),
+        ),
+        (
+            "replicasets",
+            "apps/v1",
+            "ReplicaSet",
+            json!({"selector": selector, "template": {}}),
+        ),
+        (
+            "statefulsets",
+            "apps/v1",
+            "StatefulSet",
+            json!({"selector": selector, "serviceName": "s", "template": {}}),
+        ),
+    ];
+    for (plural, api_version, kind, spec) in cases {
+        let target: Pod = serde_json::from_value(json!({
+            "metadata": {"name": "p", "namespace": "default", "uid": "p",
+                         "labels": {"app": "x"},
+                         "ownerReferences": [{"apiVersion": api_version, "kind": kind,
+                                              "name": "c", "uid": "c", "controller": true}]},
+            "spec": {}
+        }))
+        .unwrap();
+        let hint = || {
+            is_schedulable_after_pod_change(&args, &listers, &target, None, Some(&added)).unwrap()
+        };
+        let wait = |want: QueueingHint| async move {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while hint() != want {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap_or_else(|_| panic!("{kind}: hint never became {want:?}"))
+        };
+        assert_eq!(hint(), QueueingHint::QueueSkip, "{kind} before create");
+
+        let key = build_key(plural, Some("default"), "c");
+        let object = json!({
+            "apiVersion": api_version, "kind": kind,
+            "metadata": {"name": "c", "namespace": "default", "uid": "c"},
+            "spec": spec
+        });
+        storage.create(&key, &object).await.unwrap();
+        wait(QueueingHint::Queue).await;
+        storage.delete(&key).await.unwrap();
+        wait(QueueingHint::QueueSkip).await;
     }
 }

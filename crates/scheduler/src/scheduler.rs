@@ -878,9 +878,14 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
                 let claim_cache = crate::queue::dra_hints::ResourceClaimCache::new(Arc::clone(
                     &self.claim_tracker,
                 ));
+                // The PodTopologySpread hints read the listers `DefaultSelector`
+                // consults (`setListers`, podtopologyspread/plugin.go:128-133).
+                let selector_listers =
+                    crate::default_selector_listers::DefaultSelectorListers::default();
                 let queueing_hint_map = hints::build_queueing_hint_map_per_profile(
                     self.profiles.profiles(),
                     &claim_cache,
+                    &selector_listers,
                 );
                 // `unionedGVKs` (scheduler.go:635-647) decides which resource
                 // handlers `addAllEventHandlers` installs below.
@@ -940,6 +945,17 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
                     &self.resource_slice_cache,
                     &self.informer_stop,
                 );
+                if crate::default_selector_listers::DefaultSelectorListers::needed(
+                    self.profiles.profiles(),
+                ) {
+                    handlers.extend(crate::resource_events::start_default_selector_feeds(
+                        &self.data,
+                        &queue,
+                        &selector_listers,
+                        self.interval,
+                        &self.informer_stop,
+                    ));
+                }
                 // `cc.InformerFactory.Start` + `WaitForCacheSync`
                 // (server.go:271-278), then the pod and node handlers'
                 // initial list: informers deliver it to the handlers as adds

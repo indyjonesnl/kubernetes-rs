@@ -57,6 +57,7 @@ mod tests {
                     kubernetes_rs_scheduler::queue::hints::build_queueing_hint_map_per_profile(
                         [&profile],
                         &Default::default(),
+                        &Default::default(),
                     ),
                 pre_enqueue_plugin_map: build_pre_enqueue_plugin_map_with_preemption(
                     [&profile],

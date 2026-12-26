@@ -8,11 +8,9 @@
 //! Upstream installs the storage whenever `resource.k8s.io/v1alpha3` is
 //! enabled (`pkg/registry/resource/rest/storage_resource.go:117-130`), a
 //! group-version that is in `alphaAPIGroupVersionsDisabledByDefault`
-//! (`pkg/controlplane/instance.go:493`). kubernetes-rs has no `--runtime-config`,
-//! so the `DRADeviceTaintRules` gate (alpha, off in v1.35,
-//! `pkg/features/kube_features.go:1240`) stands in for it, as
-//! `DRADeviceTaintRules` does for `resource.k8s.io/v1alpha3`; with it
-//! off every verb is a 404.
+//! (`pkg/controlplane/instance.go:493`). Every verb is a 404 unless
+//! `--runtime-config` enables the version and the `DRADeviceTaintRules` gate
+//! (alpha, off in v1.35, `pkg/features/kube_features.go:1240`) is on.
 
 use crate::registry::resource::devicetaintrule;
 use axum::{

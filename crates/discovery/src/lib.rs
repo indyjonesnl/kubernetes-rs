@@ -316,59 +316,18 @@ pub async fn get_api_groups(
         // The group versions that CRDs serve.
         let mut custom = std::collections::HashSet::<(String, String)>::new();
         let mut seen_groups: std::collections::HashSet<String> = std::collections::HashSet::new();
-        for (name, version) in get_api_group_names() {
-            if seen_groups.contains(name) {
-                continue;
-            }
+        for (name, _) in get_api_group_names() {
             seen_groups.insert(name.to_string());
-            let mut versions = if group_v1beta1_served(name) {
-                let mut v = vec![
+            let versions: Vec<serde_json::Value> = served_versions(name)
+                .into_iter()
+                .map(|version| {
                     serde_json::json!({
                         "version": version,
                         "resources": get_aggregated_resources_for_group(name, version),
                         "freshness": "Current"
-                    }),
-                    serde_json::json!({
-                        "version": "v1beta1",
-                        "resources": get_aggregated_resources_for_group(name, "v1beta1"),
-                        "freshness": "Current"
-                    }),
-                ];
-                if group_v1alpha1_served(name) {
-                    v.push(serde_json::json!({
-                        "version": "v1alpha1",
-                        "resources": get_aggregated_resources_for_group(name, "v1alpha1"),
-                        "freshness": "Current"
-                    }));
-                }
-                v
-            } else if name == "autoscaling" {
-                vec![
-                    serde_json::json!({
-                        "version": "v2",
-                        "resources": get_aggregated_resources_for_group("autoscaling", "v2"),
-                        "freshness": "Current"
-                    }),
-                    serde_json::json!({
-                        "version": "v1",
-                        "resources": get_aggregated_resources_for_group("autoscaling", "v1"),
-                        "freshness": "Current"
-                    }),
-                ]
-            } else {
-                vec![serde_json::json!({
-                    "version": version,
-                    "resources": get_aggregated_resources_for_group(name, version),
-                    "freshness": "Current"
-                })]
-            };
-            if group_v1alpha3_served(name) {
-                versions.push(serde_json::json!({
-                    "version": "v1alpha3",
-                    "resources": get_aggregated_resources_for_group(name, "v1alpha3"),
-                    "freshness": "Current"
-                }));
-            }
+                    })
+                })
+                .collect();
             groups.push(serde_json::json!({
                 "metadata": { "name": name },
                 "versions": versions
@@ -560,336 +519,12 @@ pub async fn get_api_groups(
         return serve_aggregated_discovery(&headers, &discovery, ct);
     }
 
-    let mut groups = vec![
-        // apps API group
-        APIGroup {
-            name: "apps".to_string(),
-            versions: vec![GroupVersionForDiscovery {
-                group_version: "apps/v1".to_string(),
-                version: "v1".to_string(),
-            }],
-            preferred_version: GroupVersionForDiscovery {
-                group_version: "apps/v1".to_string(),
-                version: "v1".to_string(),
-            },
-        },
-        // batch API group
-        APIGroup {
-            name: "batch".to_string(),
-            versions: vec![GroupVersionForDiscovery {
-                group_version: "batch/v1".to_string(),
-                version: "v1".to_string(),
-            }],
-            preferred_version: GroupVersionForDiscovery {
-                group_version: "batch/v1".to_string(),
-                version: "v1".to_string(),
-            },
-        },
-        // networking.k8s.io API group
-        APIGroup {
-            name: "networking.k8s.io".to_string(),
-            versions: vec![GroupVersionForDiscovery {
-                group_version: "networking.k8s.io/v1".to_string(),
-                version: "v1".to_string(),
-            }],
-            preferred_version: GroupVersionForDiscovery {
-                group_version: "networking.k8s.io/v1".to_string(),
-                version: "v1".to_string(),
-            },
-        },
-        // rbac.authorization.k8s.io API group
-        APIGroup {
-            name: "rbac.authorization.k8s.io".to_string(),
-            versions: vec![GroupVersionForDiscovery {
-                group_version: "rbac.authorization.k8s.io/v1".to_string(),
-                version: "v1".to_string(),
-            }],
-            preferred_version: GroupVersionForDiscovery {
-                group_version: "rbac.authorization.k8s.io/v1".to_string(),
-                version: "v1".to_string(),
-            },
-        },
-        // storage.k8s.io API group
-        APIGroup {
-            name: "storage.k8s.io".to_string(),
-            versions: vec![GroupVersionForDiscovery {
-                group_version: "storage.k8s.io/v1".to_string(),
-                version: "v1".to_string(),
-            }],
-            preferred_version: GroupVersionForDiscovery {
-                group_version: "storage.k8s.io/v1".to_string(),
-                version: "v1".to_string(),
-            },
-        },
-        // scheduling.k8s.io API group
-        APIGroup {
-            name: "scheduling.k8s.io".to_string(),
-            versions: vec![GroupVersionForDiscovery {
-                group_version: "scheduling.k8s.io/v1".to_string(),
-                version: "v1".to_string(),
-            }],
-            preferred_version: GroupVersionForDiscovery {
-                group_version: "scheduling.k8s.io/v1".to_string(),
-                version: "v1".to_string(),
-            },
-        },
-        // apiextensions.k8s.io API group
-        APIGroup {
-            name: "apiextensions.k8s.io".to_string(),
-            versions: vec![GroupVersionForDiscovery {
-                group_version: "apiextensions.k8s.io/v1".to_string(),
-                version: "v1".to_string(),
-            }],
-            preferred_version: GroupVersionForDiscovery {
-                group_version: "apiextensions.k8s.io/v1".to_string(),
-                version: "v1".to_string(),
-            },
-        },
-        // admissionregistration.k8s.io API group
-        APIGroup {
-            name: "admissionregistration.k8s.io".to_string(),
-            versions: vec![GroupVersionForDiscovery {
-                group_version: "admissionregistration.k8s.io/v1".to_string(),
-                version: "v1".to_string(),
-            }],
-            preferred_version: GroupVersionForDiscovery {
-                group_version: "admissionregistration.k8s.io/v1".to_string(),
-                version: "v1".to_string(),
-            },
-        },
-        // coordination.k8s.io API group
-        APIGroup {
-            name: "coordination.k8s.io".to_string(),
-            versions: vec![GroupVersionForDiscovery {
-                group_version: "coordination.k8s.io/v1".to_string(),
-                version: "v1".to_string(),
-            }],
-            preferred_version: GroupVersionForDiscovery {
-                group_version: "coordination.k8s.io/v1".to_string(),
-                version: "v1".to_string(),
-            },
-        },
-        // flowcontrol.apiserver.k8s.io API group
-        APIGroup {
-            name: "flowcontrol.apiserver.k8s.io".to_string(),
-            versions: vec![GroupVersionForDiscovery {
-                group_version: "flowcontrol.apiserver.k8s.io/v1".to_string(),
-                version: "v1".to_string(),
-            }],
-            preferred_version: GroupVersionForDiscovery {
-                group_version: "flowcontrol.apiserver.k8s.io/v1".to_string(),
-                version: "v1".to_string(),
-            },
-        },
-        // certificates.k8s.io API group
-        APIGroup {
-            name: "certificates.k8s.io".to_string(),
-            versions: vec![GroupVersionForDiscovery {
-                group_version: "certificates.k8s.io/v1".to_string(),
-                version: "v1".to_string(),
-            }],
-            preferred_version: GroupVersionForDiscovery {
-                group_version: "certificates.k8s.io/v1".to_string(),
-                version: "v1".to_string(),
-            },
-        },
-        // discovery.k8s.io API group
-        APIGroup {
-            name: "discovery.k8s.io".to_string(),
-            versions: vec![GroupVersionForDiscovery {
-                group_version: "discovery.k8s.io/v1".to_string(),
-                version: "v1".to_string(),
-            }],
-            preferred_version: GroupVersionForDiscovery {
-                group_version: "discovery.k8s.io/v1".to_string(),
-                version: "v1".to_string(),
-            },
-        },
-        // node.k8s.io API group
-        APIGroup {
-            name: "node.k8s.io".to_string(),
-            versions: vec![GroupVersionForDiscovery {
-                group_version: "node.k8s.io/v1".to_string(),
-                version: "v1".to_string(),
-            }],
-            preferred_version: GroupVersionForDiscovery {
-                group_version: "node.k8s.io/v1".to_string(),
-                version: "v1".to_string(),
-            },
-        },
-        // authentication.k8s.io API group
-        APIGroup {
-            name: "authentication.k8s.io".to_string(),
-            versions: vec![GroupVersionForDiscovery {
-                group_version: "authentication.k8s.io/v1".to_string(),
-                version: "v1".to_string(),
-            }],
-            preferred_version: GroupVersionForDiscovery {
-                group_version: "authentication.k8s.io/v1".to_string(),
-                version: "v1".to_string(),
-            },
-        },
-        // authorization.k8s.io API group
-        APIGroup {
-            name: "authorization.k8s.io".to_string(),
-            versions: vec![GroupVersionForDiscovery {
-                group_version: "authorization.k8s.io/v1".to_string(),
-                version: "v1".to_string(),
-            }],
-            preferred_version: GroupVersionForDiscovery {
-                group_version: "authorization.k8s.io/v1".to_string(),
-                version: "v1".to_string(),
-            },
-        },
-        // autoscaling API group
-        APIGroup {
-            name: "autoscaling".to_string(),
-            versions: vec![
-                // Priority order, pkg/apis/autoscaling/install/install.go:43.
-                GroupVersionForDiscovery {
-                    group_version: "autoscaling/v2".to_string(),
-                    version: "v2".to_string(),
-                },
-                GroupVersionForDiscovery {
-                    group_version: "autoscaling/v1".to_string(),
-                    version: "v1".to_string(),
-                },
-            ],
-            preferred_version: GroupVersionForDiscovery {
-                group_version: "autoscaling/v2".to_string(),
-                version: "v2".to_string(),
-            },
-        },
-        // policy API group
-        APIGroup {
-            name: "policy".to_string(),
-            versions: vec![GroupVersionForDiscovery {
-                group_version: "policy/v1".to_string(),
-                version: "v1".to_string(),
-            }],
-            preferred_version: GroupVersionForDiscovery {
-                group_version: "policy/v1".to_string(),
-                version: "v1".to_string(),
-            },
-        },
-        // resource.k8s.io API group
-        APIGroup {
-            name: "resource.k8s.io".to_string(),
-            versions: vec![GroupVersionForDiscovery {
-                group_version: "resource.k8s.io/v1".to_string(),
-                version: "v1".to_string(),
-            }],
-            preferred_version: GroupVersionForDiscovery {
-                group_version: "resource.k8s.io/v1".to_string(),
-                version: "v1".to_string(),
-            },
-        },
-        // events.k8s.io API group
-        APIGroup {
-            name: "events.k8s.io".to_string(),
-            versions: vec![GroupVersionForDiscovery {
-                group_version: "events.k8s.io/v1".to_string(),
-                version: "v1".to_string(),
-            }],
-            preferred_version: GroupVersionForDiscovery {
-                group_version: "events.k8s.io/v1".to_string(),
-                version: "v1".to_string(),
-            },
-        },
-        // apiregistration.k8s.io API group
-        APIGroup {
-            name: "apiregistration.k8s.io".to_string(),
-            versions: vec![GroupVersionForDiscovery {
-                group_version: "apiregistration.k8s.io/v1".to_string(),
-                version: "v1".to_string(),
-            }],
-            preferred_version: GroupVersionForDiscovery {
-                group_version: "apiregistration.k8s.io/v1".to_string(),
-                version: "v1".to_string(),
-            },
-        },
-    ];
-
-    // storagemigration.k8s.io is served (v1beta1 only) under the
-    // StorageVersionMigrator gate (storage_storagemigration.go:54-70).
-    if storagemigration_v1beta1_served() {
-        groups.push(APIGroup {
-            name: "storagemigration.k8s.io".to_string(),
-            versions: vec![GroupVersionForDiscovery {
-                group_version: "storagemigration.k8s.io/v1beta1".to_string(),
-                version: "v1beta1".to_string(),
-            }],
-            preferred_version: GroupVersionForDiscovery {
-                group_version: "storagemigration.k8s.io/v1beta1".to_string(),
-                version: "v1beta1".to_string(),
-            },
-        });
-    }
-
-    // The alpha version also needs `--runtime-config`, which
-    // `get_api_group_names` applies along with the gate.
-    if get_api_group_names().contains(&("internal.apiserver.k8s.io", "v1alpha1")) {
-        let version = GroupVersionForDiscovery {
-            group_version: "internal.apiserver.k8s.io/v1alpha1".to_string(),
-            version: "v1alpha1".to_string(),
-        };
-        groups.push(APIGroup {
-            name: "internal.apiserver.k8s.io".to_string(),
-            versions: vec![version.clone()],
-            preferred_version: version,
-        });
-    }
-
-    // certificates.k8s.io/v1beta1 is served under the ClusterTrustBundle gate.
-    if group_v1beta1_served("certificates.k8s.io") {
-        if let Some(group) = groups.iter_mut().find(|g| g.name == "certificates.k8s.io") {
-            group.versions.push(GroupVersionForDiscovery {
-                group_version: "certificates.k8s.io/v1beta1".to_string(),
-                version: "v1beta1".to_string(),
-            });
-            // v1alpha1 follows v1beta1 (priority order, aggregator.go:317-352).
-            if group_v1alpha1_served("certificates.k8s.io") {
-                group.versions.push(GroupVersionForDiscovery {
-                    group_version: "certificates.k8s.io/v1alpha1".to_string(),
-                    version: "v1alpha1".to_string(),
-                });
-            }
-        }
-    }
-
-    // admissionregistration.k8s.io/v1beta1 is served under the
-    // MutatingAdmissionPolicy gate (storage_apiserver.go:187-205).
-    if group_v1beta1_served("admissionregistration.k8s.io") {
-        if let Some(group) = groups
-            .iter_mut()
-            .find(|g| g.name == "admissionregistration.k8s.io")
-        {
-            group.versions.push(GroupVersionForDiscovery {
-                group_version: "admissionregistration.k8s.io/v1beta1".to_string(),
-                version: "v1beta1".to_string(),
-            });
-        }
-    }
-
-    // networking.k8s.io/v1beta1 is served when `--runtime-config` enables it.
-    if group_v1beta1_served("networking.k8s.io") {
-        if let Some(group) = groups.iter_mut().find(|g| g.name == "networking.k8s.io") {
-            group.versions.push(GroupVersionForDiscovery {
-                group_version: "networking.k8s.io/v1beta1".to_string(),
-                version: "v1beta1".to_string(),
-            });
-        }
-    }
-
-    // resource.k8s.io/v1alpha3 is served under the DRADeviceTaintRules gate.
-    if resource_v1alpha3_served() {
-        if let Some(group) = groups.iter_mut().find(|g| g.name == "resource.k8s.io") {
-            group.versions.push(GroupVersionForDiscovery {
-                group_version: "resource.k8s.io/v1alpha3".to_string(),
-                version: "v1alpha3".to_string(),
-            });
-        }
-    }
+    // `apisHandler` lists the groups and versions of the served APIServices
+    // (kube-aggregator handler_apis.go), the highest priority one preferred.
+    let mut groups: Vec<APIGroup> = get_api_group_names()
+        .into_iter()
+        .map(|(name, _)| builtin_api_group(name, &served_versions(name)))
+        .collect();
 
     // Dynamically add CRD groups to the non-aggregated discovery response.
     // kubectl uses this to find resources by GVK. Without CRD groups here,
@@ -1173,9 +808,8 @@ fn certificates_v1beta1_served() -> bool {
 /// (pkg/registry/certificates/rest/storage_certificates.go:122-138), and
 /// upstream drops a group version that has no storage. Upstream also needs the
 /// alpha version enabled through `--runtime-config`
-/// (`alphaAPIGroupVersionsDisabledByDefault`, pkg/controlplane/instance.go);
-/// kubernetes-rs has no `--runtime-config`, so the gate stands in for both, as it
-/// does for v1beta1.
+/// (`alphaAPIGroupVersionsDisabledByDefault`, pkg/controlplane/instance.go),
+/// which [`served_versions`] applies.
 fn certificates_v1alpha1_served() -> bool {
     kubernetes_rs_common::feature_gates::enabled(
         kubernetes_rs_common::feature_gates::Feature::ClusterTrustBundle,
@@ -1184,9 +818,7 @@ fn certificates_v1alpha1_served() -> bool {
 
 /// Whether `group` also serves a `v1alpha1` next to its v1beta1.
 fn group_v1alpha1_served(group: &str) -> bool {
-    group == "certificates.k8s.io"
-        && certificates_v1alpha1_served()
-        && served_at_emulation_version(group, "v1alpha1")
+    group == "certificates.k8s.io" && served_versions(group).contains(&"v1alpha1")
 }
 
 /// Whether `admissionregistration.k8s.io/v1beta1` is served: its resources,
@@ -1212,20 +844,12 @@ fn resource_v1alpha3_served() -> bool {
     )
 }
 
-/// Whether `group` also serves a `v1alpha3` next to its preferred version.
-fn group_v1alpha3_served(group: &str) -> bool {
-    match group {
-        "resource.k8s.io" => resource_v1alpha3_served(),
-        _ => false,
-    }
-}
-
 /// The gate half of serving `internal.apiserver.k8s.io/v1alpha1`: its only
 /// resource, `storageversions` (+ `/status`), is installed under the
 /// `StorageVersionAPI` gate. Upstream also needs the alpha version enabled
 /// through `--runtime-config` (`v1alpha1Storage`, `ResourceEnabled`,
 /// pkg/registry/apiserverinternal/rest/storage.go), which
-/// [`get_api_group_names`] applies; it cannot be checked here, as
+/// [`served_versions`] applies; it cannot be checked here, as
 /// [`config_serves_version`] reads the resource list this guards.
 fn internal_apiserver_v1alpha1_gate() -> bool {
     kubernetes_rs_common::feature_gates::enabled(
@@ -1246,7 +870,68 @@ fn storagemigration_v1beta1_served() -> bool {
 
 /// Whether `group` also serves a `v1beta1` next to its preferred version.
 fn group_v1beta1_served(group: &str) -> bool {
-    group_v1beta1_gate(group) && served_at_emulation_version(group, "v1beta1")
+    served_versions(group).contains(&"v1beta1")
+}
+
+/// The versions of `group` that have storage, in priority order, as far as the
+/// feature gates decide: each `NewRESTStorage` adds a resource only under its
+/// gate. Neither the emulation version nor `--runtime-config` is applied.
+fn built_versions(group: &str) -> Vec<&'static str> {
+    let mut versions: Vec<&'static str> = raw_api_group_names()
+        .into_iter()
+        .filter(|(g, _)| *g == group)
+        .map(|(_, v)| v)
+        .collect();
+    if group_v1beta1_gate(group) {
+        versions.push("v1beta1");
+    }
+    if group == "certificates.k8s.io" && certificates_v1alpha1_served() {
+        versions.push("v1alpha1");
+    }
+    if group == "resource.k8s.io" && resource_v1alpha3_served() {
+        versions.push("v1alpha3");
+    }
+    if group == "autoscaling" {
+        versions.push("v1");
+    }
+    versions
+}
+
+/// The built-in versions of `group` this server serves, in priority order.
+/// `installAPIResources` skips a version with an empty storage map
+/// (genericapiserver.go:786), which `--runtime-config` and the emulation
+/// version empty; every discovery document lists these versions only.
+fn served_versions(group: &str) -> Vec<&'static str> {
+    built_versions(group)
+        .into_iter()
+        .filter(|version| served_at_emulation_version(group, version))
+        .filter(|version| runtime_config_serves_version(group, version))
+        .collect()
+}
+
+/// The `APIGroup` of a built-in group serving `versions`, which is not empty.
+///
+/// The preferred version is the first served one. `InstallAPIGroups` takes
+/// `PrioritizedVersions[0]` even when disabled (genericapiserver.go:915), but
+/// clients never see that document: the aggregator's `apiGroupHandler`,
+/// registered at `/apis/<group>` by `AddAPIService` (kube-aggregator/pkg/
+/// apiserver/apiserver.go:586-594), answers ahead of the delegate, and
+/// `convertToDiscoveryAPIGroup` (handler_apis.go) prefers the first
+/// APIService. Only served versions are registered (`apiServicesToRegister`,
+/// pkg/controlplane/apiserver/aggregator.go).
+fn builtin_api_group(name: &str, versions: &[&str]) -> APIGroup {
+    let versions: Vec<GroupVersionForDiscovery> = versions
+        .iter()
+        .map(|version| GroupVersionForDiscovery {
+            group_version: format!("{name}/{version}"),
+            version: version.to_string(),
+        })
+        .collect();
+    APIGroup {
+        name: name.to_string(),
+        preferred_version: versions[0].clone(),
+        versions,
+    }
 }
 
 /// The built-in `(version -> resources)` of `group` that a server at the
@@ -1600,21 +1285,10 @@ fn try_emulation_served_resources_at(
         return Ok(None);
     }
     let scheme = SCHEME.get_or_init(Scheme::legacy);
-    let mut versions: Vec<String> = Vec::new();
-    for (g, preferred) in raw_api_group_names() {
-        if g == group {
-            versions.push(preferred.to_string());
-        }
-    }
-    if group_v1beta1_gate(group) {
-        versions.push("v1beta1".to_string());
-    }
-    if group == "certificates.k8s.io" && certificates_v1alpha1_served() {
-        versions.push("v1alpha1".to_string());
-    }
-    if group == "autoscaling" {
-        versions.push("v1".to_string());
-    }
+    let versions: Vec<String> = built_versions(group)
+        .into_iter()
+        .map(str::to_string)
+        .collect();
     let mut resources = deleted_kinds::VersionedResources::new();
     for version in &versions {
         let mut by_name = std::collections::BTreeMap::new();
@@ -1739,7 +1413,7 @@ fn resources_at_emulation_version_unconfigured(
     entries
 }
 
-/// The gate half of [`group_v1beta1_served`].
+/// The gate half of serving a `v1beta1`.
 fn group_v1beta1_gate(group: &str) -> bool {
     match group {
         "certificates.k8s.io" => certificates_v1beta1_served(),
@@ -1753,12 +1427,11 @@ fn group_v1beta1_gate(group: &str) -> bool {
 fn get_api_group_names() -> Vec<(&'static str, &'static str)> {
     raw_api_group_names()
         .into_iter()
-        .filter(|(group, version)| served_at_emulation_version(group, version))
-        .filter(|(group, version)| runtime_config_serves_version(group, version))
+        .filter_map(|(group, _)| Some((group, *served_versions(group).first()?)))
         .collect()
 }
 
-/// [`get_api_group_names`] before the emulation version filter.
+/// The built-in groups and their preferred versions, unfiltered.
 fn raw_api_group_names() -> Vec<(&'static str, &'static str)> {
     let mut groups = vec![
         ("apps", "v1"),
@@ -1799,19 +1472,9 @@ fn raw_api_group_names() -> Vec<(&'static str, &'static str)> {
 /// for every group-version this server serves.
 pub fn delegate_listed_paths() -> Vec<String> {
     let mut paths = vec!["/api/v1".to_string()];
-    for (group, version) in get_api_group_names() {
-        paths.push(format!("/apis/{group}/{version}"));
-        if group_v1beta1_served(group) {
-            paths.push(format!("/apis/{group}/v1beta1"));
-        }
-        if group_v1alpha1_served(group) {
-            paths.push(format!("/apis/{group}/v1alpha1"));
-        }
-        if group_v1alpha3_served(group) {
-            paths.push(format!("/apis/{group}/v1alpha3"));
-        }
-        if group == "autoscaling" {
-            paths.push("/apis/autoscaling/v1".to_string());
+    for (group, _) in get_api_group_names() {
+        for version in served_versions(group) {
+            paths.push(format!("/apis/{group}/{version}"));
         }
     }
     paths
@@ -1824,18 +1487,7 @@ pub fn delegate_listed_paths() -> Vec<String> {
 /// (a `/` in the name) are skipped, and a group or version that is not served
 /// resolves to nothing (upstream's `NoKindMatchError`).
 pub fn resolve_kind_to_resource(group: &str, version: &str, kind: &str) -> Option<String> {
-    let served = match (group, version) {
-        ("", "v1") | ("autoscaling", "v1") => true,
-        ("certificates.k8s.io", "v1beta1")
-        | ("admissionregistration.k8s.io", "v1beta1")
-        | ("networking.k8s.io", "v1beta1") => group_v1beta1_served(group),
-        ("certificates.k8s.io", "v1alpha1") => group_v1alpha1_served(group),
-        ("resource.k8s.io", "v1alpha3") => resource_v1alpha3_served(),
-        ("storagemigration.k8s.io", "v1beta1") => storagemigration_v1beta1_served(),
-        _ => get_api_group_names()
-            .iter()
-            .any(|(g, v)| *g == group && *v == version),
-    };
+    let served = group.is_empty() && version == "v1" || served_versions(group).contains(&version);
     if !served {
         return None;
     }
@@ -1888,20 +1540,10 @@ pub struct RegisteredKind {
 /// documents this crate serves are exactly that list (resources, with their
 /// subresources nested), so they are the registry's source here.
 pub fn registered_kinds() -> Vec<RegisteredKind> {
-    let mut group_versions: Vec<(String, String)> = vec![
-        ("".to_string(), "v1".to_string()),
-        ("autoscaling".to_string(), "v1".to_string()),
-    ];
-    for (group, version) in get_api_group_names() {
-        group_versions.push((group.to_string(), version.to_string()));
-        if group_v1beta1_served(group) {
-            group_versions.push((group.to_string(), "v1beta1".to_string()));
-        }
-        if group_v1alpha1_served(group) {
-            group_versions.push((group.to_string(), "v1alpha1".to_string()));
-        }
-        if group_v1alpha3_served(group) {
-            group_versions.push((group.to_string(), "v1alpha3".to_string()));
+    let mut group_versions: Vec<(String, String)> = vec![("".to_string(), "v1".to_string())];
+    for (group, _) in get_api_group_names() {
+        for version in served_versions(group) {
+            group_versions.push((group.to_string(), version.to_string()));
         }
     }
     let text = |v: &serde_json::Value, k: &str| v[k].as_str().unwrap_or("").to_string();
@@ -2899,57 +2541,11 @@ pub async fn get_api_group(
     let groups = get_api_group_names();
     let found = groups.iter().find(|(name, _)| *name == group.as_str());
 
-    if let Some((name, version)) = found {
-        // autoscaling has both v1 and v2
-        let mut versions = if group_v1beta1_served(name) {
-            let mut v = vec![
-                GroupVersionForDiscovery {
-                    group_version: format!("{}/{}", name, version),
-                    version: version.to_string(),
-                },
-                GroupVersionForDiscovery {
-                    group_version: format!("{}/v1beta1", name),
-                    version: "v1beta1".to_string(),
-                },
-            ];
-            if group_v1alpha1_served(name) {
-                v.push(GroupVersionForDiscovery {
-                    group_version: format!("{}/v1alpha1", name),
-                    version: "v1alpha1".to_string(),
-                });
-            }
-            v
-        } else if *name == "autoscaling" {
-            vec![
-                GroupVersionForDiscovery {
-                    group_version: format!("{}/v2", name),
-                    version: "v2".to_string(),
-                },
-                GroupVersionForDiscovery {
-                    group_version: format!("{}/v1", name),
-                    version: "v1".to_string(),
-                },
-            ]
-        } else {
-            vec![GroupVersionForDiscovery {
-                group_version: format!("{}/{}", name, version),
-                version: version.to_string(),
-            }]
-        };
-        if group_v1alpha3_served(name) {
-            versions.push(GroupVersionForDiscovery {
-                group_version: format!("{}/v1alpha3", name),
-                version: "v1alpha3".to_string(),
-            });
-        }
+    if let Some((name, _)) = found {
         // A CRD may add versions to a built-in group (the external-snapshotter
         // CRDs next to the native `snapshot.storage.k8s.io/v1`): one merged
         // entry, as `/apis`.
-        let mut merged = vec![APIGroup {
-            name: name.to_string(),
-            preferred_version: versions[0].clone(),
-            versions,
-        }];
+        let mut merged = vec![builtin_api_group(name, &served_versions(name))];
         if let Some(ref storage) = storage {
             let crd_versions = crd_served_versions(storage.as_ref(), name).await;
             if !crd_versions.is_empty() {

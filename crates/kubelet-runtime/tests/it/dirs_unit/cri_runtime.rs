@@ -1228,6 +1228,103 @@ mod fake_cri_tests {
             .unwrap();
     }
 
+    fn namespaces_of(cfg: &v1::ContainerConfig) -> v1::NamespaceOption {
+        cfg.linux
+            .as_ref()
+            .and_then(|l| l.security_context.as_ref())
+            .and_then(|sc| sc.namespace_options.clone())
+            .expect("namespace options")
+    }
+
+    /// `determineEffectiveSecurityContext` (security_context.go:60-64) sets
+    /// every container's `NamespacesForPod`: without `shareProcessNamespace`
+    /// each container has its own PID namespace.
+    #[tokio::test]
+    async fn a_container_carries_the_namespaces_of_its_pod() {
+        let fake = FakeCri::new();
+        let (mut cri, rt, _tmp) = setup_client(&fake).await;
+        let p = pod("ns", "web-0", "uid-1");
+        run_sandbox_only(&mut cri, &p).await;
+
+        rt.start_container(&p, &app_container(), &Default::default(), None, None, None)
+            .await
+            .unwrap();
+
+        let ns = namespaces_of(&fake.create_configs()[0]);
+        assert_eq!(ns.pid, v1::NamespaceMode::Container as i32);
+        assert_eq!(ns.ipc, v1::NamespaceMode::Pod as i32);
+        assert_eq!(ns.network, v1::NamespaceMode::Pod as i32);
+    }
+
+    fn debugger_pod(target: &str) -> kubernetes_rs_common::resources::Pod {
+        let mut p = pod("ns", "web-0", "uid-r");
+        p.spec.as_mut().unwrap().ephemeral_containers =
+            Some(vec![serde_json::from_value(serde_json::json!({
+                "name": "debugger", "image": "busybox", "targetContainerName": target
+            }))
+            .unwrap()]);
+        p
+    }
+
+    fn debugger_container() -> kubernetes_rs_common::resources::pod::Container {
+        serde_json::from_value(serde_json::json!({"name": "debugger", "image": "busybox"})).unwrap()
+    }
+
+    /// `getTargetID` (kuberuntime_container.go:130-140) and
+    /// `generateLinuxContainerConfig` (kuberuntime_container_linux.go:91-94): an
+    /// ephemeral container joins the PID namespace of the newest instance of its
+    /// target.
+    #[tokio::test]
+    async fn an_ephemeral_container_targets_its_target_container() {
+        let fake = FakeCri::new();
+        instance(&fake, "a0", "app", ContainerState::ContainerExited, 1);
+        instance(&fake, "a1", "app", ContainerState::ContainerRunning, 2);
+        let (mut cri, rt, _tmp) = setup_client(&fake).await;
+        let p = debugger_pod("app");
+        run_sandbox_only(&mut cri, &p).await;
+
+        rt.start_container(
+            &p,
+            &debugger_container(),
+            &Default::default(),
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+
+        let ns = namespaces_of(&fake.create_configs()[0]);
+        assert_eq!(ns.pid, v1::NamespaceMode::Target as i32);
+        assert_eq!(ns.target_id, "a1");
+    }
+
+    #[tokio::test]
+    async fn an_ephemeral_container_with_an_unknown_target_is_not_created() {
+        let fake = FakeCri::new();
+        let (mut cri, rt, _tmp) = setup_client(&fake).await;
+        let p = debugger_pod("nope");
+        run_sandbox_only(&mut cri, &p).await;
+
+        let err = rt
+            .start_container(
+                &p,
+                &debugger_container(),
+                &Default::default(),
+                None,
+                None,
+                None,
+            )
+            .await
+            .unwrap_err();
+
+        assert!(
+            format!("{err:#}").contains("unable to find target container nope"),
+            "{err:#}"
+        );
+        assert!(fake.create_configs().is_empty());
+    }
+
     #[tokio::test]
     async fn start_container_creates_and_starts_once_and_pulls_image() {
         let fake = FakeCri::new();

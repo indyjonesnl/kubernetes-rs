@@ -27,8 +27,22 @@ pub async fn execute(
 ) -> Result<()> {
     let pod = resolve_pod(client, target, "attach").await?;
     check_pod_running(&pod, "attach")?;
+    attach_pod(client, &pod, target.namespace, container, tty, stdin, quiet).await
+}
+
+/// `AttachOptions.Run` with the pod already in hand, as `run` and `debug`
+/// attach to it.
+pub(crate) async fn attach_pod(
+    client: &ApiClient,
+    pod: &Value,
+    namespace: &str,
+    container: Option<&str>,
+    tty: bool,
+    stdin: bool,
+    quiet: bool,
+) -> Result<()> {
     let container_name =
-        find_or_default_container(&pod, container.unwrap_or(""), quiet, &mut std::io::stderr())?;
+        find_or_default_container(pod, container.unwrap_or(""), quiet, &mut std::io::stderr())?;
     let pod_name = pod
         .pointer("/metadata/name")
         .and_then(Value::as_str)
@@ -36,7 +50,7 @@ pub async fn execute(
     let pod_ns = pod
         .pointer("/metadata/namespace")
         .and_then(Value::as_str)
-        .unwrap_or(target.namespace);
+        .unwrap_or(namespace);
 
     // attach.go AttachOptions.Run: the request follows the container's TTY.
     let container_tty = ["containers", "initContainers", "ephemeralContainers"]

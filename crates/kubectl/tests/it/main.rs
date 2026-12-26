@@ -69,6 +69,7 @@ mod create_namespace_enforcement;
 mod create_service_clusterip;
 mod create_subcommand_flags;
 mod create_validation;
+mod debug_attach;
 mod debug_copy;
 mod delete_dry_run;
 mod delete_file;

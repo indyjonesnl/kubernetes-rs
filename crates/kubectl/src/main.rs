@@ -1778,6 +1778,11 @@ enum Commands {
         #[arg(short = 'c', long)]
         container: Option<String>,
 
+        /// Wait for the debug container to run, then attach to it. Default
+        /// false, or true with -i/--stdin
+        #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true", action = clap::ArgAction::Set)]
+        attach: Option<bool>,
+
         /// Keep stdin open on the container
         #[arg(short = 'i', long)]
         stdin: bool,
@@ -3689,6 +3694,7 @@ async fn main() -> Result<()> {
             image,
             container,
             stdin,
+            attach,
             tty,
             target_container,
             namespace,
@@ -3719,6 +3725,7 @@ async fn main() -> Result<()> {
                 &command,
                 &commands::debug::DebugContainerOptions {
                     interactive: stdin,
+                    attach,
                     tty,
                     target_container,
                     args_only: arguments_only,

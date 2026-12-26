@@ -478,6 +478,16 @@ async fn consume(
     Ok(())
 }
 
+/// The logs of a pod already in hand (`LogsForObject` on a pod), as the
+/// `logOpts` of `run` and `debug` print them.
+pub(crate) async fn print_pod_logs(client: &ApiClient, pod: &Value, a: &LogsArgs) -> Result<()> {
+    let out = tokio::sync::Mutex::new(());
+    for request in requests_for_pod(pod, a, false, &mut std::io::stderr())? {
+        consume(client, a, &request, &out).await?;
+    }
+    Ok(())
+}
+
 /// `RunLogsContext`.
 pub async fn execute(client: &ApiClient, a: &mut LogsArgs) -> Result<()> {
     validate(a)?;

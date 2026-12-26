@@ -457,9 +457,9 @@ pub fn service_queue() -> WorkQueue {
     )
 }
 
-/// `maxRetries` (`endpointslice_controller.go`): how often `handlePodErr`
-/// requeues a failing pod key before dropping it.
-const POD_QUEUE_MAX_RETRIES: u32 = 15;
+/// `maxRetries` (`endpointslice_controller.go:62`): how often a failing
+/// Service or pod key is requeued before it is dropped.
+const MAX_RETRIES: u32 = 15;
 
 impl<S: Storage + 'static> EndpointSliceController<S> {
     pub fn new(storage: Arc<S>) -> Self {
@@ -793,7 +793,7 @@ impl<S: Storage + 'static> EndpointSliceController<S> {
             let Some(mut item) = item else { return };
             match self.sync_pod(&item.key, &service_queue).await {
                 Ok(()) => {}
-                Err(e) if item.requeues < POD_QUEUE_MAX_RETRIES => {
+                Err(e) if item.requeues < MAX_RETRIES => {
                     tracing::debug!("Error syncing pod, retrying: {}", e);
                     // AddRateLimited: DefaultTypedControllerRateLimiter's
                     // per-item exponential backoff (5ms base, doubling).
@@ -832,6 +832,46 @@ impl<S: Storage + 'static> EndpointSliceController<S> {
         Ok(())
     }
 
+    /// `syncService` (endpointslice_controller.go:371-393): only NotFound
+    /// means the Service is deleted; any other read error is returned.
+    async fn sync_service(&self, namespace: &str, name: &str) -> Result<()> {
+        let key = build_key("services", Some(namespace), name);
+        match self.storage.get::<Service>(&key).await {
+            Ok(service) => self.reconcile_service(&service).await,
+            Err(kubernetes_rs_common::Error::NotFound(_)) => {
+                // `c.endpointSliceTracker.DeleteService`
+                // (endpointslice_controller.go:388-390).
+                self.trigger_time_tracker.delete_service(namespace, name);
+                self.slice_tracker.delete_service(namespace, name);
+                Ok(())
+            }
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// `handleErr` (endpointslice_controller.go:352-369).
+    async fn handle_err(&self, queue: &WorkQueue, key: &str, result: Result<()>) {
+        match result {
+            Ok(()) => queue.forget(key).await,
+            Err(e) if queue.num_requeues(key).await < MAX_RETRIES => {
+                tracing::info!(
+                    "Error syncing endpoint slices for service {}, retrying: {}",
+                    key,
+                    e
+                );
+                queue.requeue_rate_limited(key.to_string()).await;
+            }
+            Err(e) => {
+                tracing::error!(
+                    "Retry budget exceeded, dropping service {} out of the queue: {}",
+                    key,
+                    e
+                );
+                queue.forget(key).await;
+            }
+        }
+    }
+
     /// Main reconciliation loop — syncs EndpointSlices for all Services
     pub async fn worker(&self, queue: WorkQueue) {
         while let Some(key) = queue.get().await {
@@ -843,29 +883,8 @@ impl<S: Storage + 'static> EndpointSliceController<S> {
                     continue;
                 }
             };
-            let storage_key = build_key("services", Some(ns), name);
-            match self.storage.get::<Service>(&storage_key).await {
-                Ok(service) => match self.reconcile_service(&service).await {
-                    Ok(()) => queue.forget(&key).await,
-                    Err(e) => {
-                        tracing::error!("Failed to reconcile {}: {}", key, e);
-                        queue.requeue_rate_limited(key.clone()).await;
-                    }
-                },
-                Err(kubernetes_rs_common::Error::NotFound(_)) => {
-                    // `c.endpointSliceTracker.DeleteService`
-                    // (endpointslice_controller.go:388-390).
-                    self.trigger_time_tracker.delete_service(ns, name);
-                    self.slice_tracker.delete_service(ns, name);
-                    queue.forget(&key).await;
-                }
-                // `endpointslice_controller.go syncService`: only NotFound means deleted; any other
-                // read error is returned and the key requeued.
-                Err(e) => {
-                    tracing::error!("Failed to get {}: {}", key, e);
-                    queue.requeue_rate_limited(key.clone()).await;
-                }
-            }
+            let result = self.sync_service(ns, name).await;
+            self.handle_err(&queue, &key, result).await;
             queue.done(&key).await;
         }
     }
@@ -1615,5 +1634,45 @@ fn pod_to_endpoint(
             .cloned(),
         hints: None,
         deprecated_topology: None,
+    }
+}
+
+#[cfg(test)]
+mod worker_tests {
+    use super::*;
+    use kubernetes_rs_storage::{MemoryStorage, WorkQueueConfig};
+    use std::time::Duration;
+
+    /// `handleErr` (endpointslice_controller.go:352-369): a Service whose sync failed `maxRetries` times
+    /// is dropped from the queue and forgotten.
+    #[tokio::test]
+    async fn a_service_failing_max_retries_times_is_dropped() {
+        let storage = Arc::new(MemoryStorage::new());
+        let stored = build_key("services", Some("default"), "web");
+        // Unreadable as a Service: every sync fails.
+        let _: serde_json::Value = storage
+            .create(&stored, &serde_json::json!({"spec": 3}))
+            .await
+            .unwrap();
+        let controller = Arc::new(EndpointSliceController::new(storage));
+        // A back-off this long never matures during the test.
+        let queue = WorkQueue::named_with_config(
+            "test",
+            WorkQueueConfig {
+                base_delay: Duration::from_secs(3600),
+                max_delay: Duration::from_secs(3600),
+            },
+        );
+        let key = "services/default/web".to_string();
+        for _ in 0..15 {
+            queue.requeue_rate_limited(key.clone()).await;
+        }
+        queue.add(key.clone()).await;
+        let worker_queue = queue.clone();
+        let worker = tokio::spawn(async move { controller.worker(worker_queue).await });
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        queue.shutdown().await;
+        worker.await.unwrap();
+        assert_eq!(queue.num_requeues(&key).await, 0);
     }
 }

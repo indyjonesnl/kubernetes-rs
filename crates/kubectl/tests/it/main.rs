@@ -54,6 +54,7 @@ mod autoscale_builder;
 #[cfg(unix)]
 mod broken_pipe;
 mod certificate;
+mod check_err;
 mod cluster_info_dump;
 mod cluster_info_services;
 mod command_headers;

@@ -2405,7 +2405,15 @@ async fn config_command(command: ConfigCommands, flags: &ConfigFlags) -> Result<
 }
 
 #[tokio::main]
-async fn main() -> Result<()> {
+async fn main() {
+    // `cmdutil.CheckErr`
+    if let Err(e) = run().await {
+        eprintln!("{}", kubernetes_rs_kubectl::check_err::message(&e));
+        std::process::exit(1);
+    }
+}
+
+async fn run() -> Result<()> {
     // cobra's hidden `__complete` / `__completeNoDesc` command
     // (completions.go:231): the rest of argv is the command line being
     // completed.

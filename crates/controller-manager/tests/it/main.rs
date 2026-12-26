@@ -105,4 +105,5 @@ mod update_carries_stored_identity_guard_test;
 mod vap_status_controller_test;
 mod volume_data_source_validator_test;
 mod volume_expansion_test;
+mod worker_get_errors_test;
 mod z_unit;

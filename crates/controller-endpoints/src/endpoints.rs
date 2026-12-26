@@ -384,9 +384,15 @@ impl<S: Storage + 'static> EndpointsController<S> {
                         queue.requeue_rate_limited(key.clone()).await;
                     }
                 },
-                Err(_) => {
+                Err(kubernetes_rs_common::Error::NotFound(_)) => {
                     self.forget_service(ns, name);
                     queue.forget(&key).await;
+                }
+                // `endpoints_controller.go syncService`: only NotFound means deleted; any other
+                // read error is returned and the key requeued.
+                Err(e) => {
+                    error!("Failed to get {}: {}", key, e);
+                    queue.requeue_rate_limited(key.clone()).await;
                 }
             }
             queue.done(&key).await;

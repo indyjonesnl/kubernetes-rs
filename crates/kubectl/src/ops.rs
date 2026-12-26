@@ -1,5 +1,5 @@
 use crate::discovery::ResourceMapping;
-use anyhow::{Context, Result};
+use anyhow::Result;
 use kubernetes_rs_client::http::{ApiClient, GetError};
 use serde_json::Value;
 
@@ -49,48 +49,6 @@ pub fn value_namespace(v: &Value) -> Option<String> {
     v.pointer("/metadata/namespace")
         .and_then(|n| n.as_str())
         .map(String::from)
-}
-
-/// Apply a resource Value (create-or-replace). Returns the action taken
-/// ("created" or "configured") and the server response body.
-///
-/// `namespace`: the explicit `-n` flag value, or `None` when unset (falls back
-/// to the body's metadata.namespace, then "default").
-///
-/// `query`: an optional query-string suffix (e.g. `?dryRun=All&fieldManager=...`)
-/// appended to the PUT/POST URLs. The existence check is performed on the bare
-/// item path so a query string never changes how we detect create-vs-replace.
-pub async fn apply_value(
-    client: &ApiClient,
-    m: &ResourceMapping,
-    namespace: Option<&str>,
-    body: &Value,
-    query: &str,
-) -> Result<(&'static str, Value)> {
-    let name = value_name(body).context("resource is missing metadata.name")?;
-    let ns = if m.namespaced {
-        Some(
-            namespace
-                .map(String::from)
-                .or_else(|| value_namespace(body))
-                .unwrap_or_else(|| "default".to_string()),
-        )
-    } else {
-        None
-    };
-    let item = build_path(m, ns.as_deref(), Some(&name));
-    let collection = build_path(m, ns.as_deref(), None);
-    if client.resource_exists(&item).await? {
-        let resp: Value = client.put(&format!("{item}{query}"), body).await?;
-        Ok(("configured", resp))
-    } else {
-        // apply.go `applyOneObject`: a create drops the nulls, after the
-        // annotation was taken from the object with them.
-        let mut body = body.clone();
-        prune_nulls_from_map(&mut body);
-        let resp: Value = client.post(&format!("{collection}{query}"), &body).await?;
-        Ok(("created", resp))
-    }
 }
 
 /// `pruneNullsFromMap` (apply.go:775-796): null map values are removed at any
@@ -259,8 +217,7 @@ pub async fn list_table(
 /// DELETE a single resource by name.
 ///
 /// `query` is an optional query-string suffix (e.g. `?gracePeriodSeconds=0&dryRun=All`)
-/// appended to the path, consistent with the pattern used by `apply_value` and
-/// `list_value`.  Callers that need propagationPolicy in the request body should
+/// appended to the path, consistent with the pattern used by `list_value`.  Callers that need propagationPolicy in the request body should
 /// build it separately and call `client.delete_with_options` directly.
 pub async fn delete_value(
     client: &ApiClient,

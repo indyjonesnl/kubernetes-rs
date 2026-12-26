@@ -11,15 +11,31 @@ const CM: &str = "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: a\n";
 
 #[derive(Debug, Clone)]
 #[allow(dead_code)] // read only through `Debug` in failures
-struct Sent {
-    method: String,
-    target: String,
-    content_type: String,
-    body: Value,
+pub(crate) struct Sent {
+    pub(crate) method: String,
+    pub(crate) target: String,
+    pub(crate) content_type: String,
+    pub(crate) body: Value,
 }
 
 /// Serves discovery, and hands every other request to `respond`.
-fn serve(
+pub(crate) fn serve(
+    respond: impl Fn(usize, &Sent) -> (&'static str, Value) + Send + 'static,
+) -> (String, Arc<Mutex<Vec<Sent>>>) {
+    serve_with(default_openapi, respond)
+}
+
+/// The OpenAPI of a server that advertises no patch types.
+pub(crate) fn default_openapi(path: &str) -> Option<Value> {
+    if path == "/openapi/v2" {
+        return Some(json!({"swagger": "2.0"}));
+    }
+    crate::openapi_mock::openapi(path).map(|d| serde_json::from_str(&d).unwrap())
+}
+
+/// [`serve`] with the server's OpenAPI documents.
+pub(crate) fn serve_with(
+    openapi: impl Fn(&str) -> Option<Value> + Send + 'static,
     respond: impl Fn(usize, &Sent) -> (&'static str, Value) + Send + 'static,
 ) -> (String, Arc<Mutex<Vec<Sent>>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -61,8 +77,8 @@ fn serve(
                 "/apis" => ("200 OK", discovery(false)),
                 // `--validate` defaults to strict: the server says it
                 // validates `fieldValidation` itself.
-                path => match crate::openapi_mock::openapi(path) {
-                    Some(document) => ("200 OK", serde_json::from_str(&document).unwrap()),
+                path => match openapi(path) {
+                    Some(document) => ("200 OK", document),
                     None => {
                         let n = seen2.lock().unwrap().len();
                         let answer = respond(n, &sent);
@@ -99,7 +115,7 @@ fn apply(url: &str, extra: &[&str]) -> Output {
     apply_manifest(url, CM, extra)
 }
 
-fn apply_manifest(url: &str, manifest: &str, extra: &[&str]) -> Output {
+pub(crate) fn apply_manifest(url: &str, manifest: &str, extra: &[&str]) -> Output {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("cm.yaml");
     std::fs::write(&file, manifest).unwrap();

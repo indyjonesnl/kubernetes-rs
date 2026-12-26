@@ -200,9 +200,9 @@ async fn diff_object(
 /// `InfoObject.Merged` (diff.go:346): the object as it would look if applied
 /// or created, from a dry-run request. Server-side apply patches with the
 /// apply patch type, forcing conflicts when asked; otherwise a missing object
-/// is dry-run created and an existing one dry-run replaced, as `kubectl apply`
-/// of this crate does (`ops::apply_value`), including the last-applied
-/// annotation.
+/// is dry-run created and an existing one dry-run replaced, including the
+/// last-applied annotation. Upstream patches the existing one instead, with
+/// apply's `Patcher`.
 async fn merged_object(
     client: &ApiClient,
     mapping: &crate::discovery::ResourceMapping,
@@ -213,10 +213,10 @@ async fn merged_object(
     opts: &DiffOptions,
 ) -> Result<Value> {
     if opts.server_side {
-        let q = format!(
-            "?dryRun=All&fieldManager={}&force={}",
-            opts.field_manager, opts.force_conflicts
-        );
+        let mut q = format!("?dryRun=All&force={}", opts.force_conflicts);
+        if let Some(param) = crate::commands::apply::field_manager_param(&opts.field_manager) {
+            q = format!("{q}&{param}");
+        }
         return client
             .patch(&format!("{item}{q}"), local, "application/apply-patch+yaml")
             .await;

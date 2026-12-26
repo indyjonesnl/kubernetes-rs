@@ -33,6 +33,7 @@ pub mod events;
 pub mod exec;
 pub mod explain;
 pub mod expose;
+pub mod file_server;
 pub mod get;
 pub mod help;
 pub mod kuberc;

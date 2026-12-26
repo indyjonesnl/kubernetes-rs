@@ -1637,6 +1637,14 @@ enum Commands {
         /// Unix socket on which to run the proxy
         #[arg(short = 'u', long = "unix-socket")]
         unix_socket: Option<String>,
+
+        /// Also serve static files from the given directory under the specified prefix
+        #[arg(short = 'w', long)]
+        www: Option<String>,
+
+        /// Prefix to serve static files under, if static file directory is specified
+        #[arg(short = 'P', long = "www-prefix", default_value = commands::proxy::DEFAULT_STATIC_PREFIX)]
+        www_prefix: String,
     },
 
     /// Auto-scale a deployment, replica set, stateful set, or replication controller
@@ -3613,8 +3621,13 @@ async fn main() -> Result<()> {
             disable_filter,
             api_prefix,
             unix_socket,
+            www,
+            www_prefix,
         } => {
             commands::proxy::validate(port, unix_socket.as_deref())?;
+            if let Some(warning) = www.as_deref().and_then(commands::proxy::static_dir_warning) {
+                eprintln!("{warning}");
+            }
             let on_unix_socket = unix_socket.as_deref().is_some_and(|s| !s.is_empty());
             let proxy_config = commands::proxy::ProxyConfig {
                 address,
@@ -3624,6 +3637,8 @@ async fn main() -> Result<()> {
                 skip_tls_verify: resolved.cluster.insecure_skip_tls_verify,
                 api_prefix,
                 unix_socket,
+                static_dir: www,
+                static_prefix: www_prefix,
             };
             // proxy.go `Complete` (:166-182): --disable-filter drops the
             // filter (with a warning); otherwise it is built from the flags

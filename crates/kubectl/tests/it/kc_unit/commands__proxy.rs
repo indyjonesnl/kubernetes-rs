@@ -26,6 +26,8 @@ mod tests {
             api_server: "https://localhost:6443".to_string(),
             token: Some("test-token".to_string()),
             skip_tls_verify: true,
+            static_dir: None,
+            static_prefix: "/static/".to_string(),
             api_prefix: "/".to_string(),
             unix_socket: None,
         };
@@ -90,6 +92,8 @@ mod tests {
             api_server: "https://localhost:6443".to_string(),
             token: None,
             skip_tls_verify: false,
+            static_dir: None,
+            static_prefix: "/static/".to_string(),
             api_prefix: "/".to_string(),
             unix_socket: None,
         };
@@ -122,6 +126,8 @@ mod tests {
             api_server: "https://localhost:6443".to_string(),
             token: None,
             skip_tls_verify: false,
+            static_dir: None,
+            static_prefix: "/static/".to_string(),
             api_prefix: "/".to_string(),
             unix_socket: None,
         };
@@ -138,6 +144,8 @@ mod tests {
             api_server: "https://localhost:6443".to_string(),
             token: None,
             skip_tls_verify: false,
+            static_dir: None,
+            static_prefix: "/static/".to_string(),
             api_prefix: "/".to_string(),
             unix_socket: None,
         };
@@ -164,6 +172,8 @@ mod tests {
             api_server: "https://localhost:6443".to_string(),
             token: Some("my-secret-token".to_string()),
             skip_tls_verify: true,
+            static_dir: None,
+            static_prefix: "/static/".to_string(),
             api_prefix: "/".to_string(),
             unix_socket: None,
         };
@@ -187,6 +197,8 @@ mod tests {
             api_server: "https://localhost:6443".to_string(),
             token: None,
             skip_tls_verify: false,
+            static_dir: None,
+            static_prefix: "/static/".to_string(),
             api_prefix: "/".to_string(),
             unix_socket: None,
         };
@@ -199,6 +211,8 @@ mod tests {
             api_server: "https://localhost:6443".to_string(),
             token: None,
             skip_tls_verify: false,
+            static_dir: None,
+            static_prefix: "/static/".to_string(),
             api_prefix: "/".to_string(),
             unix_socket: None,
         };
@@ -337,6 +351,8 @@ mod proxy_filter {
             api_server: "http://127.0.0.1:1".to_string(),
             token: None,
             skip_tls_verify: false,
+            static_dir: None,
+            static_prefix: "/static/".to_string(),
             api_prefix: "/".to_string(),
             unix_socket: None,
         };
@@ -441,6 +457,8 @@ mod proxy_flag_filters {
             api_server: "http://127.0.0.1:1".to_string(),
             token: None,
             skip_tls_verify: false,
+            static_dir: None,
+            static_prefix: "/static/".to_string(),
             api_prefix: "/".to_string(),
             unix_socket: None,
         };

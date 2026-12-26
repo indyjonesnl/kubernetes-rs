@@ -2,40 +2,63 @@
 //! `checkErr` / `StandardErrorMessage`, release-1.35): the line kubectl prints
 //! for the error a command returns.
 
+use crate::resource_builder::Aggregate;
 use kubernetes_rs_client::api_status::ApiStatusError;
 
 /// The message for `err`, without the trailing newline.
 pub fn message(err: &anyhow::Error) -> String {
+    // `utilerrors.Aggregate`: `MultipleErrors(\`\`, err.Errors())`, one line
+    // per error.
+    if let Some(Aggregate(errs)) = err
+        .chain()
+        .next()
+        .and_then(|e| e.downcast_ref::<Aggregate>())
+    {
+        return errs
+            .iter()
+            .map(message_for_error)
+            .collect::<Vec<_>>()
+            .join("\n");
+    }
+    standard_error_message(err).unwrap_or_else(|| {
+        // `%v` of a wrapped error holds every cause.
+        let message = format!("{err:#}");
+        if rendered(&message) {
+            message
+        } else {
+            format!("error: {message}")
+        }
+    })
+}
+
+/// `messageForError`: unlike `checkErr` it adds no `error: `.
+fn message_for_error(err: &anyhow::Error) -> String {
+    standard_error_message(err).unwrap_or_else(|| format!("{err:#}"))
+}
+
+/// `StandardErrorMessage`: a server status or a failed connection.
+fn standard_error_message(err: &anyhow::Error) -> Option<String> {
     // The status itself, not one somebody wrapped.
     if let Some(status) = err
         .chain()
         .next()
         .and_then(|e| e.downcast_ref::<ApiStatusError>())
     {
-        if !rendered(&status.message) {
-            let message = &status.message;
-            return match status.reason.as_str() {
-                "Unauthorized" => format!("error: You must be logged in to the server ({message})"),
-                "" => format!("Error from server: {message}"),
-                reason => format!("Error from server ({reason}): {message}"),
-            };
+        let message = &status.message;
+        if rendered(message) {
+            return Some(message.clone());
         }
+        return Some(match status.reason.as_str() {
+            "Unauthorized" => format!("error: You must be logged in to the server ({message})"),
+            "" => format!("Error from server: {message}"),
+            reason => format!("Error from server ({reason}): {message}"),
+        });
     }
     // `*url.Error`: the request never got an answer.
-    if let Some(e) = err
-        .chain()
+    err.chain()
         .find_map(|e| e.downcast_ref::<reqwest::Error>())
         .filter(|e| e.is_connect() || e.is_request() || e.is_timeout())
-    {
-        return connection_message(e);
-    }
-    // `%v` of a wrapped error holds every cause.
-    let message = format!("{err:#}");
-    if rendered(&message) {
-        message
-    } else {
-        format!("error: {message}")
-    }
+        .map(connection_message)
 }
 
 /// Already in the form `checkErr` prints: the client renders a server status

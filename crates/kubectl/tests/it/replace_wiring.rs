@@ -15,6 +15,7 @@ use kubernetes_rs_kubectl::commands::delete::CascadeStrategy;
 use kubernetes_rs_kubectl::commands::replace::{
     execute_str, validate_options, validate_raw, ReplaceOptions,
 };
+use kubernetes_rs_kubectl::resource_builder::Aggregate;
 use serde_json::{json, Value};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -269,9 +270,12 @@ async fn server_dry_run_failure_is_reported_and_not_printed() {
         ..opts()
     };
     let (r, out) = run(&m, POD, &o).await;
-    let err = r.unwrap_err().to_string();
-    assert!(err.contains("error when replacing \"pod.yaml\""), "{err}");
-    assert!(err.contains("is invalid"), "{err}");
+    let err = r.unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "Error from server (Invalid): error when replacing \"pod.yaml\": Pod \"p\" is invalid"
+    );
+    assert!(kubernetes_rs_client::api_status::is_invalid(&err));
     assert!(out.is_empty());
 }
 
@@ -990,6 +994,33 @@ fn manifests(files: &[(&str, &str)]) -> tempfile::TempDir {
         std::fs::write(path, text).unwrap();
     }
     dir
+}
+
+/// Several errors stay an aggregate of statuses: `MultipleErrors` prints one
+/// line each (cmd/util/helpers.go `checkErr`).
+#[tokio::test]
+async fn several_server_errors_print_one_line_each() {
+    let m = start(Arc::new(|_, _, _| {
+        (409, status(409, "Conflict", "the object has been modified"))
+    }))
+    .await;
+    let dir = manifests(&[("p.yaml", &format!("{POD}---\n{POD_Q}"))]);
+    let file = dir.path().join("p.yaml");
+    let file = file.to_str().unwrap();
+    let (ok, stdout, stderr) = kubectl(&m, &["replace", "-f", file, "--validate=false"]).await;
+    assert!(!ok, "{stdout}{stderr}");
+    let line = format!(
+        "Error from server (Conflict): error when replacing \"{file}\": the object has been modified\n"
+    );
+    assert_eq!(stderr, format!("{line}{line}"));
+
+    let (r, _) = run(&m, &format!("{POD}---\n{POD_Q}"), &opts()).await;
+    let err = r.unwrap_err();
+    let Aggregate(errs) = err.downcast_ref::<Aggregate>().expect("an aggregate");
+    assert_eq!(errs.len(), 2);
+    assert!(errs
+        .iter()
+        .all(kubernetes_rs_client::api_status::is_conflict));
 }
 
 /// `-f` repeats and `-R` descends (`DeleteFlags.AddFlags`); `-o name` is the

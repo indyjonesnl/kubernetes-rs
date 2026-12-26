@@ -8,7 +8,9 @@ use crate::commands::create_sources::{self, go_marshal, DataSources};
 use crate::commands::patch::print_object;
 use crate::discovery::RestMapper;
 use crate::record::Recorder;
-use crate::resource_builder::{aggregate, check_selection, file_target, Selection};
+use crate::resource_builder::{
+    add_source_to_err, aggregate, check_selection, file_target, Selection,
+};
 use crate::types::{CreateCommands, CreateFlags, SecretCommands, ServiceCommands};
 use crate::validation::Validator;
 use anyhow::{anyhow, Context, Result};
@@ -1593,7 +1595,7 @@ pub async fn execute(client: &ApiClient, a: &CreateFileArgs, out: &mut dyn Write
                     false,
                 )?;
             }
-            Err(e) => errs.push(anyhow!("error when creating \"{source}\": {e}")),
+            Err(e) => errs.push(add_source_to_err("creating", &source, e)),
         }
     }
     if count == 0 && errs.is_empty() {

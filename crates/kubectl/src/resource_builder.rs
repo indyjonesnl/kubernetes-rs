@@ -6,6 +6,7 @@
 use crate::discovery::{ResourceMapping, RestMapper};
 use crate::ops::{label_selector_query, list_value, value_name, value_namespace};
 use anyhow::{anyhow, bail, Result};
+use kubernetes_rs_client::api_status::ApiStatusError;
 use kubernetes_rs_client::http::ApiClient;
 use serde_json::Value;
 
@@ -50,18 +51,36 @@ pub struct Target {
     pub object: Option<Value>,
 }
 
-/// `utilerrors.NewAggregate`: one error is itself, several render as `[a, b]`.
+/// `utilerrors.Aggregate` (apimachinery/pkg/util/errors/errors.go): several
+/// errors, each still itself, so that `CheckErr` sees its status.
+#[derive(Debug)]
+pub struct Aggregate(pub Vec<anyhow::Error>);
+
+/// `aggregate.Error()`: equal messages once, brackets around several.
+impl std::fmt::Display for Aggregate {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut seen: Vec<String> = Vec::new();
+        for message in self.0.iter().map(|e| format!("{e:#}")) {
+            if !seen.contains(&message) {
+                seen.push(message);
+            }
+        }
+        match seen.as_slice() {
+            [one] => f.write_str(one),
+            several => write!(f, "[{}]", several.join(", ")),
+        }
+    }
+}
+
+impl std::error::Error for Aggregate {}
+
+/// `utilerrors.NewAggregate`, with the unwrapping of an aggregate of one that
+/// `CheckErr` does.
 pub fn aggregate(mut errs: Vec<anyhow::Error>) -> Option<anyhow::Error> {
     match errs.len() {
         0 => None,
         1 => errs.pop(),
-        _ => Some(anyhow!(
-            "[{}]",
-            errs.iter()
-                .map(|e| e.to_string())
-                .collect::<Vec<_>>()
-                .join(", ")
-        )),
+        _ => Some(Aggregate(errs).into()),
     }
 }
 
@@ -355,4 +374,29 @@ async fn version_serves_kind(client: &ApiClient, group: &str, version: &str, kin
             }),
         Err(_) => false,
     }
+}
+
+/// `cmdutil.AddSourceToErr` (cmd/util/helpers.go): a server status stays a
+/// status, with the source named in its message.
+pub fn add_source_to_err(verb: &str, source: &str, err: anyhow::Error) -> anyhow::Error {
+    if source.is_empty() {
+        return err;
+    }
+    let context = format!("error when {verb} \"{source}\"");
+    let mut status = match err.downcast::<ApiStatusError>() {
+        Ok(status) => status,
+        Err(err) => return anyhow!("{context}: {err:#}"),
+    };
+    // The client has already put `StandardErrorMessage`'s text around
+    // `Status.Message`.
+    let prefix = match status.reason.as_str() {
+        "Unauthorized" => "error: You must be logged in to the server (".to_string(),
+        "" => "Error from server: ".to_string(),
+        reason => format!("Error from server ({reason}): "),
+    };
+    status.message = match status.message.strip_prefix(&prefix) {
+        Some(message) => format!("{prefix}{context}: {message}"),
+        None => format!("{context}: {}", status.message),
+    };
+    status.into()
 }

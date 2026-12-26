@@ -45,7 +45,11 @@ fn spawn_server() -> (String, Posts) {
                         "kind": "APIGroupDiscoveryList", "items": items})
                     .to_string()
                 };
-                let response = if method == "POST" {
+                let mut code = "200 OK";
+                let response = if method == "POST" && body.contains(r#""name":"taken""#) {
+                    code = "409 Conflict";
+                    r#"{"kind":"Status","apiVersion":"v1","status":"Failure","message":"configmaps \"taken\" already exists","reason":"AlreadyExists","code":409}"#.to_string()
+                } else if method == "POST" {
                     seen.lock().unwrap().push((target, body.clone()));
                     body
                 } else if let Some(document) = crate::openapi_mock::openapi(&target) {
@@ -64,7 +68,7 @@ fn spawn_server() -> (String, Posts) {
                 let mut sock = reader.into_inner();
                 let _ = write!(
                     sock,
-                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{response}",
+                    "HTTP/1.1 {code}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{response}",
                     response.len()
                 );
             });
@@ -113,6 +117,19 @@ fn edit_creates_the_edited_object() {
     let object: Value = serde_json::from_str(&sent[0].1).unwrap();
     assert_eq!(object["data"]["k"], "new");
     assert_eq!(object["metadata"]["namespace"], "default");
+}
+
+/// `RunEditOnCreate`'s visitor: `AddSourceToErr("creating", ..)`.
+#[test]
+fn edit_keeps_the_server_status_of_a_failed_create() {
+    let manifest = MANIFEST.replace("name: c", "name: taken");
+    let (out, _) = create_from(&manifest, "sed -i s/old/new/", &["--edit"]);
+    assert!(!out.status.success());
+    let err = text(&out.stderr);
+    assert!(
+        err.contains("Error from server (AlreadyExists): error when creating \""),
+        "{err}"
+    );
 }
 
 #[test]

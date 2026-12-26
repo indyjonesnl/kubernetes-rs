@@ -294,3 +294,61 @@ mod tests {
         assert_eq!(out["spec"]["size"], 1, "{out}");
     }
 }
+
+mod atomic {
+    use super::__parent::*;
+    use kubernetes_rs_common::fieldmanager::schema::Type;
+    use kubernetes_rs_common::fieldmanager::versionconverter::*;
+    use kubernetes_rs_common::fieldmanager::ResetFields;
+    use serde_json::json;
+
+    struct Retype;
+
+    impl ObjectConvertor for Retype {
+        fn convert_to_version(&self, obj: &Value, gv: &str) -> Result<Value, ConvertError> {
+            let mut out = obj.clone();
+            out["apiVersion"] = json!(gv);
+            Ok(out)
+        }
+    }
+
+    /// Re-applying with a converter (every custom resource) prunes and then adds
+    /// back what is owned (merge/update.go `prune`, `addBackOwnedItems`): an
+    /// atomic value is one field, so it comes back whole.
+    fn reapply_keeps(spec_schema: Value, spec: Value) {
+        let definitions = json!({"Foo": {"type": "object", "properties": {"spec": spec_schema}}});
+        let schema = Type::from_openapi(definitions.as_object().unwrap(), "Foo").unwrap();
+        let converter = VersionConverter::new(Arc::new(Retype), API_VERSION_INTERNAL);
+        let fm = FieldManager::new("example.io/v1", None, ResetFields::new())
+            .with_converter(Some(Arc::new(converter)))
+            .with_schema(Some(Arc::new(schema)));
+        let config = json!({"apiVersion": "example.io/v1", "kind": "Foo", "spec": spec});
+
+        let first = fm.apply_value(None, &config, "m", false).unwrap();
+        let second = fm.apply_value(Some(&first), &config, "m", false).unwrap();
+
+        assert_eq!(second["spec"], spec);
+    }
+
+    #[test]
+    fn an_atomic_object_is_added_back_whole() {
+        reapply_keeps(
+            json!({"type": "object", "properties": {"ref": {
+                "type": "object", "x-kubernetes-map-type": "atomic",
+                "properties": {"name": {"type": "string"}}}}}),
+            json!({"ref": {"name": "a"}}),
+        );
+    }
+
+    #[test]
+    fn an_atomic_list_item_is_added_back_whole() {
+        reapply_keeps(
+            json!({"type": "object", "properties": {"refs": {
+                "type": "array", "x-kubernetes-list-type": "map",
+                "x-kubernetes-list-map-keys": ["name"],
+                "items": {"type": "object", "x-kubernetes-map-type": "atomic",
+                    "properties": {"name": {"type": "string"}, "uid": {"type": "string"}}}}}}),
+            json!({"refs": [{"name": "a", "uid": "1"}]}),
+        );
+    }
+}

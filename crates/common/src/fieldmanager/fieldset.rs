@@ -1008,6 +1008,15 @@ impl Fields {
     }
 
     /// `TypedValue.Compare`: `self` is the old object.
+    /// The paths whose value is one field: scalars and atomic values.
+    pub(crate) fn leaf_set(&self) -> Set {
+        let mut set = Set::new();
+        for path in self.leaves.keys() {
+            set.insert(path);
+        }
+        set
+    }
+
     pub fn compare(&self, new: &Fields) -> Comparison {
         let mut modified = Set::new();
         for (path, old_value) in &self.leaves {

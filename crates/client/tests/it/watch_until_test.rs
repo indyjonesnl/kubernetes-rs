@@ -111,7 +111,7 @@ async fn until_delivers_error_event_to_condition() {
         retry_after_seconds: None,
         causes: vec![],
         cause_messages: vec![],
-        cause_fields: None,
+        details: None,
     };
     tx.send(Err(status)).await.unwrap();
     let c: ConditionFunc<u32> = Box::new(|e| match e {

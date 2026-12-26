@@ -49,7 +49,7 @@ fn expired() -> anyhow::Error {
         retry_after_seconds: None,
         causes: vec![],
         cause_messages: Vec::new(),
-        cause_fields: None,
+        details: None,
     }
     .into()
 }

@@ -7,6 +7,16 @@ use kubernetes_rs_client::api_status::ApiStatusError;
 
 /// The message for `err`, without the trailing newline.
 pub fn message(err: &anyhow::Error) -> String {
+    // `isInvalidReasonStatusError`: only the status itself, and only here;
+    // `messageForError` prints it as any other status.
+    if let Some(status) = err
+        .chain()
+        .next()
+        .and_then(|e| e.downcast_ref::<ApiStatusError>())
+        .filter(|s| s.reason == "Invalid")
+    {
+        return invalid_message(status);
+    }
     // `utilerrors.Aggregate`: `MultipleErrors(\`\`, err.Errors())`, one line
     // per error.
     if let Some(Aggregate(errs)) = err
@@ -59,6 +69,44 @@ fn standard_error_message(err: &anyhow::Error) -> Option<String> {
         .find_map(|e| e.downcast_ref::<reqwest::Error>())
         .filter(|e| e.is_connect() || e.is_request() || e.is_timeout())
         .map(connection_message)
+}
+
+/// The `isInvalidReasonStatusError` case of `checkErr`.
+fn invalid_message(status: &ApiStatusError) -> String {
+    // The client has already put `StandardErrorMessage`'s prefix on it.
+    let message = status
+        .message
+        .strip_prefix("Error from server (Invalid): ")
+        .unwrap_or(&status.message);
+    let mut s = "The request is invalid".to_string();
+    // `Details == nil`: the client sets `retry_after_seconds` from the presence
+    // of `details` itself (`Some(0)` when it names no delay).
+    if status.retry_after_seconds.is_none() {
+        if !message.is_empty() {
+            s = format!("{s}: {message}");
+        }
+        return s;
+    }
+    let details = status.details.as_deref();
+    if let Some(d) = details.filter(|d| !d.kind.is_empty() || !d.name.is_empty()) {
+        s = format!("The {} {:?} is invalid", d.kind, d.name);
+    } else if !message.is_empty() && status.causes.is_empty() {
+        s = format!("{s}: {message}");
+    }
+    // `statusCausesToAggrError`, then `MultilineError`.
+    let mut causes: Vec<String> = Vec::new();
+    for (i, cause) in status.cause_messages.iter().enumerate() {
+        let field = details.and_then(|d| d.cause_fields.get(i));
+        let line = format!("{}: {cause}", field.map_or("", String::as_str));
+        if !causes.contains(&line) {
+            causes.push(line);
+        }
+    }
+    match causes.as_slice() {
+        [] => s,
+        [cause] => format!("{s}: {cause}"),
+        _ => format!("{s}: \n* {}", causes.join("\n* ")),
+    }
 }
 
 /// Already in the form `checkErr` prints: the client renders a server status

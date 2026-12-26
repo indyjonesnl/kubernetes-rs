@@ -1369,6 +1369,10 @@ pub fn build_router_with_lifecycle(
             get(handlers::discovery::get_storagemigration_v1beta1_resources),
         )
         .route(
+            "/apis/internal.apiserver.k8s.io/v1alpha1",
+            get(handlers::discovery::get_internal_apiserver_v1alpha1_resources),
+        )
+        .route(
             "/apis/discovery.k8s.io/v1",
             get(handlers::discovery::get_discovery_v1_resources),
         )

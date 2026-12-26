@@ -36,6 +36,7 @@ use kubernetes_rs_common::resources::{
 };
 use kubernetes_rs_common::types::{LabelSelector, OwnerReference, Phase, Selector};
 use kubernetes_rs_common::Error;
+use kubernetes_rs_controller_core::resync_period;
 use kubernetes_rs_storage::{
     build_key, build_prefix, extract_key, EventRecorder, ScaleResource, Storage, WatchEvent,
     WorkQueue,
@@ -64,10 +65,31 @@ use kubernetes_rs_common::podutil::is_pod_ready;
 /// `v1.PodReasonTerminationByKubelet`.
 const POD_REASON_TERMINATION_BY_KUBELET: &str = "TerminationByKubelet";
 
-/// Safety-net full resync. Upstream relies on informer relists; this
-/// storage-watch controller keeps a periodic enqueue (as its siblings do)
-/// because a dropped watch event would otherwise leave a budget stale.
-const RESYNC_INTERVAL: StdDuration = StdDuration::from_secs(30);
+/// Delay before the watches are re-established and relisted after a failed
+/// watch, list or PodDisruptionBudget lookup.
+const RETRY_INTERVAL: StdDuration = StdDuration::from_secs(5);
+
+/// Why a `trySync` failed.
+enum SyncError {
+    /// A read upstream serves from a lister, which cannot fail there.
+    Lister(Error),
+    /// An error upstream's `trySync` can return.
+    Other(Error),
+}
+
+impl From<Error> for SyncError {
+    fn from(e: Error) -> Self {
+        Self::Other(e)
+    }
+}
+
+impl std::fmt::Display for SyncError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Lister(e) | Self::Other(e) => e.fmt(f),
+        }
+    }
+}
 
 /// `controllerAndScale` (`disruption.go:130-134`): a controller UID and its scale.
 struct ControllerAndScale {
@@ -106,14 +128,12 @@ impl<S: Storage + 'static> PodDisruptionBudgetController<S> {
         tokio::spawn(async move { recheck_self.recheck_worker().await });
 
         loop {
-            self.enqueue_all().await;
-
             let pdb_prefix = build_prefix("poddisruptionbudgets", None);
             let mut pdb_watch = match self.storage.watch(&pdb_prefix).await {
                 Ok(w) => w,
                 Err(e) => {
                     error!("Failed to establish PDB watch: {}, retrying", e);
-                    tokio::time::sleep(RESYNC_INTERVAL).await;
+                    tokio::time::sleep(RETRY_INTERVAL).await;
                     continue;
                 }
             };
@@ -122,12 +142,23 @@ impl<S: Storage + 'static> PodDisruptionBudgetController<S> {
                 Ok(w) => w,
                 Err(e) => {
                     error!("Failed to establish pod watch: {}, retrying", e);
-                    tokio::time::sleep(RESYNC_INTERVAL).await;
+                    tokio::time::sleep(RETRY_INTERVAL).await;
                     continue;
                 }
             };
 
-            let mut resync = tokio::time::interval(RESYNC_INTERVAL);
+            // Listed once the watches are established, so nothing written in
+            // between is missed (the reflector's list-then-watch).
+            if let Err(e) = self.enqueue_all().await {
+                error!("Failed to list poddisruptionbudgets: {}, retrying", e);
+                tokio::time::sleep(RETRY_INTERVAL).await;
+                continue;
+            }
+
+            // Informer resync only (`ResyncPeriod`,
+            // cmd/kube-controller-manager/app/controllermanager.go). Every
+            // budget a resynced pod could enqueue is in this list.
+            let mut resync = tokio::time::interval(resync_period());
             resync.tick().await;
 
             let mut watch_broken = false;
@@ -150,7 +181,15 @@ impl<S: Storage + 'static> PodDisruptionBudgetController<S> {
                         }
                     },
                     event = pod_watch.next() => match event {
-                        Some(Ok(ev)) => self.enqueue_pdb_for_pod_event(&ev).await,
+                        Some(Ok(ev)) => {
+                            // The relist enqueues the budget this event
+                            // could not name.
+                            if let Err(e) = self.enqueue_pdb_for_pod_event(&ev).await {
+                                warn!("Failed to find the PDB of a pod: {}, relisting", e);
+                                tokio::time::sleep(RETRY_INTERVAL).await;
+                                watch_broken = true;
+                            }
+                        }
                         Some(Err(e)) => {
                             warn!("Pod watch error: {}, reconnecting", e);
                             watch_broken = true;
@@ -160,7 +199,8 @@ impl<S: Storage + 'static> PodDisruptionBudgetController<S> {
                             watch_broken = true;
                         }
                     },
-                    _ = resync.tick() => self.enqueue_all().await,
+                    // A failed list relists.
+                    _ = resync.tick() => watch_broken = self.enqueue_all().await.is_err(),
                 }
             }
         }
@@ -190,35 +230,35 @@ impl<S: Storage + 'static> PodDisruptionBudgetController<S> {
         }
     }
 
-    async fn enqueue_all(&self) {
-        match self
+    async fn enqueue_all(&self) -> kubernetes_rs_common::Result<()> {
+        let items: Vec<PodDisruptionBudget> = self
             .storage
-            .list::<PodDisruptionBudget>(&build_prefix("poddisruptionbudgets", None))
-            .await
-        {
-            Ok(items) => {
-                for pdb in &items {
-                    self.queue.add(pdb_key(pdb)).await;
-                }
-            }
-            Err(e) => error!("Failed to list poddisruptionbudgets for enqueue: {}", e),
+            .list(&build_prefix("poddisruptionbudgets", None))
+            .await?;
+        for pdb in &items {
+            self.queue.add(pdb_key(pdb)).await;
         }
+        Ok(())
     }
 
     /// `addPod` / `updatePod` / `deletePod` (`disruption.go:522-575`): find the
     /// PDB a pod belongs to and enqueue it. The pod comes from the event value
     /// (the previous pod, for a delete), as upstream's `deletePod` reads the
     /// tombstone.
-    async fn enqueue_pdb_for_pod_event(&self, event: &WatchEvent) {
+    async fn enqueue_pdb_for_pod_event(
+        &self,
+        event: &WatchEvent,
+    ) -> kubernetes_rs_common::Result<()> {
         let value = match event {
             WatchEvent::Added(_, v) | WatchEvent::Modified(_, v) | WatchEvent::Deleted(_, v) => v,
         };
         let Ok(pod) = serde_json::from_str::<Pod>(value) else {
-            return;
+            return Ok(());
         };
-        if let Some(pdb) = self.get_pdb_for_pod(&pod).await {
+        if let Some(pdb) = self.get_pdb_for_pod(&pod).await? {
             self.queue.add(pdb_key(&pdb)).await;
         }
+        Ok(())
     }
 
     /// `enqueuePdbForRecheck` (`disruption.go:590`).
@@ -233,20 +273,22 @@ impl<S: Storage + 'static> PodDisruptionBudgetController<S> {
     /// (`client-go/listers/policy/v1/poddisruptionbudget_expansion.go:39`): the
     /// PDBs in the pod's namespace whose selector matches it, the first chosen
     /// when several do (with a `MultiplePodDisruptionBudgets` warning).
-    async fn get_pdb_for_pod(&self, pod: &Pod) -> Option<PodDisruptionBudget> {
+    async fn get_pdb_for_pod(
+        &self,
+        pod: &Pod,
+    ) -> kubernetes_rs_common::Result<Option<PodDisruptionBudget>> {
         let ns = pod.metadata.namespace.as_deref().unwrap_or("default");
         let pdbs: Vec<PodDisruptionBudget> = self
             .storage
             .list(&build_prefix("poddisruptionbudgets", Some(ns)))
-            .await
-            .ok()?;
+            .await?;
         let mut matching: Vec<PodDisruptionBudget> = pdbs
             .into_iter()
             // An invalid selector "does not match the pod" in the lister.
             .filter(|pdb| matches!(pdb_selector_matches(pdb, pod), Ok(true)))
             .collect();
         if matching.is_empty() {
-            return None;
+            return Ok(None);
         }
         matching.sort_by(|a, b| a.metadata.name.cmp(&b.metadata.name));
         if matching.len() > 1 {
@@ -263,23 +305,24 @@ impl<S: Storage + 'static> PodDisruptionBudgetController<S> {
             )
             .await;
         }
-        Some(matching.swap_remove(0))
+        Ok(Some(matching.swap_remove(0)))
     }
 
     /// `getPodsForPdb` (`disruption.go:631`): `LabelSelectorAsSelector` then a
     /// namespace-scoped list. A `nil` selector is `labels.Nothing()`, an empty
     /// one `labels.Everything()` (`apimachinery/.../meta/v1/helpers.go:37-43`).
-    async fn get_pods_for_pdb(
-        &self,
-        pdb: &PodDisruptionBudget,
-    ) -> kubernetes_rs_common::Result<Vec<Pod>> {
+    async fn get_pods_for_pdb(&self, pdb: &PodDisruptionBudget) -> Result<Vec<Pod>, SyncError> {
         let selector = pdb_selector(pdb).map_err(Error::InvalidResource)?;
         let ns = pdb.metadata.namespace.as_deref().unwrap_or("default");
         // The v1beta1 compat rule: an empty selector selects no pods.
         if selector.is_everything() && pdb.type_meta.api_version == "policy/v1beta1" {
             return Ok(Vec::new());
         }
-        let pods: Vec<Pod> = self.storage.list(&build_prefix("pods", Some(ns))).await?;
+        let pods: Vec<Pod> = self
+            .storage
+            .list(&build_prefix("pods", Some(ns)))
+            .await
+            .map_err(SyncError::Lister)?;
         Ok(pods
             .into_iter()
             .filter(|p| selector.matches(p.metadata.labels.as_ref()))
@@ -311,10 +354,17 @@ impl<S: Storage + 'static> PodDisruptionBudgetController<S> {
 
         match self.try_sync(&pdb, now).await {
             Ok(()) => Ok(()),
+            // Fail safe as for any error, but keep the key: upstream has no
+            // such failure to give up on.
+            Err(SyncError::Lister(e)) => {
+                error!("Failed to sync PDB {key}: {e}");
+                self.fail_safe(&pdb, &e).await?;
+                Err(e)
+            }
             // "If the reason for failure was a conflict, then allow this PDB
             // update to be requeued without triggering the failSafe logic."
-            Err(e @ Error::Conflict(_)) => Err(e),
-            Err(e) => {
+            Err(SyncError::Other(e @ Error::Conflict(_))) => Err(e),
+            Err(SyncError::Other(e)) => {
                 error!("Failed to sync PDB {key}: {e}");
                 self.fail_safe(&pdb, &e).await
             }
@@ -326,7 +376,7 @@ impl<S: Storage + 'static> PodDisruptionBudgetController<S> {
         &self,
         pdb: &PodDisruptionBudget,
         now: DateTime<Utc>,
-    ) -> kubernetes_rs_common::Result<()> {
+    ) -> Result<(), SyncError> {
         let pods = match self.get_pods_for_pdb(pdb).await {
             Ok(p) => p,
             Err(e) => {
@@ -405,7 +455,7 @@ impl<S: Storage + 'static> PodDisruptionBudgetController<S> {
         &self,
         pdb: &PodDisruptionBudget,
         pods: &[Pod],
-    ) -> kubernetes_rs_common::Result<(i32, i32, Vec<String>)> {
+    ) -> Result<(i32, i32, Vec<String>), SyncError> {
         let mut expected_count = 0;
         let mut desired_healthy = 0;
         let mut unmanaged_pods = Vec::new();
@@ -438,10 +488,7 @@ impl<S: Storage + 'static> PodDisruptionBudgetController<S> {
     /// where `C` is the set of controllers of the selected pods. Pods without a
     /// controller are collected as unmanaged rather than failing the sync; a
     /// controller no finder recognises is an error.
-    async fn get_expected_scale(
-        &self,
-        pods: &[Pod],
-    ) -> kubernetes_rs_common::Result<(i32, Vec<String>)> {
+    async fn get_expected_scale(&self, pods: &[Pod]) -> Result<(i32, Vec<String>), SyncError> {
         let mut controller_scale: HashMap<String, i32> = HashMap::new();
         let mut unmanaged_pods = Vec::new();
 
@@ -467,7 +514,8 @@ impl<S: Storage + 'static> PodDisruptionBudgetController<S> {
                     return Err(Error::InvalidResource(format!(
                         "found no controllers for pod {:?}",
                         pod.metadata.name
-                    )));
+                    ))
+                    .into());
                 }
             }
         }
@@ -479,7 +527,7 @@ impl<S: Storage + 'static> PodDisruptionBudgetController<S> {
         &self,
         controller_ref: &OwnerReference,
         namespace: &str,
-    ) -> kubernetes_rs_common::Result<Option<ControllerAndScale>> {
+    ) -> Result<Option<ControllerAndScale>, SyncError> {
         if let Some(c) = self
             .get_pod_replication_controller(controller_ref, namespace)
             .await?
@@ -495,7 +543,7 @@ impl<S: Storage + 'static> PodDisruptionBudgetController<S> {
         if let Some(c) = self.get_pod_stateful_set(controller_ref, namespace).await? {
             return Ok(Some(c));
         }
-        self.get_scale_controller(controller_ref, namespace).await
+        Ok(self.get_scale_controller(controller_ref, namespace).await?)
     }
 
     /// Fetch a workload by name as JSON. `Ok(None)` is upstream's
@@ -505,11 +553,16 @@ impl<S: Storage + 'static> PodDisruptionBudgetController<S> {
         resource: &str,
         namespace: &str,
         name: &str,
-    ) -> Option<serde_json::Value> {
-        self.storage
+    ) -> Result<Option<serde_json::Value>, SyncError> {
+        match self
+            .storage
             .get(&build_key(resource, Some(namespace), name))
             .await
-            .ok()
+        {
+            Ok(workload) => Ok(Some(workload)),
+            Err(Error::NotFound(_)) => Ok(None),
+            Err(e) => Err(SyncError::Lister(e)),
+        }
     }
 
     /// `getPodReplicaSet` (`disruption.go:245`): "finds a replicaset which has
@@ -518,13 +571,13 @@ impl<S: Storage + 'static> PodDisruptionBudgetController<S> {
         &self,
         controller_ref: &OwnerReference,
         namespace: &str,
-    ) -> kubernetes_rs_common::Result<Option<ControllerAndScale>> {
+    ) -> Result<Option<ControllerAndScale>, SyncError> {
         if !verify_group_kind(controller_ref, "ReplicaSet", &["apps", "extensions"])? {
             return Ok(None);
         }
         let Some(rs) = self
             .get_workload("replicasets", namespace, &controller_ref.name)
-            .await
+            .await?
         else {
             return Ok(None);
         };
@@ -548,13 +601,13 @@ impl<S: Storage + 'static> PodDisruptionBudgetController<S> {
         &self,
         controller_ref: &OwnerReference,
         namespace: &str,
-    ) -> kubernetes_rs_common::Result<Option<ControllerAndScale>> {
+    ) -> Result<Option<ControllerAndScale>, SyncError> {
         if !verify_group_kind(controller_ref, "StatefulSet", &["apps"])? {
             return Ok(None);
         }
         let Some(ss) = self
             .get_workload("statefulsets", namespace, &controller_ref.name)
-            .await
+            .await?
         else {
             return Ok(None);
         };
@@ -573,13 +626,13 @@ impl<S: Storage + 'static> PodDisruptionBudgetController<S> {
         &self,
         controller_ref: &OwnerReference,
         namespace: &str,
-    ) -> kubernetes_rs_common::Result<Option<ControllerAndScale>> {
+    ) -> Result<Option<ControllerAndScale>, SyncError> {
         if !verify_group_kind(controller_ref, "ReplicaSet", &["apps", "extensions"])? {
             return Ok(None);
         }
         let Some(rs) = self
             .get_workload("replicasets", namespace, &controller_ref.name)
-            .await
+            .await?
         else {
             return Ok(None);
         };
@@ -594,7 +647,7 @@ impl<S: Storage + 'static> PodDisruptionBudgetController<S> {
         }
         let Some(deployment) = self
             .get_workload("deployments", namespace, &rs_owner.name)
-            .await
+            .await?
         else {
             return Ok(None);
         };
@@ -612,13 +665,13 @@ impl<S: Storage + 'static> PodDisruptionBudgetController<S> {
         &self,
         controller_ref: &OwnerReference,
         namespace: &str,
-    ) -> kubernetes_rs_common::Result<Option<ControllerAndScale>> {
+    ) -> Result<Option<ControllerAndScale>, SyncError> {
         if !verify_group_kind(controller_ref, "ReplicationController", &[""])? {
             return Ok(None);
         }
         let Some(rc) = self
             .get_workload("replicationcontrollers", namespace, &controller_ref.name)
-            .await
+            .await?
         else {
             return Ok(None);
         };
@@ -1231,17 +1284,23 @@ impl<S: Storage + 'static> StalePodDisruptionController<S> {
         tokio::spawn(async move { worker_self.worker(worker_queue).await });
 
         loop {
-            self.enqueue_all(&queue).await;
-
             let mut pod_watch = match self.storage.watch(&build_prefix("pods", None)).await {
                 Ok(w) => w,
                 Err(e) => {
                     error!("stale-pod-disruption: failed to establish pod watch: {e}");
-                    tokio::time::sleep(RESYNC_INTERVAL).await;
+                    tokio::time::sleep(RETRY_INTERVAL).await;
                     continue;
                 }
             };
-            let mut resync = tokio::time::interval(RESYNC_INTERVAL);
+            // Listed once the watch is established, so nothing written in
+            // between is missed.
+            if let Err(e) = self.enqueue_all(&queue).await {
+                error!("stale-pod-disruption: failed to list pods: {e}");
+                tokio::time::sleep(RETRY_INTERVAL).await;
+                continue;
+            }
+            // Informer resync only, as for the budgets.
+            let mut resync = tokio::time::interval(resync_period());
             resync.tick().await;
             loop {
                 tokio::select! {
@@ -1261,21 +1320,23 @@ impl<S: Storage + 'static> StalePodDisruptionController<S> {
                             break;
                         }
                     },
-                    _ = resync.tick() => self.enqueue_all(&queue).await,
+                    _ = resync.tick() => {
+                        if let Err(e) = self.enqueue_all(&queue).await {
+                            error!("stale-pod-disruption: failed to list pods: {e}");
+                            break;
+                        }
+                    }
                 }
             }
         }
     }
 
-    async fn enqueue_all(&self, queue: &WorkQueue) {
-        match self.storage.list::<Pod>(&build_prefix("pods", None)).await {
-            Ok(pods) => {
-                for pod in &pods {
-                    self.enqueue_if_stale(queue, pod).await;
-                }
-            }
-            Err(e) => error!("stale-pod-disruption: failed to list pods: {e}"),
+    async fn enqueue_all(&self, queue: &WorkQueue) -> kubernetes_rs_common::Result<()> {
+        let pods: Vec<Pod> = self.storage.list(&build_prefix("pods", None)).await?;
+        for pod in &pods {
+            self.enqueue_if_stale(queue, pod).await;
         }
+        Ok(())
     }
 
     /// `if has, cleanAfter := dc.nonTerminatingPodHasStaleDisruptionCondition(pod); has {

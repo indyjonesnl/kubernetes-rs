@@ -45,6 +45,7 @@ mod cri_stats_provider;
 mod cri_translate_e2e;
 mod csi_fake;
 mod declared_features;
+mod device_wiring;
 mod devicemanager_endpoint;
 mod devicemanager_manager;
 mod devicemanager_server;

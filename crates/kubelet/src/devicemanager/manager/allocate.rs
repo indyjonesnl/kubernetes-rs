@@ -103,7 +103,7 @@ fn allocate_from<'a>(
 }
 
 impl State {
-    fn view(&self) -> KubeletView {
+    pub(super) fn view(&self) -> KubeletView {
         self.view.lock().unwrap().clone()
     }
 

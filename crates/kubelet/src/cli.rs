@@ -24,6 +24,9 @@ use std::sync::Arc;
 use std::time::Duration;
 use tracing::{info, warn};
 
+/// `pluginwatcherapi.DevicePlugin`.
+const DEVICE_PLUGIN: &str = "DevicePlugin";
+
 /// kubernetes-rs Kubelet — node agent that manages containers.
 ///
 /// ## Eviction flags (upstream parity)
@@ -1665,6 +1668,9 @@ pub async fn run_cli() -> Result<()> {
     kubelet.register_pod_certificate_metrics(&plugin_metrics.registry);
     kubelet.register_admission_metrics(&plugin_metrics.registry);
 
+    // `Kubelet::run` starts it.
+    let device_manager = kubelet.create_device_manager()?;
+
     // Plugin manager (`pkg/kubelet/pluginmanager`): watch
     // `<root>/plugins_registry` for CSI node-driver-registrar sockets and run
     // the registration handshake, which fills the CSI driver store. Upstream
@@ -1722,6 +1728,8 @@ pub async fn run_cli() -> Result<()> {
                 handler = handler.with_node_updater(updater);
             }
             plugin_manager.add_handler(pluginmanager::csi_handler::CSI_PLUGIN, Arc::new(handler));
+            // `GetPluginRegistrationHandlers` (`kubelet.go:1763`).
+            plugin_manager.add_handler(DEVICE_PLUGIN, device_manager.server().get_plugin_handler());
             // The kubelet runs for the life of the process, so the stop
             // channel's sender is parked here and never dropped.
             let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);

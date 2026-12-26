@@ -1105,6 +1105,10 @@ pub struct CriContainerRuntime {
     /// `UserNamespacesSupport` gate is off (`MakeUserNsManager` returns a
     /// manager that does nothing then).
     userns_manager: Option<Arc<crate::userns::UsernsManager>>,
+    /// The container manager's side of `GenerateRunContainerOptions`. Set once
+    /// the kubelet has one, on a runtime that is already shared.
+    pub container_resources:
+        Arc<std::sync::OnceLock<Arc<dyn super::container_resources::ContainerResources>>>,
     /// The termination grace periods of the pod workers
     /// (`podSyncStatus.gracePeriod`), shared with the kubelet: a kill running
     /// here starts over when its pod's period is shortened.
@@ -1260,6 +1264,7 @@ impl CriContainerRuntime {
             pod_cgroup_parent: None,
             image_pull_throttle: None,
             userns_manager: None,
+            container_resources: Arc::default(),
             grace_periods: Arc::default(),
         })
     }
@@ -2962,6 +2967,21 @@ impl CriContainerRuntime {
                 container.name
             )
         })?;
+        // `GenerateRunContainerOptions` (kuberuntime_container.go:345-348): an
+        // error is `ErrCreateContainerConfig`.
+        if let Some(resources) = self.container_resources.get() {
+            let options = resources.get_resources(pod, container).await.map_err(|e| {
+                anyhow::anyhow!(
+                    "CreateContainerConfigError: container {}: {e}",
+                    container.name
+                )
+            })?;
+            if let Some(options) = options {
+                super::container_resources::apply_run_container_options(
+                    &mut cfg, container, options,
+                );
+            }
+        }
         // `determineEffectiveSecurityContext` sets the container's
         // `NamespaceOptions` from `NamespacesForPod` (security_context.go:60-64),
         // the same user namespace the sandbox carries; the runtime rejects a

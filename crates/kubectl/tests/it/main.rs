@@ -118,6 +118,7 @@ mod plugin_binary;
 mod plugin_completion;
 mod plugin_handler;
 mod printers;
+mod proxy_listen;
 mod record_create;
 mod record_edit;
 mod replace_wiring;

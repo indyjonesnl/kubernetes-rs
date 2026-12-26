@@ -4012,6 +4012,7 @@ dependencies = [
  "kubernetes-rs-validation-base",
  "libc",
  "mimalloc",
+ "percent-encoding",
  "rcgen",
  "regex",
  "reqwest",

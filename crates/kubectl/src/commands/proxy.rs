@@ -1,7 +1,12 @@
 use anyhow::{Context, Result};
+use percent_encoding::{percent_decode_str, utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
+use std::borrow::Cow;
 use std::net::SocketAddr;
+use std::os::unix::fs::FileTypeExt;
+use std::path::Path;
 use std::sync::Arc;
-use tokio::net::TcpListener;
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::net::{TcpListener, UnixListener};
 
 use hyper::body::Incoming;
 use hyper::server::conn::http1;
@@ -23,6 +28,23 @@ pub struct ProxyConfig {
     pub token: Option<String>,
     /// Skip TLS verification when connecting to API server
     pub skip_tls_verify: bool,
+    /// Prefix to serve the proxied API under (`--api-prefix`)
+    pub api_prefix: String,
+    /// Unix socket to serve on instead of `address` and `port`
+    pub unix_socket: Option<String>,
+}
+
+/// `defaultAPIPrefix` (kubectl/pkg/cmd/proxy/proxy.go).
+pub const DEFAULT_API_PREFIX: &str = "/";
+/// `defaultPort` (proxy.go).
+pub const DEFAULT_PORT: u16 = 8001;
+
+/// `ProxyOptions.Validate` (proxy.go), the check that fails.
+pub fn validate(port: u16, unix_socket: Option<&str>) -> Result<()> {
+    if port != DEFAULT_PORT && unix_socket.is_some_and(|s| !s.is_empty()) {
+        anyhow::bail!("cannot set --unix-socket and --port at the same time");
+    }
+    Ok(())
 }
 
 /// `DefaultHostAcceptRE` (kubectl/pkg/proxy/proxy_server.go:39).
@@ -117,7 +139,158 @@ impl FilterServer {
     }
 }
 
+/// Go's `path.Clean`, keeping a trailing slash (`cleanPath`,
+/// net/http/server.go).
+fn clean_path(path: &str) -> String {
+    let mut segments: Vec<&str> = Vec::new();
+    for segment in path.split('/') {
+        match segment {
+            "" | "." => {}
+            ".." => {
+                segments.pop();
+            }
+            _ => segments.push(segment),
+        }
+    }
+    let mut cleaned = format!("/{}", segments.join("/"));
+    if path.ends_with('/') && cleaned != "/" {
+        cleaned.push('/');
+    }
+    cleaned
+}
+
+/// Where the mux of `NewServer` sends a request.
+#[derive(Debug, PartialEq)]
+enum Route<'a> {
+    /// 301 to this location.
+    Redirect(String),
+    NotFound,
+    /// The API handler: the path its filter matches (`req.URL.Path`, which is
+    /// unescaped) and the escaped path it proxies.
+    Api {
+        path: String,
+        forward: Cow<'a, str>,
+    },
+}
+
+fn unescape(s: &str) -> Cow<'_, str> {
+    percent_decode_str(s).decode_utf8_lossy()
+}
+
+/// Go's `url.URL.EscapedPath` of a path without a usable `RawPath`
+/// (`shouldEscape` with `encodePath`, net/url/url.go).
+fn escape_path(path: &str) -> String {
+    const ESCAPED: AsciiSet = NON_ALPHANUMERIC
+        .remove(b'-')
+        .remove(b'_')
+        .remove(b'.')
+        .remove(b'~')
+        .remove(b'$')
+        .remove(b'&')
+        .remove(b'+')
+        .remove(b',')
+        .remove(b'/')
+        .remove(b':')
+        .remove(b';')
+        .remove(b'=')
+        .remove(b'@');
+    utf8_percent_encode(path, &ESCAPED).to_string()
+}
+
+/// Go's `pathUnescape` (net/http/pattern.go), which `parsePattern` applies to
+/// each literal segment of a `ServeMux` pattern: a segment with an invalid
+/// escape is taken as written.
+fn pattern_segment(segment: &str) -> Cow<'_, str> {
+    let valid = segment.split('%').skip(1).all(|escape| {
+        escape
+            .get(..2)
+            .is_some_and(|hex| hex.bytes().all(|b| b.is_ascii_hexdigit()))
+    });
+    if valid {
+        unescape(segment)
+    } else {
+        Cow::Borrowed(segment)
+    }
+}
+
+/// What follows `prefix` (which ends in a slash) in the escaped `path`, if its
+/// leading segments are the prefix's: `ServeMux` unescapes each segment of the
+/// pattern and of the path on its own, so `%2F` does not separate two.
+fn after_prefix<'a>(path: &'a str, prefix: &str) -> Option<&'a str> {
+    let mut rest = path;
+    for segment in prefix.split_inclusive('/') {
+        let (head, tail) = rest.split_once('/')?;
+        if unescape(head) != pattern_segment(segment.trim_end_matches('/')) {
+            return None;
+        }
+        rest = tail;
+    }
+    Some(rest)
+}
+
+/// `http.ServeMux` with the one pattern `prefix` (which ends in a slash), then
+/// `stripLeaveSlash` unless the prefix starts with `/api`
+/// (`NewProxyHandler`, proxy_server.go).
+fn route<'a>(method: &str, path: &'a str, prefix: &str) -> Route<'a> {
+    // A CONNECT request's path is not canonicalized.
+    let cleaned = (method != "CONNECT").then(|| clean_path(path));
+    let asked = cleaned.as_deref().unwrap_or(path);
+    if after_prefix(&format!("{asked}/"), prefix) == Some("") {
+        // `matchOrRedirect`: `cleanPath(u.Path) + "/"`, from the request.
+        let location = format!("{}/", clean_path(&unescape(path)));
+        return Route::Redirect(escape_path(&location));
+    }
+    if let Some(cleaned) = cleaned.filter(|c| c != path) {
+        // The redirect's `URL.Path` is the escaped path, so it is escaped
+        // once more.
+        return Route::Redirect(cleaned.replace('%', "%25"));
+    }
+    if after_prefix(path, prefix).is_none() {
+        return Route::NotFound;
+    }
+    // Nothing is stripped, so `RawPath` stays valid and is what is sent.
+    if prefix == "/" || prefix.starts_with("/api") {
+        return Route::Api {
+            path: unescape(path).into_owned(),
+            forward: Cow::Borrowed(path),
+        };
+    }
+    // `stripLeaveSlash` trims the prefix as it was configured, not as the
+    // mux read it, and answers 404 if that trims nothing. It leaves the path
+    // empty for the prefix itself.
+    let decoded = unescape(path);
+    let Some(rest) = decoded.strip_prefix(prefix) else {
+        return Route::NotFound;
+    };
+    let mut stripped = rest.to_string();
+    if !stripped.is_empty() && !stripped.starts_with('/') {
+        stripped.insert(0, '/');
+    }
+    let mut forward = escape_path(&stripped);
+    if forward.is_empty() {
+        forward.push('/');
+    }
+    Route::Api {
+        path: stripped,
+        forward: Cow::Owned(forward),
+    }
+}
+
+/// A response that the proxy makes itself.
+fn reply(status: u16, body: &'static str) -> Response<Full<bytes::Bytes>> {
+    let mut response = Response::new(Full::new(bytes::Bytes::from_static(body.as_bytes())));
+    *response.status_mut() =
+        hyper::StatusCode::from_u16(status).unwrap_or(hyper::StatusCode::INTERNAL_SERVER_ERROR);
+    response.headers_mut().insert(
+        hyper::header::CONTENT_TYPE,
+        hyper::header::HeaderValue::from_static("text/plain; charset=utf-8"),
+    );
+    response
+}
+
 struct ProxyState {
+    /// `--api-prefix`, ending in a slash.
+    api_prefix: String,
     filter: Option<FilterServer>,
     api_server: String,
     token: Option<String>,
@@ -131,6 +304,11 @@ pub async fn execute(config: ProxyConfig) -> Result<()> {
 
 /// [`execute`] with an explicit filter; `None` is `--disable-filter`.
 pub async fn execute_with_filter(config: ProxyConfig, filter: Option<FilterServer>) -> Result<()> {
+    if let Some(path) = config.unix_socket.clone().filter(|p| !p.is_empty()) {
+        let listener = listen_unix(Path::new(&path))?;
+        println!("Starting to serve on {path}");
+        return serve_unix(listener, config, filter).await;
+    }
     let listener = bind_listener(&config).await?;
     let addr = listener.local_addr()?;
     println!("Starting to serve on {}", addr);
@@ -148,12 +326,21 @@ pub async fn bind_listener(config: &ProxyConfig) -> Result<TcpListener> {
         .context("Failed to bind proxy listener")
 }
 
-/// Accept connections on the listener and proxy them to the API server.
-pub async fn serve(
-    listener: TcpListener,
-    config: ProxyConfig,
-    filter: Option<FilterServer>,
-) -> Result<()> {
+/// `Server.ListenUnix` (proxy_server.go): replace a stale socket, and create
+/// the new one for the user only.
+pub fn listen_unix(path: &Path) -> Result<UnixListener> {
+    if std::fs::metadata(path).is_ok_and(|m| m.file_type().is_socket()) {
+        let _ = std::fs::remove_file(path);
+    }
+    // SAFETY: `umask` only swaps the process's file creation mask.
+    let old_mask = unsafe { libc::umask(0o077) };
+    let listener = UnixListener::bind(path);
+    // SAFETY: as above.
+    unsafe { libc::umask(old_mask) };
+    listener.with_context(|| format!("Failed to listen on unix socket {}", path.display()))
+}
+
+fn proxy_state(config: ProxyConfig, filter: Option<FilterServer>) -> Result<Arc<ProxyState>> {
     let client = if config.skip_tls_verify {
         reqwest::Client::builder()
             .danger_accept_invalid_certs(true)
@@ -162,29 +349,61 @@ pub async fn serve(
     } else {
         reqwest::Client::new()
     };
+    // `ProxyOptions.Complete`.
+    let mut api_prefix = config.api_prefix;
+    if !api_prefix.ends_with('/') {
+        api_prefix.push('/');
+    }
 
-    let state = Arc::new(ProxyState {
+    Ok(Arc::new(ProxyState {
+        api_prefix,
         filter,
         api_server: config.api_server.trim_end_matches('/').to_string(),
         token: config.token,
         client,
-    });
+    }))
+}
 
+fn serve_connection<S>(stream: S, state: Arc<ProxyState>)
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    tokio::spawn(async move {
+        let service = service_fn(move |req: Request<Incoming>| {
+            let state = Arc::clone(&state);
+            async move { handle_request(req, &state).await }
+        });
+
+        let connection = http1::Builder::new().serve_connection(TokioIo::new(stream), service);
+        if let Err(err) = connection.await {
+            eprintln!("proxy connection error: {}", err);
+        }
+    });
+}
+
+/// Accept connections on the listener and proxy them to the API server.
+pub async fn serve(
+    listener: TcpListener,
+    config: ProxyConfig,
+    filter: Option<FilterServer>,
+) -> Result<()> {
+    let state = proxy_state(config, filter)?;
     loop {
         let (stream, _remote_addr) = listener.accept().await?;
-        let io = TokioIo::new(stream);
-        let state = Arc::clone(&state);
+        serve_connection(stream, Arc::clone(&state));
+    }
+}
 
-        tokio::spawn(async move {
-            let service = service_fn(move |req: Request<Incoming>| {
-                let state = Arc::clone(&state);
-                async move { handle_request(req, &state).await }
-            });
-
-            if let Err(err) = http1::Builder::new().serve_connection(io, service).await {
-                eprintln!("proxy connection error: {}", err);
-            }
-        });
+/// [`serve`] on a unix socket.
+pub async fn serve_unix(
+    listener: UnixListener,
+    config: ProxyConfig,
+    filter: Option<FilterServer>,
+) -> Result<()> {
+    let state = proxy_state(config, filter)?;
+    loop {
+        let (stream, _remote_addr) = listener.accept().await?;
+        serve_connection(stream, Arc::clone(&state));
     }
 }
 
@@ -194,6 +413,22 @@ async fn handle_request(
 ) -> Result<Response<Full<bytes::Bytes>>, hyper::Error> {
     let method = req.method().clone();
     let uri = req.uri().clone();
+    let (path, forward) = match route(method.as_str(), uri.path(), &state.api_prefix) {
+        Route::Api { path, forward } => (path, forward),
+        Route::NotFound => return Ok(reply(404, "404 page not found\n")),
+        Route::Redirect(mut location) => {
+            if let Some(query) = uri.query() {
+                location = format!("{location}?{query}");
+            }
+            let mut response = reply(301, "");
+            if let Ok(value) = hyper::header::HeaderValue::from_str(&location) {
+                response
+                    .headers_mut()
+                    .insert(hyper::header::LOCATION, value);
+            }
+            return Ok(response);
+        }
+    };
     // `FilterServer.ServeHTTP` (proxy_server.go:128): 403 unless accepted.
     if let Some(filter) = &state.filter {
         let host_header = req
@@ -204,17 +439,13 @@ async fn handle_request(
             .or_else(|| uri.authority().map(|a| a.to_string()))
             .unwrap_or_default();
         let host = extract_host(&host_header);
-        if !filter.accept(method.as_str(), uri.path(), &host) {
-            return Ok(Response::builder()
-                .status(403)
-                .header("Content-Type", "text/plain; charset=utf-8")
-                .body(Full::new(bytes::Bytes::from("Forbidden\n")))
-                .unwrap());
+        if !filter.accept(method.as_str(), &path, &host) {
+            return Ok(reply(403, "Forbidden\n"));
         }
     }
-    let path_and_query = uri.path_and_query().map(|pq| pq.as_str()).unwrap_or("/");
+    let query = uri.query().map(|q| format!("?{q}")).unwrap_or_default();
 
-    let target_url = format!("{}{}", state.api_server, path_and_query);
+    let target_url = format!("{}{forward}{query}", state.api_server);
 
     // Build the outgoing request
     let mut builder = state.client.request(method, &target_url);

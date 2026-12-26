@@ -26,6 +26,10 @@ async fn init_only_returns_without_running() {
     }))
     .unwrap();
     storage.create("/registry/nodes/n", &node).await.unwrap();
+    // Startup refuses a host whose iptables does not work (server.go:258-263),
+    // which includes an unprivileged test run.
+    let fake = fake_iptables();
+    std::env::set_var("PATH", fake.path());
     let res = tokio::time::timeout(
         Duration::from_secs(20),
         run_with_diagnostics(storage, config, DiagnosticsOptions::default()),
@@ -33,4 +37,18 @@ async fn init_only_returns_without_running() {
     .await
     .expect("--init-only must exit instead of running the sync loop");
     assert!(res.is_ok(), "{res:?}");
+}
+
+/// `iptables` binaries that succeed, so no host table is read.
+fn fake_iptables() -> tempfile::TempDir {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    for family in ["iptables", "ip6tables"] {
+        for suffix in ["", "-nft", "-legacy"] {
+            let path = dir.path().join(format!("{family}{suffix}"));
+            std::fs::write(&path, "#!/bin/sh\nexit 0\n").unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    }
+    dir
 }

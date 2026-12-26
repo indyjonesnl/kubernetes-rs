@@ -277,10 +277,32 @@ impl NetListener for StdListener {
 
 impl Listener for StdNetListener {
     fn listen(&self, addr: &str) -> io::Result<Box<dyn NetListener>> {
-        let listener = TcpListener::bind(addr)?;
+        let listener = listen_tcp(addr)?;
         listener.set_nonblocking(true)?;
         Ok(Box::new(StdListener(listener)))
     }
+}
+
+/// Go's `net.Listen("tcp", addr)`: the IPv4 wildcard is a dual-stack socket
+/// where the host has IPv6 ("go treats them all the same",
+/// service_health.go:63-65).
+fn listen_tcp(addr: &str) -> io::Result<TcpListener> {
+    use socket2::{Domain, Socket, Type};
+    use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
+
+    if let Ok(SocketAddr::V4(v4)) = addr.parse() {
+        if v4.ip() == &Ipv4Addr::UNSPECIFIED {
+            if let Ok(socket) = Socket::new(Domain::IPV6, Type::STREAM, None) {
+                socket.set_only_v6(false)?;
+                // As std's and Go's listeners do on Linux.
+                socket.set_reuse_address(true)?;
+                socket.bind(&SocketAddr::from((Ipv6Addr::UNSPECIFIED, v4.port())).into())?;
+                socket.listen(1024)?;
+                return Ok(socket.into());
+            }
+        }
+    }
+    TcpListener::bind(addr)
 }
 
 /// `stdHTTPServerFactory` (common.go:58-66).
@@ -621,6 +643,25 @@ mod tests {
     //! (pkg/proxy/healthcheck/healthcheck_test.go:148-432, 958-1006). They
     //! live in-module because upstream's tests inspect `hcs.services`.
     use super::*;
+
+    /// Go's `net.Listen("tcp", "0.0.0.0:port")` accepts both families
+    /// (service_health.go:63-65: "go treats them all the same").
+    #[tokio::test]
+    async fn the_ipv4_wildcard_listens_on_both_families() {
+        if std::net::TcpListener::bind("[::1]:0").is_err() {
+            return;
+        }
+        let listener = super::Listener::listen(&super::StdNetListener, "0.0.0.0:0").unwrap();
+        let port = listener
+            .addr()
+            .parse::<std::net::SocketAddr>()
+            .unwrap()
+            .port();
+        for host in ["127.0.0.1", "::1"] {
+            std::net::TcpStream::connect((host, port))
+                .unwrap_or_else(|e| panic!("connect {host}: {e}"));
+        }
+    }
     use std::collections::HashSet;
     use std::sync::Mutex;
     use tower::ServiceExt;

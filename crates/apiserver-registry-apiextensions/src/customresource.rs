@@ -74,6 +74,7 @@ use crate::crd_schema::{
     apply_schema_defaults, has_cel_rules, validate_custom_resource_phase,
     validate_field_selector_paths, CrPhase,
 };
+use crate::validation_metrics::ValidationMetrics;
 use kubernetes_rs_apiserver_registry::generic::store::{BeginUpdate, Finish};
 use kubernetes_rs_apiserver_registry::generic::{CreateOptions, Deleted, Store, UpdateOptions};
 use kubernetes_rs_apiserver_registry::rest::{
@@ -309,6 +310,8 @@ pub struct Strategy {
     pub version: String,
     /// The served version's field-manager schema, built on first use.
     pub field_schema: std::sync::OnceLock<Option<Arc<FieldType>>>,
+    /// Where `ValidateUpdate` reports (`validation.Metrics`).
+    pub metrics: Arc<dyn ValidationMetrics>,
 }
 
 impl Strategy {
@@ -317,6 +320,7 @@ impl Strategy {
             crd,
             version: version.to_string(),
             field_schema: std::sync::OnceLock::new(),
+            metrics: crate::validation_metrics::metrics(),
         }
     }
 
@@ -641,6 +645,27 @@ impl Strategy {
         }
     }
 
+    /// The validators of `ValidateUpdate` (strategy.go:290-313,
+    /// validator.go:60-71). The `ValidateObjectMetaUpdate` half is
+    /// `BeforeUpdate`'s.
+    fn update_errors(&self, obj: &CustomResource, old: &CustomResource) -> ErrorList {
+        let mut errs = self.type_meta_errors(obj);
+        if !errs.is_empty() {
+            return errs;
+        }
+        let (schema, mut blocking) = self.schema_errors(obj, Some(old));
+        errs.extend(schema);
+        // Checks the embedded objects. We don't make a difference between
+        // update and create for those (strategy.go:296-297).
+        errs.extend(self.embedded_resource_errors(obj));
+        // strategy.go:299-302
+        errs.extend(self.list_type_errors(obj, Some(old)));
+        blocking |= errs.iter().any(is_blocking_error);
+        // validate x-kubernetes-validations rules
+        self.append_cel_errors(&mut errs, blocking, obj, Some(old));
+        errs
+    }
+
     /// The object as upstream's `u.Object`, less the root `metadata` (a typed
     /// field here, and the root is not a list-typed schema position).
     fn object_value(cr: &CustomResource) -> serde_json::Map<String, serde_json::Value> {
@@ -776,28 +801,21 @@ impl RestUpdateStrategy<CustomResource> for Strategy {
         }
     }
 
-    /// `ValidateUpdate` (strategy.go:290-345, validator.go:60-71). The
-    /// `ValidateObjectMetaUpdate` half is `BeforeUpdate`'s.
+    /// `ValidateUpdate` (strategy.go:290-345).
     fn validate_update(
         &self,
         _ctx: &RequestContext,
         obj: &CustomResource,
         old: &CustomResource,
     ) -> ErrorList {
-        let mut errs = self.type_meta_errors(obj);
-        if !errs.is_empty() {
-            return errs;
+        let (errs, ratcheting_time) =
+            kubernetes_rs_common::correlated::measure(|| self.update_errors(obj, old));
+        // strategy.go:314-317
+        if kubernetes_rs_common::feature_gates::gate_enabled("CRDValidationRatcheting")
+            == Some(true)
+        {
+            self.metrics.observe_ratcheting_time(ratcheting_time);
         }
-        let (schema, mut blocking) = self.schema_errors(obj, Some(old));
-        errs.extend(schema);
-        // Checks the embedded objects. We don't make a difference between
-        // update and create for those (strategy.go:296-297).
-        errs.extend(self.embedded_resource_errors(obj));
-        // strategy.go:299-302
-        errs.extend(self.list_type_errors(obj, Some(old)));
-        blocking |= errs.iter().any(is_blocking_error);
-        // validate x-kubernetes-validations rules
-        self.append_cel_errors(&mut errs, blocking, obj, Some(old));
         errs
     }
 

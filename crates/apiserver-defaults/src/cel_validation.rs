@@ -2180,6 +2180,9 @@ impl<'v> CelWalk<'v> {
         };
         if let Some(JSONSchemaPropsOrArray::Schema(item_schema)) = schema.items.as_deref() {
             for (i, item) in arr.iter().enumerate() {
+                // `correlatableOldItems.Get` (validation.go:875-878), a plain
+                // `MapList` lookup that upstream does not add to the ratcheting
+                // duration; `ro.index` below is the timed `Index`.
                 let old_item = non_null(find_old_item(schema, old, item));
                 budget = self.validate(
                     item_schema,

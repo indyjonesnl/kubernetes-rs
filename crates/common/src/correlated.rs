@@ -11,6 +11,39 @@
 
 use crate::resources::crd::{JSONSchemaProps, JSONSchemaPropsOrArray, JSONSchemaPropsOrBool};
 use serde_json::Value;
+use std::cell::Cell;
+use std::time::{Duration, Instant};
+
+thread_local! {
+    /// Time this thread has spent correlating and comparing values.
+    static TIME_SPENT: Cell<Duration> = const { Cell::new(Duration::ZERO) };
+}
+
+/// Adds the time it lives to [`TIME_SPENT`]: the `defer` of `CachedDeepEqual`,
+/// `Key` and `Index` (equality.go:146-152), which likewise count nested calls
+/// at each level.
+struct Timed(Instant);
+
+impl Timed {
+    fn start() -> Self {
+        Self(Instant::now())
+    }
+}
+
+impl Drop for Timed {
+    fn drop(&mut self) {
+        TIME_SPENT.with(|spent| spent.set(spent.get() + self.0.elapsed()));
+    }
+}
+
+/// Runs `f` and returns how long it spent in [`Corr`]: the
+/// `*correlatedObject.Duration` of one validation. Per thread, so `f` has to
+/// be synchronous, as validation is.
+pub fn measure<T>(f: impl FnOnce() -> T) -> (T, Duration) {
+    let before = TIME_SPENT.with(Cell::get);
+    let result = f();
+    (result, TIME_SPENT.with(Cell::get) - before)
+}
 
 /// A correlated (new, old) pair and the schema that decides how children
 /// correlate. The Go nil `*CorrelatedObject` is `None` at every call site.
@@ -49,6 +82,7 @@ pub fn find_old_item<'a>(
 impl<'a> Corr<'a> {
     /// `CorrelatedObject.Key`.
     pub fn key(&self, field: &str) -> Option<Corr<'a>> {
+        let _timed = Timed::start();
         let o = self.old.as_object()?.get(field)?;
         let n = self.new.as_object()?.get(field)?;
         let schema: &'a JSONSchemaProps =
@@ -68,6 +102,7 @@ impl<'a> Corr<'a> {
 
     /// `CorrelatedObject.Index`.
     pub fn index(&self, i: usize) -> Option<Corr<'a>> {
+        let _timed = Timed::start();
         let item = self.new.as_array()?.get(i)?;
         let old = find_old_item(self.schema, Some(self.old), item)?;
         if old.is_null() {
@@ -86,6 +121,7 @@ impl<'a> Corr<'a> {
 
     /// `CorrelatedObject.CachedDeepEqual` (without the cache).
     pub fn deep_equal(&self) -> bool {
+        let _timed = Timed::start();
         match (self.new, self.old) {
             (Value::Null, Value::Null) => true,
             (Value::Null, _) | (_, Value::Null) => false,

@@ -927,19 +927,28 @@ enum Commands {
 
     /// Expose a resource as a new Kubernetes service
     Expose {
-        /// Resource type (pod, service, replicationcontroller, deployment, replicaset)
-        resource_type: String,
+        /// TYPE NAME | TYPE/NAME (pod, service, replicationcontroller, deployment, replicaset)
+        args: Vec<String>,
 
-        /// Resource name
-        resource_name: String,
+        /// Filename, directory, or URL to files identifying the resource to expose
+        #[arg(short = 'f', long = "filename", value_delimiter = ',')]
+        filename: Vec<String>,
+
+        /// Process the directory used in -f, --filename recursively
+        #[arg(short = 'R', long)]
+        recursive: bool,
+
+        /// Process the kustomization directory
+        #[arg(short = 'k', long)]
+        kustomize: Option<String>,
 
         /// The port that the service should serve on
         #[arg(long)]
-        port: Option<i32>,
+        port: Option<String>,
 
         /// Name or number for the port on the container that the service should direct traffic to
         #[arg(long)]
-        target_port: Option<i32>,
+        target_port: Option<String>,
 
         /// The network protocol for the service (TCP, UDP, SCTP)
         #[arg(long)]
@@ -976,6 +985,26 @@ enum Commands {
         /// ClusterIP to be assigned to the service. Leave empty to auto-allocate, or set to 'None' to create a headless service
         #[arg(long = "cluster-ip")]
         cluster_ip: Option<String>,
+
+        /// Output format: json, yaml, kyaml, name, jsonpath, go-template
+        #[arg(short = 'o', long)]
+        output: Option<String>,
+
+        /// Keep the managedFields when printing objects in JSON or YAML
+        #[arg(long)]
+        show_managed_fields: bool,
+
+        /// Save the configuration in the object's annotation
+        #[arg(long, num_args = 0..=1, require_equals = true, default_value_t = false, default_missing_value = "true", action = clap::ArgAction::Set)]
+        save_config: bool,
+
+        /// Must be "none", "server", or "client".
+        #[arg(long = "dry-run", num_args = 0..=1, default_missing_value = "unchanged", default_value = "none")]
+        dry_run: String,
+
+        /// Name of the manager used to track field ownership.
+        #[arg(long = "field-manager", default_value = "kubectl-expose")]
+        field_manager: String,
 
         /// Record current kubectl command in the resource annotation
         /// (deprecated).
@@ -2940,8 +2969,10 @@ async fn main() -> Result<()> {
             commands::scale::execute(&client, &a).await?;
         }
         Commands::Expose {
-            resource_type,
-            resource_name,
+            args,
+            filename,
+            recursive,
+            kustomize,
             port,
             target_port,
             protocol,
@@ -2953,30 +2984,40 @@ async fn main() -> Result<()> {
             load_balancer_ip,
             session_affinity,
             cluster_ip,
+            output,
+            show_managed_fields,
+            save_config,
+            dry_run,
+            field_manager,
             record,
             namespace,
         } => {
-            commands::expose::execute_with(
-                &client,
-                &resource_type,
-                &resource_name,
-                namespace.as_deref().unwrap_or(&default_namespace),
-                port,
-                target_port,
-                protocol.as_deref().unwrap_or(""),
-                name.as_deref(),
-                service_type.as_deref(),
-                &commands::expose::ExposeExtras {
-                    recorder: recorder(record),
-                    selector,
-                    labels,
-                    external_ip,
-                    load_balancer_ip,
-                    session_affinity,
-                    cluster_ip,
-                },
-            )
-            .await?;
+            let options = commands::expose::ExposeOptions {
+                args,
+                enforce_namespace: cli.config_flags.namespace.is_some(),
+                namespace: namespace.unwrap_or_else(|| default_namespace.clone()),
+                filenames: filename,
+                recursive,
+                kustomize,
+                port: port.unwrap_or_default(),
+                target_port: target_port.unwrap_or_default(),
+                protocol: protocol.unwrap_or_default(),
+                name: name.unwrap_or_default(),
+                service_type: service_type.unwrap_or_default(),
+                selector: selector.unwrap_or_default(),
+                labels: labels.unwrap_or_default(),
+                external_ip: external_ip.unwrap_or_default(),
+                load_balancer_ip: load_balancer_ip.unwrap_or_default(),
+                session_affinity: session_affinity.unwrap_or_default(),
+                cluster_ip: cluster_ip.unwrap_or_default(),
+                dry_run: commands::create_common::get_dry_run_strategy(&dry_run)?,
+                output,
+                save_config,
+                show_managed_fields,
+                field_manager,
+                recorder: recorder(record),
+            };
+            commands::expose::execute(&client, &options, &mut std::io::stdout()).await?;
         }
         Commands::Attach {
             pod_name,

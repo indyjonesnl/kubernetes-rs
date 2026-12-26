@@ -1091,6 +1091,21 @@ pub fn sandbox_filter_by_uid(pod_uid: &str, state: Option<i32>) -> v1::PodSandbo
     }
 }
 
+/// `podSandboxByCreated` (pkg/kubelet/kuberuntime/helpers.go:52-61), as
+/// `getSandboxIDByPodUID` sorts a pod's sandboxes: the highest attempt first,
+/// or the latest creation time when either has no metadata. Equal attempts,
+/// which upstream leaves unordered, go by creation time: this port creates
+/// every sandbox with attempt 0.
+fn sort_sandboxes_newest_first(sandboxes: &mut [v1::PodSandbox]) {
+    sandboxes.sort_by(|a, b| {
+        let by_attempt = match (&a.metadata, &b.metadata) {
+            (Some(a), Some(b)) => b.attempt.cmp(&a.attempt),
+            _ => std::cmp::Ordering::Equal,
+        };
+        by_attempt.then_with(|| b.created_at.cmp(&a.created_at))
+    });
+}
+
 /// A `PodSandboxFilter` selecting sandboxes by `(namespace, name)`, for callers
 /// that only have what the runtime reports and no UID (orphan cleanup). Still
 /// namespace-scoped: without the namespace label, removing `srv` in one
@@ -3368,12 +3383,21 @@ impl CriContainerRuntime {
         {
             // A failure is `ErrCreateContainerConfig`: `makeMounts` returns it
             // to `startContainer`.
-            let pod_ip = pod.status.as_ref().and_then(|s| s.pod_ip.as_deref());
+            // The sandbox's IPs, not the API status's, which lags behind a new
+            // sandbox (`kuberuntime_manager.go:1520-1627`), after `sortPodIPs`
+            // as in `podStatus.IPs` (kubelet.go:2005-2008).
+            let node_ips: Vec<_> = self
+                .node_ips
+                .iter()
+                .filter_map(|ip| crate::node_ip::parse_ip_sloppy(ip))
+                .collect();
+            let pod_ips = boxed(|| self.get_pod_ips(pod)).await?;
+            let pod_ips = crate::node_ip::sort_pod_ips(&node_ips, &pod_ips);
             let mount = crate::managed_hosts::ensure_hosts_file(
                 &hosts_path,
                 Path::new("/etc/hosts"),
                 pod,
-                pod_ip,
+                &pod_ips,
                 &self.cluster_domain,
             )
             .map_err(|e| {
@@ -4061,7 +4085,8 @@ impl CriContainerRuntime {
     pub async fn sandbox_id_for_pod(&self, pod: &Pod) -> Result<Option<String>> {
         let filter = sandbox_filter_by_uid(&self.pod_uid(pod), None);
         let mut cri = self.cri.clone();
-        let sandboxes = cri.list_pod_sandbox(Some(filter)).await?;
+        let mut sandboxes = cri.list_pod_sandbox(Some(filter)).await?;
+        sort_sandboxes_newest_first(&mut sandboxes);
         Ok(sandboxes.into_iter().next().map(|s| s.id))
     }
 
@@ -4092,11 +4117,9 @@ impl CriContainerRuntime {
             Some(v1::PodSandboxState::SandboxReady as i32),
         );
         let mut cri = self.cri.clone();
-        cri.list_pod_sandbox(Some(filter))
-            .await
-            .ok()
-            .and_then(|s| s.into_iter().next())
-            .map(|s| s.id)
+        let mut sandboxes = cri.list_pod_sandbox(Some(filter)).await.ok()?;
+        sort_sandboxes_newest_first(&mut sandboxes);
+        sandboxes.into_iter().next().map(|s| s.id)
     }
 
     /// Whether the pod needs a new sandbox, from the runtime's sandboxes for
@@ -4105,7 +4128,7 @@ impl CriContainerRuntime {
         let filter = sandbox_filter_by_uid(&self.pod_uid(pod), None);
         let mut cri = self.cri.clone();
         let mut sandboxes = cri.list_pod_sandbox(Some(filter)).await?;
-        sandboxes.sort_by_key(|s| std::cmp::Reverse(s.created_at));
+        sort_sandboxes_newest_first(&mut sandboxes);
         let mut statuses = Vec::with_capacity(sandboxes.len());
         for sandbox in &sandboxes {
             let response = cri.pod_sandbox_status(&sandbox.id, false).await?;
@@ -4540,7 +4563,14 @@ impl CriContainerRuntime {
         };
         let mut cri = self.cri.clone();
         let status = cri.pod_sandbox_status(&sandbox_id, false).await?;
-        let Some(network) = status.status.and_then(|s| s.network) else {
+        // "Only get pod IP from latest sandbox", and only while it is ready
+        // (`GetPodStatus`, kuberuntime_manager.go:2027-2031).
+        let ready = v1::PodSandboxState::SandboxReady as i32;
+        let Some(network) = status
+            .status
+            .filter(|s| s.state == ready)
+            .and_then(|s| s.network)
+        else {
             return Ok(Vec::new());
         };
         let mut ips = Vec::new();
@@ -4561,16 +4591,7 @@ impl CriContainerRuntime {
     /// pod has no sandbox or no IP yet (e.g. CNI not done). Host-network pods
     /// report the node IP.
     pub async fn get_pod_ip(&self, pod: &Pod) -> Result<Option<String>> {
-        let Some(sandbox_id) = self.sandbox_id_for_pod(pod).await? else {
-            return Ok(None);
-        };
-        let mut cri = self.cri.clone();
-        let status = cri.pod_sandbox_status(&sandbox_id, false).await?;
-        Ok(status
-            .status
-            .and_then(|s| s.network)
-            .map(|n| n.ip)
-            .filter(|ip| !ip.is_empty()))
+        Ok(self.get_pod_ips(pod).await?.into_iter().next())
     }
 
     /// Whether any container named `container_name` is currently RUNNING. CRI

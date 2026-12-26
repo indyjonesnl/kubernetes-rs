@@ -150,14 +150,18 @@ pub fn ensure_hosts_file(
     file_name: &Path,
     node_hosts_path: &Path,
     pod: &Pod,
-    pod_ip: Option<&str>,
+    pod_ips: &[String],
     cluster_domain: &str,
 ) -> io::Result<bool> {
     let host_network = pod.spec.as_ref().and_then(|s| s.host_network) == Some(true);
     let content = if host_network {
         node_hosts_content(pod, node_hosts_path)?
     } else {
-        match build_managed_hosts_content(pod, pod_ip, cluster_domain) {
+        if pod_ips.is_empty() {
+            return Ok(false);
+        }
+        let ips = pod_ips.iter().map(String::as_str);
+        match build_managed_hosts_content(pod, ips, cluster_domain) {
             Some(content) => content.into_bytes(),
             None => return Ok(false),
         }
@@ -171,11 +175,11 @@ pub fn ensure_hosts_file(
 }
 
 /// `managedHostsFileContent` for a pod with its own network: an entry for each
-/// of `status.podIPs` (`pod_ip` when the list is empty). `None` for a
-/// hostNetwork pod (see [`ensure_hosts_file`]) and for invalid names.
-pub fn build_managed_hosts_content(
+/// of `pod_ips`. `None` for a hostNetwork pod (see [`ensure_hosts_file`]) and
+/// for invalid names.
+pub fn build_managed_hosts_content<'a>(
     pod: &Pod,
-    pod_ip: Option<&str>,
+    pod_ips: impl IntoIterator<Item = &'a str>,
     cluster_domain: &str,
 ) -> Option<String> {
     if pod.spec.as_ref()?.host_network == Some(true) {
@@ -194,18 +198,7 @@ pub fn build_managed_hosts_content(
          fe00::1\tip6-allnodes\n\
          fe00::2\tip6-allrouters\n"
     );
-    let mut ips: Vec<&str> = pod
-        .status
-        .as_ref()
-        .and_then(|s| s.pod_i_ps.as_ref())
-        .into_iter()
-        .flatten()
-        .map(|p| p.ip.as_str())
-        .collect();
-    if ips.is_empty() {
-        ips.extend(pod_ip);
-    }
-    for ip in ips {
+    for ip in pod_ips {
         if domain.is_empty() {
             content.push_str(&format!("{ip}\t{hostname}\n"));
         } else {

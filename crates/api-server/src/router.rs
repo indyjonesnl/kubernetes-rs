@@ -1236,7 +1236,14 @@ pub fn build_router_with_lifecycle(
     } else {
         any(handlers::health::metrics)
     };
+    // `slis.SLIMetrics` / `SLIMetricsWithReset` (server/config.go:1115-1126).
+    let slis_route = if state.profiling_enabled {
+        any(kubernetes_rs_middleware::slis::serve_with_reset)
+    } else {
+        any(kubernetes_rs_middleware::slis::serve)
+    };
     let public_routes = Router::new()
+        .route(kubernetes_rs_middleware::slis::SLIS_PATH, slis_route)
         .route("/healthz", any(handlers::health::healthz))
         .route("/healthz/*name", any(handlers::health::healthz_check))
         .route("/livez", any(handlers::health::livez))

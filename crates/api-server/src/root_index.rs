@@ -48,6 +48,8 @@ fn fixed_paths(zpages: ZpagesInstalled) -> Vec<String> {
         "/apis/",
         // `routes.MetricsWithReset`/`DefaultMetrics.Install`.
         "/metrics",
+        // `slis.SLIMetrics.Install`.
+        "/metrics/slis",
         // `OpenAPI.InstallV2` and `InstallV3`: `RegisterOpenAPIVersionedService`
         // handles `/openapi/v2`; `RegisterOpenAPIV3VersionedService`
         // (kube-openapi handler3/handler.go:291-293) handles `/openapi/v3` and

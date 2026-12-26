@@ -44,6 +44,7 @@ pub fn listed_paths(flagz_installed: bool) -> Vec<String> {
         "/healthz",
         "/livez",
         "/metrics",
+        "/metrics/slis",
         "/openapi/v2",
         "/openapi/v3",
         "/openid/v1/jwks",

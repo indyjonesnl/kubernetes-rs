@@ -12,6 +12,7 @@ use axum::extract::{Path, RawQuery};
 use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use kubernetes_rs_apiserver_endpoints::state::ApiServerState;
+use kubernetes_rs_common::slis::{observe_healthcheck, HealthcheckStatus};
 use std::collections::BTreeSet;
 use std::future::Future;
 use std::pin::Pin;
@@ -253,12 +254,16 @@ pub async fn handle_root_health(
         }
         match check.run().await {
             Err(err) => {
+                observe_healthcheck(&check.name, name, HealthcheckStatus::Error);
                 // "don't include the error since this endpoint is public."
                 individual.push_str(&format!("[-]{} failed: reason withheld\n", check.name));
                 failed_verbose_log.push_str(&format!("[-]{} failed: {err}\n", check.name));
                 failed_checks.push(check.name.clone());
             }
-            Ok(()) => individual.push_str(&format!("[+]{} ok\n", check.name)),
+            Ok(()) => {
+                observe_healthcheck(&check.name, name, HealthcheckStatus::Success);
+                individual.push_str(&format!("[+]{} ok\n", check.name));
+            }
         }
     }
     if !unknown_excluded.is_empty() {

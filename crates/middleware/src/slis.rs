@@ -14,11 +14,17 @@ use prometheus::{Encoder, TextEncoder};
 
 pub const SLIS_PATH: &str = "/metrics/slis";
 
-async fn handle(method: Method) -> Response {
+/// `SLIMetricsWithReset`: `DELETE` resets, anything else serves the registry.
+pub async fn serve_with_reset(method: Method) -> Response {
     if method == Method::DELETE {
         kubernetes_rs_common::slis::reset();
         return "metrics reset\n".into_response();
     }
+    serve().await
+}
+
+/// `SLIMetrics`: the registry, for any method.
+pub async fn serve() -> Response {
     let mut buf = Vec::new();
     let encoder = TextEncoder::new();
     let families = kubernetes_rs_common::slis::registry().gather();
@@ -34,5 +40,5 @@ async fn handle(method: Method) -> Response {
 }
 
 pub fn install(router: Router) -> Router {
-    router.route(SLIS_PATH, any(handle))
+    router.route(SLIS_PATH, any(serve_with_reset))
 }

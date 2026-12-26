@@ -1010,7 +1010,7 @@ fn escape_path(segment: &[u8]) -> String {
 
 /// `Request.Name` / `Request.SubResource` (client-go/rest/request.go):
 /// `IsValidPathSegmentName`, then the escaping of the request URL.
-fn path_segment(what: &str, value: &str) -> Result<String> {
+pub(crate) fn path_segment(what: &str, value: &str) -> Result<String> {
     if value.is_empty() {
         anyhow::bail!("{what} may not be empty");
     }

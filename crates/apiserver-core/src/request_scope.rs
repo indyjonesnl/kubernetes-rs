@@ -17,6 +17,7 @@ use crate::audit::{new_request_info, request_info, Attributes};
 pub type RequestInfo = Attributes;
 use kubernetes_rs_common::auth::UserInfo;
 use kubernetes_rs_common::authz::RequestAttributes;
+use kubernetes_rs_common::storage_value::request_info as storage_value;
 
 tokio::task_local! {
     static REQUEST_INFO: Attributes;
@@ -24,7 +25,17 @@ tokio::task_local! {
 
 /// Serve `fut` with `info` as the current request's `RequestInfo`.
 pub async fn with_request_info<F: std::future::Future>(info: Attributes, fut: F) -> F::Output {
-    REQUEST_INFO.scope(info, fut).await
+    // `value.getRequestInfoFromContext` reads the same `RequestInfo`.
+    let storage_value = storage_value::RequestInfo {
+        api_group: info.api_group.clone(),
+        api_version: info.api_version.clone(),
+        resource: info.resource.clone(),
+        subresource: info.subresource.clone(),
+        verb: info.verb.clone(),
+        namespace: info.namespace.clone(),
+        name: info.name.clone(),
+    };
+    storage_value::with_request_info(storage_value, REQUEST_INFO.scope(info, fut)).await
 }
 
 /// `request.RequestInfoFrom(ctx)`: the current request's `RequestInfo`, if

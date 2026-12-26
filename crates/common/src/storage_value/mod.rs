@@ -13,15 +13,15 @@
 //! Deliberate differences from Go (Rust has no ambient `context.Context`):
 //! the `ctx` parameter of every method is dropped. In upstream it only carries
 //! the `RequestInfo` of the request, used for the `resource` label of the
-//! [`metrics`] and for the level-6 error log. The label comes from
-//! [`Context::group_resource`] instead, and the error log here has no request
-//! attributes.
+//! [`metrics`] and for the level-6 error log; [`request_info`] holds it for
+//! the request's task instead.
 
 pub mod aes;
 pub mod aes_extended_nonce;
 pub mod aescbc;
 pub mod identity;
 mod metrics;
+pub mod request_info;
 pub use metrics::record_cache_miss;
 pub mod secretbox;
 
@@ -90,12 +90,6 @@ pub trait Context {
     /// to data that strongly identifies the value, such as the key and
     /// creation version of the stored data.
     fn authenticated_data(&self) -> &[u8];
-
-    /// `schema.GroupResource.String()` of the value (`secrets`,
-    /// `deployments.apps`): upstream's `getResourceFromContext`.
-    fn group_resource(&self) -> &str {
-        ""
-    }
 }
 
 /// `value.DefaultContext`: a simple implementation of [`Context`] for a slice
@@ -214,9 +208,10 @@ impl Read for PrefixTransformers {
         data_ctx: &dyn Context,
     ) -> Result<(Vec<u8>, bool), Error> {
         let start = Instant::now();
+        let resource = resource_from_context();
         let record = |prefix: &[u8], error: Option<&Error>| {
             metrics::record_transformation(
-                data_ctx.group_resource(),
+                &resource,
                 "from_storage",
                 prefix,
                 start.elapsed(),
@@ -271,9 +266,10 @@ impl Write for PrefixTransformers {
     fn transform_to_storage(&self, data: &[u8], data_ctx: &dyn Context) -> Result<Vec<u8>, Error> {
         let start = Instant::now();
         let transformer = &self.transformers[0];
+        let resource = resource_from_context();
         let result = transformer.transformer.transform_to_storage(data, data_ctx);
         metrics::record_transformation(
-            data_ctx.group_resource(),
+            &resource,
             "to_storage",
             &transformer.prefix,
             start.elapsed(),
@@ -293,9 +289,34 @@ impl Write for PrefixTransformers {
     }
 }
 
-/// `logTransformErr`. Upstream logs the request attributes at klog level 6 and
-/// otherwise `klog.ErrorS`; request info is not available here (see module
-/// docs).
+/// `logTransformErr`: at `-v=6` (the `trace` filter, see
+/// `tracing::verbosity_directive`) the request attributes, otherwise the error
+/// alone.
 fn log_transform_err(err: &Error, message: &str) {
+    let info = request_info::current();
+    if tracing::enabled!(tracing::Level::TRACE) {
+        tracing::info!(
+            err = %err,
+            group = info.api_group.as_str(),
+            version = info.api_version.as_str(),
+            resource = info.resource.as_str(),
+            subresource = info.subresource.as_str(),
+            verb = info.verb.as_str(),
+            namespace = info.namespace.as_str(),
+            name = info.name.as_str(),
+            "{message}"
+        );
+        return;
+    }
     tracing::error!(err = %err, "{message}");
+}
+
+/// `getResourceFromContext`: the request's `schema.GroupResource.String()`.
+fn resource_from_context() -> String {
+    let info = request_info::current();
+    if info.api_group.is_empty() {
+        info.resource
+    } else {
+        format!("{}.{}", info.resource, info.api_group)
+    }
 }

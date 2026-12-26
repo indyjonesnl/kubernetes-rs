@@ -210,35 +210,12 @@ pub(crate) fn group_resource_of_key(key: &str) -> Option<(String, String)> {
     Some(("?".to_string(), resource.to_string()))
 }
 
-/// The `value.Context` of one object: its authenticated data and the
-/// `GroupResource.String()` the transformation metrics are labelled with.
-struct ResourceContext<'a> {
-    authenticated_data: &'a str,
-    group_resource: String,
-}
+/// The `value.Context` of one object: its authenticated data.
+struct AuthenticatedData<'a>(&'a str);
 
-impl<'a> ResourceContext<'a> {
-    fn new(authenticated_data: &'a str, group: &str, resource: &str) -> Self {
-        // `?` is `group_resource_of_key`'s "no known group".
-        let group_resource = if group.is_empty() || group == "?" {
-            resource.to_string()
-        } else {
-            format!("{resource}.{group}")
-        };
-        Self {
-            authenticated_data,
-            group_resource,
-        }
-    }
-}
-
-impl Context for ResourceContext<'_> {
+impl Context for AuthenticatedData<'_> {
     fn authenticated_data(&self) -> &[u8] {
-        self.authenticated_data.as_bytes()
-    }
-
-    fn group_resource(&self) -> &str {
-        &self.group_resource
+        self.0.as_bytes()
     }
 }
 
@@ -285,7 +262,7 @@ impl TransformerHandle {
             return Ok(data.to_vec());
         };
         set.transformer_for_resource(&group, &resource)
-            .transform_to_storage(data, &ResourceContext::new(aad_key, &group, &resource))
+            .transform_to_storage(data, &AuthenticatedData(aad_key))
             .map_err(|e| e.to_string())
     }
 
@@ -307,7 +284,7 @@ impl TransformerHandle {
             return Ok((data.to_vec(), false));
         };
         set.transformer_for_resource(&group, &resource)
-            .transform_from_storage(data, &ResourceContext::new(aad_key, &group, &resource))
+            .transform_from_storage(data, &AuthenticatedData(aad_key))
             .map_err(|e| e.to_string())
     }
 }
@@ -572,20 +549,5 @@ mod resource_context_tests {
                 "storageversionmigrations".to_string()
             ))
         );
-    }
-
-    /// `schema.GroupResource.String()`; a key with no known group has none.
-    #[test]
-    fn group_resource_label() {
-        for (group, resource, label) in [
-            ("", "secrets", "secrets"),
-            ("apps", "deployments", "deployments.apps"),
-            ("?", "ranges", "ranges"),
-        ] {
-            assert_eq!(
-                ResourceContext::new("k", group, resource).group_resource(),
-                label
-            );
-        }
     }
 }

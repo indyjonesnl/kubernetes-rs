@@ -29,6 +29,7 @@ fn prefixed(
 }
 
 #[test]
+#[serial_test::parallel(storage_value_metrics)]
 fn storage_value_cbc_key_rotation() {
     let b1 = new_cipher(b"abcdefghijklmnop").unwrap();
     let b2 = new_cipher(b"0123456789abcdef").unwrap();
@@ -58,6 +59,7 @@ fn storage_value_cbc_key_rotation() {
 }
 
 #[test]
+#[serial_test::parallel(storage_value_metrics)]
 fn storage_value_cbc_secretbox_key_rotation() {
     let (k1, k2) = ([1u8; 32], [2u8; 32]);
     let ctx = DefaultContext::new("authenticated_data");

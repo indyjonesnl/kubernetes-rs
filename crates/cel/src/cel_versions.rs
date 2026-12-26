@@ -180,6 +180,10 @@ static BASE_OPTS: &[VersionedOptions] = &[
             "orValue",
             "optMap",
             "optFlatMap",
+            "first",
+            "last",
+            "optional.unwrap",
+            "unwrapOpt",
         ],
     ),
     lib(

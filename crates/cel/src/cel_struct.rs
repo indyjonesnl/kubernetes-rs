@@ -205,6 +205,7 @@ fn base_env() -> Env {
     env.add_extension(cel::extensions::lists)
         .unwrap_or_else(|e| panic!("cannot register CEL ext.Lists: {e}"));
     crate::cel_lists::register(&mut env);
+    crate::cel_optional_lists::register(&mut env);
     crate::cel_net::register(&mut env);
     crate::cel_two_var::register(&mut env);
     env

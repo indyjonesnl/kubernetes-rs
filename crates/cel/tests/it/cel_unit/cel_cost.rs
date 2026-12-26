@@ -754,3 +754,94 @@ mod tests {
         }
     }
 }
+mod optional_lists {
+    use kubernetes_rs_cel::cel::{CELContext, CELEvaluator};
+    use kubernetes_rs_cel::cel_cost::CostOptions;
+    use kubernetes_rs_cel::cel_versions::{
+        compile_failure, default_compatibility_version, EnvSet, EnvType,
+    };
+    use serde_json::json;
+
+    fn show(v: &cel::Value) -> String {
+        if let Ok(opt) = <&cel::objects::OptionalValue>::try_from(v) {
+            return opt
+                .value()
+                .map_or("none".to_string(), |v| format!("some({})", show(v)));
+        }
+        match v {
+            cel::Value::Int(i) => i.to_string(),
+            cel::Value::Bool(b) => b.to_string(),
+            cel::Value::List(l) => {
+                format!("[{}]", l.iter().map(show).collect::<Vec<_>>().join(","))
+            }
+            other => format!("{other:?}"),
+        }
+    }
+
+    /// `first` / `last` / `optional.unwrap` / `unwrapOpt` (cel-go
+    /// `cel/library.go` `optionalLib` version 2). Values and costs recorded
+    /// from cel-go v0.26.0 (`OptOptimize`, `OptTrackCost`).
+    #[test]
+    fn optional_list_functions() {
+        let mut c = CELContext::new();
+        c.add_json_variable("m", &json!({"a": 1, "l": [1]}))
+            .unwrap();
+        c.add_json_variable("l", &json!([1])).unwrap();
+        let mut wrong = vec![];
+        let table = [
+            ("[1,2,3].first()", "some(1)", 1),
+            ("[1,2,3].last()", "some(3)", 1),
+            ("[].first()", "none", 1),
+            ("[].last()", "none", 1),
+            ("[1,2,3].first().value()", "1", 2),
+            ("[1,2,3].last().orValue(0)", "3", 1),
+            ("[m.a].first()", "some(1)", 13),
+            (
+                "optional.unwrap([optional.of(1), optional.none(), optional.of(2)])",
+                "[1,2]",
+                14,
+            ),
+            ("[optional.of(1), optional.none()].unwrapOpt()", "[1]", 13),
+            ("[].unwrapOpt()", "[]", 1),
+            ("optional.unwrap([])", "[]", 1),
+            ("l.first()", "some(1)", 2),
+            ("m.l.last()", "some(1)", 3),
+            ("[[1,2],[3]].first()", "some([1,2])", 1),
+            ("[1,2,3].map(x, x).first()", "some(1)", 41),
+            ("[1,2].map(x, optional.of(x)).unwrapOpt()", "[1,2]", 30),
+            ("l.map(x, optional.none()).unwrapOpt()", "[]", 16),
+            ("[1,2,3].first().hasValue()", "true", 2),
+        ];
+        for (expr, want, want_cost) in table {
+            let (result, cost) =
+                CELEvaluator::new().evaluate_with_cost(expr, &c, CostOptions::default());
+            let got = result.map_or_else(|e| e.to_string(), |v| show(&v));
+            if got != want || cost != want_cost {
+                wrong.push(format!(
+                    "{expr}: got {got} ({cost}), cel-go {want} ({want_cost})"
+                ));
+            }
+            let got = CELEvaluator::new()
+                .evaluate_to_value(expr, &c)
+                .map_or_else(|e| e.to_string(), |v| show(&v));
+            if got != want {
+                wrong.push(format!("{expr} (uncosted): got {got}, cel-go {want}"));
+            }
+        }
+        // and a policy using them is accepted
+        let set = EnvSet::must_base_env_set(default_compatibility_version());
+        for (expr, _, _) in table {
+            if let Some(err) = compile_failure(expr, &set, EnvType::NewExpressions) {
+                wrong.push(format!("{expr}: {err}"));
+            }
+        }
+        for expr in ["dyn([1]).unwrapOpt()", "optional.unwrap(dyn([1]))"] {
+            let (result, _) =
+                CELEvaluator::new().evaluate_with_cost(expr, &c, CostOptions::default());
+            if result.is_ok() {
+                wrong.push(format!("{expr}: expected an error"));
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+}

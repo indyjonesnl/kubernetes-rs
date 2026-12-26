@@ -10,6 +10,7 @@ use kubernetes_rs_common::resources::Pod;
 use kubernetes_rs_common::types::Phase;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
+use std::io::Read;
 use std::path::Path;
 use tracing::warn;
 
@@ -254,45 +255,65 @@ pub fn is_mirror_pod(pod: &Pod) -> bool {
         .unwrap_or(false)
 }
 
-/// Read every *.yaml/*.yml/*.json in `dir`, parse + normalize. Invalid files
-/// are skipped with a warning (upstream file source behavior). Deterministic
-/// name-sorted order.
-pub fn load_static_pods(dir: &Path, node_name: &str) -> Vec<Pod> {
-    let entries = match std::fs::read_dir(dir) {
-        Ok(e) => e,
-        Err(e) => {
-            warn!(
-                "static pods: cannot read manifest dir {}: {}",
-                dir.display(),
-                e
-            );
-            return Vec::new();
-        }
+/// The pods of the manifest path, which is a directory of manifests or one
+/// manifest file (`sourceFile.listConfig`, pkg/kubelet/config/file.go:121-151).
+/// From a directory, every regular file whose name does not start with a dot
+/// (`extractFromDir` globs `[^.]*`, :154-197). Invalid files are skipped with a
+/// warning. Sorted by pod name, files of one name staying in file-name order.
+pub fn load_static_pods(path: &Path, node_name: &str) -> Vec<Pod> {
+    let unreadable = |e: std::io::Error| {
+        warn!("static pods: cannot read {}: {}", path.display(), e);
+        Vec::new()
     };
-    let mut pods = Vec::new();
-    let mut paths: Vec<_> = entries.flatten().map(|e| e.path()).collect();
+    let mut paths: Vec<_> = match std::fs::metadata(path) {
+        Ok(meta) if meta.is_file() => vec![path.to_path_buf()],
+        Ok(_) => match std::fs::read_dir(path) {
+            Ok(entries) => entries
+                .flatten()
+                .filter(|e| !e.file_name().as_encoded_bytes().starts_with(b"."))
+                .map(|e| e.path())
+                .collect(),
+            Err(e) => return unreadable(e),
+        },
+        Err(e) => return unreadable(e),
+    };
     paths.sort();
+    let mut pods = Vec::new();
     for path in paths {
-        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
-        if !matches!(ext, "yaml" | "yml" | "json") {
-            continue;
-        }
-        let file_name = path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("?")
-            .to_string();
-        let result = std::fs::read(&path)
-            .map_err(anyhow::Error::from)
-            .and_then(|bytes| parse_manifest(&bytes, &file_name))
-            .and_then(|pod| normalize_static_pod(pod, node_name));
-        match result {
+        match load_manifest_file(&path, node_name) {
             Ok(pod) => pods.push(pod),
-            Err(e) => warn!("static pods: skipping {}: {:#}", file_name, e),
+            Err(e) => warn!("static pods: skipping {}: {:#}", path.display(), e),
         }
     }
     pods.sort_by(|a, b| a.metadata.name.cmp(&b.metadata.name));
     pods
+}
+
+/// `sourceFile.extractFromFile` (file.go:200-236). `metadata` follows symlinks,
+/// as `os.Stat` does; a directory or special file is not read.
+fn load_manifest_file(path: &Path, node_name: &str) -> Result<Pod> {
+    if !std::fs::metadata(path)?.is_file() {
+        bail!("not a regular file");
+    }
+    let file_name = path.file_name().unwrap_or_default().to_string_lossy();
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)?
+        .take(MAX_CONFIG_LENGTH as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    // `utilio.ReadAtMost` (file.go:220).
+    if bytes.len() > MAX_CONFIG_LENGTH {
+        bail!("the read limit is reached");
+    }
+    normalize_static_pod(parse_manifest(&bytes, &file_name)?, node_name)
+}
+
+/// `filterInvalidPods` (pkg/kubelet/config/config.go:337-353): the pods of one
+/// source passed validation one by one, so only names can still conflict. The
+/// first pod of a full name is kept; the second list holds the refused ones.
+pub fn filter_invalid_pods(pods: Vec<Pod>) -> (Vec<Pod>, Vec<Pod>) {
+    let mut names = std::collections::HashSet::new();
+    pods.into_iter()
+        .partition(|pod| names.insert(pod_full_name(pod)))
 }
 
 use kubernetes_rs_storage::{build_key, build_prefix, Storage};

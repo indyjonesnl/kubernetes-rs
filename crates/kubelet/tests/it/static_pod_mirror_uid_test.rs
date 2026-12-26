@@ -6,7 +6,7 @@
 //! `findContainer` / `GetPortForward` call it (kubelet_pods.go:2703, :2767).
 
 use axum::http::{Method, Request};
-use kubernetes_rs_common::resources::Pod;
+use kubernetes_rs_common::resources::{Event, Pod};
 use kubernetes_rs_cri::fake::FakeCri;
 use kubernetes_rs_cri::v1::ContainerState;
 use kubernetes_rs_kubelet::cri_runtime::translate::labels;
@@ -16,7 +16,7 @@ use kubernetes_rs_kubelet::static_pods::{
     make_mirror_pod, pod_full_name, translate_pod_uid, CONFIG_HASH_ANNOTATION,
 };
 use kubernetes_rs_kubelet::streaming_server::{run_router, RunState};
-use kubernetes_rs_storage::{build_key, Storage, StorageBackend};
+use kubernetes_rs_storage::{build_key, build_prefix, Storage, StorageBackend};
 use std::collections::HashMap;
 use std::sync::Arc;
 use tower::ServiceExt;
@@ -251,4 +251,52 @@ async fn same_named_pods_in_two_namespaces_get_their_own_worker() {
     let mut keys: Vec<String> = k.pod_workers.lock().unwrap().keys().cloned().collect();
     keys.sort();
     assert_eq!(keys, vec!["web_ns-a".to_string(), "web_ns-b".to_string()]);
+}
+
+/// `filterInvalidPods` (pkg/kubelet/config/config.go:337-353): of two pods of one
+/// full name from one source, the first is kept and the other is refused with a
+/// `FailedValidation` event.
+#[tokio::test]
+#[serial_test::serial]
+async fn a_duplicate_static_pod_name_is_ignored_with_an_event() {
+    let dir = tempfile::tempdir().unwrap();
+    std::env::set_var(
+        "CONTAINER_RUNTIME_ENDPOINT",
+        format!("unix://{}", dir.path().join("absent.sock").display()),
+    );
+    let second = manifest("ns-a").replace("image: busybox", "image: second");
+    let k = kubelet_with_manifests(
+        dir.path(),
+        &[("a.yaml", &manifest("ns-a")), ("b.yaml", &second)],
+    )
+    .await;
+
+    k.poll_static_pods().await;
+
+    let uid = {
+        let table = k.static_pods.lock().unwrap();
+        let pod = &table["web-node-x_ns-a"];
+        assert_eq!(pod.spec.as_ref().unwrap().containers[0].image, "busybox");
+        pod.metadata.uid.clone()
+    };
+    let events: Vec<Event> = k
+        .storage
+        .list(&build_prefix("events", Some("ns-a")))
+        .await
+        .unwrap();
+    let event = events
+        .iter()
+        .find(|e| e.reason == "FailedValidation")
+        .unwrap_or_else(|| panic!("no FailedValidation event: {events:?}"));
+    assert_eq!(event.involved_object.name.as_deref(), Some("web-node-x"));
+    assert!(
+        event
+            .message
+            .starts_with("Error validating pod web-node-x_ns-a(")
+            && event
+                .message
+                .ends_with(") from file due to duplicate pod name \"web-node-x\", ignoring"),
+        "{} (kept uid {uid})",
+        event.message
+    );
 }

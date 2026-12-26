@@ -489,3 +489,42 @@ async fn recreates_mirror_that_has_a_deletion_timestamp() {
     assert!(mirror.metadata.deletion_timestamp.is_none());
     assert!(is_mirror_pod(&mirror));
 }
+
+/// `extractFromDir` (pkg/kubelet/config/file.go:154-197) globs `[^.]*`: every
+/// entry that is not hidden and is a regular file is a manifest, whatever its
+/// extension; a subdirectory is not recursed into.
+#[test]
+fn load_static_pods_reads_every_file_that_is_not_hidden() {
+    let dir = tempfile::tempdir().unwrap();
+    let write = |file: &str, name: &str| {
+        std::fs::write(
+            dir.path().join(file),
+            YAML_POD.replace("kube-scheduler", name),
+        )
+        .unwrap()
+    };
+    write("plain", "aaa");
+    write("web.manifest", "bbb");
+    write(".hidden.yaml", "ccc");
+    std::fs::create_dir(dir.path().join("sub.yaml")).unwrap();
+    std::fs::write(
+        dir.path().join("sub.yaml").join("d.yaml"),
+        YAML_POD.replace("kube-scheduler", "ddd"),
+    )
+    .unwrap();
+
+    let pods = load_static_pods(dir.path(), "node-1");
+    let names: Vec<_> = pods.iter().map(|p| p.metadata.name.as_str()).collect();
+    assert_eq!(names, vec!["aaa-node-1", "bbb-node-1"]);
+}
+
+/// `listConfig` (file.go:136-142): the manifest path may be one regular file.
+#[test]
+fn load_static_pods_reads_a_single_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("one.yaml");
+    std::fs::write(&file, YAML_POD).unwrap();
+    let pods = load_static_pods(&file, "node-1");
+    let names: Vec<_> = pods.iter().map(|p| p.metadata.name.as_str()).collect();
+    assert_eq!(names, vec!["kube-scheduler-node-1"]);
+}

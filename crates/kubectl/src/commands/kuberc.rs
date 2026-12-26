@@ -3,8 +3,9 @@
 //! `CreateDefaultPreference` in `pkg/kuberc/marshal.go`).
 
 use crate::commands::config_view::print_value;
-use crate::commands::get::OutputFormat;
+use crate::commands::get::{kyaml_enabled, OutputFormat};
 use crate::kuberc::load_kuberc;
+use crate::printers::kyaml::to_kyaml_as;
 use crate::types::KubercCommands;
 use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -138,13 +139,20 @@ fn view(
         format,
         OutputFormat::Json
             | OutputFormat::Yaml
+            | OutputFormat::Kyaml
             | OutputFormat::JsonPath(_)
             | OutputFormat::JsonPathAsJson(_)
             | OutputFormat::GoTemplate(_)
     ) {
         bail!(
-            "unable to match a printer suitable for the output format \"{output}\", allowed formats are: go-template,go-template-file,json,jsonpath,jsonpath-as-json,jsonpath-file,name,template,templatefile,yaml"
+            "unable to match a printer suitable for the output format \"{output}\", allowed formats are: go-template,go-template-file,json,jsonpath,jsonpath-as-json,jsonpath-file,{kyaml}name,template,templatefile,yaml",
+            kyaml = if kyaml_enabled() { "kyaml," } else { "" }
         );
+    }
+    if matches!(format, OutputFormat::Kyaml) {
+        let value = serde_json::to_value(&preference)?;
+        write!(out, "{}", to_kyaml_as(&value, "kuberc.Preference")?)?;
+        return Ok(());
     }
     // The JSON printer keeps the struct's order; `serde_json::Value` does not.
     if matches!(format, OutputFormat::Json) {

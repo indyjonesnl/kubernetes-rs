@@ -348,3 +348,31 @@ async fn the_original_command_is_logged_at_v1() {
     let out = run(PREFS, &[], &["version"]).await;
     assert_eq!(original_command(&out), None);
 }
+
+/// `NewCmdKubeRCView` takes the `PrintFlags` printers, kyaml among them, and
+/// `KYAMLPrinter` keeps the Go field order of the v1beta1 types.
+#[tokio::test]
+async fn view_prints_kyaml_in_go_field_order() {
+    let prefs = "apiVersion: kubectl.config.k8s.io/v1beta1\nkind: Preference\n\
+                 aliases:\n- options:\n  - {default: \"true\", name: client}\n  command: version\n  name: ver\n";
+    let (out, _) = kuberc_command(prefs, &["view", "-o", "kyaml"]).await;
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(
+        text(&out.stdout),
+        r#"---
+{
+  kind: "Preference",
+  apiVersion: "kubectl.config.k8s.io/v1beta1",
+  defaults: [],
+  aliases: [{
+    name: "ver",
+    command: "version",
+    options: [{
+      name: "client",
+      default: "true",
+    }],
+  }],
+}
+"#
+    );
+}

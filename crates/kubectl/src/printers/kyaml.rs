@@ -72,6 +72,12 @@ pub fn to_kyaml_typed(value: &Value) -> Result<String> {
     document(value, definition)
 }
 
+/// [`to_kyaml_typed`] for a Go type that is decoded into whatever kind the
+/// input names, so the type, not the object, gives the definition.
+pub fn to_kyaml_as(value: &Value, definition: &str) -> Result<String> {
+    document(value, definition)
+}
+
 fn document(value: &Value, definition: &str) -> Result<String> {
     Ok(format!("---\n{}\n", render(value, definition, false)?))
 }

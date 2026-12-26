@@ -11,10 +11,10 @@ pub async fn execute(
     namespace: &str,
     container: Option<&str>,
 ) -> Result<()> {
-    execute_with(client, source, destination, namespace, container, false).await
+    execute_with(client, source, destination, namespace, container, false, 0).await
 }
 
-/// `kubectl cp` with `--no-preserve` (cp.go:161).
+/// `kubectl cp` with `--no-preserve` and `--retries` (cp.go:161-162).
 pub async fn execute_with(
     client: &ApiClient,
     source: &str,
@@ -22,6 +22,7 @@ pub async fn execute_with(
     namespace: &str,
     container: Option<&str>,
     no_preserve: bool,
+    retries: i64,
 ) -> Result<()> {
     let spec = parse_copy_spec(source, destination)?;
     // The file spec's namespace wins over the context's (cp.go `execute`).
@@ -46,6 +47,7 @@ pub async fn execute_with(
             &spec.pod_path,
             &spec.local_path,
             container,
+            retries,
         )
         .await
     }
@@ -323,22 +325,18 @@ pub async fn copy_from_pod(
     pod_path: &str,
     local_path: &str,
     container: Option<&str>,
+    max_tries: i64,
 ) -> Result<()> {
-    // `copyFromPod` (cp.go:354): the command is `tar cf - <path>`, and the
-    // prefix every member name must start with is the cleaned, slash-stripped
+    // `copyFromPod` (cp.go:354): the prefix every member name must start with is the cleaned, slash-stripped
     // path with leading `../` removed.
-    let tar_cmd = vec![
-        "tar".to_string(),
-        "cf".to_string(),
-        "-".to_string(),
-        pod_path.to_string(),
-    ];
     let prefix = strip_path_shortcuts(&go_clean(&strip_leading_slash(&strip_trailing_slash(
         &pod_path.replace('\\', "/"),
     ))));
 
-    // Execute tar creation and capture output
-    let tar_data = exec_capture_output(client, namespace, pod_name, container, &tar_cmd).await?;
+    let tar_data = tar_from_pod(pod_path, max_tries, &mut std::io::stdout(), |cmd| async move {
+        exec_capture_output(client, namespace, pod_name, container, &cmd).await
+    })
+    .await?;
 
     // Extract tar to local filesystem
     untar_all(
@@ -350,6 +348,82 @@ pub async fn copy_from_pod(
 
     println!("Copied {}:{} to {}", pod_name, pod_path, local_path);
     Ok(())
+}
+
+/// `TarPipe` (cp.go:366-424): the archive of `file` as the pod's `tar` writes
+/// it, `run` executing one command in the container. When the stream ends before
+/// the archive does, up to `max_tries` more commands (any number when negative)
+/// resume it at the first missing byte with `tail -c+N`.
+pub async fn tar_from_pod<W, F, Fut>(
+    file: &str,
+    max_tries: i64,
+    out: &mut W,
+    mut run: F,
+) -> Result<Vec<u8>>
+where
+    W: std::io::Write,
+    F: FnMut(Vec<String>) -> Fut,
+    Fut: std::future::Future<Output = Result<Vec<u8>>>,
+{
+    let mut data = Vec::new();
+    let mut retries: i64 = 0;
+    // `initReadFrom(n)`: 0 first, then `bytesRead + 1`.
+    let mut from = 0;
+    loop {
+        let command: Vec<String> = if max_tries == 0 {
+            ["tar", "cf", "-", file].map(String::from).into()
+        } else {
+            let escaped = file.replace('\'', r"'\''");
+            let script = format!("tar cf - '{escaped}' | tail -c+{from}");
+            ["sh", "-c", &script].map(String::from).into()
+        };
+        data.extend(run(command).await?);
+        if !ends_early(&data) {
+            break;
+        }
+        if max_tries >= 0 && retries >= max_tries {
+            writeln!(out, "Dropping out copy after {retries} retries")?;
+            break;
+        }
+        retries += 1;
+        writeln!(
+            out,
+            "Resuming copy at {} bytes, retry {retries}/{max_tries}",
+            data.len()
+        )?;
+        from = data.len() + 1;
+    }
+    Ok(data)
+}
+
+/// Whether reading the archive runs into the end of `data`, which is when
+/// `TarPipe.Read` sees an error: a complete archive stops at its end marker.
+fn ends_early(data: &[u8]) -> bool {
+    struct Probe<'a> {
+        data: &'a [u8],
+        hit_end: &'a std::cell::Cell<bool>,
+    }
+    impl std::io::Read for Probe<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if self.data.is_empty() && !buf.is_empty() {
+                self.hit_end.set(true);
+            }
+            std::io::Read::read(&mut self.data, buf)
+        }
+    }
+    let hit_end = std::cell::Cell::new(false);
+    let mut archive = tar::Archive::new(Probe {
+        data,
+        hit_end: &hit_end,
+    });
+    if let Ok(entries) = archive.entries() {
+        for entry in entries {
+            if entry.is_err() {
+                break;
+            }
+        }
+    }
+    hit_end.get()
 }
 
 pub fn create_tar_from_file(path: &str) -> Result<Vec<u8>> {

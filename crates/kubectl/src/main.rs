@@ -819,6 +819,11 @@ enum Commands {
         #[arg(long = "no-preserve")]
         no_preserve: bool,
 
+        /// Set number of retries to complete a copy operation from a container. Specify 0 to
+        /// disable or any negative value for infinite retrying
+        #[arg(long, default_value_t = 0, allow_negative_numbers = true)]
+        retries: i64,
+
         /// Namespace
         #[arg(skip)]
         namespace: Option<String>,
@@ -3106,6 +3111,7 @@ async fn main() -> Result<()> {
             destination,
             container,
             no_preserve,
+            retries,
             namespace,
         } => {
             commands::cp::execute_with(
@@ -3115,6 +3121,7 @@ async fn main() -> Result<()> {
                 namespace.as_deref().unwrap_or(&default_namespace),
                 container.as_deref(),
                 no_preserve,
+                retries,
             )
             .await
             .map_err(remote_command_exit)?;

@@ -294,6 +294,7 @@ mod tests {
             "/var/log/app.log",
             dest.path().to_str().unwrap(),
             None,
+            0,
         )
         .await;
         assert!(result.is_err());

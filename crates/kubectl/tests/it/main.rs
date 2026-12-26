@@ -62,6 +62,7 @@ mod config_set_properties;
 mod config_view;
 mod convert_kustomize;
 mod cp_file_spec;
+mod cp_retries;
 mod create_edit;
 mod create_filename;
 mod create_generator_flags;

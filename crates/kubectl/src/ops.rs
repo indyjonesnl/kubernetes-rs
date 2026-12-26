@@ -238,24 +238,23 @@ pub async fn delete_value(
     client.delete_with_options(&full_path, &[], body).await
 }
 
-/// `delete_value` that also returns the response body (the deleted object).
-pub async fn delete_value_with_response(
+/// `Helper.DeleteWithOptions`: the response, or the `StatusError`.
+pub async fn delete_value_checked(
     client: &ApiClient,
     m: &ResourceMapping,
     namespace: Option<&str>,
     name: &str,
     query: &str,
     body: Option<&serde_json::Value>,
-) -> Result<(reqwest::StatusCode, Option<serde_json::Value>)> {
+) -> Result<Option<serde_json::Value>> {
     let ns = if m.namespaced {
         Some(namespace.unwrap_or("default").to_string())
     } else {
         None
     };
     let path = build_path(m, ns.as_deref(), Some(name));
-    let full_path = format!("{path}{query}");
     client
-        .delete_with_options_value(&full_path, &[], body)
+        .delete_checked_with(&format!("{path}{query}"), body)
         .await
 }
 

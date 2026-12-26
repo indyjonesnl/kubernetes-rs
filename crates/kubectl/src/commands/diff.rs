@@ -409,8 +409,9 @@ impl Object<'_> {
             query: &query,
             resource_version,
             force: None,
+            source: "",
         };
-        let (_, merged) = patcher.patch(&local, live).await?;
+        let (_, merged) = patcher.patch(&local, live, &mut String::new()).await?;
         Ok(merged)
     }
 }

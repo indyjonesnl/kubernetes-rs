@@ -5,7 +5,7 @@ use crate::commands::describe::typed::status_message;
 use crate::commands::edit::{preserve_on_error, resource_of, EditSession, Editor};
 use crate::discovery::RestMapper;
 use crate::record::Recorder;
-use crate::resource_builder::aggregate;
+use crate::resource_builder::{add_source_to_err, aggregate};
 use crate::types::ApplyCommands;
 use crate::validation::Validator;
 use anyhow::{Context, Result};
@@ -204,7 +204,7 @@ pub async fn execute_with_options(client: &ApiClient, options: &ApplyOptions) ->
     }
     // `LabelSelectorParam` drops the objects read that do not match.
     if let Some(matcher) = &matcher {
-        documents.retain(|value| matcher.matches_resource(value));
+        documents.retain(|(_, value)| matcher.matches_resource(value));
     }
     if documents.is_empty() && errs.is_empty() {
         anyhow::bail!("no objects passed to apply");
@@ -213,9 +213,10 @@ pub async fn execute_with_options(client: &ApiClient, options: &ApplyOptions) ->
     let openapi = OpenApiPatch::new(client)
         .overwrite(options.overwrite)
         .openapi_patch(options.openapi_patch);
-    for value in &documents {
+    for (source, value) in &documents {
+        let info = (source.as_str(), value);
         let result =
-            match apply_resource(client, &openapi, &mut mapper, value, &query, options).await {
+            match apply_resource(client, &openapi, &mut mapper, info, &query, options).await {
                 Ok(result) => result,
                 Err(e) => {
                     errs.push(e);
@@ -303,7 +304,7 @@ pub async fn execute_with_options(client: &ApiClient, options: &ApplyOptions) ->
 async fn read_objects(
     path: &str,
     validator: &mut Validator,
-    documents: &mut Vec<Value>,
+    documents: &mut Vec<(String, Value)>,
     errs: &mut Vec<anyhow::Error>,
 ) {
     let text = match crate::manifest::read_source(path) {
@@ -326,7 +327,7 @@ async fn read_objects(
             errs.push(e);
             break;
         }
-        documents.push(value);
+        documents.push((path.to_string(), value));
     }
 }
 
@@ -749,12 +750,12 @@ pub fn flatten_lists(docs: Vec<Value>) -> Vec<Value> {
 }
 
 /// Every document of the `-f` sources (`collect_files`), unflattened.
-fn read_filename_documents(filenames: &[String], recursive: bool) -> Result<Vec<Value>> {
+fn read_filename_documents(filenames: &[String], recursive: bool) -> Result<Vec<(String, Value)>> {
     let mut docs = Vec::new();
     for f in filenames {
         for path in collect_files(std::slice::from_ref(f), recursive)? {
             for v in crate::manifest::read_documents(&path)? {
-                docs.push(serde_json::to_value(&v)?);
+                docs.push((path.clone(), serde_json::to_value(&v)?));
             }
         }
     }
@@ -795,9 +796,17 @@ async fn run_set_last_applied(
     };
     // Validate
     let mut mapper = RestMapper::from_server(client).await?;
-    let docs = flatten_lists(read_filename_documents(filenames, recursive)?);
+    // `Flatten`: the items of a list keep its source.
+    let docs: Vec<(String, Value)> = read_filename_documents(filenames, recursive)?
+        .into_iter()
+        .flat_map(|(source, doc)| {
+            flatten_lists(vec![doc])
+                .into_iter()
+                .map(move |doc| (source.clone(), doc))
+        })
+        .collect();
     let mut pending: Vec<PendingSetLastApplied> = Vec::new();
-    for mut file_obj in docs {
+    for (source, mut file_obj) in docs {
         let kind = file_obj
             .get("kind")
             .and_then(|k| k.as_str())
@@ -836,9 +845,10 @@ async fn run_set_last_applied(
                 return Err(crate::ops::map_get_error(e));
             }
             Err(e) => {
-                return Err(crate::ops::map_get_error(e).context(format!(
-                    "retrieving current configuration of {kind}/{name} from server"
-                )));
+                let namespace = obj_ns.as_deref().unwrap_or_default();
+                let verb = apply_patcher::retrieving_current(&mapping, namespace, &name);
+                let e = crate::ops::map_get_error(e);
+                return Err(add_source_to_err(&verb, &source, e));
             }
         };
         match plan_set_last_applied(&live, &file_obj, create_annotation, &name)? {
@@ -894,7 +904,7 @@ async fn apply_resource(
     client: &ApiClient,
     openapi: &OpenApiPatch,
     mapper: &mut RestMapper,
-    value: &Value,
+    (source, value): (&str, &Value),
     query: &str,
     options: &ApplyOptions,
 ) -> Result<ApplyResult> {
@@ -949,7 +959,12 @@ async fn apply_resource(
                 }
                 (ApplyAction::Created, json.clone())
             }
-            Err(e) => return Err(crate::ops::map_get_error(e)),
+            Err(e) => {
+                let namespace = namespace.as_deref().unwrap_or_default();
+                let verb = apply_patcher::retrieving_current(mapping, namespace, &name);
+                let e = crate::ops::map_get_error(e);
+                return Err(add_source_to_err(&verb, source, e));
+            }
         }
     } else {
         // last-applied-configuration annotation (client-side apply only).
@@ -973,6 +988,7 @@ async fn apply_resource(
             &json,
             &query,
             force.as_ref(),
+            source,
         )
         .await?;
         let action = match applied {

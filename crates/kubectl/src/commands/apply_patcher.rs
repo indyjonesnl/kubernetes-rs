@@ -3,9 +3,11 @@
 
 use super::apply::LAST_APPLIED_ANNOTATION;
 use super::delete::CascadeStrategy;
+use crate::commands::create_sources::go_marshal;
 use crate::discovery::ResourceMapping;
 use crate::discovery_cache::OpenApiV3Client;
 use crate::ops::{build_path, map_get_error, prune_nulls_from_map};
+use crate::resource_builder::add_source_to_err;
 use anyhow::{Context, Result};
 use kubernetes_rs_client::api_status::{is_conflict, is_invalid};
 use kubernetes_rs_client::http::{ApiClient, GetError};
@@ -316,11 +318,18 @@ pub struct Patcher<'a> {
     pub resource_version: Option<&'a str>,
     /// `--force`: replace an object that cannot be patched.
     pub force: Option<&'a Force>,
+    /// `Info.Source`, named by a refused patch; empty names none.
+    pub source: &'a str,
 }
 
 impl Patcher<'_> {
     /// `patchSimple`: the object as it is after patching `current`.
-    async fn patch_simple(&self, modified: &Value, current: &Value) -> Result<(Applied, Value)> {
+    async fn patch_simple(
+        &self,
+        modified: &Value,
+        current: &Value,
+        sent: &mut String,
+    ) -> Result<(Applied, Value)> {
         let (content_type, mut patch) = self
             .openapi
             .create_patch(self.mapping, modified, current)
@@ -332,6 +341,7 @@ impl Patcher<'_> {
         if let Some(version) = self.resource_version {
             patch["metadata"]["resourceVersion"] = Value::from(version);
         }
+        *sent = go_marshal(&patch);
         let path = format!("{}{}", self.item, self.query);
         let patched = self.client.patch(&path, &patch, content_type).await?;
         Ok((Applied::Configured, patched))
@@ -378,9 +388,15 @@ impl Patcher<'_> {
     }
 
     /// `Patcher.Patch`: a conflict is retried on the object read again.
-    pub async fn patch(&self, modified: &Value, current: &Value) -> Result<(Applied, Value)> {
+    /// `sent` is left holding the patch, or the object that replaced it.
+    pub async fn patch(
+        &self,
+        modified: &Value,
+        current: &Value,
+        sent: &mut String,
+    ) -> Result<(Applied, Value)> {
         let mut current = current.clone();
-        let mut result = self.patch_simple(modified, &current).await;
+        let mut result = self.patch_simple(modified, &current, sent).await;
         for attempt in 1..=MAX_PATCH_RETRY {
             if !result.as_ref().is_err_and(is_conflict) {
                 break;
@@ -393,13 +409,14 @@ impl Patcher<'_> {
                 .get::<Value>(self.item)
                 .await
                 .map_err(map_get_error)?;
-            result = self.patch_simple(modified, &current).await;
+            result = self.patch_simple(modified, &current, sent).await;
         }
         match (result, self.force) {
             (Err(e), Some(force)) if is_conflict(&e) || is_invalid(&e) => {
+                *sent = go_marshal(modified);
                 self.delete_and_create(force, modified, current).await
             }
-            (result, _) => result,
+            (result, _) => result.map_err(|e| add_source_to_err("patching", self.source, e)),
         }
     }
 }
@@ -414,10 +431,30 @@ async fn create(client: &ApiClient, path: &str, mut body: Value) -> Result<Value
     client.post(path, &body).await
 }
 
+/// `Info.String()` (cli-runtime resource/visitor.go).
+pub(crate) fn info_string(mapping: &ResourceMapping, namespace: &str, name: &str) -> String {
+    // `GroupVersionResource.String` and `GroupVersionKind.String`: the core
+    // group is empty, so it starts with the slash.
+    let group_version = format!("{}/{}", mapping.group, mapping.version);
+    format!(
+        "Resource: \"{group_version}, Resource={}\", GroupVersionKind: \"{group_version}, Kind={}\"\nName: \"{name}\", Namespace: \"{namespace}\"",
+        mapping.plural, mapping.kind
+    )
+}
+
+/// The `AddSourceToErr` text of a failed `info.Get()` (apply.go).
+pub(crate) fn retrieving_current(mapping: &ResourceMapping, namespace: &str, name: &str) -> String {
+    format!(
+        "retrieving current configuration of:\n{}\nfrom server for:",
+        info_string(mapping, namespace, name)
+    )
+}
+
 /// Create the object, or patch the one that exists.
 ///
 /// `body` carries the last-applied annotation. `namespace` is the `-n` flag;
 /// without it the body's own, then `default`. `query` is that of the write.
+#[allow(clippy::too_many_arguments)]
 pub async fn apply_object(
     client: &ApiClient,
     openapi: &OpenApiPatch,
@@ -426,6 +463,7 @@ pub async fn apply_object(
     body: &Value,
     query: &str,
     force: Option<&Force>,
+    source: &str,
 ) -> Result<(Applied, Value)> {
     let name = crate::ops::value_name(body).context("resource is missing metadata.name")?;
     let namespace = mapping.namespaced.then(|| {
@@ -442,10 +480,16 @@ pub async fn apply_object(
             // the object with them.
             let collection = build_path(mapping, namespace.as_deref(), None);
             let collection = format!("{collection}{query}");
-            let created = create(client, &collection, body.clone()).await?;
+            let created = create(client, &collection, body.clone())
+                .await
+                .map_err(|e| add_source_to_err("creating", source, e))?;
             return Ok((Applied::Created, created));
         }
-        Err(e) => return Err(map_get_error(e)),
+        Err(e) => {
+            let namespace = namespace.as_deref().unwrap_or_default();
+            let verb = retrieving_current(mapping, namespace, &name);
+            return Err(add_source_to_err(&verb, source, map_get_error(e)));
+        }
     };
     if current
         .pointer("/metadata/annotations")
@@ -461,8 +505,8 @@ pub async fn apply_object(
     // The builder sets the namespace on every namespaced object it reads; a
     // last-applied configuration with one must not look like a deletion.
     let mut modified = body.clone();
-    if let Some(namespace) = namespace {
-        modified["metadata"]["namespace"] = Value::from(namespace);
+    if let Some(namespace) = &namespace {
+        modified["metadata"]["namespace"] = Value::from(namespace.clone());
     }
 
     let patcher = Patcher {
@@ -473,8 +517,18 @@ pub async fn apply_object(
         query,
         resource_version: None,
         force,
+        source,
     };
-    let (applied, object) = patcher.patch(&modified, &current).await?;
+    let mut sent = String::new();
+    let (applied, object) = patcher
+        .patch(&modified, &current, &mut sent)
+        .await
+        .map_err(|e| {
+            let namespace = namespace.as_deref().unwrap_or_default();
+            let info = info_string(mapping, namespace, &name);
+            let verb = format!("applying patch:\n{sent}\nto:\n{info}\nfor:");
+            add_source_to_err(&verb, source, e)
+        })?;
     warn_if_deleting(&object);
     Ok((applied, object))
 }

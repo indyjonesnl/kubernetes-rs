@@ -3121,6 +3121,17 @@ impl ApiClient {
             .map(|(_, v)| v)
     }
 
+    /// [`Self::delete_checked`] for a request whose body is optional.
+    pub async fn delete_checked_with(
+        &self,
+        path: &str,
+        body: Option<&serde_json::Value>,
+    ) -> Result<Option<serde_json::Value>> {
+        self.delete_inner(path, &[], body, true)
+            .await
+            .map(|(_, v)| v)
+    }
+
     async fn delete_inner(
         &self,
         path: &str,

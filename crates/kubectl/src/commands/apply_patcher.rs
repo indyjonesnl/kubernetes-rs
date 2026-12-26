@@ -2,21 +2,23 @@
 //! `Patcher` (patcher.go) of staging/src/k8s.io/kubectl/pkg/cmd/apply/.
 
 use super::apply::LAST_APPLIED_ANNOTATION;
+use super::delete::CascadeStrategy;
 use crate::discovery::ResourceMapping;
 use crate::discovery_cache::OpenApiV3Client;
 use crate::ops::{build_path, map_get_error, prune_nulls_from_map};
 use anyhow::{Context, Result};
-use kubernetes_rs_client::api_status::is_conflict;
+use kubernetes_rs_client::api_status::{is_conflict, is_invalid};
 use kubernetes_rs_client::http::{ApiClient, GetError};
 use kubernetes_rs_common::patch::meta::PatchSchema;
 use kubernetes_rs_common::patch::three_way::{
     create_three_way_json_merge_patch, create_three_way_merge_patch, require_key_unchanged,
     require_metadata_key_unchanged, CreatePatchError,
 };
-use serde_json::{Map, Value};
+use serde_json::{json, Map, Value};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::OnceCell;
+use tokio::time::Instant;
 
 /// `maxPatchRetry`.
 const MAX_PATCH_RETRY: usize = 5;
@@ -44,10 +46,12 @@ struct Documents {
     original: Vec<u8>,
     modified: Vec<u8>,
     current: Vec<u8>,
+    /// `Patcher.Overwrite`.
+    overwrite: bool,
 }
 
 impl Documents {
-    fn new(modified: &Value, current: &Value) -> Result<Self> {
+    fn new(modified: &Value, current: &Value, overwrite: bool) -> Result<Self> {
         let original = current
             .pointer("/metadata/annotations")
             .and_then(|a| a.get(LAST_APPLIED_ANNOTATION))
@@ -57,6 +61,7 @@ impl Documents {
             original: original.as_bytes().to_vec(),
             modified: serde_json::to_vec(modified)?,
             current: serde_json::to_vec(current)?,
+            overwrite,
         })
     }
 
@@ -66,7 +71,7 @@ impl Documents {
             &self.modified,
             &self.current,
             schema,
-            true,
+            self.overwrite,
             &[],
         )
     }
@@ -78,6 +83,8 @@ pub struct OpenApiPatch {
     client: ApiClient,
     v3: Arc<OpenApiV3Client>,
     v2: OnceCell<Option<Value>>,
+    overwrite: bool,
+    enabled: bool,
 }
 
 impl OpenApiPatch {
@@ -86,7 +93,22 @@ impl OpenApiPatch {
             client: crate::discovery::discovery_client(client),
             v3: crate::discovery_cache::global_openapi_v3(),
             v2: OnceCell::new(),
+            overwrite: true,
+            enabled: true,
         }
+    }
+
+    /// `--overwrite`: without it a key that the manifest and the server both
+    /// changed is a conflict.
+    pub fn overwrite(mut self, overwrite: bool) -> Self {
+        self.overwrite = overwrite;
+        self
+    }
+
+    /// `--openapi-patch`: without it only the built-in types are consulted.
+    pub fn openapi_patch(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
     }
 
     /// The patch from the live object to `modified`, and its content type
@@ -98,10 +120,13 @@ impl OpenApiPatch {
         modified: &Value,
         current: &Value,
     ) -> Result<(&'static str, Value)> {
-        let documents = Documents::new(modified, current)?;
-        let patch = match self.v3_patch(mapping, &documents).await {
-            Some(patch) => Some(patch),
-            None => self.v2_patch(mapping, &documents).await,
+        let documents = Documents::new(modified, current, self.overwrite)?;
+        let patch = match self.enabled {
+            false => None,
+            true => match self.v3_patch(mapping, &documents).await {
+                Some(patch) => Some(patch),
+                None => self.v2_patch(mapping, &documents).await,
+            },
         };
         match patch {
             Some(patch) => Ok((STRATEGIC_MERGE_PATCH, patch)),
@@ -250,6 +275,34 @@ fn from_builtins(
     }
 }
 
+/// `asDeleteOptions` (prune.go:155): the delete of `--force` and `--prune`.
+#[derive(Debug, Clone, Default)]
+pub struct DeleteSettings {
+    /// `--cascade`.
+    pub cascade: CascadeStrategy,
+    /// `--grace-period`; `None` is -1, the server's default.
+    pub grace_period: Option<i64>,
+}
+
+impl DeleteSettings {
+    pub fn options(&self) -> Value {
+        let mut options = json!({"propagationPolicy": self.cascade.propagation_policy()});
+        if let Some(seconds) = self.grace_period.filter(|g| *g >= 0) {
+            options["gracePeriodSeconds"] = seconds.into();
+        }
+        options
+    }
+}
+
+/// `Patcher.Force`: what `deleteAndCreate` deletes with, and how long it waits
+/// for the object to go.
+#[derive(Debug, Clone, Default)]
+pub struct Force {
+    pub delete: DeleteSettings,
+    /// `--timeout`; 0 looks once.
+    pub timeout: Duration,
+}
+
 /// What a `Patcher` writes to: one object of one resource.
 pub struct Patcher<'a> {
     pub client: &'a ApiClient,
@@ -261,6 +314,8 @@ pub struct Patcher<'a> {
     pub query: &'a str,
     /// `Patcher.ResourceVersion`: the version the patch is locked to.
     pub resource_version: Option<&'a str>,
+    /// `--force`: replace an object that cannot be patched.
+    pub force: Option<&'a Force>,
 }
 
 impl Patcher<'_> {
@@ -282,9 +337,50 @@ impl Patcher<'_> {
         Ok((Applied::Configured, patched))
     }
 
+    /// `deleteAndCreate`: `original` is put back if `modified` is refused.
+    async fn delete_and_create(
+        &self,
+        force: &Force,
+        modified: &Value,
+        original: Value,
+    ) -> Result<(Applied, Value)> {
+        self.client
+            .delete_checked(self.item, &force.delete.options())
+            .await?;
+        // `PollUntilContextTimeout`, immediate, every second.
+        let deadline = Instant::now() + force.timeout;
+        loop {
+            match self.client.get::<Value>(self.item).await {
+                Err(GetError::NotFound(_)) => break,
+                Err(e) => return Err(map_get_error(e)),
+                Ok(_) => {}
+            }
+            let next = Instant::now() + Duration::from_secs(1);
+            tokio::time::sleep_until(next.min(deadline)).await;
+            if next >= deadline {
+                anyhow::bail!("context deadline exceeded");
+            }
+        }
+        let (collection, _) = self
+            .item
+            .rsplit_once('/')
+            .context("object without a name")?;
+        let collection = format!("{collection}{}", self.query);
+        match create(self.client, &collection, modified.clone()).await {
+            Ok(created) => Ok((Applied::Configured, created)),
+            Err(error) => match create(self.client, &collection, original).await {
+                Ok(_) => Err(error),
+                Err(restore) => Err(anyhow::anyhow!(
+                    "An error occurred force-replacing the existing object with the newly provided one:\n\n{error}.\n\nAdditionally, an error occurred attempting to restore the original object:\n\n{restore}"
+                )),
+            },
+        }
+    }
+
     /// `Patcher.Patch`: a conflict is retried on the object read again.
     pub async fn patch(&self, modified: &Value, current: &Value) -> Result<(Applied, Value)> {
-        let mut result = self.patch_simple(modified, current).await;
+        let mut current = current.clone();
+        let mut result = self.patch_simple(modified, &current).await;
         for attempt in 1..=MAX_PATCH_RETRY {
             if !result.as_ref().is_err_and(is_conflict) {
                 break;
@@ -292,15 +388,30 @@ impl Patcher<'_> {
             if attempt > TRIES_BEFORE_BACK_OFF {
                 tokio::time::sleep(PATCH_RETRY_BACK_OFF).await;
             }
-            let current = self
+            current = self
                 .client
                 .get::<Value>(self.item)
                 .await
                 .map_err(map_get_error)?;
             result = self.patch_simple(modified, &current).await;
         }
-        result
+        match (result, self.force) {
+            (Err(e), Some(force)) if is_conflict(&e) || is_invalid(&e) => {
+                self.delete_and_create(force, modified, current).await
+            }
+            (result, _) => result,
+        }
     }
+}
+
+/// `Helper.CreateWithOptions` with `modify`: nulls and the resourceVersion are
+/// dropped, so that an exported object, or the one read, can be created.
+async fn create(client: &ApiClient, path: &str, mut body: Value) -> Result<Value> {
+    prune_nulls_from_map(&mut body);
+    if let Some(metadata) = body.get_mut("metadata").and_then(Value::as_object_mut) {
+        metadata.remove("resourceVersion");
+    }
+    client.post(path, &body).await
 }
 
 /// Create the object, or patch the one that exists.
@@ -314,6 +425,7 @@ pub async fn apply_object(
     namespace: Option<&str>,
     body: &Value,
     query: &str,
+    force: Option<&Force>,
 ) -> Result<(Applied, Value)> {
     let name = crate::ops::value_name(body).context("resource is missing metadata.name")?;
     let namespace = mapping.namespaced.then(|| {
@@ -328,15 +440,9 @@ pub async fn apply_object(
         Err(GetError::NotFound(_)) => {
             // A create drops the nulls, after the annotation was taken from
             // the object with them.
-            let mut body = body.clone();
-            prune_nulls_from_map(&mut body);
-            // `Helper.CreateWithOptions` with `modify`: a manifest with a
-            // resourceVersion, as an exported object has, is still created.
-            if let Some(metadata) = body.get_mut("metadata").and_then(Value::as_object_mut) {
-                metadata.remove("resourceVersion");
-            }
             let collection = build_path(mapping, namespace.as_deref(), None);
-            let created = client.post(&format!("{collection}{query}"), &body).await?;
+            let collection = format!("{collection}{query}");
+            let created = create(client, &collection, body.clone()).await?;
             return Ok((Applied::Created, created));
         }
         Err(e) => return Err(map_get_error(e)),
@@ -366,6 +472,7 @@ pub async fn apply_object(
         item: &item,
         query,
         resource_version: None,
+        force,
     };
     let (applied, object) = patcher.patch(&modified, &current).await?;
     warn_if_deleting(&object);

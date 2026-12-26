@@ -1,4 +1,4 @@
-use super::apply_patcher::{self, Applied, OpenApiPatch};
+use super::apply_patcher::{self, Applied, DeleteSettings, Force, OpenApiPatch};
 use crate::commands::apply_prune;
 use crate::commands::create_common::get_validation_directive;
 use crate::commands::edit::{preserve_on_error, resource_of, EditSession, Editor};
@@ -31,6 +31,14 @@ pub struct ApplyOptions {
     pub server_side: bool,
     /// `--force`: client-side delete and recreate on failed updates.
     pub force: bool,
+    /// `--cascade` and `--grace-period`, of the `--force` and `--prune` deletes.
+    pub delete: DeleteSettings,
+    /// `--timeout` of the wait for the `--force` delete.
+    pub timeout: std::time::Duration,
+    /// `--overwrite`.
+    pub overwrite: bool,
+    /// `--openapi-patch`.
+    pub openapi_patch: bool,
     /// `--force-conflicts`: take ownership of conflicting fields on a
     /// server-side apply (`PatchOptions.Force`, apply.go:583).
     pub force_conflicts: bool,
@@ -64,6 +72,10 @@ impl Default for ApplyOptions {
             dry_run: None,
             server_side: false,
             force: false,
+            delete: DeleteSettings::default(),
+            timeout: std::time::Duration::ZERO,
+            overwrite: true,
+            openapi_patch: true,
             force_conflicts: false,
             recursive: false,
             field_manager: "kubectl-client-side-apply".to_string(),
@@ -197,7 +209,9 @@ pub async fn execute_with_options(client: &ApiClient, options: &ApplyOptions) ->
         anyhow::bail!("no objects passed to apply");
     }
 
-    let openapi = OpenApiPatch::new(client);
+    let openapi = OpenApiPatch::new(client)
+        .overwrite(options.overwrite)
+        .openapi_patch(options.openapi_patch);
     for value in &documents {
         let result =
             match apply_resource(client, &openapi, &mut mapper, value, &query, options).await {
@@ -244,6 +258,7 @@ pub async fn execute_with_options(client: &ApiClient, options: &ApplyOptions) ->
         let pruner = apply_prune::Pruner {
             client,
             selector,
+            delete: &options.delete,
             visited: &visited,
             dry_run_client: dry_run_is_client(options.dry_run.as_deref()),
             dry_run_server: options.dry_run.as_deref() == Some("server"),
@@ -940,9 +955,20 @@ async fn apply_resource(
             query.push(if query.is_empty() { '?' } else { '&' });
             query.push_str(&param);
         }
-        let (applied, response) =
-            apply_patcher::apply_object(client, openapi, mapping, ns.as_deref(), &json, &query)
-                .await?;
+        let force = options.force.then(|| Force {
+            delete: options.delete.clone(),
+            timeout: options.timeout,
+        });
+        let (applied, response) = apply_patcher::apply_object(
+            client,
+            openapi,
+            mapping,
+            ns.as_deref(),
+            &json,
+            &query,
+            force.as_ref(),
+        )
+        .await?;
         let action = match applied {
             Applied::Created => ApplyAction::Created,
             Applied::Configured => ApplyAction::Configured,

@@ -364,6 +364,33 @@ enum Commands {
         #[arg(long)]
         force: bool,
 
+        /// Must be "background", "orphan", or "foreground": how --force and
+        /// --prune cascade to dependents
+        #[arg(long, default_value = "background", num_args = 0..=1, require_equals = true, default_missing_value = "background")]
+        cascade: String,
+
+        /// Seconds given to the resources --force and --prune delete to
+        /// terminate. Ignored if negative.
+        #[arg(long, default_value_t = -1, allow_hyphen_values = true)]
+        grace_period: i64,
+
+        /// The length of time to wait for the delete of --force
+        #[arg(long, default_value = "0s")]
+        timeout: String,
+
+        /// Accepted for the shared delete flags; apply does not read it
+        #[arg(long, default_value_t = false, num_args = 0..=1, require_equals = true, default_missing_value = "true", action = clap::ArgAction::Set)]
+        wait: bool,
+
+        /// Resolve conflicts between the modified and live configuration with
+        /// the values of the modified one
+        #[arg(long, default_value_t = true, num_args = 0..=1, require_equals = true, default_missing_value = "true", action = clap::ArgAction::Set)]
+        overwrite: bool,
+
+        /// Use OpenAPI to calculate the patch; otherwise the built-in types
+        #[arg(long, default_value_t = true, num_args = 0..=1, require_equals = true, default_missing_value = "true", action = clap::ArgAction::Set)]
+        openapi_patch: bool,
+
         /// If true, server-side apply will force the changes against conflicts
         #[arg(long = "force-conflicts")]
         force_conflicts: bool,
@@ -2694,6 +2721,12 @@ async fn main() -> Result<()> {
             dry_run,
             server_side,
             force,
+            cascade,
+            grace_period,
+            timeout,
+            wait: _,
+            overwrite,
+            openapi_patch,
             force_conflicts,
             selector,
             all,
@@ -2745,6 +2778,14 @@ async fn main() -> Result<()> {
                     dry_run: dry_run.clone(),
                     server_side,
                     force,
+                    delete: commands::apply_patcher::DeleteSettings {
+                        cascade: commands::delete::CascadeStrategy::from_str_value(&cascade)?,
+                        grace_period: Some(grace_period),
+                    },
+                    timeout: kubernetes_rs_kubectl::config_flags::parse_timeout(&timeout)
+                        .map_err(anyhow::Error::msg)?,
+                    overwrite,
+                    openapi_patch,
                     force_conflicts,
                     recursive,
                     subresource: subresource.clone().unwrap_or_default(),

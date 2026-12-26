@@ -2,6 +2,7 @@
 //! `staging/src/k8s.io/kubectl/pkg/cmd/apply/prune.go` and
 //! `pkg/util/prune/prune.go`.
 
+use crate::commands::apply_patcher::DeleteSettings;
 use crate::discovery::{ResourceMapping, RestMapper};
 use anyhow::{anyhow, bail, Result};
 use kubernetes_rs_client::http::ApiClient;
@@ -82,6 +83,8 @@ pub struct Pruner<'a> {
     pub client: &'a ApiClient,
     /// `--selector`; `None` with `--all`.
     pub selector: Option<&'a str>,
+    /// `--cascade` and `--grace-period`.
+    pub delete: &'a DeleteSettings,
     pub visited: &'a Visited,
     pub dry_run_client: bool,
     pub dry_run_server: bool,
@@ -125,8 +128,7 @@ impl Pruner<'_> {
             let name = item["metadata"]["name"].as_str().unwrap_or("").to_string();
             if !self.dry_run_client {
                 let path = crate::ops::build_path(m, namespace, Some(&name));
-                // `apply` cascades in the background by default.
-                let mut options = json!({"propagationPolicy": "Background"});
+                let mut options = self.delete.options();
                 if self.dry_run_server {
                     options["dryRun"] = json!(["All"]);
                 }

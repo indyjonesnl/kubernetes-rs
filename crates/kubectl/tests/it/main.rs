@@ -50,6 +50,8 @@ mod auth_access_list;
 mod auth_reconcile;
 mod auth_tests;
 mod autoscale_builder;
+#[cfg(unix)]
+mod broken_pipe;
 mod certificate;
 mod cluster_info_dump;
 mod cluster_info_services;

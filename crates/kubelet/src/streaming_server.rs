@@ -17,8 +17,10 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Response},
 };
+use kubernetes_rs_common::resources::pod::{PodLogOptions, LOG_STREAM_ALL};
 use kubernetes_rs_common::resources::Pod;
 use kubernetes_rs_common::types::ObjectMeta;
+use kubernetes_rs_validation_base::pod_log_options;
 use tracing::{info, warn};
 
 /// Query parameters for exec/attach requests, mirroring upstream
@@ -186,59 +188,83 @@ pub struct LogParams {
     /// emit more output between the two calls
     /// (`expected recent(26) to be less than older(26)`).
     ///
-    /// Upstream carries both fields in `v1.PodLogOptions` and rejects setting
-    /// both at once ("at most one of `sinceTime` or `sinceSeconds` may be
-    /// specified"), so `since_time` wins here when both arrive.
+    /// Setting it together with `sinceTime` is rejected.
     pub since_seconds: Option<i64>,
     /// Return the logs of the last terminated container instead of the
     /// current one (`PodLogOptions.Previous`, `kubectl logs -p`).
     pub previous: bool,
+    /// `All`, `Stdout` or `Stderr`.
+    pub stream: String,
 }
 
 impl LogParams {
-    /// Parse `/containerLogs` query params from a raw query string.
-    ///
-    /// Integer fields (`tailLines`, `limitBytes`) are parsed with
-    /// `str::parse`; silently ignored on parse failure. Booleans accept
-    /// `"true"` / `"1"` (case-insensitive).
-    pub fn from_query(query: &str) -> Self {
-        let mut tail_lines: Option<i32> = None;
-        let mut limit_bytes: Option<i64> = None;
-        let mut follow = false;
-        let mut timestamps = false;
-        let mut since_time: Option<String> = None;
-        let mut since_seconds: Option<i64> = None;
-        let mut previous = false;
-
-        for pair in query.split('&') {
-            let (key, value) = if let Some(pos) = pair.find('=') {
-                (&pair[..pos], &pair[pos + 1..])
+    /// The query decoding and validation of `getContainerLogs`
+    /// (pkg/kubelet/server/server.go): the error is the status and body to
+    /// answer with.
+    pub fn from_query(query: &str) -> Result<Self, (StatusCode, &'static str)> {
+        const UNDECODABLE: (StatusCode, &str) = (
+            StatusCode::BAD_REQUEST,
+            r#"{"message": "Unable to decode query."}"#,
+        );
+        // Only the first value of a parameter is read.
+        let mut values = std::collections::HashMap::new();
+        // `URL.Query()` drops the pairs `url.ParseQuery` fails on.
+        for (k, v) in crate::server::parse_form_values(query).0 {
+            values.entry(k).or_insert(v);
+        }
+        // "backwards compatibility for the "tail" query parameter"
+        if let Some(tail) = values.get("tail").filter(|t| !t.is_empty()).cloned() {
+            if tail == "all" {
+                values.remove("tailLines");
             } else {
-                (pair, "")
-            };
-            let value = decode_simple(value);
-            match key {
-                "tailLines" => tail_lines = value.parse().ok(),
-                "limitBytes" => limit_bytes = value.parse().ok(),
-                "follow" => follow = is_true(&value),
-                "timestamps" => timestamps = is_true(&value),
-                "previous" => previous = is_true(&value),
-                "sinceTime" if !value.is_empty() => {
-                    since_time = Some(value);
-                }
-                "sinceSeconds" => since_seconds = value.parse().ok().filter(|s: &i64| *s > 0),
-                _ => {}
+                values.insert("tailLines".to_string(), tail);
             }
         }
-        LogParams {
-            tail_lines,
-            limit_bytes,
-            follow,
-            timestamps,
-            since_time,
-            since_seconds,
-            previous,
+        let opts = PodLogOptions::from_query(&values).map_err(|_| UNDECODABLE)?;
+        // `stream` is defaulted to All, which is also what an absent one means
+        // to `ValidatePodLogOptions`.
+        let stream = opts.stream.as_deref().unwrap_or(LOG_STREAM_ALL);
+        let errs = pod_log_options::validate(
+            &pod_log_options::LogSelection {
+                tail_lines: opts.tail_lines,
+                limit_bytes: opts.limit_bytes,
+                since_seconds: opts.since_seconds,
+                since_time: opts.since_time.is_some(),
+                stream: Some(stream),
+            },
+            true,
+        );
+        if !errs.is_empty() {
+            return Err((
+                StatusCode::UNPROCESSABLE_ENTITY,
+                r#"{"message": "Invalid request."}"#,
+            ));
         }
+        Ok(LogParams {
+            // Validated as non-negative.
+            tail_lines: opts
+                .tail_lines
+                .map(|n| i32::try_from(n).unwrap_or(i32::MAX)),
+            limit_bytes: opts.limit_bytes,
+            follow: opts.follow,
+            timestamps: opts.timestamps,
+            since_time: opts.since_time.map(|t| t.to_rfc3339()),
+            since_seconds: opts.since_seconds,
+            previous: opts.previous,
+            stream: stream.to_string(),
+        })
+    }
+
+    /// Splitting the streams needs `PodLogsQuerySplitStreams`, which is not
+    /// ported: only `All` can be answered.
+    pub fn check_stream(&self) -> Result<(), String> {
+        if self.stream == LOG_STREAM_ALL {
+            return Ok(());
+        }
+        Err(format!(
+            "unable to return the given log stream: {:?}. Please enable PodLogsQuerySplitStreams feature gate in kubelet",
+            self.stream
+        ))
     }
 }
 
@@ -844,7 +870,10 @@ pub async fn handle_container_logs(
     req: axum::extract::Request,
 ) -> Response {
     let query = req.uri().query().unwrap_or("").to_string();
-    let params = LogParams::from_query(&query);
+    let params = match LogParams::from_query(&query) {
+        Ok(p) => p,
+        Err((code, msg)) => return write_error(code, msg.to_string()),
+    };
 
     // server.go getContainerLogs: GetPodByName -> 404, GetContainerSpec -> 404.
     let Some(pod) = get_pod_by_name(&state, &p.namespace, &p.pod).await else {
@@ -869,6 +898,9 @@ pub async fn handle_container_logs(
             StatusCode::NOT_FOUND,
             format!("container {:?} not found in pod {:?}", p.container, p.pod),
         );
+    }
+    if let Err(e) = params.check_stream() {
+        return write_error(StatusCode::BAD_REQUEST, e);
     }
     let runtime_uid = runtime_pod_uid(&state, &pod);
     // GetKubeletContainerLogs: validateContainerLogStatus, errors are 400.

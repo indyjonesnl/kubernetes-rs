@@ -120,7 +120,7 @@ pub fn healthz_router(kubelet: Option<Arc<Kubelet>>) -> Router {
 /// `&`-separated pairs, a `;` in a pair is an error, `+` and `%XX` are decoded
 /// and a malformed escape is an error. Returns the first error with the pairs
 /// that did parse, like Go's `Values`/`err` pair.
-fn parse_form_values(query: &str) -> (Vec<(String, String)>, Option<String>) {
+pub(crate) fn parse_form_values(query: &str) -> (Vec<(String, String)>, Option<String>) {
     fn unescape(s: &str) -> std::result::Result<String, String> {
         let b = s.as_bytes();
         let mut out = Vec::with_capacity(b.len());

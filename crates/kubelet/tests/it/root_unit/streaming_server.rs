@@ -282,7 +282,8 @@ mod tests {
 
     #[test]
     fn log_params_parse_tail_and_follow() {
-        let p = LogParams::from_query("tailLines=10&follow=true&timestamps=false&limitBytes=2048");
+        let p = LogParams::from_query("tailLines=10&follow=true&timestamps=false&limitBytes=2048")
+            .unwrap();
         assert_eq!(p.tail_lines, Some(10));
         assert!(p.follow);
         assert_eq!(p.limit_bytes, Some(2048));
@@ -290,7 +291,7 @@ mod tests {
 
     #[test]
     fn log_params_empty_query() {
-        let p = LogParams::from_query("");
+        let p = LogParams::from_query("").unwrap();
         assert_eq!(p.tail_lines, None);
         assert!(!p.follow);
         assert!(!p.timestamps);
@@ -302,10 +303,84 @@ mod tests {
     fn log_params_timestamps_and_since_time() {
         let p = LogParams::from_query(
             "timestamps=true&sinceTime=2024-01-01T00%3A00%3A00Z&follow=false",
-        );
+        )
+        .unwrap();
         assert!(p.timestamps);
         assert!(!p.follow);
         assert!(p.since_time.is_some());
+    }
+
+    /// `TestContainerLogs` (pkg/kubelet/server/server_test.go): the legacy
+    /// `tail` parameter and any non-false boolean.
+    #[test]
+    fn log_params_legacy_tail() {
+        let p = LogParams::from_query("tail=5").unwrap();
+        assert_eq!(p.tail_lines, Some(5));
+        let p = LogParams::from_query("tailLines=3&tail=all").unwrap();
+        assert_eq!(p.tail_lines, None);
+        assert!(LogParams::from_query("follow=1").unwrap().follow);
+        assert!(LogParams::from_query("follow").unwrap().follow);
+    }
+
+    /// `request.Request.URL.Query()` drops a pair with a bad escape or a
+    /// semicolon (`net/url` `parseQuery`).
+    #[test]
+    fn log_params_drop_malformed_pairs() {
+        let p = LogParams::from_query("follow=%ZZ&tailLines=%ZZ&previous=false;timestamps=true")
+            .unwrap();
+        assert!(!p.follow && !p.previous && !p.timestamps);
+        assert_eq!(p.tail_lines, None);
+    }
+
+    /// `getContainerLogs`: a query that does not decode is a 400, one that
+    /// `ValidatePodLogOptions` rejects a 422.
+    #[test]
+    fn log_params_reject_bad_queries() {
+        for query in [
+            "tailLines=x",
+            "limitBytes=",
+            "sinceSeconds=1.5",
+            "sinceTime=noon",
+        ] {
+            assert_eq!(
+                LogParams::from_query(query).unwrap_err(),
+                (
+                    StatusCode::BAD_REQUEST,
+                    r#"{"message": "Unable to decode query."}"#
+                ),
+                "{query}"
+            );
+        }
+        for query in [
+            "tail=-1",
+            "tailLines=-1",
+            "limitBytes=0",
+            "sinceSeconds=0",
+            "sinceSeconds=1&sinceTime=2024-01-01T00%3A00%3A00Z",
+            "stream=Both",
+            "stream=Stdout&tailLines=1",
+        ] {
+            assert_eq!(
+                LogParams::from_query(query).unwrap_err(),
+                (
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    r#"{"message": "Invalid request."}"#
+                ),
+                "{query}"
+            );
+        }
+        // `PodLogsQuerySplitStreams` is off: only `All` can be served.
+        assert!(LogParams::from_query("stream=All")
+            .unwrap()
+            .check_stream()
+            .is_ok());
+        assert_eq!(
+            LogParams::from_query("stream=Stderr")
+                .unwrap()
+                .check_stream()
+                .unwrap_err(),
+            "unable to return the given log stream: \"Stderr\". Please enable PodLogsQuerySplitStreams feature gate in kubelet"
+        );
     }
 
     #[test]
@@ -399,7 +474,7 @@ mod tests {
             }
         };
 
-        let params = LogParams::from_query("follow=true");
+        let params = LogParams::from_query("follow=true").unwrap();
         let stream = follow_log_stream(path, params, std::time::Duration::from_millis(10), gone);
         futures::pin_mut!(stream);
 
@@ -506,28 +581,17 @@ mod tests {
     /// alike.
     #[test]
     fn log_params_parse_since_seconds() {
-        let p = LogParams::from_query("sinceSeconds=1&timestamps=true");
+        let p = LogParams::from_query("sinceSeconds=1&timestamps=true").unwrap();
         assert_eq!(p.since_seconds, Some(1));
         assert!(p.timestamps);
         assert!(p.since_time.is_none());
-    }
-
-    #[test]
-    fn log_params_ignore_a_nonpositive_or_unparsable_since_seconds() {
-        assert_eq!(LogParams::from_query("sinceSeconds=0").since_seconds, None);
-        assert_eq!(LogParams::from_query("sinceSeconds=-5").since_seconds, None);
-        assert_eq!(
-            LogParams::from_query("sinceSeconds=abc").since_seconds,
-            None
-        );
-        assert_eq!(LogParams::from_query("sinceSeconds=").since_seconds, None);
     }
 
     /// sinceSeconds becomes an absolute cutoff near "now minus N".
     #[test]
     fn since_seconds_resolves_to_a_recent_cutoff() {
         let before = chrono::Utc::now().timestamp();
-        let opts = log_read_options(&LogParams::from_query("sinceSeconds=60"));
+        let opts = log_read_options(&LogParams::from_query("sinceSeconds=60").unwrap());
         let after = chrono::Utc::now().timestamp();
 
         let cutoff = opts.since_unix.expect("sinceSeconds must produce a cutoff");
@@ -537,24 +601,10 @@ mod tests {
         );
     }
 
-    /// Upstream forbids sending both; if both arrive anyway, the explicit
-    /// timestamp wins over the relative one.
-    #[test]
-    fn since_time_takes_precedence_over_since_seconds() {
-        let opts = log_read_options(&LogParams::from_query(
-            "sinceTime=2020-01-01T00:00:00Z&sinceSeconds=60",
-        ));
-        assert_eq!(
-            opts.since_unix,
-            Some(1_577_836_800),
-            "sinceTime (2020-01-01T00:00:00Z) must win"
-        );
-    }
-
     /// No since* params means no cutoff — the whole log, as before.
     #[test]
     fn no_since_params_means_no_cutoff() {
-        let opts = log_read_options(&LogParams::from_query("tailLines=5"));
+        let opts = log_read_options(&LogParams::from_query("tailLines=5").unwrap());
         assert!(opts.since_unix.is_none());
         assert_eq!(opts.tail_lines, Some(5));
     }
@@ -600,8 +650,8 @@ mod container_logs_previous_tests {
 
     #[test]
     fn container_logs_previous_flag_parsed() {
-        assert!(LogParams::from_query("previous=true").previous);
-        assert!(!LogParams::from_query("tailLines=3").previous);
+        assert!(LogParams::from_query("previous=true").unwrap().previous);
+        assert!(!LogParams::from_query("tailLines=3").unwrap().previous);
     }
 
     #[test]

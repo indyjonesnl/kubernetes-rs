@@ -214,6 +214,7 @@ mod kubelet_csr_request {
             retry_after_seconds: None,
             causes: causes.iter().map(|c| c.to_string()).collect(),
             cause_messages: causes.iter().map(|_| String::new()).collect(),
+            cause_fields: None,
         }
     }
 

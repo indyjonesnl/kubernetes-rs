@@ -39,6 +39,7 @@ mod tests {
             retry_after_seconds: None,
             causes: Vec::new(),
             cause_messages: Vec::new(),
+            cause_fields: None,
         });
         assert!(matches!(api_err_to_common(e), Error::Conflict(_)));
     }
@@ -57,6 +58,7 @@ mod tests {
                 retry_after_seconds: None,
                 causes: Vec::new(),
                 cause_messages: Vec::new(),
+                cause_fields: None,
             })
         };
         assert!(matches!(

@@ -44,6 +44,7 @@ mod tests {
                 retry_after_seconds: secs,
                 causes: Vec::new(),
                 cause_messages: Vec::new(),
+                cause_fields: None,
             })
         };
         // SuggestsClientDelay: Retry-After on an otherwise non-retriable code.
@@ -100,6 +101,7 @@ mod tests {
                         retry_after_seconds: None,
                         causes: Vec::new(),
                         cause_messages: Vec::new(),
+                        cause_fields: None,
                     })),
                 );
             }
@@ -163,6 +165,7 @@ mod tests {
                         retry_after_seconds: None,
                         causes: Vec::new(),
                         cause_messages: Vec::new(),
+                        cause_fields: None,
                     })),
                 );
             }
@@ -553,6 +556,7 @@ mod tests {
                         retry_after_seconds: None,
                         causes: Vec::new(),
                         cause_messages: Vec::new(),
+                        cause_fields: None,
                     })),
                 ),
             }

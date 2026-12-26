@@ -84,6 +84,7 @@ mod tests {
                 retry_after_seconds: retry,
                 causes: Vec::new(),
                 cause_messages: Vec::new(),
+                cause_fields: None,
             })
         };
         // Status with details.retryAfterSeconds: SuggestsClientDelay.

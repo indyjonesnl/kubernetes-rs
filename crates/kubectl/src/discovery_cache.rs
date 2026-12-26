@@ -664,6 +664,7 @@ pub async fn fetch_bytes(
                 retry_after_seconds: None,
                 causes: Vec::new(),
                 cause_messages: Vec::new(),
+                cause_fields: None,
             },
         ));
     }

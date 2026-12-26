@@ -12,7 +12,8 @@ use crate::commands::create_common::{
     DryRunStrategy,
 };
 use crate::commands::edit::{
-    has_lines, header, invalid_reason, manual_strip, preserved, strip_comments, to_crlf, Editor,
+    has_lines, header, invalid_reason, manual_strip, preserved, restore_managed_fields,
+    strip_comments, to_crlf, Editor,
 };
 use crate::commands::get::OutputFormat;
 use crate::commands::patch::print_object;
@@ -72,29 +73,6 @@ pub async fn raw(
     out.write_all(&client.post_raw(&path, body).await?)?;
     out.flush()?;
     Ok(())
-}
-
-fn uid(object: &Value) -> Option<&Value> {
-    object.pointer("/metadata/uid")
-}
-
-/// `restoreManagedFields`: the edited object gets back what the object of the
-/// same uid had, whatever was typed in the editor.
-fn restore_managed_fields(original: &Value, edited: &mut Value) {
-    let saved = original
-        .pointer("/metadata/managedFields")
-        .filter(|_| uid(original) == uid(edited))
-        .cloned();
-    if let Some(m) = edited.get_mut("metadata").and_then(Value::as_object_mut) {
-        match saved {
-            Some(fields) => {
-                m.insert("managedFields".into(), fields);
-            }
-            None => {
-                m.remove("managedFields");
-            }
-        }
-    }
 }
 
 /// What the builder's visitors leave in `info.Object`: the namespace of the
@@ -268,7 +246,7 @@ impl Create<'_> {
             }
         };
         for (_, edited) in &mut updated {
-            restore_managed_fields(&object, edited);
+            restore_managed_fields([&object], edited);
         }
         self.create(updated, out)
             .await

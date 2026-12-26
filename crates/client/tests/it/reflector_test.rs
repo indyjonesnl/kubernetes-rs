@@ -291,6 +291,7 @@ fn status(code: u16, reason: &str) -> anyhow::Error {
         retry_after_seconds: None,
         causes: vec![],
         cause_messages: Vec::new(),
+        cause_fields: None,
     }
     .into()
 }
@@ -376,6 +377,7 @@ fn reflector_is_too_large_resource_version_legacy_fallback() {
                 retry_after_seconds: retry,
                 causes: causes.iter().map(|c| c.0.to_string()).collect(),
                 cause_messages: causes.iter().map(|c| c.1.to_string()).collect(),
+                cause_fields: None,
             })
         };
     // typed cause

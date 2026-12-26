@@ -30,6 +30,7 @@ pub mod cel_regex;
 mod cel_regex_fold;
 pub mod cel_schema_types;
 pub mod cel_semver;
+mod cel_string_format;
 pub mod cel_struct;
 mod cel_two_var;
 mod cel_unstructured;

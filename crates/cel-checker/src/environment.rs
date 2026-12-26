@@ -251,6 +251,7 @@ impl EnvSet {
                     .iter()
                     .any(|o| o.homogeneous_aggregate_literals),
                 validate_format_literals: opts.iter().any(|o| o.format_literal_validators),
+                validate_string_format: opts.iter().any(|o| o.string_format_validator),
                 homogeneous_exempt_functions: if opts.iter().any(|o| o.string_format_validator) {
                     vec!["format".to_string()]
                 } else {

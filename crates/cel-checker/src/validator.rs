@@ -12,6 +12,7 @@
 
 use crate::checker::CheckedAst;
 use crate::errors::{Errors, Locator};
+use crate::format_string::parse_format_string;
 use crate::types::DType;
 use cel::common::ast::{EntryExpr, Expr, IdedExpr, LiteralValue};
 
@@ -169,6 +170,152 @@ fn collect<'a>(
             }
         }
         _ => {}
+    }
+}
+
+// ---------------------------------------------------------------------------
+// stringFormatValidator
+// ---------------------------------------------------------------------------
+
+/// `stringFormatValidator.Validate` (ext/formatting.go): every `format` call
+/// with a literal format string and a list literal argument has its clauses
+/// parsed and its arguments' types checked. `type_of` gives an expression's
+/// checked type, `dyn` where unknown.
+pub fn validate_string_format(
+    expr: &IdedExpr,
+    type_of: &dyn Fn(&IdedExpr) -> DType,
+    loc: &dyn Locator,
+    errors: &mut Errors,
+) {
+    let mut calls = Vec::new();
+    collect_calls(expr, "format", &mut calls);
+    for call in calls {
+        let Expr::Call(c) = &call.expr else { continue };
+        let Some(Expr::Literal(LiteralValue::String(format))) =
+            c.target.as_deref().map(|t| &t.expr)
+        else {
+            continue;
+        };
+        let [list] = c.args.as_slice() else { continue };
+        let Expr::List(list) = &list.expr else {
+            continue;
+        };
+        let args = &list.elements;
+        // the argument an error is about, else the call
+        let mut at = call.id;
+        let parsed = parse_format_string(format.inner(), args.len(), true, |verb, _, i| {
+            check_clause(verb, &args[i], type_of).map_err(|(id, message)| {
+                at = id;
+                message
+            })
+        });
+        match parsed {
+            Err(message) => errors.at_id(at, loc, message),
+            Ok((_, used)) if args.len() > used => errors.at_id(
+                call.id,
+                loc,
+                format!(
+                    "too many arguments supplied to string.format (expected {used}, got {})",
+                    args.len()
+                ),
+            ),
+            Ok(_) => {}
+        }
+    }
+}
+
+/// `stringFormatChecker`: what clause `verb` accepts, or the offending
+/// expression and `formatError`'s message.
+fn check_clause(
+    verb: char,
+    arg: &IdedExpr,
+    type_of: &dyn Fn(&IdedExpr) -> DType,
+) -> Result<String, (u64, String)> {
+    if verb == 's' {
+        verify_string(arg, type_of)?;
+        return Ok(String::new());
+    }
+    let t = type_of(arg);
+    let int = matches!(t, DType::Int | DType::Uint);
+    let (ok, accepted) = match verb {
+        'd' => (int, "decimal clause can only be used on integers"),
+        // strings are "NaN", "Infinity" and "-Infinity"
+        'f' => (
+            matches!(t, DType::Double | DType::Str),
+            "fixed-point clause can only be used on doubles",
+        ),
+        'e' => (
+            matches!(t, DType::Double | DType::Str),
+            "scientific clause can only be used on doubles",
+        ),
+        'b' => (
+            int || t == DType::Bool,
+            "only integers and bools can be formatted as binary",
+        ),
+        'o' => (int, "octal clause can only be used on integers"),
+        _ => (
+            int || matches!(t, DType::Str | DType::Bytes),
+            "only integers, byte buffers, and strings can be formatted as hex",
+        ),
+    };
+    if ok || t == DType::Dyn {
+        Ok(String::new())
+    } else {
+        Err((arg.id, format!("{accepted}, was given {}", type_name(&t))))
+    }
+}
+
+/// `verifyString`: list and map literals are verified member by member.
+fn verify_string(e: &IdedExpr, type_of: &dyn Fn(&IdedExpr) -> DType) -> Result<(), (u64, String)> {
+    let t = type_of(e);
+    if !matches!(
+        t,
+        DType::Dyn
+            | DType::List(_)
+            | DType::Map(..)
+            | DType::Int
+            | DType::Uint
+            | DType::Double
+            | DType::Bool
+            | DType::Str
+            | DType::Timestamp
+            | DType::Bytes
+            | DType::Duration
+            | DType::Type(_)
+            | DType::Null
+    ) {
+        return Err((
+            e.id,
+            format!(
+                "string clause can only be used on strings, bools, bytes, ints, doubles, maps, \
+                 lists, types, durations, and timestamps, was given {}",
+                type_name(&t)
+            ),
+        ));
+    }
+    match &e.expr {
+        Expr::List(l) => l
+            .elements
+            .iter()
+            .try_for_each(|c| verify_string(c, type_of)),
+        Expr::Map(m) => m.entries.iter().try_for_each(|entry| match &entry.expr {
+            EntryExpr::MapEntry(me) => {
+                verify_string(&me.key, type_of)?;
+                verify_string(&me.value, type_of)
+            }
+            _ => Ok(()),
+        }),
+        _ => Ok(()),
+    }
+}
+
+/// `types.Type.TypeName`.
+fn type_name(t: &DType) -> String {
+    match t {
+        DType::Timestamp => "google.protobuf.Timestamp".into(),
+        DType::Duration => "google.protobuf.Duration".into(),
+        DType::Null => "null_type".into(),
+        other => other.kind_name(),
     }
 }
 

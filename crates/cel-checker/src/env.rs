@@ -181,6 +181,8 @@ pub struct Options {
     /// `ValidateRegexLiterals()`: AST validators (`validator.rs`) that
     /// `environment/base.go:105-112` adds together with the homogeneous one.
     pub validate_format_literals: bool,
+    /// The `format` validator of `ext.Strings(StringsVersion(1+))`.
+    pub validate_string_format: bool,
     /// `HomogeneousAggregateLiteralExemptFunctions`.
     pub homogeneous_exempt_functions: Vec<String>,
     /// `CrossTypeNumericComparisons`.
@@ -203,6 +205,7 @@ pub struct Env {
     pub(crate) homogeneous_literals: bool,
     pub(crate) homogeneous_validator: Option<crate::validator::HomogeneousConfig>,
     pub(crate) format_validators: bool,
+    pub(crate) string_format_validator: bool,
     cross_type_numeric: bool,
 }
 
@@ -232,6 +235,7 @@ impl Env {
                 }
             }),
             format_validators: opts.validate_format_literals,
+            string_format_validator: opts.validate_string_format,
             cross_type_numeric: opts.cross_type_numeric_comparisons,
         }
     }

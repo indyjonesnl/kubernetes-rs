@@ -22,6 +22,7 @@
 //! values in this runtime, so only their name-keyed costs are ported.
 
 use crate::cel::ErrorValue;
+use crate::cel_string_format::STRING_FORMAT_FN;
 use crate::cel_struct::{
     list_index_error, opt_select, presence_value, OBJECT_ITERABLE_FN, OPT_SELECT_FN,
     PRESENCE_OPERAND_FN,
@@ -1507,7 +1508,7 @@ pub fn call_cost(function: &str, args: &[Value], result: Option<&Value>) -> u64 
     match function {
         // O(n): starts_with_string, ends_with_string, string_to_bytes,
         // bytes_to_string, ext quote/format string.
-        "startsWith" | "endsWith" | "format" | "strings.quote" | "quote" | "bytes"
+        "startsWith" | "endsWith" | STRING_FORMAT_FN | "strings.quote" | "quote" | "bytes"
             if args.first().is_some_and(is_string) =>
         {
             ceil_factor(size(0), STRING_TRAVERSAL_COST_FACTOR)

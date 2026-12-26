@@ -3427,6 +3427,15 @@ mod tests {
         job_writes: std::sync::Mutex<Vec<JobStatus>>,
         /// Served instead of the stored Pods by the first Pod list.
         first_pod_list: std::sync::Mutex<Option<Vec<serde_json::Value>>>,
+        /// Refuse every Pod create, as an exhausted quota does.
+        fail_pod_creates: std::sync::atomic::AtomicBool,
+        refused_creates: std::sync::Mutex<Vec<std::time::Instant>>,
+        /// Pods deleted by someone else just before their update lands.
+        vanish_on_update: std::sync::Mutex<HashSet<String>>,
+        /// How many of the next Pod lists fail.
+        failing_pod_lists: std::sync::atomic::AtomicUsize,
+        /// Refuse every Job read.
+        fail_job_gets: std::sync::atomic::AtomicBool,
     }
 
     impl PartialDrainStorage {
@@ -3436,6 +3445,11 @@ mod tests {
                 fail_pod_updates: Default::default(),
                 job_writes: Default::default(),
                 first_pod_list: Default::default(),
+                fail_pod_creates: Default::default(),
+                refused_creates: Default::default(),
+                vanish_on_update: Default::default(),
+                failing_pod_lists: Default::default(),
+                fail_job_gets: Default::default(),
             }
         }
         fn record(&self, key: &str, value: &serde_json::Value) {
@@ -3465,18 +3479,48 @@ mod tests {
         where
             T: serde::Serialize + serde::de::DeserializeOwned + Send + Sync,
         {
+            if key.starts_with("/registry/pods/")
+                && self
+                    .fail_pod_creates
+                    .load(std::sync::atomic::Ordering::SeqCst)
+            {
+                self.refused_creates
+                    .lock()
+                    .unwrap()
+                    .push(std::time::Instant::now());
+                return Err(kubernetes_rs_common::Error::Forbidden(
+                    "exceeded quota".into(),
+                ));
+            }
             self.inner.create(key, value).await
         }
         async fn get<T>(&self, key: &str) -> CResult<T>
         where
             T: serde::de::DeserializeOwned + Send + Sync,
         {
+            if key.starts_with("/registry/jobs/")
+                && self.fail_job_gets.load(std::sync::atomic::Ordering::SeqCst)
+            {
+                return Err(kubernetes_rs_common::Error::Internal(
+                    "injected job read failure".into(),
+                ));
+            }
             self.inner.get(key).await
         }
         async fn update<T>(&self, key: &str, value: &T) -> CResult<T>
         where
             T: serde::Serialize + serde::de::DeserializeOwned + Send + Sync,
         {
+            let vanishes = self
+                .vanish_on_update
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|n| key.ends_with(&format!("/pods/default/{n}")));
+            if vanishes {
+                self.inner.delete(key).await?;
+                return Err(kubernetes_rs_common::Error::NotFound(key.into()));
+            }
             if self.refuse(key) {
                 return Err(kubernetes_rs_common::Error::Internal(
                     "injected pod update failure".into(),
@@ -3500,6 +3544,16 @@ mod tests {
             T: serde::Serialize + serde::de::DeserializeOwned + Send + Sync,
         {
             if prefix.starts_with("/registry/pods/") {
+                use std::sync::atomic::Ordering::SeqCst;
+                if self
+                    .failing_pod_lists
+                    .try_update(SeqCst, SeqCst, |n| n.checked_sub(1))
+                    .is_ok()
+                {
+                    return Err(kubernetes_rs_common::Error::Internal(
+                        "injected pod list failure".into(),
+                    ));
+                }
                 if let Some(pods) = self.first_pod_list.lock().unwrap().take() {
                     return Ok(serde_json::from_value(pods.into()).unwrap());
                 }
@@ -3525,6 +3579,213 @@ mod tests {
         async fn update_raw(&self, key: &str, value: &serde_json::Value) -> CResult<()> {
             self.inner.update_raw(key, value).await
         }
+    }
+
+    /// `processNextWorkItem` (job_controller.go:652-669): a failing sync is
+    /// retried only by the rate limiter, 1s doubling. Upstream has no periodic
+    /// re-add of Jobs that would cut the growing back-off short.
+    #[tokio::test]
+    async fn a_failing_job_is_retried_on_the_growing_back_off_only() {
+        let storage = Arc::new(PartialDrainStorage::new());
+        storage
+            .fail_pod_creates
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        storage
+            .create(
+                &build_key("jobs", Some("default"), "quota"),
+                &make_job("quota", "default", 1, 1),
+            )
+            .await
+            .unwrap();
+
+        let running = tokio::spawn(Arc::new(JobController::new(storage.clone())).run());
+        tokio::time::sleep(Duration::from_secs(12)).await;
+        running.abort();
+
+        // At about 0s, 1s, 3s and 7s, plus at most one batched sync for the
+        // controller's own status write. A 5s re-add gives more.
+        let attempts = storage.refused_creates.lock().unwrap();
+        let after: Vec<_> = attempts
+            .iter()
+            .map(|at| at.duration_since(attempts[0]).as_secs_f32())
+            .collect();
+        assert!((3..=5).contains(&after.len()), "attempts at {after:?}");
+    }
+
+    async fn store_succeeded_pods(storage: &PartialDrainStorage, job: &str, names: &[&str]) {
+        for name in names {
+            let pod = make_pod(name, "default", Phase::Succeeded, job, "job-uid-1");
+            storage
+                .create(&build_key("pods", Some("default"), name), &pod)
+                .await
+                .unwrap();
+        }
+    }
+
+    /// `removeTrackingFinalizerFromPods` (job_controller.go:1469): a pod
+    /// deleted before the patch counts as released.
+    #[tokio::test]
+    async fn a_pod_deleted_during_finalizer_removal_is_still_counted() {
+        let storage = Arc::new(PartialDrainStorage::new());
+        let job_key = build_key("jobs", Some("default"), "gone");
+        storage
+            .create(&job_key, &make_job("gone", "default", 2, 2))
+            .await
+            .unwrap();
+        store_succeeded_pods(&storage, "gone", &["gone-1", "gone-2"]).await;
+        storage
+            .vanish_on_update
+            .lock()
+            .unwrap()
+            .insert("gone-2".into());
+
+        let controller = JobController::new(storage.clone());
+        let mut job: Job = storage.get(&job_key).await.unwrap();
+        controller.reconcile(&mut job).await.unwrap();
+
+        let done: Job = storage.get(&job_key).await.unwrap();
+        let st = done.status.unwrap();
+        assert_eq!(st.succeeded, Some(2), "{st:?}");
+        assert_eq!(uncounted_len_of(&st), 0, "{st:?}");
+        assert!(has_terminal(&st), "{st:?}");
+    }
+
+    /// A failed Pod list while the Job is being deleted fails the sync, so the
+    /// release of its pods is retried.
+    #[tokio::test]
+    async fn a_failed_pod_list_for_a_deleted_job_is_retried() {
+        let storage = Arc::new(PartialDrainStorage::new());
+        let mut job = make_job("bye", "default", 2, 2);
+        job.metadata.deletion_timestamp = Some(chrono::Utc::now());
+        store_succeeded_pods(&storage, "bye", &["bye-1"]).await;
+        storage
+            .failing_pod_lists
+            .store(1, std::sync::atomic::Ordering::SeqCst);
+
+        let controller = JobController::new(storage.clone());
+        controller.reconcile(&mut job).await.unwrap_err();
+        controller.reconcile(&mut job).await.unwrap();
+
+        let pod: Pod = storage
+            .get(&build_key("pods", Some("default"), "bye-1"))
+            .await
+            .unwrap();
+        assert!(!has_job_tracking_finalizer(&pod));
+    }
+
+    /// `processNextOrphanPod` (job_controller.go:676-690): the selector key of
+    /// a deleted Job is retried when the list fails.
+    #[tokio::test]
+    async fn a_failed_pod_list_in_the_deleted_job_sweep_is_retried() {
+        let storage = Arc::new(PartialDrainStorage::new());
+        let job_key = build_key("jobs", Some("default"), "foo");
+        storage
+            .create(&job_key, &job_with_selector("foo"))
+            .await
+            .unwrap();
+        let pod = make_pod("foo-a", "default", Phase::Running, "foo", "job-uid-1");
+        storage
+            .create(&build_key("pods", Some("default"), "foo-a"), &pod)
+            .await
+            .unwrap();
+
+        let running = tokio::spawn(Arc::new(JobController::new(storage.clone())).run());
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        storage
+            .failing_pod_lists
+            .store(1, std::sync::atomic::Ordering::SeqCst);
+        storage.delete(&job_key).await.unwrap();
+
+        let held = wait_until_released(&storage.inner, &["foo-a"]).await;
+        running.abort();
+        assert!(held.is_empty(), "{held:?}");
+    }
+
+    /// `handleSingleOrphanPod` (job_controller.go:745-767) resolves the Job
+    /// from a cache; a failed read must not strip a live Job's pod.
+    #[tokio::test]
+    async fn an_unreadable_job_keeps_the_pods_finalizer() {
+        let storage = Arc::new(PartialDrainStorage::new());
+        let pod = make_pod("live-a", "default", Phase::Running, "live", "job-uid-1");
+        let pod_key = build_key("pods", Some("default"), "live-a");
+        storage.create(&pod_key, &pod).await.unwrap();
+        storage
+            .fail_job_gets
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+
+        let controller = JobController::new(storage.clone());
+        controller
+            .sync_orphan_pod("default/live-a")
+            .await
+            .unwrap_err();
+
+        let pod: Pod = storage.get(&pod_key).await.unwrap();
+        assert!(has_job_tracking_finalizer(&pod));
+    }
+
+    /// `getPodsForJob` (job_controller.go:807-810): a failed release fails the
+    /// sync before any status write, and the retry succeeds.
+    #[tokio::test]
+    async fn a_failed_release_fails_the_sync() {
+        let storage = Arc::new(PartialDrainStorage::new());
+        let job_key = build_key("jobs", Some("default"), "rel");
+        let job = job_with_selector("rel");
+        storage.create(&job_key, &job).await.unwrap();
+        let mut pod = make_pod("rel-a", "default", Phase::Running, "rel", "job-uid-1");
+        pod.metadata.labels = None;
+        let pod_key = build_key("pods", Some("default"), "rel-a");
+        storage.create(&pod_key, &pod).await.unwrap();
+        storage
+            .fail_pod_updates
+            .lock()
+            .unwrap()
+            .insert("rel-a".into());
+
+        let controller = JobController::new(storage.clone());
+        let mut job: Job = storage.get(&job_key).await.unwrap();
+        controller.reconcile(&mut job).await.unwrap_err();
+        assert!(storage.job_writes.lock().unwrap().is_empty());
+
+        storage.fail_pod_updates.lock().unwrap().clear();
+        controller.reconcile(&mut job).await.unwrap();
+        let released: Pod = storage.get(&pod_key).await.unwrap();
+        assert!(released.metadata.owner_references.unwrap().is_empty());
+        assert!(!released
+            .metadata
+            .finalizers
+            .unwrap_or_default()
+            .iter()
+            .any(|f| f == JOB_TRACKING_FINALIZER));
+    }
+
+    /// The adopt half of the same.
+    #[tokio::test]
+    async fn a_failed_adoption_fails_the_sync() {
+        let storage = Arc::new(PartialDrainStorage::new());
+        let job_key = build_key("jobs", Some("default"), "ad");
+        storage
+            .create(&job_key, &job_with_selector("ad"))
+            .await
+            .unwrap();
+        let mut pod = make_pod("ad-a", "default", Phase::Running, "ad", "job-uid-1");
+        pod.metadata.owner_references = None;
+        let pod_key = build_key("pods", Some("default"), "ad-a");
+        storage.create(&pod_key, &pod).await.unwrap();
+        storage
+            .fail_pod_updates
+            .lock()
+            .unwrap()
+            .insert("ad-a".into());
+
+        let controller = JobController::new(storage.clone());
+        let mut job: Job = storage.get(&job_key).await.unwrap();
+        controller.reconcile(&mut job).await.unwrap_err();
+        assert!(storage.job_writes.lock().unwrap().is_empty());
+
+        storage.fail_pod_updates.lock().unwrap().clear();
+        controller.reconcile(&mut job).await.unwrap();
+        let adopted: Pod = storage.get(&pod_key).await.unwrap();
+        assert!(adopted.metadata.owner_references.is_some());
     }
 
     fn uncounted_len_of(st: &JobStatus) -> usize {
@@ -3568,7 +3829,9 @@ mod tests {
             .insert("part-2".into());
 
         let controller = JobController::new(storage.clone());
-        controller.reconcile_all().await.unwrap();
+        // The failed removal fails the sync, so the Job is retried rate-limited.
+        let mut first: Job = storage.get(&job_key).await.unwrap();
+        controller.reconcile(&mut first).await.unwrap_err();
 
         let after_first: Job = storage.get(&job_key).await.unwrap();
         let st = after_first.status.clone().unwrap();
@@ -5515,6 +5778,24 @@ mod tests {
         assert_eq!(
             job_events(&storage).await,
             reasons(&[("SuccessfulDelete", "Normal"), ("Suspended", "Normal")])
+        );
+    }
+}
+
+/// `newControllerWithClock`: both queues use
+/// `NewTypedItemExponentialFailureRateLimiter(DefaultJobApiBackOff, MaxJobApiBackOff)`,
+/// 1s to 1m (job_controller.go:66-68).
+#[tokio::test]
+async fn job_queues_first_retry_waits_the_default_api_back_off() {
+    use kubernetes_rs_controller_batch::job::job_queue;
+    for name in ["job", "job_orphan_pod"] {
+        let queue = job_queue(name);
+        let start = std::time::Instant::now();
+        queue.requeue_rate_limited("ns/a".to_string()).await;
+        assert_eq!(queue.get().await.as_deref(), Some("ns/a"));
+        assert!(
+            start.elapsed() >= std::time::Duration::from_secs(1),
+            "{name}"
         );
     }
 }

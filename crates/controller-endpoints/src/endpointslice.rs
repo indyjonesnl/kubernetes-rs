@@ -19,9 +19,11 @@ use kubernetes_rs_common::resources::{
 use kubernetes_rs_controller_support::pod_creation::is_namespace_terminating_rejection;
 use kubernetes_rs_storage::{
     build_key, build_prefix, extract_key, EventRecorder, Storage, WatchEvent, WorkQueue,
+    WorkQueueConfig,
 };
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Duration;
 use tracing::{debug, error, info};
 
 /// How often the watch loop re-enqueues every Service as a safety
@@ -438,6 +440,23 @@ pub struct PodQueueItem {
     pub requeues: u32,
 }
 
+/// `defaultSyncBackOff` (`endpointslice_controller.go:72`).
+const DEFAULT_SYNC_BACK_OFF: Duration = Duration::from_secs(1);
+/// `maxSyncBackOff` (`endpointslice_controller.go:74`).
+const MAX_SYNC_BACK_OFF: Duration = Duration::from_secs(1000);
+
+/// `serviceQueue` (`NewController`): the per-item back-off and the overall
+/// 10 qps / 100 bucket.
+pub fn service_queue() -> WorkQueue {
+    WorkQueue::named_with_config(
+        "endpoint_slice",
+        WorkQueueConfig {
+            base_delay: DEFAULT_SYNC_BACK_OFF,
+            max_delay: MAX_SYNC_BACK_OFF,
+        },
+    )
+}
+
 /// `maxRetries` (`endpointslice_controller.go`): how often `handlePodErr`
 /// requeues a failing pod key before dropping it.
 const POD_QUEUE_MAX_RETRIES: u32 = 15;
@@ -552,7 +571,7 @@ impl<S: Storage + 'static> EndpointSliceController<S> {
     /// When a pod changes, we find services whose selector matches the pod
     /// and enqueue them for reconciliation.
     pub async fn run(self: Arc<Self>) -> Result<()> {
-        let queue = WorkQueue::named("endpoint_slice");
+        let queue = service_queue();
 
         // A pool of workers over one queue, as upstream does: `Run` starts
         // `workers` goroutines each looping `processNextServiceWorkItem` over

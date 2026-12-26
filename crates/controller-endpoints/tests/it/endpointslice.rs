@@ -1635,3 +1635,14 @@ mod tests {
         assert_eq!(second.metadata.uid, first.metadata.uid);
     }
 }
+
+/// `NewController`: the service queue backs off from `defaultSyncBackOff`, 1s
+/// (endpointslice_controller.go:71-74, :107-112).
+#[tokio::test]
+async fn service_queue_first_retry_waits_the_default_sync_back_off() {
+    let queue = kubernetes_rs_controller_endpoints::endpointslice::service_queue();
+    let start = std::time::Instant::now();
+    queue.requeue_rate_limited("ns/a".to_string()).await;
+    assert_eq!(queue.get().await.as_deref(), Some("ns/a"));
+    assert!(start.elapsed() >= std::time::Duration::from_secs(1));
+}

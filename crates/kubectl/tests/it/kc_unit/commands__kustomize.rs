@@ -84,10 +84,10 @@ mod tests {
             e.starts_with("unable to find one of 'kustomization.yaml'"),
             "{e}"
         );
-        std::fs::write(d.path().join("kustomization.yaml"), "namePrefix: x-\n").unwrap();
+        std::fs::write(d.path().join("kustomization.yaml"), "patches: []\n").unwrap();
         assert_eq!(
             build(d.path()).unwrap_err().to_string(),
-            "kustomization field \"namePrefix\" is not supported"
+            "kustomization field \"patches\" is not supported"
         );
     }
 

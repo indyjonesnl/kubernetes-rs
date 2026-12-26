@@ -132,9 +132,10 @@ fn references_follow_a_moved_service_account_and_service() {
     );
 }
 
-/// The name reference transformer runs without a `namespace` field too.
+/// Only an object some transformer touched has previous ids, which
+/// `previousNameMatches` requires (filters/nameref/nameref.go).
 #[test]
-fn a_subject_takes_its_service_accounts_namespace() {
+fn a_subject_of_an_untransformed_service_account_is_left_alone() {
     let docs = run(&[
         ("kustomization.yaml", "resources:\n- all.yaml\n"),
         (
@@ -147,7 +148,7 @@ fn a_subject_takes_its_service_accounts_namespace() {
     .unwrap();
     assert_eq!(
         find(&docs, "ClusterRoleBinding")["subjects"],
-        json!([{"kind": "ServiceAccount", "name": "app", "namespace": "apps"}])
+        json!([{"kind": "ServiceAccount", "name": "app"}])
     );
 }
 

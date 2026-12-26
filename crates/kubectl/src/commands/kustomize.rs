@@ -3,6 +3,7 @@ use serde_yaml::Value;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+mod nameref;
 mod namespace;
 mod output;
 mod transformers;
@@ -51,10 +52,10 @@ const KNOWN_KUSTOMIZATION_FIELDS: [&str; 33] = [
 
 /// Native `kustomize build` for a subset of `krusty.Kustomizer.Run`
 /// (vendor/sigs.k8s.io/kustomize/api/krusty): files and nested kustomization
-/// directories are loaded in order, then each level's `namespace`, `labels`,
-/// `commonLabels`, `commonAnnotations`, `replicas` and `images` transform what
-/// it accumulated, and the root then fixes the references that carry a
-/// namespace. Any other transformer field (`namePrefix`, `patches`,
+/// directories are loaded in order, then each level's `namespace`,
+/// `namePrefix`, `nameSuffix`, `labels`, `commonLabels`, `commonAnnotations`,
+/// `replicas` and `images` transform what it accumulated, and the root then
+/// fixes the name references. Any other transformer field (`patches`,
 /// generators, ...) is rejected instead of being silently ignored, because
 /// applying a half-transformed result would be wrong; use an external
 /// `kustomize` for those.
@@ -124,11 +125,11 @@ fn build_with(dir: &Path, options: &BuildOptions) -> Result<Vec<Value>> {
     let root_only = options.load_restrictor.as_deref() != Some("LoadRestrictionsNone");
     let Accumulated {
         mut docs,
-        original_namespaces,
+        histories,
         sort_options,
     } = build_at(&root, &mut vec![root.clone()], root_only)?;
     // `ResAccumulator.FixBackReferences`, before `IgnoreLocal`.
-    namespace::fix_references(&mut docs, &original_namespaces)?;
+    nameref::fix_references(&mut docs, &histories)?;
     // `Kustomizer.Run`: only the root's `sortOptions` count.
     output::drop_local(&mut docs);
     // `applySortOrder` (api/krusty/kustomizer.go): the kustomization file
@@ -149,9 +150,8 @@ fn build_with(dir: &Path, options: &BuildOptions) -> Result<Vec<Value>> {
 /// What one kustomization root yields.
 struct Accumulated {
     docs: Vec<Value>,
-    /// Per object, the effective namespace it was loaded with
-    /// (`Resource.OrgId`), `None` if cluster-scoped.
-    original_namespaces: Vec<Option<String>>,
+    /// Per object, what it was called before the transformers.
+    histories: Vec<nameref::History>,
     sort_options: Option<output::SortOptions>,
 }
 
@@ -300,7 +300,7 @@ fn build_at(root: &Path, visited: &mut Vec<PathBuf>, root_only: bool) -> Result<
         }
     }
     let mut out = Vec::new();
-    let mut original_namespaces = Vec::new();
+    let mut histories: Vec<nameref::History> = Vec::new();
     for rel in resources {
         let rel = rel.as_str();
         if rel.contains("://") {
@@ -332,7 +332,7 @@ fn build_at(root: &Path, visited: &mut Vec<PathBuf>, root_only: bool) -> Result<
             visited.pop();
             let r = r?;
             out.extend(r.docs);
-            original_namespaces.extend(r.original_namespaces);
+            histories.extend(r.histories);
             continue;
         }
         let p = resolved.with_context(|| {
@@ -355,14 +355,14 @@ fn build_at(root: &Path, visited: &mut Vec<PathBuf>, root_only: bool) -> Result<
             .with_context(|| format!("accumulating resources: accumulateFile {rel:?}"))?;
         let mut docs = inline_lists(read)?;
         output::stringify_annotations(&std::fs::read_to_string(&p)?, &mut docs);
-        original_namespaces.extend(docs.iter().map(output::namespace_of));
+        histories.extend(docs.iter().map(|_| nameref::History::default()));
         out.extend(docs);
     }
     output::reject_duplicates(&out)?;
-    transforms.apply(&mut out)?;
+    transforms.apply(&mut out, &mut histories)?;
     Ok(Accumulated {
         docs: out,
-        original_namespaces,
+        histories,
         sort_options,
     })
 }

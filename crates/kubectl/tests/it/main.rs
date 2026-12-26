@@ -121,6 +121,7 @@ mod kustomize_flags;
 mod kustomize_generators;
 mod kustomize_names;
 mod kustomize_namespace;
+mod kustomize_patches;
 mod kustomize_replacements;
 mod kustomize_yaml;
 mod label_wiring;

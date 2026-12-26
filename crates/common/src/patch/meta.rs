@@ -304,6 +304,39 @@ impl PatchSchema {
         }
     }
 
+    /// The schema of the property `name` and its list patch tags
+    /// (whether the strategy is `merge`, and the merge key), as kyaml reads
+    /// them from a property of an OpenAPI schema (`ResourceSchema.Field`):
+    /// exact names only, and any key of a map.
+    pub fn property(&self, name: &str) -> Option<(PatchSchema, bool, String)> {
+        let (ty, meta) = match &self.ty {
+            Ty::Struct(def) => {
+                let fields = self.defs.defs.get(def)?;
+                let field = fields.iter().find(|f| f.name == name)?;
+                (field.ty.clone(), field.meta.clone())
+            }
+            Ty::Map(values) => ((**values).clone(), PatchMeta::default()),
+            _ => return None,
+        };
+        let merge = meta.strategies.iter().any(|s| s == "merge");
+        let schema = PatchSchema {
+            defs: self.defs.clone(),
+            ty,
+        };
+        Some((schema, merge, meta.merge_key))
+    }
+
+    /// The schema of the elements of a list (`ResourceSchema.Elements`).
+    pub fn elements(&self) -> Option<PatchSchema> {
+        match &self.ty {
+            Ty::Slice(elem) => Some(PatchSchema {
+                defs: self.defs.clone(),
+                ty: (**elem).clone(),
+            }),
+            _ => None,
+        }
+    }
+
     /// `LookupPatchMetadataForStruct` (meta.go:78-88 over fields.go:29-70).
     pub(crate) fn lookup_struct(&self, key: &str) -> Result<(PatchSchema, PatchMeta), String> {
         let (ty, meta) = self.lookup_field(key)?;

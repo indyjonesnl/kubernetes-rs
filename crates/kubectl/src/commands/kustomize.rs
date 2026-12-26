@@ -4,9 +4,11 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 mod generators;
+mod merge;
 mod nameref;
 mod namespace;
 mod output;
+mod patches;
 mod replacements;
 mod transformers;
 
@@ -56,12 +58,12 @@ const KNOWN_KUSTOMIZATION_FIELDS: [&str; 33] = [
 /// (vendor/sigs.k8s.io/kustomize/api/krusty): files and nested kustomization
 /// directories are loaded in order, then each level's `configMapGenerator` and
 /// `secretGenerator` add to them, its `components` add to and transform the
-/// result, and `namespace`,
-/// `namePrefix`, `nameSuffix`, `labels`, `commonLabels`, `commonAnnotations`,
-/// `replicas`, `images` and `replacements` transform what it accumulated, and the
-/// root then
-/// appends the content hashes and fixes the name references. Any other field
-/// (`patches`, ...) is rejected instead of being silently ignored, because
+/// result, and `namespace`, `patchesStrategicMerge`, `patches`, `namePrefix`,
+/// `nameSuffix`, `patchesJson6902`, `labels`, `commonLabels`,
+/// `commonAnnotations`, `replicas`, `images` and `replacements` transform what
+/// it accumulated, and the root then appends the content hashes and fixes the
+/// name references. Any other field (`vars`, ...) is rejected instead of being
+/// silently ignored, because
 /// applying a half-transformed result would be wrong; use an external
 /// `kustomize` for those.
 pub fn build(dir: &Path) -> Result<Vec<Value>> {
@@ -424,7 +426,7 @@ fn build_at(
     let loader = generators::Loader { root, root_only };
     let replacements =
         replacements::configure(replacements::decode(map.get("replacements"))?, &loader)?;
-    transforms.apply(&mut out, &mut histories)?;
+    transforms.apply(&mut out, &mut histories, &loader)?;
     // `ReplacementTransformer` is the last of `configureBuiltinTransformers`.
     replacements::apply(&replacements, &mut out, &histories)?;
     Ok(Accumulated {

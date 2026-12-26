@@ -3,7 +3,6 @@
 mod commands;
 mod commands__annotate;
 mod commands__api_resources;
-mod commands__api_versions;
 mod commands__apply;
 mod commands__attach;
 mod commands__auth;

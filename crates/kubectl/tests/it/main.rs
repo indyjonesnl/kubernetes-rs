@@ -41,6 +41,7 @@ fn no_test_runs_the_binary_with_the_default_cache() {
 
 mod annotate_wiring;
 mod api_resources_flags;
+mod api_versions;
 mod apply_patch;
 mod apply_prune;
 mod apply_server_side;

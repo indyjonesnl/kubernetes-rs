@@ -12,6 +12,9 @@
 pub struct Diagnosis {
     /// Message from a PreFilter plugin that returned unschedulable.
     pub pre_filter_msg: String,
+    /// `Diagnosis.PostFilterMsg` (`types.go:771-772`): the message of the
+    /// status `RunPostFilterPlugins` returned (schedule_one.go:178-180).
+    pub post_filter_msg: String,
     /// Filter rejection reasons, one entry per (node, reason).
     pub node_reasons: Vec<String>,
     /// `Diagnosis.UnschedulablePlugins` (`types.go:765-766`): plugins that
@@ -78,6 +81,20 @@ impl Diagnosis {
 
 /// Port of `FitError.Error()`.
 pub fn fit_error_message(num_all_nodes: usize, d: &Diagnosis) -> String {
+    let msg = reasons_message(num_all_nodes, d);
+    if d.post_filter_msg.is_empty() {
+        return msg;
+    }
+    // `FitError.Error()` appends the PostFilter messages after either form
+    // (`:852-856`). With no reasons the prefix keeps its colon (`:809`).
+    let msg = match msg.strip_suffix("available.") {
+        Some(prefix) if d.pre_filter_msg.is_empty() => format!("{prefix}available:"),
+        _ => msg,
+    };
+    format!("{msg} {}", d.post_filter_msg)
+}
+
+fn reasons_message(num_all_nodes: usize, d: &Diagnosis) -> String {
     let mut msg = format!("0/{} nodes are available:", num_all_nodes);
     if !d.pre_filter_msg.is_empty() {
         // PreFilter returned unschedulable; the framework stamps the same

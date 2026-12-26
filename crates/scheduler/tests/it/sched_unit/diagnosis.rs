@@ -41,6 +41,30 @@ mod tests {
         assert_eq!(fit_error_message(2, &d), "0/2 nodes are available: boom.");
     }
 
+    /// `FitError.Error()` (types_test.go:1364-1420): the PostFilter message
+    /// follows the reasons, after a PreFilter message too.
+    #[test]
+    fn post_filter_msg_is_appended() {
+        let mut d = Diagnosis {
+            post_filter_msg: "Error running PostFilter plugin FailedPostFilter".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            fit_error_message(3, &d),
+            "0/3 nodes are available: Error running PostFilter plugin FailedPostFilter"
+        );
+        d.add_node_reasons(["Insufficient cpu".to_string()]);
+        assert_eq!(
+            fit_error_message(3, &d),
+            "0/3 nodes are available: 1 Insufficient cpu. Error running PostFilter plugin FailedPostFilter"
+        );
+        d.pre_filter_msg = "boom".into();
+        assert_eq!(
+            fit_error_message(3, &d),
+            "0/3 nodes are available: boom. Error running PostFilter plugin FailedPostFilter"
+        );
+    }
+
     #[test]
     fn empty_diagnosis_is_bare() {
         assert_eq!(

@@ -1883,7 +1883,7 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
             .await;
             return Err(kubernetes_rs_common::Error::Internal(msg));
         } else {
-            let outcome = self
+            let (outcome, post_filter_msg) = self
                 .post_filter_with_state(
                     Some(&cycle_state),
                     &pod,
@@ -1894,7 +1894,8 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
                     &diagnosis,
                 )
                 .await;
-            // `FitError.Error()`: the same message whatever PostFilter did.
+            // `fitError.Diagnosis.PostFilterMsg = msg` (schedule_one.go:178-180).
+            diagnosis.post_filter_msg = post_filter_msg;
             let msg = fit_error_message(nodes.len(), &diagnosis);
             // The result's `NominatingInfo`: nil keeps the nomination.
             let nominating_info = match &outcome {
@@ -1924,6 +1925,9 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
                         // eviction is an Error from PostFilter and nothing is
                         // nominated.
                         error!("Error preempting for pod {}/{}: {}", ns, name, e);
+                        // An Error from `Preempt` replaces the message.
+                        diagnosis.post_filter_msg = format!("preemption: {e}");
+                        let msg = fit_error_message(nodes.len(), &diagnosis);
                         self.record_scheduling_failure(queue, &pod, true, &msg, None)
                             .await;
                         return Err(e);
@@ -3326,6 +3330,7 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
             diagnosis,
         )
         .await
+        .0
     }
 
     /// [`Scheduler::post_filter`] with the failed cycle's `CycleState`
@@ -3344,7 +3349,7 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
         priority_classes: &HashMap<String, PriorityClass>,
         pdbs: &[kubernetes_rs_common::resources::PodDisruptionBudget],
         diagnosis: &Diagnosis,
-    ) -> PostFilterOutcome {
+    ) -> (PostFilterOutcome, String) {
         // `RunPostFilterPlugins` (framework.go:1080-1125): the profile's
         // PostFilter plugins in order. Success, Error and
         // UnschedulableAndUnresolvable end the loop, Unschedulable goes on to
@@ -3365,8 +3370,11 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
         // `HasPostFilterPlugins` is false: `clearNominatedNode`
         // (schedule_one.go:170-173).
         if plugins.is_empty() {
-            return PostFilterOutcome::ClearNomination;
+            return (PostFilterOutcome::ClearNomination, String::new());
         }
+        // The reasons of the plugins that returned Unschedulable; any other
+        // status replaces them with its own (framework.go:1097-1122).
+        let mut reasons: Vec<String> = Vec::new();
         // Without DefaultPreemption no plugin nominates, so the nomination
         // stays.
         let mut outcome = PostFilterOutcome::Wait;
@@ -3383,10 +3391,13 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
                     )
                     .await;
                     match status.code() {
-                        crate::fwk::Code::Unschedulable => {}
+                        crate::fwk::Code::Unschedulable => {
+                            reasons.extend(status.reasons());
+                        }
                         crate::fwk::Code::Success
                         | crate::fwk::Code::UnschedulableAndUnresolvable => {
                             code = status.code();
+                            reasons = status.reasons();
                             break;
                         }
                         _ => {
@@ -3396,6 +3407,7 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
                                 "Status after running PostFilter plugins for pod"
                             );
                             code = crate::fwk::Code::Error;
+                            reasons = status.reasons();
                             break;
                         }
                     }
@@ -3413,8 +3425,16 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
                             diagnosis,
                         )
                         .await;
+                    // `DefaultPreemption.PostFilter` prefixes a non-empty
+                    // message (default_preemption.go:125-130).
+                    let prefixed = |m: &str| format!("preemption: {m}");
                     match result {
-                        Ok(o) => outcome = o,
+                        Ok((o, msg)) => {
+                            outcome = o;
+                            if !matches!(outcome, PostFilterOutcome::Preempt(..)) {
+                                reasons.push(prefixed(&msg));
+                            }
+                        }
                         // An Error status ends the chain (framework.go:1103-1109).
                         Err(e) => {
                             error!(
@@ -3423,10 +3443,12 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
                                 "Status after running PostFilter plugins for pod"
                             );
                             code = crate::fwk::Code::Error;
+                            reasons = vec![prefixed(&e)];
                             break;
                         }
                     }
                     if matches!(outcome, PostFilterOutcome::Preempt(..)) {
+                        reasons.clear();
                         code = crate::fwk::Code::Success;
                         break;
                     }
@@ -3437,7 +3459,7 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
         profile
             .framework
             .observe_extension_point(crate::metrics::POST_FILTER, code, start);
-        outcome
+        (outcome, reasons.join(", "))
     }
 
     /// The [`crate::fwk::Handle`] the plugin objects of `profile` run with.
@@ -3456,7 +3478,8 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
         }
     }
 
-    /// `DefaultPreemption.PostFilter`. `Err` is its Error status, which
+    /// `DefaultPreemption.PostFilter`: what `Evaluator.Preempt` returned, with
+    /// its status message (empty on Success). `Err` is its Error status, which
     /// carries a nil result (preemption.go:316-319).
     #[allow(clippy::too_many_arguments)]
     async fn default_preemption(
@@ -3469,7 +3492,7 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
         priority_classes: &HashMap<String, PriorityClass>,
         pdbs: &[kubernetes_rs_common::resources::PodDisruptionBudget],
         diagnosis: &Diagnosis,
-    ) -> Result<PostFilterOutcome, String> {
+    ) -> Result<(PostFilterOutcome, String), String> {
         // `defer metrics.PreemptionAttempts.Inc()` in
         // `DefaultPreemption.PostFilter` (default_preemption.go:122-124): every
         // call counts, whatever the outcome.
@@ -3496,7 +3519,10 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
                 "Pod {} has preemptionPolicy=Never, skipping preemption",
                 pod.metadata.name
             );
-            return Ok(PostFilterOutcome::Wait);
+            return Ok((
+                PostFilterOutcome::Wait,
+                "not eligible due to preemptionPolicy=Never.".to_string(),
+            ));
         }
 
         // A pod that already preempted must wait for the room it made instead of
@@ -3523,7 +3549,10 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
                     .as_ref()
                     .and_then(|s| s.nominated_node_name.as_deref())
             );
-            return Ok(PostFilterOutcome::Wait);
+            return Ok((
+                PostFilterOutcome::Wait,
+                "not eligible due to a terminating pod on the nominated node.".to_string(),
+            ));
         }
 
         // Collect EVERY node preemption could use, then score them. Returning
@@ -3562,6 +3591,9 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
         let handle = self.cycle_handle(profile);
         let mut non_violating: Vec<crate::advanced::PreemptionCandidate> = Vec::new();
         let mut violating: Vec<crate::advanced::PreemptionCandidate> = Vec::new();
+        // `DryRunPreemption`'s node statuses and errors (preemption.go:768-821).
+        let mut dry_run = Diagnosis::default();
+        let mut errors: Vec<String> = Vec::new();
         for i in 0..num_potential {
             let node = potential_nodes[(offset + i) % num_potential];
             // `SelectVictimsOnNode` over the Filter plugin objects
@@ -3578,32 +3610,44 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
                 pdbs,
             )
             .await;
-            if let Ok(crate::default_preemption::NodeVictims {
-                victims: pods_to_evict,
-                num_pdb_violations,
-            }) = selected
-            {
-                if pods_to_evict.is_empty() {
-                    continue;
+            let status = match selected {
+                Ok(v) if v.victims.is_empty() => Err(crate::fwk::Status::from_error(format!(
+                    "expected at least one victim pod on node {:?}",
+                    node.metadata.name
+                ))),
+                other => other,
+            };
+            match status {
+                Err(status) => {
+                    if status.code() == crate::fwk::Code::Error {
+                        errors.extend(status.reasons());
+                    }
+                    dry_run.add_node_reasons(status.reasons());
+                    dry_run.set_node_code(&node.metadata.name, status.code());
                 }
-                let c = crate::advanced::PreemptionCandidate {
-                    num_pdb_violations,
-                    node_name: node.metadata.name.clone(),
+                Ok(crate::default_preemption::NodeVictims {
                     victims: pods_to_evict,
-                };
-                // candidateList.add: each list holds at most `candidatesNum`.
-                let list = if num_pdb_violations == 0 {
-                    &mut non_violating
-                } else {
-                    &mut violating
-                };
-                if list.len() < candidates_num {
-                    list.push(c);
-                }
-                if !non_violating.is_empty()
-                    && non_violating.len() + violating.len() >= candidates_num
-                {
-                    break;
+                    num_pdb_violations,
+                }) => {
+                    let c = crate::advanced::PreemptionCandidate {
+                        num_pdb_violations,
+                        node_name: node.metadata.name.clone(),
+                        victims: pods_to_evict,
+                    };
+                    // candidateList.add: each list holds at most `candidatesNum`.
+                    let list = if num_pdb_violations == 0 {
+                        &mut non_violating
+                    } else {
+                        &mut violating
+                    };
+                    if list.len() < candidates_num {
+                        list.push(c);
+                    }
+                    if !non_violating.is_empty()
+                        && non_violating.len() + violating.len() >= candidates_num
+                    {
+                        break;
+                    }
                 }
             }
         }
@@ -3614,7 +3658,25 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
         // scheduling" returns `NewPostFilterResultWithNominatedNode("")`
         // (preemption.go:299-313), so the pod's stale nomination is cleared.
         if candidates.is_empty() {
-            return Ok(PostFilterOutcome::ClearNomination);
+            // `utilerrors.NewAggregate(errs)` (preemption.go:295-298).
+            errors.sort();
+            errors.dedup();
+            match errors.as_slice() {
+                [] => {}
+                [one] => return Err(one.clone()),
+                many => return Err(format!("[{}]", many.join(", "))),
+            }
+            // The dry run's `FitError`: the nodes it did not try are
+            // "not helpful" (preemption.go:299-313).
+            let dry_run_nodes = dry_run.node_codes.len();
+            dry_run.add_node_reasons(std::iter::repeat_n(
+                "Preemption is not helpful for scheduling".to_string(),
+                nodes.len().saturating_sub(dry_run_nodes),
+            ));
+            return Ok((
+                PostFilterOutcome::ClearNomination,
+                fit_error_message(nodes.len(), &dry_run),
+            ));
         }
 
         // `callExtenders` (preemption.go:371-428), between `findCandidates`
@@ -3634,13 +3696,22 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
         // `SelectCandidate` returns nil once the extenders emptied the list:
         // `Preempt` returns `Unschedulable, "no candidate node for preemption"`
         // with a nil result, so the nomination stays (preemption.go:321-325).
+        let no_candidate = || {
+            (
+                PostFilterOutcome::Wait,
+                "no candidate node for preemption".to_string(),
+            )
+        };
         let Some(chosen) = crate::advanced::pick_one_node_for_preemption(&candidates) else {
-            return Ok(PostFilterOutcome::Wait);
+            return Ok(no_candidate());
         };
         Ok(
             match candidates.into_iter().find(|c| c.node_name == chosen) {
-                Some(c) => PostFilterOutcome::Preempt(c.node_name, c.victims),
-                None => PostFilterOutcome::Wait,
+                Some(c) => (
+                    PostFilterOutcome::Preempt(c.node_name, c.victims),
+                    String::new(),
+                ),
+                None => no_candidate(),
             },
         )
     }

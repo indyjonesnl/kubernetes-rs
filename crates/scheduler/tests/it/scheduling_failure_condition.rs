@@ -93,10 +93,55 @@ async fn a_pod_that_fits_no_node_is_marked_unschedulable() {
 
     let (pod, events) = schedule(&storage).await;
 
+    // `FitError.Error()` (framework/types.go:806-858) appends the PostFilter
+    // status message: DynamicResources' reason, then DefaultPreemption's
+    // (framework.go:1080-1123). A request above the node's allocatable is
+    // UnschedulableAndUnresolvable, so no node is a preemption candidate.
     assert_unschedulable(
         &pod,
         &events,
-        "0/1 nodes are available: 1 Insufficient cpu.",
+        "0/1 nodes are available: 1 Insufficient cpu. no new claims to deallocate, \
+         preemption: 0/1 nodes are available: 1 Preemption is not helpful for scheduling.",
+    );
+}
+
+/// `SelectVictimsOnNode` with no lower-priority pod
+/// (default_preemption.go:246).
+#[tokio::test]
+async fn a_node_without_victims_is_reported_by_preemption() {
+    let storage = Arc::new(MemoryStorage::new());
+    create_node(&storage, "1").await;
+    let mut holder = requesting("1", 100);
+    holder["nodeName"] = json!("n1");
+    create_pod(&storage, "holder", holder).await;
+    create_pod(&storage, "p", requesting("1", 0)).await;
+
+    let (pod, events) = schedule(&storage).await;
+
+    assert_unschedulable(
+        &pod,
+        &events,
+        "0/1 nodes are available: 1 Insufficient cpu. no new claims to deallocate, \
+         preemption: 0/1 nodes are available: 1 No preemption victims found for incoming pod.",
+    );
+}
+
+/// `PodEligibleToPreemptOthers` (default_preemption.go:317-320).
+#[tokio::test]
+async fn a_pod_that_never_preempts_says_so() {
+    let storage = Arc::new(MemoryStorage::new());
+    create_node(&storage, "1").await;
+    let mut spec = requesting("2", 0);
+    spec["preemptionPolicy"] = json!("Never");
+    create_pod(&storage, "p", spec).await;
+
+    let (pod, events) = schedule(&storage).await;
+
+    assert_unschedulable(
+        &pod,
+        &events,
+        "0/1 nodes are available: 1 Insufficient cpu. no new claims to deallocate, \
+         preemption: not eligible due to preemptionPolicy=Never.",
     );
 }
 

@@ -79,19 +79,16 @@ impl Diagnosis {
     }
 }
 
-/// Port of `FitError.Error()`.
+/// Port of `FitError.Error()` (framework/types.go:806-858): the prefix keeps
+/// its colon whether or not anything follows it.
 pub fn fit_error_message(num_all_nodes: usize, d: &Diagnosis) -> String {
-    let msg = reasons_message(num_all_nodes, d);
-    if d.post_filter_msg.is_empty() {
-        return msg;
+    let mut msg = reasons_message(num_all_nodes, d);
+    // The PostFilter messages follow either form (`:852-856`).
+    if !d.post_filter_msg.is_empty() {
+        msg.push(' ');
+        msg.push_str(&d.post_filter_msg);
     }
-    // `FitError.Error()` appends the PostFilter messages after either form
-    // (`:852-856`). With no reasons the prefix keeps its colon (`:809`).
-    let msg = match msg.strip_suffix("available.") {
-        Some(prefix) if d.pre_filter_msg.is_empty() => format!("{prefix}available:"),
-        _ => msg,
-    };
-    format!("{msg} {}", d.post_filter_msg)
+    msg
 }
 
 fn reasons_message(num_all_nodes: usize, d: &Diagnosis) -> String {
@@ -108,10 +105,8 @@ fn reasons_message(num_all_nodes: usize, d: &Diagnosis) -> String {
     }
     let mut parts: Vec<String> = counts.iter().map(|(k, v)| format!("{} {}", v, k)).collect();
     parts.sort();
-    if parts.is_empty() {
-        // upstream: no histogram -> message ends after the colon-less prefix
-        return format!("0/{} nodes are available.", num_all_nodes);
+    if !parts.is_empty() {
+        msg.push_str(&format!(" {}.", parts.join(", ")));
     }
-    msg.push_str(&format!(" {}.", parts.join(", ")));
     msg
 }

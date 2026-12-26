@@ -272,6 +272,14 @@ enum Commands {
         #[arg(short = 'f', long)]
         file: Option<String>,
 
+        /// Delete only when the user confirms
+        #[arg(short = 'i', long)]
+        interactive: bool,
+
+        /// Raw URI to DELETE to the server
+        #[arg(long)]
+        raw: Option<String>,
+
         /// Namespace (for namespaced resources)
         #[arg(skip)]
         namespace: Option<String>,
@@ -2538,6 +2546,8 @@ async fn main() -> Result<()> {
             resource_type,
             names,
             file,
+            interactive,
+            raw,
             namespace,
             selector,
             field_selector,
@@ -2584,7 +2594,21 @@ async fn main() -> Result<()> {
                 all,
                 ignore_not_found,
             };
-            commands::delete::run(&client, &args, &opts).await?;
+            commands::delete::validate_selectors(&args)?;
+            if let Some(raw) = raw.as_deref().filter(|r| !r.is_empty()) {
+                let file = args.file.as_deref();
+                commands::delete::validate_raw(raw, file, opts.output.as_deref(), interactive)?;
+                let mut out = std::io::stdout();
+                commands::delete::raw(&client, raw, file, &mut out).await?;
+            } else {
+                let mut input = std::io::BufReader::new(std::io::stdin());
+                let mut out = std::io::stdout();
+                let prompt = interactive.then_some(commands::delete::Prompt {
+                    input: &mut input,
+                    out: &mut out,
+                });
+                commands::delete::run_with_prompt(&client, &args, &opts, prompt).await?;
+            }
         }
         Commands::Apply {
             mut file,

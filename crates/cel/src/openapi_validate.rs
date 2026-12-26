@@ -120,7 +120,7 @@ fn fmt_f(neg: bool, digits: &str, exp: i32) -> String {
 /// `fmt.Sprintf("%v", float64)`: strconv `%g` with the shortest digits
 /// (`fmt/print.go` `fmtFloat`, `case 'v'`), which switches to the exponent
 /// form when `exp < -4 || exp >= 6` (`strconv/ftoa.go`, `eprec = 6`).
-fn go_fmt_v_f64(f: f64) -> String {
+pub(crate) fn go_fmt_v_f64(f: f64) -> String {
     if f.is_nan() {
         return "NaN".into();
     }

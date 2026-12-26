@@ -23,6 +23,7 @@
 
 use crate::cel::ErrorValue;
 use crate::cel_string_format::STRING_FORMAT_FN;
+use crate::cel_struct::STRING_ARG_FN;
 use crate::cel_struct::{
     list_index_error, opt_select, presence_value, OBJECT_ITERABLE_FN, OPT_SELECT_FN,
     PRESENCE_OPERAND_FN,
@@ -571,6 +572,8 @@ fn is_const(e: &IdedExpr) -> bool {
             EntryExpr::MapEntry(me) => is_const(&me.key) && is_const(&me.value),
             EntryExpr::StructField(_) => false,
         }),
+        // the `string()` argument guard of `cel_struct`
+        Expr::Call(c) if c.func_name == STRING_ARG_FN && c.args.len() == 1 => is_const(&c.args[0]),
         Expr::Call(c) => {
             c.target.is_none()
                 && c.args.len() == 1

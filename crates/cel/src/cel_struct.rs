@@ -82,6 +82,8 @@ const OMIT_FIELD: &str = "\u{1}omitField";
 pub(crate) const OPT_SELECT_FN: &str = "__optSelect";
 /// Guard on the operand of `has()` ([`presence_operand`]).
 pub(crate) const PRESENCE_OPERAND_FN: &str = "__presenceOperand";
+/// Guard on the argument of `string()` ([`string_arg`]).
+pub(crate) const STRING_ARG_FN: &str = "__stringArg";
 /// `jsonpatch.escapeKey` (apiserver `pkg/cel/library/jsonpatch.go:57-62`).
 /// The interpreter parses `jsonpatch.escapeKey(x)` as a member call on the
 /// identifier `jsonpatch`; [`rewrite`] turns it into a global call of this
@@ -236,6 +238,13 @@ fn context_with(struct_types: &BTreeSet<String>) -> Context<'static, 'static> {
         presence_operand,
     )
     .unwrap_or_else(|e| panic!("cannot declare CEL function {PRESENCE_OPERAND_FN}: {e}"));
+    env.add_overload(
+        STRING_ARG_FN,
+        "string_arg",
+        vec![cel::common::types::DYN_TYPE],
+        string_arg,
+    )
+    .unwrap_or_else(|e| panic!("cannot declare CEL function {STRING_ARG_FN}: {e}"));
     let mut ctx = Context::with_env(Arc::new(env));
     // jsonpatch.go:76-80 `jsonPatchReplacer` ("/" -> "~1", "~" -> "~0"; the
     // replacer is a single pass, so "~" is not re-escaped after "/").
@@ -488,6 +497,49 @@ pub(crate) fn object_iterable<'b, 'v>(
     Ok(cel::common::value::CowVal::Owned(Box::<
         dyn cel::common::value::Val,
     >::try_from(view)?))
+}
+
+/// Converts what cel 0.15's `string()` formats differently from cel-go
+/// (`ConvertToType(StringType)` of `common/types/double.go:140-141`,
+/// `timestamp.go:112-113` and `duration.go:124-125`), so that the `string()`
+/// around it is the identity. Every other value is passed through.
+fn string_arg<'b, 'v>(
+    mut args: Vec<cel::common::value::CowVal<'b, 'v>>,
+) -> Result<cel::common::value::CowVal<'b, 'v>, ExecutionError> {
+    use cel::common::types::{CelDouble, CelDuration, CelTimestamp};
+    use cel::common::value::{CowVal, Val};
+    let arg = args.remove(0);
+    let val: &dyn Val = arg.as_ref();
+    let text = if let Some(d) = val.downcast_ref::<CelDouble>() {
+        // `fmt.Sprintf("%g", d)`
+        crate::openapi_validate::go_fmt_v_f64(*d.inner())
+    } else if let Some(t) = val.downcast_ref::<CelTimestamp>() {
+        go_rfc3339_nano(t.inner())
+    } else if let Some(d) = val.downcast_ref::<CelDuration>() {
+        // `strconv.FormatFloat(d.Seconds(), 'f', -1, 64) + "s"`
+        let d = d.inner();
+        let seconds = d.num_seconds() as f64 + f64::from(d.subsec_nanos()) / 1e9;
+        format!("{seconds}s")
+    } else {
+        return Ok(arg);
+    };
+    Ok(CowVal::Owned(Box::new(CelString::from(text))))
+}
+
+/// `t.Format(time.RFC3339Nano)`: in the offset of `t`, without trailing zeros
+/// in the fraction, and `Z` for a zero offset.
+fn go_rfc3339_nano(t: &chrono::DateTime<chrono::FixedOffset>) -> String {
+    let mut out = t.format("%Y-%m-%dT%H:%M:%S").to_string();
+    let nanos = t.timestamp_subsec_nanos() % 1_000_000_000;
+    if nanos != 0 {
+        out.push('.');
+        out.push_str(format!("{nanos:09}").trim_end_matches('0'));
+    }
+    match t.offset().local_minus_utc() {
+        0 => out.push('Z'),
+        _ => out.push_str(&t.format("%:z").to_string()),
+    }
+    out
 }
 
 fn check_string_keys(v: &Value) -> Result<(), ExecutionError> {
@@ -818,6 +870,11 @@ fn rewrite(
                     }
                     _ => {}
                 }
+            }
+            // Likewise for the conversions `string()` has in cel-go.
+            if c.func_name == "string" && c.target.is_none() && c.args.len() == 1 {
+                let inner = std::mem::take(&mut c.args[0]);
+                c.args[0] = guard(STRING_ARG_FN, inner);
             }
             if c.func_name == cel::common::ast::operators::IN
                 && c.target.is_none()

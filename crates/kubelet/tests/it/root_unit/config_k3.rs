@@ -25,11 +25,12 @@ mod tests {
         let c = KubeletConfiguration::default();
         assert_eq!(c.effective_max_pods(), 110);
 
+        // The file's 0 is defaulted on load; `--max-pods=0` stays.
         let c = KubeletConfiguration {
             max_pods: Some(0),
             ..Default::default()
         };
-        assert_eq!(c.effective_max_pods(), 110);
+        assert_eq!(c.effective_max_pods(), 0);
 
         let c = KubeletConfiguration {
             max_pods: Some(50),

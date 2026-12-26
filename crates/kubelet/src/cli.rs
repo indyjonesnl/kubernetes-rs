@@ -458,6 +458,9 @@ pub struct Args {
     /// overwriting the default labels.
     #[arg(long, value_delimiter = ',', value_name = "key=value")]
     pub node_labels: Vec<String>,
+
+    #[command(flatten)]
+    pub config_flags: crate::cli_config_flags::ConfigFlags,
 }
 
 /// Parse `<signal>=<duration>,...` into a map. Empty/None → empty map.
@@ -681,12 +684,21 @@ pub fn load_config_file(args: &Args, path: &str) -> Result<KubeletConfiguration>
     apply_flag_precedence(args, KubeletConfiguration::parse_file(path)?, path)
 }
 
-/// The configuration `--config` and `--config-dir` describe, if either is given
-/// (server.go:211-233).
+/// The configuration `--config` and `--config-dir` describe (server.go:211-233),
+/// with the flags over it; `None` when neither is given and no
+/// [`ConfigFlags`](crate::cli_config_flags::ConfigFlags) flag is set.
 pub fn load_configuration(args: &Args) -> Result<Option<KubeletConfiguration>> {
     let file = args.config.as_deref().filter(|p| !p.is_empty());
     let Some(dir) = args.config_dir.as_deref().filter(|d| !d.is_empty()) else {
-        return file.map(|path| load_config_file(args, path)).transpose();
+        return match file {
+            Some(path) => load_config_file(args, path).map(Some),
+            // Without a file the flags go over the defaults.
+            None if !args.config_flags.is_empty() => {
+                apply_flag_precedence(args, KubeletConfiguration::default(), "the command line")
+                    .map(Some)
+            }
+            None => Ok(None),
+        };
     };
     let config = KubeletConfiguration::parse_with_drop_ins(file.map(std::path::Path::new), dir)?;
     apply_flag_precedence(args, config, dir).map(Some)
@@ -728,6 +740,7 @@ fn apply_flag_precedence(
     apply_healthz_flags(args, &mut config);
     apply_process_limit_flags(args, &mut config);
     apply_cpu_cfs_flags(args, &mut config);
+    args.config_flags.apply(&mut config);
     config.validate()?;
     Ok(config)
 }
@@ -791,18 +804,37 @@ pub fn static_pod_path(
         .filter(|p| !p.as_os_str().is_empty())
 }
 
+/// The durations `NewMainKubelet` cannot start with. A file's zero is
+/// defaulted on load, so a zero here is a flag's.
+pub fn check_start_durations(config: Option<&KubeletConfiguration>) -> anyhow::Result<()> {
+    let Some(config) = config else {
+        return Ok(());
+    };
+    // kubelet.go:457-459.
+    if let Some(ns) = config.sync_frequency.filter(|ns| *ns <= 0) {
+        anyhow::bail!("invalid sync frequency {ns}");
+    }
+    // kubelet.go:408: `NewRemoteRuntimeService` validates the connection under
+    // `context.WithTimeout(runtimeRequestTimeout)` (cri-client
+    // remote_runtime.go:90-132), which has expired already.
+    if config.runtime_request_timeout.is_some_and(|ns| ns <= 0) {
+        anyhow::bail!("validate service connection: context deadline exceeded");
+    }
+    Ok(())
+}
+
 /// `NewSourceFile` hands `fileCheckFrequency` to `time.NewTicker`
-/// (`config/file.go:93`), which panics on a non-positive interval. Zero is
-/// defaulted, and without a static pod path there is no file source at all
+/// (`config/file.go:93`), which panics on a non-positive interval. A file's
+/// zero is defaulted on load, and without a static pod path there is no file source at all
 /// (`kubelet.go:382-385`).
 pub fn check_file_check_frequency(
     static_pod_path: Option<&std::path::Path>,
     config: Option<&KubeletConfiguration>,
 ) -> anyhow::Result<()> {
-    let negative = config
+    let non_positive = config
         .and_then(|c| c.file_check_frequency)
-        .is_some_and(|nanos| nanos < 0);
-    if negative && static_pod_path.is_some() {
+        .is_some_and(|nanos| nanos <= 0);
+    if non_positive && static_pod_path.is_some() {
         anyhow::bail!("non-positive interval for NewTicker: fileCheckFrequency");
     }
     Ok(())
@@ -1341,6 +1373,7 @@ pub async fn run_cli() -> Result<()> {
     let server_address = server_listen_address(&args, config_file.as_ref())?;
     let enable_server = server_enabled(&args, config_file.as_ref());
     let pod_manifest_path = static_pod_path(&args, config_file.as_ref());
+    check_start_durations(config_file.as_ref())?;
     check_file_check_frequency(pod_manifest_path.as_deref(), config_file.as_ref())?;
     let tls_files = serving_cert_files(&args, config_file.as_ref())?;
     let healthz_address = healthz_listen_address(&args, config_file.as_ref());
@@ -1461,12 +1494,12 @@ pub async fn run_cli() -> Result<()> {
         // The minimum of the lease duration and the status update frequency
         // (cmd/kubelet/app/server.go:705-709).
         let lease_timeout = std::time::Duration::from_secs(node_lease_duration_seconds as u64);
-        // A negative frequency is not above the lease duration, so upstream
-        // keeps it, and `http.Client` then has no timeout: zero here.
-        let negative = config_file
+        // A zero or negative frequency is not above the lease duration, so
+        // upstream keeps it, and `http.Client` then has no timeout: zero here.
+        let non_positive = config_file
             .as_ref()
-            .is_some_and(|c| c.node_status_update_frequency.is_some_and(|ns| ns < 0));
-        let heartbeat_timeout = if negative {
+            .is_some_and(|c| c.node_status_update_frequency.is_some_and(|ns| ns <= 0));
+        let heartbeat_timeout = if non_positive {
             std::time::Duration::ZERO
         } else {
             node_status_update_frequency

@@ -221,7 +221,10 @@ mod tests {
                 .unwrap();
         assert_eq!(u.static_pod_url.as_deref(), Some("http://x/p"));
         assert_eq!(u.static_pod_url_header.unwrap()["X-A"], ["a", "b"]);
-        let c: KubeletConfiguration = serde_yaml::from_str(yaml).unwrap();
+        // Loaded from a file: its zeros are defaulted on the way in.
+        let mut file = NamedTempFile::new().unwrap();
+        file.write_all(yaml.as_bytes()).unwrap();
+        let c = KubeletConfiguration::parse_file(file.path()).unwrap();
         assert_eq!(c.effective_file_check_frequency(), s(5));
         assert_eq!(c.effective_http_check_frequency(), s(60));
         assert_eq!(c.effective_streaming_connection_idle_timeout(), s(1800));

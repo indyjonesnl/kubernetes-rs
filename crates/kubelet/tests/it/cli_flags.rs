@@ -1027,7 +1027,7 @@ mod fail_cgroupv1_tests {
     }
 }
 
-/// The file source's ticker (`config/file.go:93`) refuses a negative period,
+/// The file source's ticker (`config/file.go:93`) refuses a non-positive period,
 /// and exists only with a static pod path (`kubelet.go:382-385`).
 #[test]
 fn a_negative_file_check_frequency_fails_only_with_a_static_pod_path() {
@@ -1038,7 +1038,8 @@ fn a_negative_file_check_frequency_fails_only_with_a_static_pod_path() {
     let negative = config("-1s");
     assert!(check_file_check_frequency(Some(path), Some(&negative)).is_err());
     assert!(check_file_check_frequency(None, Some(&negative)).is_ok());
-    assert!(check_file_check_frequency(Some(path), Some(&config("0s"))).is_ok());
+    // A zero that survived the file's defaulting came from the flag.
+    assert!(check_file_check_frequency(Some(path), Some(&config("0s"))).is_err());
     assert!(check_file_check_frequency(Some(path), Some(&config("1ns"))).is_ok());
     assert!(check_file_check_frequency(Some(path), None).is_ok());
 }

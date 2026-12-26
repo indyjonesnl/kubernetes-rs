@@ -1,0 +1,9 @@
+apiVersion: kubelet.config.k8s.io/v1beta1
+kind: KubeletConfiguration
+containerLogMonitorInterval: -10s
+cpuCFSQuotaPeriod: -1ms
+crashLoopBackOff:
+  maxContainerRestartPeriod: -1500ms
+featureGates:
+  CustomCPUCFSQuotaPeriod: true
+  KubeletCrashLoopBackOffMax: true

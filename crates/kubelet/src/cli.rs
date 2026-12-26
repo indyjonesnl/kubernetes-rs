@@ -139,10 +139,11 @@ pub struct Args {
           require_equals = true, action = clap::ArgAction::Set)]
     pub cpu_cfs_quota: Option<bool>,
 
-    /// CFS quota period (upstream `--cpu-cfs-quota-period`, default 100ms);
-    /// other values need the `CustomCPUCFSQuotaPeriod` feature gate.
-    #[arg(long, value_parser = parse_go_duration_flag)]
-    pub cpu_cfs_quota_period: Option<std::time::Duration>,
+    /// CFS quota period in nanoseconds (upstream `--cpu-cfs-quota-period`,
+    /// default 100ms); other values need the `CustomCPUCFSQuotaPeriod` feature
+    /// gate. Signed, so validation is what rejects a negative one.
+    #[arg(long, value_parser = kubernetes_rs_common::go_duration::parse_go_duration, allow_hyphen_values = true)]
+    pub cpu_cfs_quota_period: Option<i64>,
 
     /// Root directory for managing kubelet files (volume data, plugin state, etc.)
     #[arg(long, value_name = "DIR")]
@@ -1088,7 +1089,7 @@ pub async fn run_cli() -> Result<()> {
         .unwrap_or(false);
     let node_status_update_frequency = config_file
         .as_ref()
-        .and_then(|c| c.node_status_update_frequency);
+        .map(|c| c.effective_node_status_update_frequency());
     let node_lease_duration_seconds = config_file
         .as_ref()
         .map_or(40, |c| c.effective_node_lease_duration_seconds());
@@ -1137,9 +1138,13 @@ pub async fn run_cli() -> Result<()> {
     );
 
     // fileCheckFrequency from the config file (None => upstream default 20s).
-    let file_check_frequency = config_file.as_ref().and_then(|c| c.file_check_frequency);
+    let file_check_frequency = config_file
+        .as_ref()
+        .map(|c| c.effective_file_check_frequency());
     // httpCheckFrequency / staticPodURL / staticPodURLHeader (kubelet.go:366-391).
-    let http_check_frequency = config_file.as_ref().and_then(|c| c.http_check_frequency);
+    let http_check_frequency = config_file
+        .as_ref()
+        .map(|c| c.effective_http_check_frequency());
     let static_pod_url = config_file.as_ref().and_then(|c| c.static_pod_url.clone());
     let static_pod_url_header = config_file
         .as_ref()
@@ -1152,7 +1157,9 @@ pub async fn run_cli() -> Result<()> {
         .map(|c| c.effective_node_status_report_frequency());
 
     // runtimeRequestTimeout from the config file (None => upstream default 2m).
-    let runtime_request_timeout = config_file.as_ref().and_then(|c| c.runtime_request_timeout);
+    let runtime_request_timeout = config_file
+        .as_ref()
+        .map(|c| c.effective_runtime_request_timeout());
 
     // memorySwap.swapBehavior from the config file (empty => NoSwap).
     let memory_swap_behavior = config_file
@@ -1188,7 +1195,9 @@ pub async fn run_cli() -> Result<()> {
         .unwrap_or_default()
         .effective_container_log_config();
     // volumeStatsAggPeriod (None => upstream default 1m).
-    let volume_stats_agg_period = config_file.as_ref().and_then(|c| c.volume_stats_agg_period);
+    let volume_stats_agg_period = config_file
+        .as_ref()
+        .map(|c| c.effective_volume_stats_agg_period());
 
     // crashLoopBackOff.maxContainerRestartPeriod (None => 300s default).
     let crash_loop_backoff_max = config_file
@@ -1423,10 +1432,19 @@ pub async fn run_cli() -> Result<()> {
         // The minimum of the lease duration and the status update frequency
         // (cmd/kubelet/app/server.go:705-709).
         let lease_timeout = std::time::Duration::from_secs(node_lease_duration_seconds as u64);
-        let heartbeat_timeout = node_status_update_frequency
-            .filter(|d| !d.is_zero())
-            .unwrap_or(std::time::Duration::from_secs(10))
-            .min(lease_timeout);
+        // A negative frequency is not above the lease duration, so upstream
+        // keeps it, and `http.Client` then has no timeout: zero here.
+        let negative = config_file
+            .as_ref()
+            .is_some_and(|c| c.node_status_update_frequency.is_some_and(|ns| ns < 0));
+        let heartbeat_timeout = if negative {
+            std::time::Duration::ZERO
+        } else {
+            node_status_update_frequency
+                .filter(|d| !d.is_zero())
+                .unwrap_or(std::time::Duration::from_secs(10))
+                .min(lease_timeout)
+        };
         let heartbeat_client = Arc::new(
             make_client()?
                 .with_rate_limit(-1.0, 0.0)
@@ -1480,9 +1498,7 @@ pub async fn run_cli() -> Result<()> {
                 .to_string_lossy()
                 .to_string(),
         ),
-        sync_frequency: Some(std::time::Duration::from_secs(
-            runtime_config.sync_frequency,
-        )),
+        sync_frequency: Some(config::seconds_to_nanos(runtime_config.sync_frequency)),
         port: Some(i32::from(server_address.port())),
         address: Some(server_address.ip().to_string()),
         log_level: Some(runtime_config.log_level.clone()),

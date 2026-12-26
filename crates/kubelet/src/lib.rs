@@ -180,7 +180,7 @@ pub async fn run(storage: Arc<StorageBackend>, config: KubeletConfig) -> anyhow:
         root_dir: None,
         volume_dir: Some(config.volume_dir.clone()),
         volume_plugin_dir: None,
-        sync_frequency: Some(std::time::Duration::from_secs(config.sync_interval)),
+        sync_frequency: Some(crate::config::seconds_to_nanos(config.sync_interval)),
         port: Some(i32::from(config.metrics_port)),
         log_level: Some("info".to_string()),
         cluster_service_cidr: None,

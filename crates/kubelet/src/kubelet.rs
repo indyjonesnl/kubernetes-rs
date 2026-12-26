@@ -1909,12 +1909,12 @@ impl Kubelet {
         )
     }
 
-    /// Apply `KubeletConfiguration.volumeStatsAggPeriod` (1m when unset/zero,
-    /// v1beta1/defaults.go).
+    /// Apply the defaulted `KubeletConfiguration.volumeStatsAggPeriod` (pass
+    /// `effective_volume_stats_agg_period()`; `None` is 1m). Zero, which is
+    /// what a negative period becomes, disables collection
+    /// (`fs_resource_analyzer.go` `Start`).
     pub fn with_volume_stats_agg_period(mut self, d: Option<Duration>) -> Self {
-        self.volume_stats_agg_period = d
-            .filter(|d| !d.is_zero())
-            .unwrap_or(Duration::from_secs(60));
+        self.volume_stats_agg_period = d.unwrap_or(Duration::from_secs(60));
         self
     }
 

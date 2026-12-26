@@ -181,7 +181,7 @@ mod tests {
     fn transition_period_reaches_consumer_from_config_and_flag_wins() {
         use kubernetes_rs_kubelet_runtime::config::KubeletConfiguration;
         let cfg = KubeletConfiguration {
-            eviction_pressure_transition_period: Some(Duration::from_secs(45)),
+            eviction_pressure_transition_period: Some(45_000_000_000),
             ..Default::default()
         };
         // Config value reaches the EvictionManager's transition_period.
@@ -200,7 +200,7 @@ mod tests {
             Duration::from_secs(300)
         );
         let zero = KubeletConfiguration {
-            eviction_pressure_transition_period: Some(Duration::ZERO),
+            eviction_pressure_transition_period: Some(0),
             ..Default::default()
         };
         assert_eq!(

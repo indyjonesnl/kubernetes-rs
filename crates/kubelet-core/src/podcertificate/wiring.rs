@@ -21,6 +21,9 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, RwLock};
 use tracing::info;
 
+/// `v1.MirrorPodAnnotationKey`.
+const MIRROR_POD_ANNOTATION: &str = "kubernetes.io/config.mirror";
+
 /// `kubelet.podManager` (`pkg/kubelet/pod/pod_manager.go` `basicManager`): a
 /// `podByUID` map of pod *pointers* (`Arc<Pod>` here), as far as the pod
 /// certificate manager and the volume populator read it. kubernetes-rs has no
@@ -99,8 +102,16 @@ impl PodCache {
     /// (`kubelet.go:2724-2729`): `UpdatePod`, then `TrackPod` when the pod is
     /// new to the manager -- tracking after the add is what lets
     /// `queueAllProjectionsForPod` find the pod by UID.
+    ///
+    /// A mirror pod is not held: `updatePodsInternal` puts it in
+    /// `mirrorPodByUID`, not among the pods (`pod_manager.go:174-196`).
     pub fn handle_pod_update(&self, pod: Pod, manager: &dyn Manager) {
-        if pod.metadata.uid.is_empty() {
+        let mirror = pod
+            .metadata
+            .annotations
+            .as_ref()
+            .is_some_and(|a| a.contains_key(MIRROR_POD_ANNOTATION));
+        if pod.metadata.uid.is_empty() || mirror {
             return;
         }
         let old = self.pods.read().unwrap().get(&pod.metadata.uid).cloned();

@@ -916,6 +916,9 @@ pub struct Kubelet {
     /// Workers consult this before storage so static pods survive
     /// mirror-pod deletion.
     pub static_pods: Arc<Mutex<HashMap<String, Pod>>>,
+    /// `statusManager.podStatuses` (status_manager.go) for the static pods, by
+    /// static pod UID: the status last set, whether or not a mirror pod took it.
+    static_pod_statuses: Mutex<HashMap<String, PodStatus>>,
     /// Sysctl admission allowlist (safe set + `--allowed-unsafe-sysctls`).
     /// A pod declaring a forbidden sysctl is rejected with reason
     /// `SysctlForbidden`. Upstream `pkg/kubelet/sysctl`.
@@ -1647,6 +1650,7 @@ impl Kubelet {
             local_storage_capacity_isolation: true,
             status_report_state: Mutex::new(StatusReportState::default()),
             static_pods,
+            static_pod_statuses: Mutex::new(HashMap::new()),
             sysctl_allowlist: crate::sysctl::Allowlist::new(&allowed_unsafe_sysctls),
             apparmor_host: crate::apparmor::validate_host(std::path::Path::new("/sys")),
             declared_features: kubernetes_rs_common::feature_gates::enabled(
@@ -2010,6 +2014,59 @@ impl Kubelet {
             .iter()
             .map(|p| (crate::static_pods::pod_full_name(p), p.clone()))
             .collect();
+        // `RemoveOrphanedStatuses` (status_manager.go:936-952).
+        self.static_pod_statuses
+            .lock()
+            .unwrap()
+            .retain(|uid, _| pods.iter().any(|p| p.metadata.uid == *uid));
+    }
+
+    /// The UID of the current static pod that `pod` is, or mirrors.
+    fn static_pod_uid(&self, pod: &Pod) -> Option<String> {
+        let static_pods = self.static_pods.lock().unwrap();
+        let uid = &static_pods
+            .get(&crate::static_pods::pod_full_name(pod))?
+            .metadata
+            .uid;
+        (*uid == *crate::static_pods::translate_pod_uid(&static_pods, pod)).then(|| uid.clone())
+    }
+
+    /// `statusManager.GetPodStatus` (status_manager.go:418-423) of a static pod.
+    pub fn static_pod_status(&self, uid: &str) -> Option<PodStatus> {
+        self.static_pod_statuses.lock().unwrap().get(uid).cloned()
+    }
+
+    /// `pod`, a static one with the status last set for it as the previous
+    /// status (`updateStatusInternal`, status_manager.go:781-795).
+    fn with_static_pod_status(&self, pod: &Pod) -> Pod {
+        let mut pod = pod.clone();
+        if let Some(status) = self
+            .static_pod_uid(&pod)
+            .and_then(|uid| self.static_pod_status(&uid))
+        {
+            pod.status = Some(status);
+        }
+        pod
+    }
+
+    /// The object a status of `pod` is generated over: the stored pod, if it is
+    /// `pod` or its mirror (`syncPod`'s `TranslatePodUID` check,
+    /// status_manager.go:1051-1060). A static pod needs no mirror for its status
+    /// to be set (`SetPodStatus`, :425-439).
+    async fn status_base_pod(&self, key: &str, pod: &Pod) -> Option<Pod> {
+        match self.storage.get::<Pod>(key).await {
+            Ok(stored) if *self.translate_pod_uid(&stored) == *pod.metadata.uid => Some(stored),
+            Ok(stored) => {
+                info!(
+                    "Pod {key} was deleted and then recreated (uid {} -> {}), skipping status update",
+                    pod.metadata.uid, stored.metadata.uid
+                );
+                None
+            }
+            Err(_) => self
+                .static_pod_uid(pod)
+                .map(|_| self.with_static_pod_status(pod)),
+        }
     }
 
     /// `podManager.TranslatePodUID` for `pod` (see
@@ -5381,7 +5438,7 @@ impl Kubelet {
         // terminating" waits for this via an informer.
         {
             let key = build_key("pods", Some(namespace), pod_name);
-            if let Some(mut p) = stored_pod_of(self.storage.as_ref(), &key, pod_uid).await {
+            if let Some(mut p) = self.status_base_pod(&key, pod).await {
                 let original = p.clone();
                 if let Some(ref mut status) = p.status {
                     if let Some(ref mut cs) = status.container_statuses {
@@ -5653,7 +5710,7 @@ impl Kubelet {
         // K8s ref: pkg/kubelet/status/generate.go —
         //          GeneratePodInitializedCondition
         let key = build_key("pods", Some(namespace), pod_name);
-        if let Ok(mut p) = self.storage.get::<Pod>(&key).await {
+        if let Some(mut p) = self.status_base_pod(&key, pod).await {
             let mut init_statuses = self.get_init_container_statuses(&p).await;
             // Overlay the monotonic count from the backoff map
             // onto the failing init container — the recreate
@@ -5761,7 +5818,7 @@ impl Kubelet {
         // re-read pod's prior conditions/host-IP fields.
         let init_statuses = self.get_init_container_statuses(pod).await;
         let key = build_key("pods", Some(namespace), pod_name);
-        if let Ok(mut p) = self.storage.get::<Pod>(&key).await {
+        if let Some(mut p) = self.status_base_pod(&key, pod).await {
             self.init_start_pending_status(&mut p, init_statuses).await;
             let _ = self.update_status(&key, &p).await;
         }
@@ -5803,7 +5860,7 @@ impl Kubelet {
             // returning with no conditions. Otherwise this is
             // just the "wait for a running init" case.
             let key = build_key("pods", Some(namespace), pod_name);
-            if let Ok(mut p) = self.storage.get::<Pod>(&key).await {
+            if let Some(mut p) = self.status_base_pod(&key, pod).await {
                 let init_statuses = self.get_init_container_statuses(&p).await;
                 if init_container_failed_terminally(&p, init_statuses.as_deref()) {
                     let qos = Self::compute_qos_class(&p);
@@ -5853,8 +5910,7 @@ impl Kubelet {
                 namespace, pod_name, err_msg
             );
             let key = build_key("pods", Some(namespace), pod_name);
-            if let Some(mut p) = stored_pod_of(self.storage.as_ref(), &key, &pod.metadata.uid).await
-            {
+            if let Some(mut p) = self.status_base_pod(&key, pod).await {
                 // Set container statuses to Waiting{ContainerCreating}
                 let container_statuses: Vec<ContainerStatus> = p
                     .spec
@@ -5915,7 +5971,7 @@ impl Kubelet {
             let key = build_key("pods", Some(namespace), pod_name);
             let fresh_pod: Pod = match self.storage.get(&key).await {
                 Ok(p) => p,
-                _ => pod.clone(),
+                _ => self.with_static_pod_status(pod),
             };
             let mut new_pod = fresh_pod;
 
@@ -5983,7 +6039,7 @@ impl Kubelet {
             let key = build_key("pods", Some(namespace), pod_name);
             let fresh_pod: Pod = match self.storage.get(&key).await {
                 Ok(p) => p,
-                _ => pod.clone(),
+                _ => self.with_static_pod_status(pod),
             };
             let init_container_statuses = self.get_init_container_statuses(&fresh_pod).await;
             let qos = Self::compute_qos_class(&fresh_pod);
@@ -6078,7 +6134,7 @@ impl Kubelet {
         let key = build_key("pods", Some(namespace), pod_name);
         let fresh_pod: Pod = match self.storage.get(&key).await {
             Ok(p) => p,
-            _ => pod.clone(),
+            _ => self.with_static_pod_status(pod),
         };
 
         // Terminal phases are sticky: if the pod already
@@ -6169,9 +6225,7 @@ impl Kubelet {
         if let Err(e) = self.update_status(&key, &new_pod).await {
             // Retry with fresh read on conflict (K8s pattern)
             if crate::lifecycle::is_status_write_conflict(&e) {
-                if let Some(fresh_pod) =
-                    stored_pod_of(self.storage.as_ref(), &key, &pod.metadata.uid).await
-                {
+                if let Some(fresh_pod) = self.status_base_pod(&key, pod).await {
                     // Terminal phases are sticky — don't
                     // regress a Succeeded/Failed pod to
                     // Running on the conflict retry.
@@ -6268,7 +6322,7 @@ impl Kubelet {
             let key = build_key("pods", Some(namespace), pod_name);
             let fresh_pod: Pod = match self.storage.get(&key).await {
                 Ok(p) => p,
-                _ => pod.clone(),
+                _ => self.with_static_pod_status(pod),
             };
 
             // Terminal phases are sticky — if a concurrent reconcile
@@ -6549,7 +6603,8 @@ impl Kubelet {
         // IMPORTANT: Read the fresh pod from storage so that
         // restart_count/last_state set during the restart path
         // above are preserved (the original `pod` variable is stale).
-        let readiness_pod = load_readiness_pod(&*self.storage, namespace, pod_name, pod).await;
+        let seeded = self.with_static_pod_status(pod);
+        let readiness_pod = load_readiness_pod(&*self.storage, namespace, pod_name, &seeded).await;
         if let Ok(mut container_statuses) = self.get_container_statuses(&readiness_pod).await {
             let mut init_container_statuses =
                 self.get_init_container_statuses(&readiness_pod).await;
@@ -6652,7 +6707,7 @@ impl Kubelet {
             let key = build_key("pods", Some(namespace), pod_name);
             let mut new_pod: Pod = match self.storage.get::<Pod>(&key).await {
                 Ok(p) => p,
-                Err(_) => pod.clone(),
+                Err(_) => self.with_static_pod_status(pod),
             };
             // Update ephemeral container statuses from Docker
             let ephemeral_container_statuses = self
@@ -6741,7 +6796,7 @@ impl Kubelet {
         let key = build_key("pods", Some(namespace), pod_name);
         let ec_pod: Pod = match self.storage.get(&key).await {
             Ok(p) => p,
-            _ => pod.clone(),
+            _ => self.with_static_pod_status(pod),
         };
         if let Some(spec) = ec_pod.spec.as_ref().filter(|_| !kill_failed) {
             if let Some(ecs) = &spec.ephemeral_containers {
@@ -6806,7 +6861,7 @@ impl Kubelet {
                 }
                 // Update ephemeral container statuses after starting new ones
                 if started_any {
-                    if let Ok(mut p) = self.storage.get::<Pod>(&key).await {
+                    if let Some(mut p) = self.status_base_pod(&key, pod).await {
                         let ec_statuses = self.runtime.get_ephemeral_container_statuses(&p).await;
                         if let Some(ref mut status) = p.status {
                             status.ephemeral_container_statuses = ec_statuses;
@@ -7198,7 +7253,7 @@ impl Kubelet {
         // Waiting/CrashLoopBackOff. Re-read the pod so we don't clobber a
         // concurrent writer.
         let key = build_key("pods", Some(namespace), pod_name);
-        if let Ok(mut fresh_pod) = self.storage.get::<Pod>(&key).await {
+        if let Some(mut fresh_pod) = self.status_base_pod(&key, pod).await {
             if let Ok(mut statuses) = self.get_container_statuses(&fresh_pod).await {
                 self.overlay_restart_backoff(&mut statuses, &fresh_pod);
                 self.surface_crash_loop_back_off(&mut statuses, &fresh_pod);
@@ -7332,8 +7387,7 @@ impl Kubelet {
         let key = build_key("pods", Some(namespace), &pod.metadata.name);
         let containers = self.get_container_statuses(pod).await?;
         let init_containers = self.get_init_container_statuses(pod).await;
-        let Some(mut fresh) = stored_pod_of(self.storage.as_ref(), &key, &pod.metadata.uid).await
-        else {
+        let Some(mut fresh) = self.status_base_pod(&key, pod).await else {
             return Ok(());
         };
         let original = fresh.clone();
@@ -7380,7 +7434,22 @@ impl Kubelet {
     async fn update_status(&self, key: &str, pod: &Pod) -> kubernetes_rs_common::Result<Pod> {
         let mut pod = pod.clone();
         crate::cri_runtime::status::normalize_status(&mut pod);
-        let updated = self.storage.update_status(key, &pod).await?;
+        // `SetPodStatus` caches the status before anything is sent.
+        let static_uid = self.static_pod_uid(&pod);
+        if let (Some(uid), Some(status)) = (&static_uid, &pod.status) {
+            self.static_pod_statuses
+                .lock()
+                .unwrap()
+                .insert(uid.clone(), status.clone());
+        }
+        let updated = match self.storage.update_status(key, &pod).await {
+            // "Static pod does not have a corresponding mirror pod; skipping
+            // status update" (`syncBatch`, status_manager.go).
+            Err(kubernetes_rs_common::Error::NotFound(_)) if static_uid.is_some() => {
+                return Ok(pod)
+            }
+            updated => updated?,
+        };
         self.startup_latency.record_status_updated(&updated);
         Ok(updated)
     }
@@ -7841,7 +7910,7 @@ impl Kubelet {
         // when called on a failure path of a previously-Running pod.
         let mut new_pod = match self.storage.get::<Pod>(&key).await {
             Ok(p) => p,
-            Err(_) => pod.clone(),
+            Err(_) => self.with_static_pod_status(pod),
         };
 
         // Terminal pod phases are STICKY. If storage already reports the pod
@@ -7992,8 +8061,7 @@ impl Kubelet {
             pod.metadata.namespace.as_deref(),
             &pod.metadata.name,
         );
-        let Some(mut p) = stored_pod_of(self.storage.as_ref(), &key, &pod.metadata.uid).await
-        else {
+        let Some(mut p) = self.status_base_pod(&key, pod).await else {
             return;
         };
         let original = p.clone();
@@ -8532,8 +8600,7 @@ impl Kubelet {
             pod.metadata.namespace.as_deref(),
             &pod.metadata.name,
         );
-        let Some(mut p) = stored_pod_of(self.storage.as_ref(), &key, &pod.metadata.uid).await
-        else {
+        let Some(mut p) = self.status_base_pod(&key, pod).await else {
             return;
         };
         let original = p.clone();

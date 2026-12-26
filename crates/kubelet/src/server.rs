@@ -4,16 +4,10 @@
 //!
 //! | Route               | Purpose                                       |
 //! |---------------------|-----------------------------------------------|
-//! | `GET /pods`         | All pods bound to this node                   |
+//! | `GET /pods`         | The pod manager's pods                        |
 //! | `GET /runningpods/` | Pods the container runtime runs               |
 //! | `GET /healthz`      | sync-loop liveness — 200 if recent, else 500  |
 //! | `GET /stats/summary`| Minimal cAdvisor-shape node + per-pod summary |
-//!
-//! The kubelet does not maintain its own in-memory `PodManager`: the
-//! storage backend already holds the apiserver's authoritative view, and
-//! both the sync loop and watch subscribe to the same source. Reading
-//! from storage here therefore returns the same picture `sync_pod` is
-//! about to act on.
 
 use crate::pidlimit;
 use axum::{
@@ -45,9 +39,8 @@ pub struct ServerState {
     pub kubelet: Option<Arc<Kubelet>>,
 }
 
-/// Pure data assembly: build the `PodList` for `/pods` by filtering
-/// storage pods to those bound to `node_name`. Extracted from the axum
-/// handler so it can be unit-tested without spinning up a server.
+/// The stored pods bound to `node_name`, as a `PodList`. `/pods` does not use
+/// it: that answers the pod manager's pods ([`managed_pods`]).
 pub async fn pods_for_node(storage: &StorageBackend, node_name: &str) -> Result<List<Pod>> {
     let all: Vec<Pod> = storage.list(&build_prefix("pods", None)).await?;
     let items: Vec<Pod> = all
@@ -63,11 +56,25 @@ pub async fn pods_for_node(storage: &StorageBackend, node_name: &str) -> Result<
     Ok(List::new("PodList", "v1", items))
 }
 
+/// `(*Server).getPods` (server.go:858-867): `host.GetPods()`.
 async fn handle_list_pods(State(state): State<ServerState>) -> impl IntoResponse {
-    match pods_for_node(&state.storage, &state.node_name).await {
-        Ok(list) => Json(list).into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    let pods = match &state.kubelet {
+        Some(kubelet) => managed_pods(kubelet),
+        None => Vec::new(),
+    };
+    Json(List::new("PodList", "v1", pods))
+}
+
+/// `(*Kubelet).GetPods` (kubelet_getters.go:226-242): the pod manager's pods,
+/// a static one with the status manager's status for its UID.
+fn managed_pods(kubelet: &Kubelet) -> Vec<Pod> {
+    let mut pods = kubelet.pod_cache.get_pods_snapshot();
+    for pod in &mut pods {
+        if let Some(status) = kubelet.static_pod_status(&pod.metadata.uid) {
+            pod.status = Some(status);
+        }
     }
+    pods
 }
 
 /// `(*Server).getRunningPods` (server.go): what the container runtime runs,

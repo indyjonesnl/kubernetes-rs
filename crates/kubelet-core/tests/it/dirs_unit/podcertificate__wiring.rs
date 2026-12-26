@@ -208,6 +208,27 @@ mod tests {
         );
     }
 
+    /// `updatePodsInternal` (pod_manager.go:174-196): a mirror pod goes to
+    /// `mirrorPodByUID`, so `GetPods` and `GetPodByUID` never answer it.
+    #[test]
+    fn mirror_pods_are_not_among_the_managers_pods() {
+        let cache = PodCache::new();
+        let rec = Recording::new(cache.clone());
+        let mut mirror = pod("uid-mirror", "a");
+        mirror.metadata.annotations = Some(
+            [(
+                "kubernetes.io/config.mirror".to_string(),
+                "hash".to_string(),
+            )]
+            .into(),
+        );
+        cache.handle_pod_update(mirror, &rec);
+        assert!(cache.get_pods().is_empty());
+        assert!(cache.get_pod_by_uid("uid-mirror").is_none());
+        assert!(rec.calls.lock().unwrap().is_empty(), "never tracked");
+        assert!(cache.take_delta().added.is_empty());
+    }
+
     /// The pod workers (keyed by namespace-qualified full name) read the pod
     /// manager, not the API.
     #[test]

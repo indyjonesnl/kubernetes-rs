@@ -30,10 +30,10 @@ use kubernetes_rs_common::resources::pod::{
     Container, ContainerState, ContainerStateRunning, ContainerStateTerminated,
     ContainerStateWaiting, ContainerStatus, Pod, PodSpec, Probe,
 };
-use kubernetes_rs_common::resources::{ConfigMap, Secret, Service};
+use kubernetes_rs_common::resources::{ConfigMap, Secret};
 use kubernetes_rs_common::types::Phase;
 use kubernetes_rs_cri::{v1, CriClient, CriError};
-use kubernetes_rs_storage::{build_prefix, Storage};
+use kubernetes_rs_storage::Storage;
 use tracing::{debug, warn};
 
 use super::{image_volume_metrics, probe, probe_http, status, translate};
@@ -1136,6 +1136,8 @@ pub struct CriContainerRuntime {
     /// Provisions host-side pod volumes. `None` keeps `start_pod` volume-less
     /// (used by socket-only smoke tests); the kubelet always wires one in.
     pub volumes: Option<crate::volumes::VolumeManager>,
+    /// `kubelet.serviceLister`; `None` without an API to read Services from.
+    services: Option<super::service_lister::ServiceLister>,
     /// Threshold-tracking state for liveness/startup probes, keyed
     /// `<pod>/<container>/<liveness|startup>`. `Arc` so clones share it.
     pub probe_states: Arc<Mutex<std::collections::HashMap<String, ProbeState>>>,
@@ -1362,6 +1364,7 @@ impl CriContainerRuntime {
             static_pods: None,
             log_root: log_root.into(),
             container_logs_dir: None,
+            services: None,
             volumes: None,
             probe_states: Arc::new(Mutex::new(std::collections::HashMap::new())),
             probe_workers: ProbeWorkers::default(),
@@ -1872,6 +1875,16 @@ impl CriContainerRuntime {
     /// provisions host-side pod volumes and mounts them into containers.
     #[must_use]
     pub fn with_volumes(mut self, volumes: crate::volumes::VolumeManager) -> Self {
+        // The Service informer `NewMainKubelet` starts when it has a client.
+        if let (Some(storage), Ok(rt)) = (
+            volumes.storage.clone(),
+            tokio::runtime::Handle::try_current(),
+        ) {
+            let services = super::service_lister::ServiceLister::default();
+            let lister = services.clone();
+            rt.spawn(async move { lister.run(storage).await });
+            self.services = Some(services);
+        }
         self.volumes = Some(volumes);
         self
     }
@@ -3052,7 +3065,14 @@ impl CriContainerRuntime {
             )
         })
         .await?;
-        let (config_maps, secrets) = boxed(|| self.resolve_env_sources(pod, container)).await;
+        let (config_maps, secrets) = boxed(|| self.resolve_env_sources(pod, container))
+            .await
+            .map_err(|msg| {
+                anyhow::anyhow!(
+                    "CreateContainerConfigError: container {}: {msg}",
+                    container.name
+                )
+            })?;
         // Fail container creation if a non-optional configMap/secret keyRef is
         // unresolvable, mirroring upstream's CreateContainerConfigError rather
         // than silently launching the container with the var missing.
@@ -3164,6 +3184,12 @@ impl CriContainerRuntime {
                 _ => false,
             }
         };
+        let service_env = boxed(|| self.service_env(pod)).await.map_err(|msg| {
+            anyhow::anyhow!(
+                "CreateContainerConfigError: container {}: {msg}",
+                container.name
+            )
+        })?;
         let translate_config = || {
             translate::container_config_with_mounts(
                 pod,
@@ -3177,6 +3203,7 @@ impl CriContainerRuntime {
                 supports_rro,
                 image_volumes,
                 self.swap_environment.as_ref(),
+                &service_env,
             )
         };
         // A `fileKeyRef` opens a file the pod's containers wrote, which may
@@ -3259,9 +3286,6 @@ impl CriContainerRuntime {
         if let Some(sc) = cfg.linux.as_mut().and_then(|l| l.security_context.as_mut()) {
             translate::apply_image_user(sc, image_uid, &image_username);
         }
-        self.inject_service_env(&mut cfg);
-        boxed(|| self.inject_service_links(pod, &mut cfg)).await;
-
         // Append volume-derived supplemental groups (PV `pv.beta.kubernetes.io/
         // gid` annotations) to the container SC, after fsGroup + the pod's
         // supplementalGroups — upstream `determineEffectiveSecurityContext`
@@ -3541,21 +3565,25 @@ impl CriContainerRuntime {
     /// `configMapKeyRef`/`secretKeyRef` (`valueFrom`) and `configMapRef`/
     /// `secretRef` (`envFrom`) — keyed by name, so [`translate`] can resolve
     /// them without storage access. Mirrors the upstream kubelet's configMap/
-    /// secret managers feeding `makeEnvironmentVariables`. Missing or
-    /// un-fetchable sources are simply absent from the maps (translate then
-    /// omits the var); storage-less smoke runs return empty maps.
+    /// secret managers feeding `makeEnvironmentVariables`. A source that does
+    /// not exist is absent from the maps (`validate_env_key_refs` decides
+    /// whether it was optional); any other error fails the container, optional
+    /// or not. Storage-less smoke runs return empty maps.
     async fn resolve_env_sources(
         &self,
         pod: &Pod,
         container: &Container,
-    ) -> (
-        std::collections::HashMap<String, ConfigMap>,
-        std::collections::HashMap<String, Secret>,
-    ) {
+    ) -> std::result::Result<
+        (
+            std::collections::HashMap<String, ConfigMap>,
+            std::collections::HashMap<String, Secret>,
+        ),
+        kubernetes_rs_common::Error,
+    > {
         let mut config_maps = std::collections::HashMap::new();
         let mut secrets = std::collections::HashMap::new();
         let Some(storage) = self.volumes.as_ref().and_then(|v| v.storage.as_ref()) else {
-            return (config_maps, secrets);
+            return Ok((config_maps, secrets));
         };
         let ns = pod.metadata.namespace.as_deref().unwrap_or("default");
 
@@ -3585,70 +3613,71 @@ impl CriContainerRuntime {
         for name in cm_names {
             if !config_maps.contains_key(name) {
                 let key = kubernetes_rs_storage::build_key("configmaps", Some(ns), name);
-                if let Ok(cm) = storage.get::<ConfigMap>(&key).await {
-                    config_maps.insert(name.to_string(), cm);
+                match storage.get::<ConfigMap>(&key).await {
+                    Ok(cm) => {
+                        config_maps.insert(name.to_string(), cm);
+                    }
+                    Err(kubernetes_rs_common::Error::NotFound(_)) => {}
+                    Err(e) => return Err(e),
                 }
             }
         }
         for name in secret_names {
             if !secrets.contains_key(name) {
                 let key = kubernetes_rs_storage::build_key("secrets", Some(ns), name);
-                if let Ok(s) = storage.get::<Secret>(&key).await {
-                    secrets.insert(name.to_string(), s);
+                match storage.get::<Secret>(&key).await {
+                    Ok(s) => {
+                        secrets.insert(name.to_string(), s);
+                    }
+                    Err(kubernetes_rs_common::Error::NotFound(_)) => {}
+                    Err(e) => return Err(e),
                 }
             }
         }
 
-        (config_maps, secrets)
+        Ok((config_maps, secrets))
     }
 
-    /// Inject the standard `kubernetes` Service env vars (KUBERNETES_SERVICE_HOST
-    /// /PORT and the docker-link KUBERNETES_PORT_* forms) so in-cluster clients
-    /// can reach the api-server. Existing same-named vars in the container spec
-    /// win.
-    fn inject_service_env(&self, cfg: &mut v1::ContainerConfig) {
-        for (key, value) in service_env_vars(&self.service_host, &self.service_port) {
-            if cfg.envs.iter().any(|e| e.key == key) {
-                continue; // explicit pod env overrides the injected default
-            }
-            cfg.envs.push(v1::KeyValue {
-                value: value.into_bytes(),
-                key,
-            });
+    /// `serviceHasSynced`: true without an API, as upstream's.
+    pub fn services_have_synced(&self) -> bool {
+        self.services.as_ref().is_none_or(|s| s.has_synced())
+    }
+
+    /// `getServiceEnvVarMap` (`pkg/kubelet/kubelet_pods.go`): the
+    /// `kubernetes` master Service's variables, always, and with
+    /// `enableServiceLinks` (default on) those of every Service in the pod's
+    /// namespace. Outside `default`, a namespace Service named `kubernetes`
+    /// replaces the master one. With it, the gate of
+    /// `makeEnvironmentVariables`: a pod that is not static waits for the
+    /// Services to have been read once, with service links or without.
+    async fn service_env(&self, pod: &Pod) -> std::result::Result<Vec<(String, String)>, String> {
+        if !crate::lifecycle_predicate::is_static_pod(pod) && !self.services_have_synced() {
+            return Err(
+                "services have not yet been read at least once, cannot construct envvars"
+                    .to_string(),
+            );
         }
-    }
-
-    /// Inject Docker-link Service env for every service in the pod's namespace
-    /// (upstream `enableServiceLinks`, default on). Mirrors the kubelet's
-    /// `getServiceEnvVarMap`; explicit container env wins over an injected var.
-    async fn inject_service_links(&self, pod: &Pod, cfg: &mut v1::ContainerConfig) {
+        let mut master = service_env_vars(&self.service_host, &self.service_port);
         let enabled = pod
             .spec
             .as_ref()
             .and_then(|s| s.enable_service_links)
             .unwrap_or(true);
         if !enabled {
-            return;
+            return Ok(master);
         }
-        let Some(storage) = self.volumes.as_ref().and_then(|v| v.storage.as_ref()) else {
-            return;
-        };
         let ns = pod.metadata.namespace.as_deref().unwrap_or("default");
-        let Ok(services) = storage
-            .list::<Service>(&build_prefix("services", Some(ns)))
-            .await
-        else {
-            return;
-        };
-        for (key, value) in translate::service_link_env_vars(&services) {
-            if cfg.envs.iter().any(|e| e.key == key) {
-                continue;
-            }
-            cfg.envs.push(v1::KeyValue {
-                value: value.into_bytes(),
-                key,
-            });
+        let mut services = self.services.as_ref().map_or_else(Vec::new, |s| s.list(ns));
+        // In `default` that name is the master Service itself.
+        if ns == "default" {
+            services.retain(|s| s.metadata.name != "kubernetes");
         }
+        let links = translate::service_link_env_vars(&services);
+        if links.iter().any(|(k, _)| k == "KUBERNETES_SERVICE_HOST") {
+            return Ok(links);
+        }
+        master.extend(links);
+        Ok(master)
     }
 
     /// Poll a container until it exits, returning its exit code. Errors with

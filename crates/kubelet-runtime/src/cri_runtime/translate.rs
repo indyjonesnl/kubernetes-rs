@@ -1209,11 +1209,17 @@ fn env_vars(
     secrets: &HashMap<String, Secret>,
     node_allocatable: Option<&HashMap<String, String>>,
     host_paths: &HashMap<String, String>,
+    service_env: &[(String, String)],
 ) -> Result<Vec<v1::KeyValue>, String> {
     let mut out: Vec<v1::KeyValue> = Vec::new();
-    // Mirror of `out` for `$(VAR)` lookups: upstream expands each literal env
-    // value against the vars defined so far (`makeEnvironmentVariables`).
-    let mut seen: HashMap<String, Vec<u8>> = HashMap::new();
+    // `$(VAR)` lookups: upstream expands each literal env value against the
+    // vars declared so far, then the service env
+    // (`MappingFuncFor(tmpEnv, serviceEnv)`), so declared vars overwrite the
+    // service entries it starts with.
+    let mut seen: HashMap<String, Vec<u8>> = service_env
+        .iter()
+        .map(|(k, v)| (k.clone(), v.clone().into_bytes()))
+        .collect();
 
     // 1. envFrom: bulk-expand referenced ConfigMaps/Secrets (declared order),
     //    each key optionally prefixed. A later source overrides an earlier one.
@@ -1291,6 +1297,13 @@ fn env_vars(
                 seen.insert(e.name.clone(), v.clone());
                 upsert_env(&mut out, e.name.clone(), v);
             }
+        }
+    }
+
+    // "Append remaining service env vars": those the container does not set.
+    for (key, value) in service_env {
+        if !out.iter().any(|kv| &kv.key == key) {
+            upsert_env(&mut out, key.clone(), value.clone().into_bytes());
         }
     }
 
@@ -2292,6 +2305,7 @@ pub fn container_config_with_allocatable(
         false,
         &HashMap::new(),
         None,
+        &[],
     )
 }
 
@@ -2310,6 +2324,7 @@ pub fn container_config_with_mounts(
     supports_rro: bool,
     image_volumes: &HashMap<String, v1::ImageSpec>,
     swap: Option<&crate::swap_util::SwapEnvironment>,
+    service_env: &[(String, String)],
 ) -> Result<v1::ContainerConfig, String> {
     let mut labels = pod_labels(pod);
     labels.insert(labels::CONTAINER_NAME.to_string(), container.name.clone());
@@ -2334,6 +2349,7 @@ pub fn container_config_with_mounts(
         secrets,
         node_allocatable,
         host_paths,
+        service_env,
     )?;
     // command/args expand `$(VAR)` against the full container env (upstream
     // `expandContainerCommandAndArgs`).

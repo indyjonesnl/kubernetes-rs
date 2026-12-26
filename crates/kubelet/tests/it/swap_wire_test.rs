@@ -80,6 +80,7 @@ fn gen(env: &SwapEnvironment, pod: &Pod, i: usize) -> v1::LinuxContainerResource
         false,
         &HashMap::new(),
         Some(env),
+        &[],
     )
     .unwrap()
     .linux

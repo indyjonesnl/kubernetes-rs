@@ -1395,8 +1395,7 @@ struct DynamicResourcesState {
     >,
 }
 
-/// The ResourceSlices PreFilter stored for the cycle (after DeviceTaintRule
-/// patching), for tests that assert the patched result.
+/// The ResourceSlices PreFilter stored for the cycle, for tests.
 #[doc(hidden)]
 pub fn dynamic_resources_state_slices(
     state: &CycleState,
@@ -1732,7 +1731,7 @@ impl PreFilterPlugin for DynamicResources {
         // Only the allocator reads ResourceSlices: an allocated claim is
         // placed by its node selector alone (dynamicresources.go:521-567).
         let needs_slices = num_claims_to_allocate > 0;
-        let mut slices = if needs_slices {
+        let slices = if needs_slices {
             match handle.resource_slices().await {
                 Ok(s) => s,
                 Err(e) => return (None, Status::from_error(e)),
@@ -1740,24 +1739,6 @@ impl PreFilterPlugin for DynamicResources {
         } else {
             Vec::new()
         };
-        // The tracker applies DeviceTaintRules to ResourceSlices when
-        // DRADeviceTaintRules is on (scheduler.go tracker setup; the
-        // dynamicresources PreFilter consumes the patched slices via
-        // `ListPatchedResourceSlices`).
-        if needs_slices
-            && kubernetes_rs_common::feature_gates::enabled(
-                kubernetes_rs_common::feature_gates::Feature::DRADeviceTaintRules,
-            )
-        {
-            match handle.device_taint_rules().await {
-                Ok(rules) => {
-                    for slice in &mut slices {
-                        *slice = crate::device_taint_rules::apply_device_taint_rules(slice, &rules);
-                    }
-                }
-                Err(e) => return (None, Status::from_error(e)),
-            }
-        }
         let allocator = if num_claims_to_allocate > 0 {
             // Claims (and thus their devices) are treated as "allocated" when
             // they carry an allocation; this does not change during

@@ -609,18 +609,9 @@ pub trait Handle: Send + Sync {
     /// `AssumedClaimRestore(namespace, name)`.
     fn assumed_claim_restore(&self, _namespace: &str, _name: &str) {}
 
-    /// `draManager.ResourceSlices().List()`.
+    /// `draManager.ResourceSlices().ListWithDeviceTaintRules()`: the slices
+    /// with any DeviceTaintRule taints applied.
     async fn resource_slices(&self) -> Result<Vec<ResourceSlice>, String> {
-        Err("no cluster access".to_string())
-    }
-
-    /// DeviceTaintRules from `resource.k8s.io/v1alpha3` (alpha), read by the
-    /// DynamicResources plugin when `DRADeviceTaintRules` is on to patch
-    /// ResourceSlices (the tracker's `ListPatchedResourceSlices`).
-    async fn device_taint_rules(
-        &self,
-    ) -> Result<Vec<kubernetes_rs_common::resources::devicetaintrule::DeviceTaintRule>, String>
-    {
         Err("no cluster access".to_string())
     }
 

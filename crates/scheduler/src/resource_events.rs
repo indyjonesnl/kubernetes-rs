@@ -26,6 +26,8 @@ use crate::queue::{
 };
 use crate::resource_slice_cache::ResourceSliceCache;
 use futures::StreamExt;
+use kubernetes_rs_common::feature_gates::{enabled, Feature};
+use kubernetes_rs_common::resources::devicetaintrule::DeviceTaintRule;
 use kubernetes_rs_common::resources::{
     CSIDriver, CSINode, CSIStorageCapacity, DeviceClass, PersistentVolume, PersistentVolumeClaim,
     ResourceClaim, ResourceSlice, StorageClass, VolumeAttachment,
@@ -70,7 +72,8 @@ watched!(
     VolumeAttachment,
     ResourceClaim,
     ResourceSlice,
-    DeviceClass
+    DeviceClass,
+    DeviceTaintRule
 );
 
 fn object_key(m: &ObjectMeta) -> String {
@@ -93,6 +96,32 @@ pub struct ResourceEventHandler<T> {
     store: Option<StoreFn<T>>,
 }
 
+/// The body of `buildEvtResHandler`'s three funcs.
+fn dispatch_event<T: Watched>(
+    queue: &PriorityQueue,
+    resource: EventResource,
+    at: ActionType,
+    old: Option<T>,
+    new: Option<T>,
+) {
+    let evt = ClusterEvent::new(resource, at);
+    debug!(event = %evt.label(), "resource event");
+    // buildEvtResHandler (eventhandlers.go:520-580): `start := time.Now()`
+    // ... `metrics.EventHandlingLatency.WithLabelValues(evt.Label())
+    // .Observe(metrics.SinceInSeconds(start))`.
+    let start = std::time::Instant::now();
+    queue.move_all_to_active_or_backoff_queue(
+        &evt,
+        old.map(|o| Arc::new(o) as Arc<EventObject>),
+        new.map(|n| Arc::new(n) as Arc<EventObject>),
+        None,
+    );
+    crate::metrics::metrics()
+        .event_handling_latency
+        .with_label_values(&[evt.label().as_str()])
+        .observe(start.elapsed().as_secs_f64());
+}
+
 impl<T: Watched> ResourceEventHandler<T> {
     pub fn new(queue: Arc<PriorityQueue>, resource: EventResource, at: ActionType) -> Self {
         Self {
@@ -105,22 +134,7 @@ impl<T: Watched> ResourceEventHandler<T> {
     }
 
     fn dispatch(&self, at: ActionType, old: Option<T>, new: Option<T>) {
-        let evt = ClusterEvent::new(self.resource, at);
-        debug!(event = %evt.label(), "resource event");
-        // buildEvtResHandler (eventhandlers.go:520-580): `start := time.Now()`
-        // ... `metrics.EventHandlingLatency.WithLabelValues(evt.Label())
-        // .Observe(metrics.SinceInSeconds(start))`.
-        let start = std::time::Instant::now();
-        self.queue.move_all_to_active_or_backoff_queue(
-            &evt,
-            old.map(|o| Arc::new(o) as Arc<EventObject>),
-            new.map(|n| Arc::new(n) as Arc<EventObject>),
-            None,
-        );
-        crate::metrics::metrics()
-            .event_handling_latency
-            .with_label_values(&[evt.label().as_str()])
-            .observe(start.elapsed().as_secs_f64());
+        dispatch_event(&self.queue, self.resource, at, old, new);
     }
 
     /// `AddFunc` / `UpdateFunc`: the first sighting of a key is an add, later
@@ -273,6 +287,58 @@ fn spawn_api_feed<T: Watched>(
             }
         }
     });
+}
+
+/// The DeviceTaintRule handler of the ResourceSlice tracker
+/// (`tracker.go` `deviceTaintAdd`/`Update`/`Delete`), started under
+/// `DRADeviceTaintRules` (`scheduler.go:341-344`). It registers no queue
+/// event of its own: a rule that changes a slice's taints reaches the
+/// scheduler's ResourceSlice handler as an update of that slice.
+fn start_device_taint_rule_feed<S: Storage + Send + Sync + 'static>(
+    data: &DataPlane<S>,
+    queue: &Arc<PriorityQueue>,
+    gvk_map: &HashMap<EventResource, ActionType>,
+    retry: Duration,
+    syncs: &RefCell<Vec<Arc<AtomicBool>>>,
+    slices: &Arc<ResourceSliceCache>,
+    stop: &ShutdownContext,
+) {
+    let resource = EventResource::ResourceSlice;
+    let Some(slice_at) = gvk_map.get(&resource).copied() else {
+        return;
+    };
+    if !enabled(Feature::DRADeviceTaintRules) {
+        return;
+    }
+    let store: StoreFn<DeviceTaintRule> = Box::new({
+        let (slices, queue) = (Arc::clone(slices), Arc::clone(queue));
+        move |rule: &DeviceTaintRule, deleted| {
+            let updates = if deleted {
+                slices.remove_rule(rule)
+            } else {
+                slices.insert_rule(rule.clone())
+            };
+            if !slice_at.contains(ActionType::UPDATE) {
+                return;
+            }
+            for (old, new) in updates {
+                dispatch_event(&queue, resource, ActionType::UPDATE, Some(old), Some(new));
+            }
+        }
+    });
+    // Its own action types are empty, so the handler only feeds the store.
+    start_feed::<DeviceTaintRule, S>(
+        data,
+        queue,
+        &HashMap::from([(resource, ActionType::NONE)]),
+        resource,
+        "devicetaintrules",
+        "/apis/resource.k8s.io/v1alpha3/devicetaintrules",
+        retry,
+        syncs,
+        Some(store),
+        stop,
+    );
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -457,6 +523,7 @@ pub fn add_resource_event_handlers<S: Storage + Send + Sync + 'static>(
         })),
         stop,
     );
+    start_device_taint_rule_feed(data, queue, gvk_map, retry, &syncs, slices, stop);
     start_feed::<DeviceClass, S>(
         data,
         queue,

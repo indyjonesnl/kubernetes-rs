@@ -63,6 +63,7 @@ use flags_concurrent_syncs::workers;
 use kubernetes_rs_client::http::ApiClient;
 use kubernetes_rs_middleware::healthz::MutableHealthzHandler;
 use kubernetes_rs_storage::{Storage, StorageBackend};
+use leader_migration::FilterResult;
 use std::sync::Arc;
 use tracing::{error, info};
 
@@ -185,6 +186,7 @@ impl Default for AttachDetachOptions {
 }
 
 /// Configuration for the controller-manager component.
+#[derive(Clone)]
 pub struct ControllerManagerConfig {
     /// `--controllers` (`controller-manager/options/generic.go:65`); empty means
     /// `*`. Every controller with a kube-controller-manager name is gated on it.
@@ -294,7 +296,7 @@ pub async fn run(
             ),
         ));
     }
-    run_controllers(move |_name| storage.clone(), config, None).await
+    run_controllers(move |_name| storage.clone(), config, None, None).await
 }
 
 /// Run the controller-manager as an api-server client: every controller's
@@ -317,6 +319,24 @@ pub async fn run_with_api_and_healthz(
     client: Arc<ApiClient>,
     config: ControllerManagerConfig,
     healthz: Option<Arc<MutableHealthzHandler>>,
+) -> anyhow::Result<()> {
+    run_with_api_and_migration(client, config, healthz, None).await
+}
+
+/// Leader migration in API mode: the filter, and the wait for the migration
+/// lock, begun once the main lock's controllers are built.
+pub struct ApiModeMigration {
+    pub migrator: leader_migration::LeaderMigrator,
+    pub leading: futures::future::BoxFuture<'static, ()>,
+}
+
+/// [`run_with_api_and_healthz`], starting the migrated controllers only once
+/// the migration lock is held too.
+pub async fn run_with_api_and_migration(
+    client: Arc<ApiClient>,
+    config: ControllerManagerConfig,
+    healthz: Option<Arc<MutableHealthzHandler>>,
+    migration: Option<ApiModeMigration>,
 ) -> anyhow::Result<()> {
     let clients = ControllerClients::new(client, config.use_service_account_credentials);
     let base = clients.base_storage();
@@ -357,6 +377,7 @@ pub async fn run_with_api_and_healthz(
         },
         config,
         healthz,
+        migration,
     )
     .await
 }
@@ -399,6 +420,7 @@ async fn run_controllers<S, F>(
     storage_for: F,
     config: ControllerManagerConfig,
     healthz: Option<Arc<MutableHealthzHandler>>,
+    migration: Option<ApiModeMigration>,
 ) -> anyhow::Result<()>
 where
     S: Storage + Send + Sync + 'static,
@@ -410,15 +432,70 @@ where
     if let Some(p) = &config.service_account_private_key_file {
         controllers::serviceaccount::load_signing_key_file(p)?;
     }
+    let _handles = match migration {
+        None => build_controllers(&storage_for, config, healthz.as_deref(), None, None)?,
+        Some(ApiModeMigration { migrator, leading }) => {
+            let main = (&migrator, FilterResult::ControllerNonMigrated);
+            let ready = Arc::new(tokio::sync::Notify::new());
+            let mut handles = build_controllers(
+                &storage_for,
+                config.clone(),
+                healthz.as_deref(),
+                Some(main),
+                Some(ready.clone()),
+            )?;
+            // The tokens controller first, then the migration lock
+            // (`<-leaderMigrator.MigrationReady`).
+            ready.notified().await;
+            leading.await;
+            info!("leader migration: starting migrated controllers.");
+            let migrated = (&migrator, FilterResult::ControllerMigrated);
+            handles.extend(build_controllers(
+                &storage_for,
+                config,
+                healthz.as_deref(),
+                Some(migrated),
+                None,
+            )?);
+            handles
+        }
+    };
+    info!("All controllers started successfully");
+
+    // Keep alive until shutdown
+    tokio::signal::ctrl_c().await?;
+    info!("Shutting down controller manager");
+
+    Ok(())
+}
+
+/// Spawn the controllers of `group` and add their `/healthz` checks.
+fn build_controllers<S, F>(
+    storage_for: &F,
+    mut config: ControllerManagerConfig,
+    healthz: Option<&MutableHealthzHandler>,
+    group: Option<(&leader_migration::LeaderMigrator, FilterResult)>,
+    migration_ready: Option<Arc<tokio::sync::Notify>>,
+) -> anyhow::Result<Vec<tokio::task::JoinHandle<()>>>
+where
+    S: Storage + Send + Sync + 'static,
+    F: Fn(&'static str) -> Arc<S>,
+{
+    if let Some((migrator, group)) = group {
+        config.csr_signing =
+            leader_migration::csr_signing_in_group(config.csr_signing, migrator, group);
+    }
     // `storage_for` is called for each controller that is built.
     let clients = std::sync::Mutex::new(Vec::new());
     let facts = crate::healthz::BuildFacts::from(&config);
-    let _handles = try_spawn_controllers(
+    let handles = try_spawn_controllers_in_group(
         |name| {
             clients.lock().unwrap().push(name);
             storage_for(name)
         },
         config,
+        group,
+        migration_ready,
     )?;
     // `BuildControllers`: `healthzHandler.AddHealthChecker(checks...)`.
     if let Some(healthz) = healthz {
@@ -427,13 +504,7 @@ where
             &facts,
         ));
     }
-    info!("All controllers started successfully");
-
-    // Keep alive until shutdown
-    tokio::signal::ctrl_c().await?;
-    info!("Shutting down controller manager");
-
-    Ok(())
+    Ok(handles)
 }
 
 /// Spawn every controller, one task each, returning the task handles.
@@ -461,6 +532,28 @@ where
     S: Storage + Send + Sync + 'static,
     F: Fn(&'static str) -> Arc<S>,
 {
+    try_spawn_controllers_in_group(storage_for, config, None, None)
+}
+
+/// [`try_spawn_controllers`], under leader migration: only the controllers the
+/// migrator's filter puts in `group`, those of one lock
+/// (`filteredControllerDescriptors`,
+/// cmd/kube-controller-manager/app/controllermanager.go). `migration_ready` is
+/// notified when the ServiceAccount tokens controller starts
+/// (`leaderMigrator.MigrationReady`), or at once if it is not built.
+pub fn try_spawn_controllers_in_group<S, F>(
+    storage_for: F,
+    config: ControllerManagerConfig,
+    group: Option<(
+        &leader_migration::LeaderMigrator,
+        leader_migration::FilterResult,
+    )>,
+    migration_ready: Option<Arc<tokio::sync::Notify>>,
+) -> anyhow::Result<Vec<tokio::task::JoinHandle<()>>>
+where
+    S: Storage + Send + Sync + 'static,
+    F: Fn(&'static str) -> Arc<S>,
+{
     let interval = config.sync_interval;
     let hpa_metrics_cfg = config.metrics_config.unwrap_or_default();
     let mut handles = Vec::new();
@@ -478,7 +571,8 @@ where
                 "selinux-warning-controller",
                 config.selinux_warning_controller,
             ),
-        ]);
+        ])
+        .in_group(group);
     // A disabled controller gets no client.
     let client =
         |name: &'static str, display: &str| selector.is_enabled(display).then(|| storage_for(name));
@@ -493,6 +587,10 @@ where
     let mut csr_signing = config.csr_signing.clone();
     csr_signing.signing_enabled &= selector.csr_signing_enabled();
     csr_signing.approving_enabled &= selector.csr_approving_enabled();
+    // The signer and the approver may be under different locks.
+    if let Some((migrator, group)) = group {
+        csr_signing = leader_migration::csr_signing_in_group(csr_signing, migrator, group);
+    }
     let csr_controller = if csr_signing.signing_enabled || csr_signing.approving_enabled {
         let mut c = csr_signing.build_controller(storage_for("CertificateSigningRequest"))?;
         if let Some(reviewer) = config.csr_sar_reviewer.clone() {
@@ -644,17 +742,23 @@ where
         }));
     }
 
-    let s = storage_for("DynamicProvisioner");
-    handles.push(tokio::spawn(async move {
-        let c = Arc::new(DynamicProvisionerController::new(s));
-        if let Err(e) = c.run().await {
-            error!("Dynamic Provisioner controller error: {}", e);
-        }
-    }));
+    if selector.is_enabled("Dynamic Provisioner controller") {
+        let s = storage_for("DynamicProvisioner");
+        handles.push(tokio::spawn(async move {
+            let c = Arc::new(DynamicProvisionerController::new(s));
+            if let Err(e) = c.run().await {
+                error!("Dynamic Provisioner controller error: {}", e);
+            }
+        }));
+    }
 
     // One CSI external-attacher per driver (#3128), mirroring the standalone
     // binary's `--csi-attacher` loop.
-    for (driver, socket) in &config.csi_attachers {
+    let csi_attachers = config
+        .csi_attachers
+        .iter()
+        .filter(|_| selector.is_enabled("CSI attacher"));
+    for (driver, socket) in csi_attachers {
         let s = storage_for("CSIAttacher");
         let attacher = Arc::new(controllers::csi_attacher::CsiAttacher::new(
             s,
@@ -743,13 +847,15 @@ where
         }));
     }
 
-    let s = storage_for("StorageClass");
-    handles.push(tokio::spawn(async move {
-        let c = Arc::new(StorageClassController::new(s));
-        if let Err(e) = c.run().await {
-            error!("StorageClass controller error: {}", e);
-        }
-    }));
+    if selector.is_enabled("StorageClass controller") {
+        let s = storage_for("StorageClass");
+        handles.push(tokio::spawn(async move {
+            let c = Arc::new(StorageClassController::new(s));
+            if let Err(e) = c.run().await {
+                error!("StorageClass controller error: {}", e);
+            }
+        }));
+    }
 
     if let Some(s) = client("Endpoints", "Endpoints controller") {
         let options = config.endpoints;
@@ -868,13 +974,15 @@ where
         }));
     }
 
-    let s = storage_for("StalePodDisruption");
-    handles.push(tokio::spawn(async move {
-        let c = Arc::new(StalePodDisruptionController::new(s));
-        if let Err(e) = c.run().await {
-            error!("StalePodDisruption controller error: {}", e);
-        }
-    }));
+    if selector.is_enabled("StalePodDisruption controller") {
+        let s = storage_for("StalePodDisruption");
+        handles.push(tokio::spawn(async move {
+            let c = Arc::new(StalePodDisruptionController::new(s));
+            if let Err(e) = c.run().await {
+                error!("StalePodDisruption controller error: {}", e);
+            }
+        }));
+    }
 
     // Same construction as the storage-direct binary (certificates.go:40-125).
     if let Some(csr_controller) = csr_controller {
@@ -1097,10 +1205,17 @@ where
                 }
             }
             let c = Arc::new(c);
+            // `close(leaderMigrator.MigrationReady)` right before `ctrl.Run`.
+            if let Some(ready) = migration_ready {
+                ready.notify_one();
+            }
             if let Err(e) = c.run().await {
                 error!("ServiceAccount controller error: {}", e);
             }
         }));
+    } else if let Some(ready) = migration_ready {
+        // No tokens controller here, so nothing to wait for.
+        ready.notify_one();
     }
 
     // `newLegacyServiceAccountTokenCleanerController`
@@ -1130,20 +1245,22 @@ where
         }));
     }
 
-    let s = storage_for("Service");
-    let service_range = config.service_cluster_ip_range.clone();
-    handles.push(tokio::spawn(async move {
-        let c = match ServiceController::new(s).with_service_cluster_ip_range(&service_range) {
-            Ok(c) => Arc::new(c),
-            Err(e) => {
-                error!("Service controller: invalid --service-cluster-ip-range: {e}");
-                return;
+    if selector.is_enabled("Service controller") {
+        let s = storage_for("Service");
+        let service_range = config.service_cluster_ip_range.clone();
+        handles.push(tokio::spawn(async move {
+            let c = match ServiceController::new(s).with_service_cluster_ip_range(&service_range) {
+                Ok(c) => Arc::new(c),
+                Err(e) => {
+                    error!("Service controller: invalid --service-cluster-ip-range: {e}");
+                    return;
+                }
+            };
+            if let Err(e) = c.run().await {
+                error!("Service controller error: {}", e);
             }
-        };
-        if let Err(e) = c.run().await {
-            error!("Service controller error: {}", e);
-        }
-    }));
+        }));
+    }
 
     if let Some(s) = client("Node", "Node controller") {
         let node_lifecycle = config.node_lifecycle.clone();
@@ -1173,21 +1290,25 @@ where
         }));
     }
 
-    let s = storage_for("PriorityClass");
-    handles.push(tokio::spawn(async move {
-        let c = Arc::new(PriorityClassController::new(s));
-        if let Err(e) = c.run().await {
-            error!("PriorityClass controller error: {}", e);
-        }
-    }));
+    if selector.is_enabled("PriorityClass controller") {
+        let s = storage_for("PriorityClass");
+        handles.push(tokio::spawn(async move {
+            let c = Arc::new(PriorityClassController::new(s));
+            if let Err(e) = c.run().await {
+                error!("PriorityClass controller error: {}", e);
+            }
+        }));
+    }
 
-    let s = storage_for("APIServiceAvailability");
-    handles.push(tokio::spawn(async move {
-        let c = Arc::new(APIServiceAvailabilityController::new(s));
-        if let Err(e) = c.run().await {
-            error!("APIService availability controller error: {}", e);
-        }
-    }));
+    if selector.is_enabled("APIService availability controller") {
+        let s = storage_for("APIServiceAvailability");
+        handles.push(tokio::spawn(async move {
+            let c = Arc::new(APIServiceAvailabilityController::new(s));
+            if let Err(e) = c.run().await {
+                error!("APIService availability controller error: {}", e);
+            }
+        }));
+    }
 
     if let Some(s) = client("ServiceCIDR", "ServiceCIDR controller") {
         handles.push(tokio::spawn(async move {

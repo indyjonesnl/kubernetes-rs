@@ -1105,6 +1105,79 @@ fn start_leader_election(
     Ok(elector)
 }
 
+/// The elector of the migration lock (controllermanager.go, `Run`): same
+/// identity, namespace and timings as the main lock.
+fn migration_elector(
+    args: &Args,
+    le: &LeaderElectionSettings,
+    config: &crate::leader_migration::LeaderMigrationConfiguration,
+    main_elector: &kubernetes_rs_common::leaderelection::LeaderElector,
+    storage: Arc<StorageBackend>,
+    watch_dog: Option<Arc<kubernetes_rs_common::leaderelection::HealthzAdaptor>>,
+) -> Result<Arc<kubernetes_rs_common::leaderelection::LeaderElector>> {
+    crate::leader_migration::check_resource_lock(&config.resource_lock)
+        .map_err(|e| anyhow::anyhow!("error creating lock: {e}"))?;
+    let identity = main_elector.config.lock.identity();
+    Ok(Arc::new(
+        kubernetes_rs_common::leaderelection::LeaderElector::new(
+            kubernetes_rs_common::leaderelection::ElectionConfig {
+                lock: Arc::new(
+                    kubernetes_rs_storage::lease_lock::LeaseLock::new(
+                        storage.clone(),
+                        args.leader_election_resource_namespace.clone(),
+                        config.leader_name.clone(),
+                        identity,
+                    )
+                    .with_event_recorder(
+                        kubernetes_rs_storage::EventRecorder::new(storage),
+                        "kube-controller-manager",
+                    ),
+                ),
+                lease_duration: le.lease_duration,
+                renew_deadline: le.renew_deadline,
+                retry_period: le.retry_period,
+                release_on_cancel: false,
+                name: config.leader_name.clone(),
+                callbacks: kubernetes_rs_common::leaderelection::LeaderCallbacks {
+                    on_started_leading: Arc::new(|_| {
+                        info!("leader migration: starting migrated controllers.");
+                    }),
+                    on_stopped_leading: Arc::new(|| {
+                        tracing::error!("migration leaderelection lost");
+                        kubernetes_rs_logging::flush_and_exit(
+                            kubernetes_rs_logging::EXIT_FLUSH_TIMEOUT,
+                            1,
+                        );
+                    }),
+                    on_new_leader: None,
+                },
+                watch_dog,
+                coordinated: false,
+            },
+        )?,
+    ))
+}
+
+async fn wait_until_leading(elector: &kubernetes_rs_common::leaderelection::LeaderElector) {
+    while !elector.is_leader() {
+        tokio::time::sleep(tokio::time::Duration::from_secs(2)).await;
+    }
+}
+
+/// Seek the migration lock only once the main lock is held, so that one
+/// instance cannot hold each.
+fn campaign_once_leading(
+    main_elector: Arc<kubernetes_rs_common::leaderelection::LeaderElector>,
+    migration: Arc<kubernetes_rs_common::leaderelection::LeaderElector>,
+) {
+    tokio::spawn(async move {
+        wait_until_leading(&main_elector).await;
+        migration
+            .run_or_die(kubernetes_rs_common::signal::ShutdownContext::new())
+            .await
+    });
+}
+
 /// Run the controller-manager as an api-server client (in-cluster static pod).
 /// Resolves the api-server CA from `--kubeconfig` and the URL from
 /// `--api-server-url`, builds an [`ApiClient`], and delegates to the library's
@@ -1113,6 +1186,7 @@ pub async fn run_api_mode(
     args: Args,
     effective_version: kubernetes_rs_common::compatibility::EffectiveVersion,
     flags: kubernetes_rs_common::flagz::NamedFlagSetsReader,
+    migration: Option<crate::leader_migration::LeaderMigrationConfiguration>,
 ) -> Result<()> {
     use kubernetes_rs_client::http::ApiClient;
     use kubernetes_rs_client::kubeconfig::KubeConfig;
@@ -1218,23 +1292,47 @@ pub async fn run_api_mode(
     // `leaderElectAndRun`: `OnStartedLeading` runs the controllers. The lock
     // has its own client and limiter (`makeLeaderElectionConfig`,
     // options.go: `rest.AddUserAgent(kubeconfig, "leader-election")`).
+    let mut api_migration = None;
     if le.enabled {
         let lock_client = client
             .with_independent_rate_limit(args.kube_api_qps, args.kube_api_burst)
             .with_added_user_agent("leader-election");
+        let lock_storage = Arc::new(StorageBackend::new_api(Arc::new(lock_client)));
         let elector = start_leader_election(
             &args,
             &le,
-            Arc::new(StorageBackend::new_api(Arc::new(lock_client))),
-            healthz_watchdog,
+            lock_storage.clone(),
+            healthz_watchdog.clone(),
             &effective_version,
             &healthz,
         )?;
-        while !elector.is_leader() {
-            tokio::time::sleep(tokio::time::Duration::from_secs(2)).await;
+        // `leadermigration.Enabled`: leader election and
+        // `--enable-leader-migration`.
+        if let Some(migration) = &migration {
+            info!("starting leader migration");
+            let elector_of_main = elector.clone();
+            let migration_elector = migration_elector(
+                &args,
+                &le,
+                migration,
+                &elector,
+                lock_storage,
+                healthz_watchdog,
+            )?;
+            api_migration = Some(crate::ApiModeMigration {
+                migrator: crate::leader_migration::LeaderMigrator::new(
+                    migration,
+                    crate::leader_migration::KUBE_CONTROLLER_MANAGER,
+                ),
+                leading: Box::pin(async move {
+                    campaign_once_leading(elector_of_main, migration_elector.clone());
+                    wait_until_leading(&migration_elector).await;
+                }),
+            });
         }
+        wait_until_leading(&elector).await;
     }
-    crate::run_with_api_and_healthz(client, config, Some(healthz)).await
+    crate::run_with_api_and_migration(client, config, Some(healthz), api_migration).await
 }
 
 /// `readCA` (cmd/kube-controller-manager/app/controllermanager.go): the file's
@@ -1544,10 +1642,7 @@ async fn run_controller_manager(
             "Starting kubernetes-rs Controller Manager (API mode) {}",
             kubernetes_rs_common::build_info::version_line()
         );
-        if migration.is_some() && le.enabled {
-            warn!("leader migration is not applied in API mode (#6486)");
-        }
-        return run_api_mode(args, effective_version, flags).await;
+        return run_api_mode(args, effective_version, flags, migration).await;
     }
 
     // `/healthz` checks: the leader-election watchdog (controllermanager.go:204-213).
@@ -1631,60 +1726,18 @@ async fn run_controller_manager(
             crate::leader_migration::KUBE_CONTROLLER_MANAGER,
         )
     });
-    // The migration lock (controllermanager.go, `Run`): same identity,
-    // namespace and timings as the main lock.
+    // The migration lock (controllermanager.go, `Run`).
     let migration_elector = match (&migration, &leader_elector) {
         (Some(config), Some(main_elector)) => {
-            crate::leader_migration::check_resource_lock(&config.resource_lock)
-                .map_err(|e| anyhow::anyhow!("error creating lock: {e}"))?;
-            let identity = main_elector.config.lock.identity();
-            let elector = Arc::new(kubernetes_rs_common::leaderelection::LeaderElector::new(
-                kubernetes_rs_common::leaderelection::ElectionConfig {
-                    lock: Arc::new(
-                        kubernetes_rs_storage::lease_lock::LeaseLock::new(
-                            storage.clone(),
-                            args.leader_election_resource_namespace.clone(),
-                            config.leader_name.clone(),
-                            identity,
-                        )
-                        .with_event_recorder(
-                            kubernetes_rs_storage::EventRecorder::new(storage.clone()),
-                            "kube-controller-manager",
-                        ),
-                    ),
-                    lease_duration: le.lease_duration,
-                    renew_deadline: le.renew_deadline,
-                    retry_period: le.retry_period,
-                    release_on_cancel: false,
-                    name: config.leader_name.clone(),
-                    callbacks: kubernetes_rs_common::leaderelection::LeaderCallbacks {
-                        on_started_leading: Arc::new(|_| {
-                            info!("leader migration: starting migrated controllers.");
-                        }),
-                        on_stopped_leading: Arc::new(|| {
-                            tracing::error!("migration leaderelection lost");
-                            kubernetes_rs_logging::flush_and_exit(
-                                kubernetes_rs_logging::EXIT_FLUSH_TIMEOUT,
-                                1,
-                            );
-                        }),
-                        on_new_leader: None,
-                    },
-                    watch_dog: healthz_watchdog.clone(),
-                    coordinated: false,
-                },
-            )?);
-            // The migration lock is only sought once the main lock is held, so
-            // that one instance cannot hold each.
-            let (main_elector, migration) = (main_elector.clone(), elector.clone());
-            tokio::spawn(async move {
-                while !main_elector.is_leader() {
-                    tokio::time::sleep(tokio::time::Duration::from_secs(2)).await;
-                }
-                migration
-                    .run_or_die(kubernetes_rs_common::signal::ShutdownContext::new())
-                    .await
-            });
+            let elector = migration_elector(
+                &args,
+                &le,
+                config,
+                main_elector,
+                storage.clone(),
+                healthz_watchdog.clone(),
+            )?;
+            campaign_once_leading(main_elector.clone(), elector.clone());
             Some(elector)
         }
         _ => None,

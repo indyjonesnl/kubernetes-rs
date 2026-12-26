@@ -17,6 +17,9 @@ pub(crate) struct CreateFailingStorage {
     pub(crate) failing_delete: Option<&'static str>,
     /// The failure is `Forbidden` with this message.
     pub(crate) forbidden: Option<&'static str>,
+    /// No watch delivers an event; opening the StatefulSet watch stores this
+    /// set, a write landing just as the watch is established.
+    pub(crate) silent_watch: Option<StatefulSet>,
 }
 
 #[async_trait::async_trait]
@@ -100,6 +103,13 @@ impl kubernetes_rs_storage::Storage for CreateFailingStorage {
         &self,
         prefix: &str,
     ) -> kubernetes_rs_common::Result<kubernetes_rs_storage::WatchStream> {
+        if let Some(set) = &self.silent_watch {
+            if prefix.starts_with("/registry/statefulsets/") {
+                let key = build_key("statefulsets", Some("default"), &set.metadata.name);
+                let _ = self.inner.create(&key, set).await;
+            }
+            return Ok(Box::pin(futures::stream::pending()));
+        }
         self.inner.watch(prefix).await
     }
 
@@ -160,6 +170,7 @@ async fn reconcile(failing: Option<&'static str>) -> Arc<CreateFailingStorage> {
         exists: false,
         failing_delete: None,
         forbidden: None,
+        silent_watch: None,
     });
     let key = build_key("statefulsets", Some("default"), "web");
     let mut stored: StatefulSet = storage.create(&key, &set(1)).await.unwrap();
@@ -258,6 +269,7 @@ async fn a_claim_being_deleted_blocks_the_pod() {
         exists: false,
         failing_delete: None,
         forbidden: None,
+        silent_watch: None,
     });
     let claim: PersistentVolumeClaim = serde_json::from_value(json!({
         "apiVersion": "v1", "kind": "PersistentVolumeClaim",
@@ -303,6 +315,7 @@ async fn a_pod_that_already_exists_fails_the_sync_without_an_event() {
         exists: true,
         failing_delete: None,
         forbidden: None,
+        silent_watch: None,
     });
     let key = build_key("statefulsets", Some("default"), "web");
     let mut stored: StatefulSet = storage.create(&key, &set(1)).await.unwrap();

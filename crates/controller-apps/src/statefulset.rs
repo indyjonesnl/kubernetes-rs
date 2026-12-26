@@ -20,7 +20,9 @@ use kubernetes_rs_common::resources::{
 use kubernetes_rs_common::types::{
     label_selector_as_selector, ObjectMeta, OwnerReference, Phase, Selector, TypeMeta,
 };
+use kubernetes_rs_controller_core::resync_period;
 use kubernetes_rs_controller_core::worker_pool::spawn_workers;
+use kubernetes_rs_controller_support::controller_utils::find_min_next_pod_availability_check;
 use kubernetes_rs_controller_support::pod_creation::slow_start_batches_capped;
 use kubernetes_rs_controller_support::pod_informer::{
     ControllerRef, PodEventTarget, ResolvedController, SharedPodInformer,
@@ -76,6 +78,7 @@ pub struct StatefulSetController<S: Storage> {
     revision_equality_cache: RevisionEqualityCache,
     /// Workers draining the queue (`--concurrent-*-syncs`).
     workers: usize,
+    queue: WorkQueue,
 }
 
 impl<S: Storage> StatefulSetController<S> {
@@ -104,14 +107,20 @@ impl<S: Storage + 'static> StatefulSetController<S> {
             revision_equality_cache: RevisionEqualityCache::default(),
             storage,
             pod_informer,
+            queue: WorkQueue::named("statefulset"),
         }
+    }
+
+    /// `ssc.queue`.
+    pub fn queue(&self) -> &WorkQueue {
+        &self.queue
     }
 
     pub async fn run(self: Arc<Self>) -> Result<()> {
         info!("Starting StatefulSetController (watch-based)");
         let retry_interval = Duration::from_secs(5);
 
-        let queue = WorkQueue::named("statefulset");
+        let queue = self.queue.clone();
 
         // Upstream starts `workers` goroutines over one queue (stateful_set.go:193-196).
         spawn_workers(self.workers, &queue, |worker_queue| {
@@ -129,9 +138,6 @@ impl<S: Storage + 'static> StatefulSetController<S> {
         self.pod_informer.start();
 
         loop {
-            // Initial full reconciliation
-            self.enqueue_all(&queue).await;
-
             // Watch for changes to StatefulSets
             let prefix = "/registry/statefulsets/";
             let watch_result = self.storage.watch(prefix).await;
@@ -147,8 +153,13 @@ impl<S: Storage + 'static> StatefulSetController<S> {
                 }
             };
 
-            // Periodic full resync as safety net (every 30s)
-            let mut resync = tokio::time::interval(Duration::from_secs(30));
+            // Listed once the watch is established, so nothing written in
+            // between is missed (the reflector's list-then-watch).
+            self.enqueue_all(&queue).await;
+
+            // Informer resync only (`ResyncPeriod`,
+            // cmd/kube-controller-manager/app/controllermanager.go).
+            let mut resync = tokio::time::interval(resync_period());
             resync.tick().await; // consume first immediate tick
 
             let mut watch_broken = false;
@@ -439,12 +450,16 @@ impl<S: Storage + 'static> StatefulSetController<S> {
         // This matches K8s behavior where the StatefulSet controller deletes completed
         // pods and recreates them on the next sync cycle.
         let mut active_pods = Vec::new();
+        // The first failed pod delete: no further pod is touched, the status is
+        // still written, and the error is returned so the key is requeued
+        // (`updateStatefulSet`, `performUpdate` in stateful_set_control.go).
+        let mut pod_error: Option<anyhow::Error> = None;
         for pod in statefulset_pods {
             let is_terminal = matches!(
                 pod.status.as_ref().and_then(|s| s.phase.as_ref()),
                 Some(Phase::Failed) | Some(Phase::Succeeded)
             );
-            if is_terminal && pod.metadata.deletion_timestamp.is_none() {
+            if pod_error.is_none() && is_terminal && pod.metadata.deletion_timestamp.is_none() {
                 // Delete the terminal pod so it gets recreated. Issue a DELETE
                 // rather than writing deletionTimestamp: that field is
                 // immutable on update, so an api-server that enforces it
@@ -459,14 +474,16 @@ impl<S: Storage + 'static> StatefulSetController<S> {
                     .await
                 {
                     error!("failed to delete terminal pod {}: {}", pod_key, e);
+                    pod_error = Some(e.into());
+                } else {
+                    info!(
+                        "StatefulSet {}/{}: deleted terminal pod {} (phase: {:?})",
+                        namespace,
+                        name,
+                        pod.metadata.name,
+                        pod.status.as_ref().and_then(|s| s.phase.as_ref())
+                    );
                 }
-                info!(
-                    "StatefulSet {}/{}: deleted terminal pod {} (phase: {:?})",
-                    namespace,
-                    name,
-                    pod.metadata.name,
-                    pod.status.as_ref().and_then(|s| s.phase.as_ref())
-                );
                 // Deliberately NOT kept below: this pod has just been asked to go
                 // away, and upstream ends the sync here anyway (see below).
             } else {
@@ -542,7 +559,7 @@ impl<S: Storage + 'static> StatefulSetController<S> {
             .await?;
 
         // Scale up or down
-        if in_range_replicas < desired_replicas {
+        if pod_error.is_none() && in_range_replicas < desired_replicas {
             // Scale up: create any missing pods in ordinal order.
             // During rolling updates, gaps can appear at any ordinal (not just at the end),
             // so we check every ordinal of the range.
@@ -638,7 +655,7 @@ impl<S: Storage + 'static> StatefulSetController<S> {
                 self.update_pod_claims_for_retention_policy(statefulset, &pod)
                     .await?;
             }
-        } else if has_condemned {
+        } else if pod_error.is_none() && has_condemned {
             // Scale down following K8s processCondemned() logic:
             // Pods outside the ordinal range are "condemned" (to be deleted).
             // Process them in REVERSE ordinal order (highest first).
@@ -720,6 +737,7 @@ impl<S: Storage + 'static> StatefulSetController<S> {
                         .await
                     {
                         error!("failed to delete pod {}: {}", pod.metadata.name, e);
+                        pod_error = Some(e);
                     }
                 }
             } else {
@@ -748,18 +766,21 @@ impl<S: Storage + 'static> StatefulSetController<S> {
                         }))
                         .await;
                     next += batch;
-                    let errors: Vec<String> = results
-                        .into_iter()
-                        .filter_map(|r| r.err().map(|e| e.to_string()))
-                        .collect();
+                    let mut errors: Vec<anyhow::Error> =
+                        results.into_iter().filter_map(|r| r.err()).collect();
                     if !errors.is_empty() {
                         error!(
                             "StatefulSet {}/{}: {} condemned pod delete(s) failed, stopping the batch: {}",
                             namespace,
                             name,
                             errors.len(),
-                            errors.join("; ")
+                            errors
+                                .iter()
+                                .map(ToString::to_string)
+                                .collect::<Vec<_>>()
+                                .join("; ")
                         );
+                        pod_error = Some(errors.swap_remove(0));
                         break;
                     }
                 }
@@ -776,7 +797,8 @@ impl<S: Storage + 'static> StatefulSetController<S> {
             .and_then(|s| s.strategy_type.as_deref())
             .unwrap_or("RollingUpdate");
 
-        if current_replicas == desired_replicas
+        if pod_error.is_none()
+            && current_replicas == desired_replicas
             && desired_replicas > 0
             && update_strategy == "RollingUpdate"
         {
@@ -848,6 +870,7 @@ impl<S: Storage + 'static> StatefulSetController<S> {
                                 .await
                             {
                                 error!("failed to delete pod {} for update: {}", pod_key, e);
+                                pod_error = Some(e.into());
                             } else {
                                 info!(
                                     "Rolling update: deleted pod {} (old revision {}, update revision {})",
@@ -1070,7 +1093,7 @@ impl<S: Storage + 'static> StatefulSetController<S> {
             self.storage.update_status_cas(&key, statefulset).await?;
         }
 
-        truncate_history(
+        let truncated = truncate_history(
             self.storage.as_ref(),
             statefulset,
             &statefulset_pods_after,
@@ -1078,7 +1101,30 @@ impl<S: Storage + 'static> StatefulSetController<S> {
             &current,
             &update,
         )
-        .await?;
+        .await;
+        if let Some(e) = pod_error {
+            return Err(e);
+        }
+        truncated?;
+
+        // `syncStatefulSet` (stateful_set.go:525-536): plan the next
+        // availability check.
+        if min_ready_seconds > 0 && final_ready_pods != final_available_pods {
+            let pods: Vec<&Pod> = statefulset_pods_after.iter().collect();
+            let delay = find_min_next_pod_availability_check(
+                &pods,
+                min_ready_seconds,
+                now,
+                chrono::Utc::now(),
+            )
+            .unwrap_or(Duration::from_secs(min_ready_seconds as u64));
+            let key = format!(
+                "statefulsets/{}/{}",
+                statefulset.metadata.namespace.as_deref().unwrap_or(""),
+                statefulset.metadata.name
+            );
+            self.queue.add_after(key, delay).await;
+        }
 
         Ok(())
     }

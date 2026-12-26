@@ -30,6 +30,7 @@ fn storage(failing: Option<&'static str>) -> Arc<CreateFailingStorage> {
         exists: false,
         failing_delete: None,
         forbidden: None,
+        silent_watch: None,
     })
 }
 

@@ -23,3 +23,4 @@ mod stateful_set_utils;
 mod statefulset;
 mod statefulset_events;
 mod statefulset_pvc_retention;
+mod statefulset_run;

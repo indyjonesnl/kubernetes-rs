@@ -52,6 +52,7 @@ async fn setup(
         exists: false,
         failing_delete,
         forbidden: None,
+        silent_watch: None,
     });
     let node: Node = serde_json::from_value(json!({
         "apiVersion": "v1", "kind": "Node", "metadata": {"name": "n1"}
@@ -175,6 +176,7 @@ async fn a_create_rejected_by_a_terminating_namespace_records_no_event() {
         forbidden: Some(
             "unable to create new content in namespace default because it is being terminated",
         ),
+        silent_watch: None,
     });
     assert!(sync(&storage, daemonset(matching())).await);
     assert_eq!(events(&storage).await, []);

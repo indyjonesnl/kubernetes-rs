@@ -4208,7 +4208,6 @@ dependencies = [
  "sha1",
  "sha2 0.10.9",
  "socket2 0.6.3",
- "sysinfo",
  "tempfile",
  "thiserror 1.0.69",
  "time",

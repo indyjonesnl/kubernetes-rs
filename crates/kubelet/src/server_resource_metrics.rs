@@ -11,8 +11,8 @@
 //! `pkg/kubelet/stats/cri_stats_provider.go`). This kubelet has no cadvisor,
 //! so the pod/container stats come from CRI `ListContainerStats` (grouped by
 //! the pod name/namespace container labels, pod totals are the sum of their
-//! containers) and node stats from `/proc/stat` and `/proc/meminfo`.
-//! Consequently `/metrics/cadvisor` is not served.
+//! containers) and node stats from the root cgroup, read as cAdvisor reads it
+//! ([`crate::node_stats`]). Consequently `/metrics/cadvisor` is not served.
 
 use axum::{
     http::{header, StatusCode},
@@ -20,12 +20,15 @@ use axum::{
     routing::any,
     Router,
 };
-use kubernetes_rs_cri::CriClient;
+use chrono::{DateTime, Utc};
+use kubernetes_rs_cri::{CriClient, CriError};
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
+use std::path::Path;
 use std::sync::Arc;
 
 use crate::labels::{CONTAINER_NAME_LABEL, POD_NAMESPACE_LABEL, POD_NAME_LABEL};
+use crate::node_stats::{root_cgroup_stats, RootStats, CGROUP_ROOT};
 
 /// Paths this module serves, for `/statusz` `RegisteredHandlePaths()`.
 pub const PATHS: [&str; 1] = ["/metrics/resource"];
@@ -402,67 +405,22 @@ pub fn pods_from_cri(
     out
 }
 
-/// Node CPU time in core-nanoseconds from the aggregate `cpu` line of
-/// `/proc/stat`: every state except idle and iowait (cadvisor's root
-/// container usage is the cgroup cpu usage, i.e. busy time).
-pub fn parse_proc_stat_cpu_ns(proc_stat: &str, clock_ticks_per_sec: u64) -> Option<u64> {
-    let line = proc_stat.lines().find(|l| l.starts_with("cpu "))?;
-    let f: Vec<u64> = line
-        .split_whitespace()
-        .skip(1)
-        .map(|v| v.parse().ok())
-        .collect::<Option<_>>()?;
-    // user nice system idle iowait irq softirq steal
-    let busy = f.first()?
-        + f.get(1)?
-        + f.get(2)?
-        + f.get(5).copied().unwrap_or(0)
-        + f.get(6).copied().unwrap_or(0)
-        + f.get(7).copied().unwrap_or(0);
-    Some(busy * (1_000_000_000 / clock_ticks_per_sec.max(1)))
-}
-
-/// `(working_set_bytes, swap_usage_bytes)` from `/proc/meminfo`: working set
-/// is `MemTotal - MemAvailable`, swap is `SwapTotal - SwapFree`.
-pub fn parse_meminfo(meminfo: &str) -> Option<(u64, u64)> {
-    let kb = |key: &str| -> Option<u64> {
-        meminfo
-            .lines()
-            .find_map(|l| l.strip_prefix(key)?.strip_prefix(':'))
-            .and_then(|v| v.split_whitespace().next())
-            .and_then(|v| v.parse::<u64>().ok())
-            .map(|v| v * 1024)
-    };
-    let working = kb("MemTotal")?.saturating_sub(kb("MemAvailable")?);
-    let swap = kb("SwapTotal")?.saturating_sub(kb("SwapFree")?);
-    Some((working, swap))
-}
-
-fn now_ns() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos() as i64)
-        .unwrap_or_default()
-}
-
-fn node_stats() -> UsageStats {
-    let now = now_ns();
-    let mut s = UsageStats::default();
-    if let Ok(t) = std::fs::read_to_string("/proc/stat") {
-        // USER_HZ is 100 on every Linux ABI we run on.
-        s.cpu_usage_core_ns = sample(now, parse_proc_stat_cpu_ns(&t, 100));
+/// The node's part of `GetCPUAndMemoryStats` (server/stats/summary.go): the
+/// root cgroup's CPU, memory and swap.
+pub fn node_usage(root: &RootStats) -> UsageStats {
+    let ns = |time: DateTime<Utc>| time.timestamp_nanos_opt().unwrap_or_default();
+    UsageStats {
+        cpu_usage_core_ns: sample(ns(root.time), root.cpu.usage_core_nano_seconds),
+        memory_working_set: sample(ns(root.time), root.memory.working_set_bytes),
+        swap_usage: sample(ns(root.time), root.swap.swap_usage_bytes),
+        swap_available: None,
     }
-    if let Ok(t) = std::fs::read_to_string("/proc/meminfo") {
-        if let Some((work, swap)) = parse_meminfo(&t) {
-            s.memory_working_set = sample(now, Some(work));
-            s.swap_usage = sample(now, Some(swap));
-        }
-    }
-    s
 }
 
-/// `GetCPUAndMemoryStats`: CRI-backed pod stats plus procfs node stats.
+/// `GetCPUAndMemoryStats`: CRI-backed pod stats plus root cgroup node stats.
 pub async fn get_cpu_and_memory_stats(cri: &mut CriClient) -> kubernetes_rs_cri::Result<Summary> {
+    let root = root_cgroup_stats(Path::new(CGROUP_ROOT), Path::new("/proc"), false)
+        .map_err(|e| CriError::Invalid(format!("failed to get root cgroup stats: {e}")))?;
     let stats = cri.list_container_stats(None).await?;
     let containers = cri.list_containers(None).await?;
     let start_times: HashMap<String, i64> = containers
@@ -470,7 +428,7 @@ pub async fn get_cpu_and_memory_stats(cri: &mut CriClient) -> kubernetes_rs_cri:
         .map(|c| (c.id, c.created_at))
         .collect();
     Ok(Summary {
-        node: node_stats(),
+        node: node_usage(&root),
         pods: pods_from_cri(&stats, &start_times),
     })
 }

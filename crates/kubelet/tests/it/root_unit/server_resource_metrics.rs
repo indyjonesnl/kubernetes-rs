@@ -135,16 +135,6 @@ fn swap_limit_is_available_plus_usage() {
     ));
 }
 
-#[test]
-fn parses_proc_files() {
-    let stat = "cpu  100 10 50 1000 20 5 5 0 0 0\ncpu0 1 1 1 1 1 1 1 0 0 0\n";
-    // busy = 100+10+50+5+5+0 = 170 ticks at 100Hz = 1.7s
-    assert_eq!(parse_proc_stat_cpu_ns(stat, 100), Some(1_700_000_000));
-    let mem = "MemTotal: 1000 kB\nMemAvailable: 400 kB\nSwapTotal: 200 kB\nSwapFree: 150 kB\n";
-    assert_eq!(parse_meminfo(mem), Some((600 * 1024, 50 * 1024)));
-    assert_eq!(parse_meminfo("MemTotal: 1 kB\n"), None);
-}
-
 #[tokio::test]
 async fn route_without_runtime_reports_scrape_error() {
     use tower::ServiceExt;

@@ -1583,14 +1583,12 @@ mod local_storage_candidate_tests {
         assert!(parse("memory.free", "1Mi").is_err());
     }
 
-    /// `makeSignalObservations` (helpers.go): a filesystem or memory that was
-    /// not measured has no observation, so no threshold on it is met.
+    /// `makeSignalObservations` (helpers.go): a filesystem that was not
+    /// measured has no observation, so no threshold on it is met.
     #[test]
     fn a_failed_read_makes_no_observation() {
         let failed = nodefs_observation(Err(anyhow!("statvfs failed")));
         assert_eq!(failed, None);
-        assert_eq!(memory_observation(0, 0), None);
-        assert_eq!(memory_observation(0, 10), Some((0, 10)));
     }
 
     /// Each observation needs both of its values: a filesystem without inode

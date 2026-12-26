@@ -12,8 +12,11 @@ use http_body_util::BodyExt;
 use kubernetes_rs_cri::fake::FakeCri;
 use kubernetes_rs_cri::v1;
 use kubernetes_rs_kubelet::kubelet::Kubelet;
-use kubernetes_rs_kubelet::node_stats::{root_cgroup_stats, CpuUsageSampler};
+use kubernetes_rs_kubelet::node_stats::{
+    memory_available_observation, root_cgroup_stats, CpuUsageSampler,
+};
 use kubernetes_rs_kubelet::server::{read_only_router, ServerState};
+use kubernetes_rs_kubelet::server_resource_metrics::node_usage;
 use kubernetes_rs_storage::StorageBackend;
 use serde_json::Value;
 use tower::ServiceExt;
@@ -255,4 +258,38 @@ async fn summary_reports_the_node_cpu_memory_and_filesystems() {
     for absent in ["fs", "runtime", "rlimit"] {
         assert!(node.get(absent).is_none(), "{absent}: {node}");
     }
+}
+
+/// The node memory eviction and `/metrics/resource` read is the summary's:
+/// the root cgroup's working set, not `/proc/meminfo`'s `MemAvailable`
+/// (`makeMemoryAvailableSignalObservation`, eviction/helpers.go;
+/// `GetCPUAndMemoryStats`, server/stats/summary.go).
+#[test]
+fn eviction_and_resource_metrics_use_the_root_cgroup() {
+    let dir = tempfile::tempdir().unwrap();
+    let (cg, proc) = (dir.path().join("cg"), dir.path().join("proc"));
+    write(
+        &cg,
+        &[
+            ("cgroup.controllers", "cpu memory"),
+            ("cpu.stat", "usage_usec 7\n"),
+            (
+                "memory.stat",
+                "anon 300000\nfile 200000\ninactive_file 100000\n",
+            ),
+        ],
+    );
+    write(&proc, &[("meminfo", MEMINFO)]);
+
+    let capacity = 1000 * 1024;
+    assert_eq!(
+        memory_available_observation(&cg, &proc),
+        Some((capacity - 400_000, capacity))
+    );
+    assert_eq!(memory_available_observation(&proc, &proc), None);
+
+    let usage = node_usage(&root_cgroup_stats(&cg, &proc, false).unwrap());
+    assert_eq!(usage.cpu_usage_core_ns.unwrap().value, 7000);
+    assert_eq!(usage.memory_working_set.unwrap().value, 400_000);
+    assert_eq!(usage.swap_usage.unwrap().value, 200 * 1024);
 }

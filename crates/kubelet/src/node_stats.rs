@@ -257,3 +257,18 @@ impl CpuUsageSampler {
         });
     }
 }
+
+/// The `memory.available` observation of the node, `(available, capacity)`:
+/// `makeMemoryAvailableSignalObservation` (pkg/kubelet/eviction/helpers.go)
+/// takes the root cgroup's available bytes, and their sum with the working set
+/// as capacity. `None` when the cgroup cannot be read.
+pub fn memory_available_observation(cgroup_root: &Path, proc_root: &Path) -> Option<(u64, u64)> {
+    let memory = root_cgroup_stats(cgroup_root, proc_root, false)
+        .inspect_err(
+            |error| tracing::warn!(%error, "Eviction manager: failed to get root cgroup stats"),
+        )
+        .ok()?
+        .memory;
+    let available = memory.available_bytes?;
+    Some((available, available + memory.working_set_bytes?))
+}

@@ -70,6 +70,8 @@ mod kubelet_csr_request_test;
 mod kubelet_lifecycle_test;
 mod kubelet_predicates_test;
 mod lock_file;
+#[cfg(target_os = "linux")]
+mod network_util;
 mod node_registration_preserves_spec;
 mod node_stats;
 mod nodeshutdown;

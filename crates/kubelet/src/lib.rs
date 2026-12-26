@@ -18,6 +18,13 @@ pub mod host_stats_provider;
 pub mod image_gc_cri;
 pub mod kubelet;
 pub mod lock_file;
+// `kubelet_network_linux.go` / `kubelet_network_others.go` (release-1.35):
+// only Linux has iptables rules to install.
+#[cfg(target_os = "linux")]
+pub mod network_util;
+#[cfg(not(target_os = "linux"))]
+#[path = "network_util_others.rs"]
+pub mod network_util;
 pub mod node_log_query;
 pub mod node_stats;
 pub mod node_status;
@@ -170,6 +177,10 @@ pub async fn run(storage: Arc<StorageBackend>, config: KubeletConfig) -> anyhow:
             Err(_) => config.cluster_dns.clone(),
         }
     };
+
+    // kubelet.go `Run`: `initNetworkUtil` (`makeIPTablesUtilChains` defaults to
+    // true and the all-in-one binary has no config for it).
+    network_util::init_network_util().await;
 
     // Metrics server
     let metrics = Arc::new(

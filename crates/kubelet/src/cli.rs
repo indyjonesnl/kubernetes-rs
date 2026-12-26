@@ -355,6 +355,11 @@ pub struct Args {
     #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
     pub enable_server: Option<bool>,
 
+    /// `--make-iptables-util-chains` (options.go:471): ensure the kubelet's
+    /// iptables utility rules; overrides `makeIPTablesUtilChains`.
+    #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
+    pub make_iptables_util_chains: Option<bool>,
+
     /// `--tls-cert-file`: serving certificate for the kubelet API port, with
     /// `--tls-private-key-file`. When both are unset a self-signed pair is
     /// generated (cmd/kubelet/app/server.go).
@@ -776,6 +781,9 @@ fn apply_server_flags(args: &Args, config: &mut KubeletConfiguration) {
     if let Some(v) = args.enable_server {
         config.enable_server = Some(v);
     }
+    if let Some(v) = args.make_iptables_util_chains {
+        config.make_iptables_util_chains = Some(v);
+    }
     if let Some(v) = &args.tls_cert_file {
         config.tls_cert_file = Some(v.clone());
     }
@@ -789,6 +797,14 @@ fn apply_server_flags(args: &Args, config: &mut KubeletConfiguration) {
 pub fn server_enabled(args: &Args, config: Option<&KubeletConfiguration>) -> bool {
     args.enable_server
         .or(config.and_then(|c| c.enable_server))
+        .unwrap_or(true)
+}
+
+/// Whether the kubelet installs its iptables utility rules: the flag over the
+/// config file over the v1beta1 default of true (defaults.go:245-247).
+pub fn make_iptables_util_chains(args: &Args, config: Option<&KubeletConfiguration>) -> bool {
+    args.make_iptables_util_chains
+        .or(config.and_then(|c| c.make_iptables_util_chains))
         .unwrap_or(true)
 }
 
@@ -1372,6 +1388,7 @@ pub async fn run_cli() -> Result<()> {
 
     let server_address = server_listen_address(&args, config_file.as_ref())?;
     let enable_server = server_enabled(&args, config_file.as_ref());
+    let util_chains = make_iptables_util_chains(&args, config_file.as_ref());
     let pod_manifest_path = static_pod_path(&args, config_file.as_ref());
     check_start_durations(config_file.as_ref())?;
     check_file_check_frequency(pod_manifest_path.as_deref(), config_file.as_ref())?;
@@ -1858,6 +1875,10 @@ pub async fn run_cli() -> Result<()> {
         .unwrap_or_default();
     // server.go InitializeTLS: parse (and fail startup) before serving.
     let tls_policy = serving_tls::tls_policy(&tls_cipher_suites, &tls_min_version)?;
+    // kubelet.go `Run`: `initNetworkUtil`.
+    if util_chains {
+        crate::network_util::init_network_util().await;
+    }
     // server.go:905-914: the plain-HTTP healthz server, apart from the API port.
     if let Some((address, port)) = healthz_address {
         tokio::spawn(crate::healthz::serve(address, port));

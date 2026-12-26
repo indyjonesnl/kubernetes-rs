@@ -7,7 +7,7 @@ pub mod endpoints_map;
 pub mod endpointslice_cache;
 mod informers;
 pub mod iptables;
-mod iptables_wait;
+use kubernetes_rs_common::iptables_wait;
 pub mod ipvs;
 mod lifecycle_events;
 pub mod linebuffer;

@@ -2,6 +2,7 @@
 //! from `pkg/util/iptables/iptables.go` `newInternal` (:209-240),
 //! `getIPTablesWaitFlag` / `getIPTablesRestoreWaitFlag` (:696-744) and the
 //! lock fallback of `pkg/util/iptables/iptables_linux.go` `grabIptablesLocks`.
+//! In `common` because the kubelet and kube-proxy both run iptables.
 
 use std::collections::HashMap;
 use std::fs::File;
@@ -27,9 +28,9 @@ const WAIT_SECONDS: &[&str] = &["-w", "5"];
 const WAIT: &[&str] = &["-w"];
 
 /// `LockfilePath16x`.
-pub(crate) const LOCKFILE_PATH_16X: &str = "/run/xtables.lock";
+pub const LOCKFILE_PATH_16X: &str = "/run/xtables.lock";
 /// `LockfilePath14x`: an abstract unix socket (`@` prefix).
-pub(crate) const LOCKFILE_PATH_14X: &str = "@xtables";
+pub const LOCKFILE_PATH_14X: &str = "@xtables";
 
 /// The first `v1.2.3` in `output` (`iptablesVersionPattern`).
 fn parse_version(output: &str) -> Option<Vec<u64>> {
@@ -112,7 +113,7 @@ fn cached<K: std::hash::Hash + Eq>(
 
 /// `iptables` with the wait flag it supports. A version that cannot be read
 /// gives no flag.
-pub(crate) fn iptables_command(iptables: &str) -> Command {
+pub fn iptables_command(iptables: &str) -> Command {
     static CACHE: Cache<String> = OnceLock::new();
     let flags = cached(&CACHE, iptables.to_string(), |bin| {
         version_output(bin)
@@ -128,7 +129,7 @@ pub(crate) fn iptables_command(iptables: &str) -> Command {
 /// `iptables-restore` with the wait flag it supports. Without one, the xtables
 /// locks are taken here and must be held until the command has finished
 /// (`restoreInternal`, iptables.go:427-441).
-pub(crate) fn restore_command(
+pub fn restore_command(
     iptables: &str,
     restore: &str,
     lock_paths: (&str, &str),
@@ -154,7 +155,7 @@ pub(crate) fn restore_command(
 }
 
 /// The locks iptables 1.6.x and 1.4.x take; both are released on drop.
-pub(crate) struct IptablesLocks {
+pub struct IptablesLocks {
     _lock16: File,
     _lock14: UnixListener,
 }

@@ -638,6 +638,40 @@ async fn waiting_pod_rejected_is_not_bound() {
     );
 }
 
+/// `PreemptPod` rejects a waiting victim and records `Preempted` for it too
+/// (preemption.go, `Eventf` after both branches).
+#[tokio::test]
+async fn preempting_a_waiting_pod_rejects_it_and_records_the_event() {
+    let log: Log = Default::default();
+    let c = cluster(
+        vec![permit("Gate", Code::Wait, Duration::from_secs(60), &log)],
+        &log,
+    )
+    .await;
+    let sched = c.scheduler.clone();
+    let queue = c.queue.clone();
+    let task = tokio::spawn(async move { sched.try_schedule_pod(&queue, "pods/default/p").await });
+    let wp = wait_for_waiting_pod(&c).await;
+
+    c.scheduler
+        .preempt_pod(&pod_named("preemptor", "preemptor"), "n1", wp.pod())
+        .await
+        .unwrap();
+
+    assert!(task.await.unwrap().is_err());
+    let mut preempted = false;
+    for _ in 0..200 {
+        let events: Vec<kubernetes_rs_common::resources::Event> =
+            c.storage.list("/registry/events/default/").await.unwrap();
+        preempted = events.iter().any(|e| e.reason == "Preempted");
+        if preempted {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(preempted);
+}
+
 /// `PermitWaitDuration.WithLabelValues(s.Code().String())` (framework.go:1758)
 /// is observed once per `WaitOnPermit` of a waiting pod, labelled with the
 /// resulting status code.

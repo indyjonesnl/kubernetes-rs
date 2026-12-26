@@ -264,6 +264,122 @@ mod tests {
         }
     }
 
+    /// `preemption_goroutines_*` (preemption.go:567-573). The deferred
+    /// `WithLabelValues(result)` is evaluated while `result` is still
+    /// "success". So is `SinceInSeconds(startTime)` (preemption.go:572): the
+    /// observation does not cover the evictions.
+    #[tokio::test]
+    async fn prepare_candidate_async_records_the_goroutine_metrics() {
+        let storage = Arc::new(MemoryStorage::new());
+        let scheduler = Arc::new(Scheduler::new_with_name(
+            storage.clone(),
+            1,
+            "default-scheduler".to_string(),
+        ));
+        let queue = queue_with_preemption(&scheduler.preemption);
+        let victim = pod("victim1", "victim1", "node1", 50);
+        stored(&storage, &victim).await;
+        let eviction = Duration::from_millis(200);
+        *scheduler.before_preempt_pod.lock().unwrap() =
+            Some(Arc::new(move |_: &Pod| std::thread::sleep(eviction)));
+        scheduler.prepare_candidate_async(
+            &queue,
+            &pod("preemptor", "preemptor", "", 1000),
+            "node1",
+            &[victim],
+        );
+        let m = kubernetes_rs_scheduler::metrics::metrics();
+        assert!(
+            wait_until(|| {
+                m.preemption_goroutines_execution_total
+                    .with_label_values(&["success"])
+                    .get()
+                    == 1.0
+            })
+            .await
+        );
+        assert_eq!(
+            m.preemption_goroutines_duration
+                .with_label_values(&["success"])
+                .get_sample_count(),
+            1
+        );
+        assert!(
+            m.preemption_goroutines_duration
+                .with_label_values(&["success"])
+                .get_sample_sum()
+                < eviction.as_secs_f64()
+        );
+    }
+
+    /// The deferred calls (preemption.go:570-581) also run when the goroutine
+    /// panics.
+    #[tokio::test]
+    async fn prepare_candidate_async_records_the_metrics_when_it_panics() {
+        let scheduler = Arc::new(Scheduler::new_with_name(
+            Arc::new(MemoryStorage::new()),
+            1,
+            "default-scheduler".to_string(),
+        ));
+        let queue = queue_with_preemption(&scheduler.preemption);
+        *scheduler.before_preempt_pod.lock().unwrap() =
+            Some(Arc::new(|_: &Pod| panic!("eviction panics")));
+        let m = kubernetes_rs_scheduler::metrics::metrics();
+        let total = m
+            .preemption_goroutines_execution_total
+            .with_label_values(&["success"]);
+        let duration = m
+            .preemption_goroutines_duration
+            .with_label_values(&["success"]);
+        let (before, samples) = (total.get(), duration.get_sample_count());
+        scheduler.prepare_candidate_async(
+            &queue,
+            &pod("preemptor", "preemptor", "", 1000),
+            "node1",
+            &[pod("victim1", "victim1", "node1", 50)],
+        );
+        assert!(wait_until(|| duration.get_sample_count() > samples).await);
+        assert!(total.get() > before);
+        assert!(scheduler.preemption.preempting().is_empty());
+    }
+
+    /// A failed `clearNominatedNodeName` sets `result = error`, so the deferred
+    /// `Activate` requeues the preemptor although every eviction worked
+    /// (preemption.go:574-580, 590-594).
+    #[tokio::test]
+    async fn prepare_candidate_async_activates_when_clearing_a_nomination_fails() {
+        let storage = Arc::new(MemoryStorage::new());
+        let scheduler = Arc::new(Scheduler::new_with_name(
+            storage.clone(),
+            1,
+            "default-scheduler".to_string(),
+        ));
+        let queue = queue_with_preemption(&scheduler.preemption);
+        let victim = pod("victim1", "victim1", "node1", 50);
+        stored(&storage, &victim).await;
+        // Not in storage, so patching its status fails.
+        let mut nominated = pod("nominated", "nominated", "", 10);
+        nominated.status = Some(PodStatus {
+            nominated_node_name: Some("node1".to_string()),
+            ..Default::default()
+        });
+        queue.add(nominated);
+        let preemptor = pod("preemptor", "preemptor", "", 1000);
+
+        scheduler.prepare_candidate_async(&queue, &preemptor, "node1", &[victim]);
+        // Gated until the task ends.
+        queue.add(preemptor);
+        let active = || {
+            queue
+                .pods_in_active_q()
+                .iter()
+                .any(|p| p.metadata.name == "preemptor")
+        };
+        assert!(!active());
+
+        assert!(wait_until(active).await);
+    }
+
     #[tokio::test]
     async fn prepare_candidate_async_no_victims() {
         prepare_candidate_async_sets_preempting_sets(&[]).await;
@@ -326,7 +442,8 @@ mod tests {
             ..Default::default()
         });
         stored(&storage, &low).await;
-        queue.add_nominated_pod(&low, Some(&NominatingInfo::noop()));
+        // Queued, so the nominator hands back the pod with its status.
+        queue.add(low);
         let preemptor = pod("preemptor", "preemptor", "", 1000);
 
         scheduler.prepare_candidate_async(&queue, &preemptor, "node1", &[victim]);

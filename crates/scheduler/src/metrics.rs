@@ -549,6 +549,24 @@ pub fn since_in_seconds(start: Instant) -> f64 {
     start.elapsed().as_secs_f64()
 }
 
+/// Upstream's `Goroutines.Inc()` with its `defer ... Dec()` (schedule_one.go):
+/// the gauge is lowered on drop, so also when the future is cancelled or panics.
+pub struct RunningGoroutine(Gauge);
+
+impl RunningGoroutine {
+    pub fn start(operation: &str) -> Self {
+        let gauge = metrics().goroutines.with_label_values(&[operation]);
+        gauge.inc();
+        Self(gauge)
+    }
+}
+
+impl Drop for RunningGoroutine {
+    fn drop(&mut self) {
+        self.0.dec();
+    }
+}
+
 /// `MetricRecorder` (metric_recorder.go).
 pub trait MetricRecorder {
     fn inc(&self);

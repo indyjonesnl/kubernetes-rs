@@ -561,3 +561,67 @@ async fn post_filter_skips_an_uninterested_extender() {
     ));
     assert!(seen.lock().unwrap().is_empty());
 }
+
+/// `metrics.Goroutines{operation="prioritizing_extender"}` counts the
+/// extender calls in flight (schedule_one.go, `prioritizeNodes`).
+#[tokio::test]
+async fn extender_cycle_prioritize_counts_the_goroutine_in_flight() {
+    let gauge = kubernetes_rs_scheduler::metrics::metrics()
+        .goroutines
+        .with_label_values(&["prioritizing_extender"]);
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", l.local_addr().unwrap());
+    let in_flight = Arc::new(std::sync::Mutex::new(None));
+    let (seen, during) = (Arc::clone(&in_flight), gauge.clone());
+    tokio::spawn(async move {
+        let (mut s, _) = l.accept().await.unwrap();
+        let mut buf = vec![0u8; 1 << 20];
+        let _ = s.read(&mut buf).await;
+        *seen.lock().unwrap() = Some(during.get());
+        let body = "[]";
+        let resp = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let _ = s.write_all(resp.as_bytes()).await;
+    });
+    let s = scheduler(vec![ExtenderConfig {
+        prioritize_verb: "prioritize".into(),
+        weight: 1,
+        ..cfg(&url)
+    }]);
+    assert!(pick(&s, &mut Diagnosis::default()).await.is_some());
+    assert_eq!(*in_flight.lock().unwrap(), Some(1.0));
+    assert_eq!(gauge.get(), 0.0);
+}
+
+/// Upstream decrements in a `defer` (schedule_one.go, `prioritizeNodes`), so a
+/// dropped scheduling cycle must not leave the gauge raised.
+#[tokio::test]
+async fn extender_cycle_prioritize_goroutine_gauge_survives_cancellation() {
+    let gauge = kubernetes_rs_scheduler::metrics::metrics()
+        .goroutines
+        .with_label_values(&["prioritizing_extender"]);
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", l.local_addr().unwrap());
+    let s = scheduler(vec![ExtenderConfig {
+        prioritize_verb: "prioritize".into(),
+        weight: 1,
+        ..cfg(&url)
+    }]);
+    let mut diagnosis = Diagnosis::default();
+    // Boxed, so that `drop` below drops the future itself.
+    let mut cycle = Box::pin(pick(&s, &mut diagnosis));
+    // The extender accepts the request and never answers.
+    let _connection = tokio::select! {
+        _ = &mut cycle => panic!("the extender never answers"),
+        connection = async {
+            let (mut s, _) = l.accept().await.unwrap();
+            let _ = s.read(&mut vec![0u8; 1 << 20]).await;
+            s
+        } => connection,
+    };
+    assert_eq!(gauge.get(), 1.0);
+    drop(cycle);
+    assert_eq!(gauge.get(), 0.0);
+}

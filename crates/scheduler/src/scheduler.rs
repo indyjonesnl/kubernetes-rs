@@ -795,24 +795,33 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
     where
         F: Fn(&mut Pod) + Send,
     {
+        match self.try_update_pod_status_with_retry(pod_key, mutate).await {
+            Ok(()) | Err(kubernetes_rs_common::Error::NotFound(_)) => {}
+            Err(e) => {
+                error!(error = %e, pod = pod_key, "scheduler: failed to update pod status");
+            }
+        }
+    }
+
+    /// [`Self::update_pod_status_with_retry`] for a caller that acts on the
+    /// error, a vanished pod included.
+    async fn try_update_pod_status_with_retry<F>(
+        &self,
+        pod_key: &str,
+        mutate: F,
+    ) -> kubernetes_rs_common::Result<()>
+    where
+        F: Fn(&mut Pod) + Send,
+    {
         let (ns, name) = parse_pod_storage_key(pod_key);
-        for attempt in 0..2 {
-            let mut pod: Pod = match self.data.get_pod(ns, name).await {
-                Ok(p) => p,
-                Err(kubernetes_rs_common::Error::NotFound(_)) => return,
-                Err(e) => {
-                    error!(error = %e, pod = pod_key, "scheduler: failed to read pod");
-                    return;
-                }
-            };
+        let mut attempt = 0;
+        loop {
+            let mut pod: Pod = self.data.get_pod(ns, name).await?;
             mutate(&mut pod);
             match self.data.update_pod_status(ns, name, &pod).await {
-                Ok(_) => return,
-                Err(kubernetes_rs_common::Error::Conflict(_)) if attempt == 0 => continue,
-                Err(e) => {
-                    error!(error = %e, pod = pod_key, "scheduler: failed to update pod status");
-                    return;
-                }
+                Ok(_) => return Ok(()),
+                Err(kubernetes_rs_common::Error::Conflict(_)) if attempt == 0 => attempt += 1,
+                Err(e) => return Err(e),
             }
         }
     }
@@ -2609,12 +2618,8 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
             let _guard = guard;
             // `Goroutines{binding}` Inc/Dec around the binding goroutine
             // (schedule_one.go:127-128).
-            let binding = crate::metrics::metrics()
-                .goroutines
-                .with_label_values(&[crate::metrics::BINDING]);
-            binding.inc();
+            let _running = crate::metrics::RunningGoroutine::start(crate::metrics::BINDING);
             this.run_binding_task(&queue, p_info, assumed).await;
-            binding.dec();
         });
     }
 
@@ -3130,11 +3135,17 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
                     .iter()
                     .filter(|e| e.is_interested(pod))
                     .collect();
-                let results = futures::future::join_all(
-                    interested
-                        .iter()
-                        .map(|e| e.prioritize(pod, &feasible_nodes)),
-                )
+                // `metrics.Goroutines{PrioritizingExtender}` around each
+                // extender's goroutine (schedule_one.go, `prioritizeNodes`).
+                let results = futures::future::join_all(interested.iter().map(|e| {
+                    let feasible_nodes = &feasible_nodes;
+                    async move {
+                        let _running = crate::metrics::RunningGoroutine::start(
+                            crate::metrics::PRIORITIZING_EXTENDER,
+                        );
+                        e.prioritize(pod, feasible_nodes).await
+                    }
+                }))
                 .await;
                 let scale = crate::score::MAX_NODE_SCORE / crate::extender::MAX_EXTENDER_PRIORITY;
                 for (ext, res) in interested.iter().zip(results) {
@@ -3811,7 +3822,6 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
     /// off or the cycle is driven without [`Scheduler::run`]; the victims'
     /// deletion is awaited in the cycle. The default is
     /// [`Scheduler::prepare_candidate_async`].
-    /// Not ported: rejecting a victim that is a waiting pod (needs Permit).
     pub async fn prepare_candidate(
         &self,
         queue: Option<&PriorityQueue>,
@@ -3841,6 +3851,8 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
         let Some(queue) = queue else {
             return Ok(());
         };
+        // `prepareCandidate` logs the error and carries on
+        // (preemption.go:494-497).
         self.clear_lower_priority_nominations(queue, preemptor, node_name)
             .await;
         Ok(())
@@ -3860,12 +3872,9 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
     ///   then registers the last victim in `lastVictimsPendingPreemption` and
     ///   evicts it. The pod leaves `preempting` only after that last deletion
     ///   was issued, so its removal event is never ignored.
+    /// - A failed eviction cancels the rest: the other in-flight ones are
+    ///   dropped, and the last victim is only rejected if it is a waiting pod.
     /// - Any error while doing so requeues the preemptor with `Activate`.
-    ///
-    /// Deviations: the task has no cancellable context of its own (dropping
-    /// the eviction futures on the first error is the cancellation); failures
-    /// to clear a nomination are only logged by the status writer, so they do
-    /// not trigger the `Activate`.
     pub fn prepare_candidate_async(
         self: &Arc<Self>,
         queue: &Arc<PriorityQueue>,
@@ -3892,6 +3901,47 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
         let preemptor = preemptor.clone();
         let node_name = node_name.to_string();
         tokio::spawn(async move {
+            // The deferred calls of the goroutine (preemption.go:570-581): in
+            // `Drop`, so that they also run when the task panics. Go evaluates
+            // the arguments of a `defer` at the statement,
+            // `SinceInSeconds(startTime)` included: the observed duration is
+            // (deliberately, as upstream) the one at the start of the
+            // goroutine, about zero, and `result` is still "success" even when
+            // an eviction fails later.
+            struct Deferred {
+                queue: Arc<PriorityQueue>,
+                preemptor: Pod,
+                result: &'static str,
+                duration: f64,
+                failed: bool,
+            }
+            impl Drop for Deferred {
+                fn drop(&mut self) {
+                    if self.failed {
+                        // When an API call isn't successful, the Pod may get
+                        // stuck in the unschedulable pod pool in the worst
+                        // case. So, move it to the activeQ.
+                        self.queue.activate(std::slice::from_ref(&self.preemptor));
+                    }
+                    let m = crate::metrics::metrics();
+                    m.preemption_goroutines_execution_total
+                        .with_label_values(&[self.result])
+                        .inc();
+                    m.preemption_goroutines_duration
+                        .with_label_values(&[self.result])
+                        .observe(self.duration);
+                }
+            }
+            let start_time = std::time::Instant::now();
+            // Declared before `_finish`, so dropped after it: `Activate` is
+            // gated while the pod is still in `preempting`.
+            let mut deferred = Deferred {
+                queue,
+                preemptor,
+                result: crate::metrics::GOROUTINE_RESULT_SUCCESS,
+                duration: crate::metrics::since_in_seconds(start_time),
+                failed: false,
+            };
             // A panic must not leave the pod in `preempting` forever.
             struct Finish(Arc<AsyncPreemption>, String);
             impl Drop for Finish {
@@ -3900,51 +3950,57 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
                 }
             }
             let _finish = Finish(Arc::clone(&this.preemption), uid.clone());
-            let mut failed = false;
             debug!(
                 "Start the preemption asynchronously for {} on {} ({} victims to delete)",
-                pod_key(&preemptor),
+                pod_key(&deferred.preemptor),
                 node_name,
                 victim_pods.len()
             );
 
-            this.clear_lower_priority_nominations(&queue, &preemptor, &node_name)
-                .await;
+            // Not critical, so the evictions still run; but the result is
+            // an error (preemption.go:590-594).
+            if !this
+                .clear_lower_priority_nominations(&deferred.queue, &deferred.preemptor, &node_name)
+                .await
+            {
+                deferred.failed = true;
+            }
 
             let (last, rest) = victim_pods.split_last().expect("checked non-empty");
+            // `errCh.SendErrorWithCancel`: the first failed eviction cancels
+            // the goroutine's context, for the last victim too.
+            let mut cancelled = false;
             if !rest.is_empty() {
                 use futures::TryStreamExt;
                 // We can evict all victims in parallel, but the last one.
                 if let Err(e) = futures::stream::iter(rest.iter().map(Ok::<&Pod, _>))
                     .try_for_each_concurrent(this.profiles.effective_parallelism(), |victim| {
-                        this.preempt_victim(&preemptor, &node_name, victim)
+                        this.preempt_victim(&deferred.preemptor, &node_name, victim, false)
                     })
                     .await
                 {
                     error!("Error occurred during async preemption: {}", e);
-                    failed = true;
+                    deferred.failed = true;
+                    cancelled = true;
                 }
             }
 
             this.preemption.set_last_victim(&uid, last);
-            if let Err(e) = this.preempt_victim(&preemptor, &node_name, last).await {
+            if let Err(e) = this
+                .preempt_victim(&deferred.preemptor, &node_name, last, cancelled)
+                .await
+            {
                 error!("Error occurred during async preemption: {}", e);
-                failed = true;
+                deferred.failed = true;
             }
 
             this.preemption.finish(&uid);
             debug!(
                 "Async Preemption finished completely for {} on {} (failed: {})",
-                pod_key(&preemptor),
+                pod_key(&deferred.preemptor),
                 node_name,
-                failed
+                deferred.failed
             );
-            if failed {
-                // When an API call isn't successful, the Pod may get stuck in
-                // the unschedulable pod pool in the worst case. So, move it to
-                // the activeQ.
-                queue.activate(std::slice::from_ref(&preemptor));
-            }
         });
     }
 
@@ -3955,39 +4011,62 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
         preemptor: &Pod,
         node_name: &str,
         victim: &Pod,
+        cancelled: bool,
     ) -> kubernetes_rs_common::Result<()> {
         let observer = self.before_preempt_pod.lock().unwrap().clone();
         if let Some(observe) = observer {
             observe(victim);
         }
-        self.preempt_pod(preemptor, node_name, victim).await
+        self.preempt_pod_in(preemptor, node_name, victim, cancelled)
+            .await
     }
 
     /// The `getLowerPriorityNominatedPods` + `clearNominatedNodeName` half of
-    /// `prepareCandidate` / `prepareCandidateAsync` (preemption.go:480-497).
+    /// `prepareCandidate` / `prepareCandidateAsync` (preemption.go:480-497,
+    /// 504-527). `false` when clearing any of them failed; each error is logged
+    /// and the rest are still cleared.
     async fn clear_lower_priority_nominations(
         &self,
         queue: &PriorityQueue,
         preemptor: &Pod,
         node_name: &str,
-    ) {
+    ) -> bool {
+        let mut cleared = true;
         for p in get_lower_priority_nominated_pods(queue, preemptor, node_name) {
             queue.add_nominated_pod(&p, Some(&NominatingInfo::override_node("")));
+            // With the APICacher only an enqueue error is reported
+            // (`PriorityQueue.PatchPodStatus`).
             if let Some(queued) =
                 self.patch_through_api_cache(&p, None, Some(NominatingInfo::override_node("")))
             {
+                cleared &= queued.is_ok();
                 log_status_patch_error(&p, queued);
+                continue;
+            }
+            // `if len(p.Status.NominatedNodeName) == 0 { continue }`
+            if p.status
+                .as_ref()
+                .and_then(|s| s.nominated_node_name.as_deref())
+                .is_none_or(str::is_empty)
+            {
                 continue;
             }
             let ns = p.metadata.namespace.as_deref().unwrap_or("default");
             let key = format!("{}/{}", ns, p.metadata.name);
-            self.update_pod_status_with_retry(&key, |pod| {
-                if let Some(ref mut status) = pod.status {
-                    status.nominated_node_name = None;
-                }
-            })
-            .await;
+            // A pod that is gone fails the patch too.
+            if let Err(e) = self
+                .try_update_pod_status_with_retry(&key, |pod| {
+                    if let Some(ref mut status) = pod.status {
+                        status.nominated_node_name = None;
+                    }
+                })
+                .await
+            {
+                error!(error = %e, pod = %key, "scheduler: cannot clear nominatedNodeName");
+                cleared = false;
+            }
         }
+        cleared
     }
 
     /// `PreemptPod` (preemption.go:177-219): stamp DisruptionTarget and delete
@@ -3999,26 +4078,43 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
         node_name: &str,
         victim: &Pod,
     ) -> kubernetes_rs_common::Result<()> {
+        self.preempt_pod_in(preemptor, node_name, victim, false)
+            .await
+    }
+
+    /// [`Self::preempt_pod`] under the goroutine's context. Once that is
+    /// `cancelled` the API calls fail; rejecting a waiting pod needs none.
+    async fn preempt_pod_in(
+        &self,
+        preemptor: &Pod,
+        node_name: &str,
+        victim: &Pod,
+        cancelled: bool,
+    ) -> kubernetes_rs_common::Result<()> {
         // `PreemptPod` (preemption.go:178-185; `ev.Handler` is the
         // preemptor's framework): "If the victim is a
         // WaitingPod, send a reject message to the PermitPlugin. Otherwise we
         // should delete the victim."
-        if let Ok(profile) = self.profile_for(preemptor) {
-            if let Some(waiting_pod) = profile.framework.get_waiting_pod(&victim.metadata.uid) {
-                waiting_pod.reject(
-                    crate::framework_runtime::names::DEFAULT_PREEMPTION,
-                    "preempted",
-                );
-                debug!(
-                    preemptor = %pod_key(preemptor),
-                    waiting_pod = %pod_key(victim),
-                    node = node_name,
-                    "Preemptor pod rejected a waiting pod"
-                );
-                return Ok(());
-            }
-        }
-        if !self.evict_pod(preemptor, victim).await? {
+        let waiting_pod = self
+            .profile_for(preemptor)
+            .ok()
+            .and_then(|p| p.framework.get_waiting_pod(&victim.metadata.uid));
+        if let Some(waiting_pod) = waiting_pod {
+            waiting_pod.reject(
+                crate::framework_runtime::names::DEFAULT_PREEMPTION,
+                "preempted",
+            );
+            debug!(
+                preemptor = %pod_key(preemptor),
+                waiting_pod = %pod_key(victim),
+                node = node_name,
+                "Preemptor pod rejected a waiting pod"
+            );
+        } else if cancelled {
+            return Err(kubernetes_rs_common::Error::Internal(
+                "context canceled".to_string(),
+            ));
+        } else if !self.evict_pod(preemptor, victim).await? {
             return Ok(());
         }
         self.emit_pod_event_from(

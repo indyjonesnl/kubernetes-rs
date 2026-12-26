@@ -84,7 +84,7 @@ async fn test_serviceaccount_controller_creation() {
 #[tokio::test]
 async fn test_serviceaccount_creates_default_in_namespace() {
     let storage = Arc::new(MemoryStorage::new());
-    let controller = ServiceAccountController::new(storage.clone());
+    let controller = controller(storage.clone());
 
     // Create a test namespace
     let namespace = Namespace {
@@ -143,7 +143,7 @@ async fn test_serviceaccount_creates_default_in_namespace() {
 #[tokio::test]
 async fn test_serviceaccount_does_not_recreate_existing() {
     let storage = Arc::new(MemoryStorage::new());
-    let controller = ServiceAccountController::new(storage.clone());
+    let controller = controller(storage.clone());
 
     // Create a namespace
     let namespace = Namespace {
@@ -222,7 +222,7 @@ async fn test_serviceaccount_does_not_recreate_existing() {
 #[tokio::test]
 async fn test_serviceaccount_skips_terminating_namespaces() {
     let storage = Arc::new(MemoryStorage::new());
-    let controller = ServiceAccountController::new(storage.clone());
+    let controller = controller(storage.clone());
 
     // Create a namespace that's being deleted
     let namespace = Namespace {
@@ -280,7 +280,7 @@ async fn test_serviceaccount_skips_terminating_namespaces() {
 #[tokio::test]
 async fn test_serviceaccount_automount_disable_is_preserved() {
     let storage = Arc::new(MemoryStorage::new());
-    let controller = ServiceAccountController::new(storage.clone());
+    let controller = controller(storage.clone());
 
     let ns_name = "test-sa-automount-disable";
     let namespace = active_namespace(ns_name);
@@ -321,7 +321,7 @@ async fn test_serviceaccount_automount_disable_is_preserved() {
 #[tokio::test]
 async fn test_serviceaccount_image_pull_secrets_persist_through_reconcile() {
     let storage = Arc::new(MemoryStorage::new());
-    let controller = ServiceAccountController::new(storage.clone());
+    let controller = controller(storage.clone());
 
     let ns_name = "test-sa-pullsecrets";
     storage
@@ -386,7 +386,7 @@ async fn test_serviceaccount_image_pull_secrets_persist_through_reconcile() {
 #[tokio::test]
 async fn test_serviceaccount_reconcile_fans_out_to_all_namespaces() {
     let storage = Arc::new(MemoryStorage::new());
-    let controller = ServiceAccountController::new(storage.clone());
+    let controller = controller(storage.clone());
 
     let names = ["fanout-alpha", "fanout-beta", "fanout-gamma"];
     for name in &names {
@@ -515,6 +515,14 @@ async fn seed_secret(storage: &Arc<MemoryStorage>, secret: &Secret) {
         .unwrap();
 }
 
+/// The controllers with a private key, without which no token is issued.
+fn controller(storage: Arc<MemoryStorage>) -> ServiceAccountController<MemoryStorage> {
+    let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
+    let key = kubernetes_rs_common::sa_keys::signing_key_from_pem(key.serialize_pem().as_bytes())
+        .unwrap();
+    ServiceAccountController::new(storage).with_signing_key(key)
+}
+
 async fn get_secret(storage: &Arc<MemoryStorage>, ns: &str, name: &str) -> Option<Secret> {
     storage
         .get::<Secret>(&build_key("secrets", Some(ns), name))
@@ -527,8 +535,7 @@ async fn get_secret(storage: &Arc<MemoryStorage>, ns: &str, name: &str) -> Optio
 #[tokio::test]
 async fn test_tokens_controller_populates_user_created_token_secret() {
     let storage = Arc::new(MemoryStorage::new());
-    let controller =
-        ServiceAccountController::new(storage.clone()).with_ca_cert(Some(CA_PEM.to_string()));
+    let controller = controller(storage.clone()).with_ca_cert(Some(CA_PEM.to_string()));
     let sa = seed_sa(&storage, "ns1", "sa1").await;
     seed_secret(
         &storage,
@@ -566,8 +573,7 @@ async fn test_tokens_controller_populates_user_created_token_secret() {
 #[tokio::test]
 async fn test_tokens_controller_fixes_mismatched_ca_keeps_existing_data() {
     let storage = Arc::new(MemoryStorage::new());
-    let controller =
-        ServiceAccountController::new(storage.clone()).with_ca_cert(Some(CA_PEM.to_string()));
+    let controller = controller(storage.clone()).with_ca_cert(Some(CA_PEM.to_string()));
     let sa = seed_sa(&storage, "ns1", "sa1").await;
     seed_secret(
         &storage,
@@ -602,7 +608,7 @@ async fn test_tokens_controller_fixes_mismatched_ca_keeps_existing_data() {
 #[tokio::test]
 async fn test_tokens_controller_deletes_token_when_sa_missing() {
     let storage = Arc::new(MemoryStorage::new());
-    let controller = ServiceAccountController::new(storage.clone());
+    let controller = controller(storage.clone());
     seed_secret(
         &storage,
         &token_secret("ns1", "tok", "gone", None, SA_TOKEN_TYPE, &[]),
@@ -618,7 +624,7 @@ async fn test_tokens_controller_deletes_token_when_sa_missing() {
 #[tokio::test]
 async fn test_tokens_controller_deletes_token_on_sa_uid_mismatch() {
     let storage = Arc::new(MemoryStorage::new());
-    let controller = ServiceAccountController::new(storage.clone());
+    let controller = controller(storage.clone());
     seed_sa(&storage, "ns1", "sa1").await;
     seed_secret(
         &storage,
@@ -642,7 +648,7 @@ async fn test_tokens_controller_deletes_token_on_sa_uid_mismatch() {
 #[tokio::test]
 async fn test_tokens_controller_ignores_other_secret_types() {
     let storage = Arc::new(MemoryStorage::new());
-    let controller = ServiceAccountController::new(storage.clone());
+    let controller = controller(storage.clone());
     seed_secret(
         &storage,
         &token_secret("ns1", "opaque", "gone", None, "Opaque", &[]),
@@ -662,7 +668,7 @@ async fn test_tokens_controller_ignores_other_secret_types() {
 #[tokio::test]
 async fn test_tokens_controller_deletes_tokens_of_deleted_sa() {
     let storage = Arc::new(MemoryStorage::new());
-    let controller = ServiceAccountController::new(storage.clone());
+    let controller = controller(storage.clone());
     let other = seed_sa(&storage, "ns1", "other").await;
     seed_secret(
         &storage,
@@ -755,7 +761,7 @@ async fn test_tokens_controller_removes_reference_of_deleted_token() {
     );
     seed_secret(&storage, &tok).await;
 
-    let controller = Arc::new(ServiceAccountController::new(storage.clone()));
+    let controller = Arc::new(controller(storage.clone()));
     let handle = tokio::spawn(controller.run());
     tokio::time::sleep(std::time::Duration::from_millis(500)).await;
 
@@ -798,7 +804,7 @@ async fn test_tokens_controller_keeps_reference_when_sa_uid_differs() {
     );
     seed_secret(&storage, &tok).await;
 
-    let controller = Arc::new(ServiceAccountController::new(storage.clone()));
+    let controller = Arc::new(controller(storage.clone()));
     let handle = tokio::spawn(controller.run());
     tokio::time::sleep(std::time::Duration::from_millis(800)).await;
     handle.abort();

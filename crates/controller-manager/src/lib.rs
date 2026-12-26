@@ -263,7 +263,7 @@ pub struct ControllerManagerConfig {
     /// (`SAControllerConfiguration.ServiceAccountKeyFile`): the private key the
     /// tokens controller signs legacy `kubernetes.io/service-account-token`
     /// Secrets with (cmd/kube-controller-manager/app/service_accounts.go:45-80).
-    /// RSA or ECDSA. `None` keeps the kubernetes-rs-only `SA_SIGNING_KEY_PATH` lookup.
+    /// RSA or ECDSA. `None` disables the tokens controller.
     pub service_account_private_key_file: Option<std::path::PathBuf>,
     /// Creates the SubjectAccessReviews of the CSR approver
     /// (`sarApprover.authorize`, pkg/controller/certificates/approver/sarapprove.go:118-137).
@@ -427,11 +427,6 @@ where
     F: Fn(&'static str) -> Arc<S>,
 {
     info!("Starting kubernetes-rs Controller Manager");
-    // `newServiceAccountTokenController` reads the key before the controller
-    // starts and fails on error (service_accounts.go:55-58).
-    if let Some(p) = &config.service_account_private_key_file {
-        controllers::serviceaccount::load_signing_key_file(p)?;
-    }
     let _handles = match migration {
         None => build_controllers(&storage_for, config, healthz.as_deref(), None, None)?,
         Some(ApiModeMigration { migrator, leading }) => {
@@ -539,8 +534,8 @@ where
 /// migrator's filter puts in `group`, those of one lock
 /// (`filteredControllerDescriptors`,
 /// cmd/kube-controller-manager/app/controllermanager.go). `migration_ready` is
-/// notified when the ServiceAccount tokens controller starts
-/// (`leaderMigrator.MigrationReady`), or at once if it is not built.
+/// notified when the ServiceAccount tokens controller, one of the main lock's,
+/// starts (`leaderMigrator.MigrationReady`), or at once if it is not built.
 pub fn try_spawn_controllers_in_group<S, F>(
     storage_for: F,
     config: ControllerManagerConfig,
@@ -591,6 +586,14 @@ where
     if let Some((migrator, group)) = group {
         csr_signing = leader_migration::csr_signing_in_group(csr_signing, migrator, group);
     }
+    // `newServiceAccountTokenController` (service_accounts.go:47-58): no key,
+    // no controller, and a bad one fails startup.
+    let sa_signing_key = config
+        .service_account_private_key_file
+        .as_deref()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(controllers::serviceaccount::load_signing_key_file)
+        .transpose()?;
     let csr_controller = if csr_signing.signing_enabled || csr_signing.approving_enabled {
         let mut c = csr_signing.build_controller(storage_for("CertificateSigningRequest"))?;
         if let Some(reviewer) = config.csr_sar_reviewer.clone() {
@@ -1181,41 +1184,50 @@ where
         }));
     }
 
-    if let Some(s) = client("ServiceAccount", "ServiceAccount controller") {
-        let token_storage = storage_for(TOKENS_CONTROLLER_CLIENT);
+    // `newServiceAccountTokenController`: always under the main lock and
+    // whatever `--controllers` says (`requiresSpecialHandling`), so it has no
+    // upstream name to filter by here (controllermanager.go, `Run`).
+    let tokens_selected = selector.is_enabled("ServiceAccount token controller");
+    if let Some(key) = sa_signing_key.filter(|_| tokens_selected) {
+        let s = storage_for(TOKENS_CONTROLLER_CLIENT);
         let token_workers = workers(
             config
                 .concurrent_syncs
                 .concurrent_serviceaccount_token_syncs,
         );
         let sa_ca = config.ca_cert_pem.clone();
-        let sa_key_file = config.service_account_private_key_file.clone();
         handles.push(tokio::spawn(async move {
-            let mut c = ServiceAccountController::new(s)
-                .with_token_workers(token_workers)
-                .with_token_storage(token_storage)
-                .with_ca_cert(sa_ca);
-            if let Some(p) = sa_key_file {
-                match controllers::serviceaccount::load_signing_key_file(&p) {
-                    Ok(k) => c = c.with_signing_key(k),
-                    Err(e) => {
-                        error!("ServiceAccount controller: {e:#}");
-                        return;
-                    }
-                }
-            }
-            let c = Arc::new(c);
+            let c = Arc::new(
+                ServiceAccountController::new(s)
+                    .with_token_workers(token_workers)
+                    .with_ca_cert(sa_ca)
+                    .with_signing_key(key),
+            );
             // `close(leaderMigrator.MigrationReady)` right before `ctrl.Run`.
             if let Some(ready) = migration_ready {
                 ready.notify_one();
             }
-            if let Err(e) = c.run().await {
+            if let Err(e) = c.run_tokens_controller().await {
+                error!("ServiceAccount token controller error: {}", e);
+            }
+        }));
+    } else {
+        if tokens_selected {
+            info!("ServiceAccount token controller is disabled because there is no private key");
+        }
+        // Nothing to wait for.
+        if let Some(ready) = migration_ready {
+            ready.notify_one();
+        }
+    }
+
+    if let Some(s) = client("ServiceAccount", "ServiceAccount controller") {
+        handles.push(tokio::spawn(async move {
+            let c = Arc::new(ServiceAccountController::new(s));
+            if let Err(e) = c.run_service_accounts_controller().await {
                 error!("ServiceAccount controller error: {}", e);
             }
         }));
-    } else if let Some(ready) = migration_ready {
-        // No tokens controller here, so nothing to wait for.
-        ready.notify_one();
     }
 
     // `newLegacyServiceAccountTokenCleanerController`

@@ -1,4 +1,4 @@
-use anyhow::Result;
+use anyhow::{Context, Result};
 use futures::StreamExt;
 use kubernetes_rs_common::resources::{Namespace, Secret, ServiceAccount};
 use kubernetes_rs_common::sa_keys::SigningKey;
@@ -8,7 +8,7 @@ use kubernetes_rs_storage::{build_key, build_prefix, extract_key, Storage, WorkQ
 use serde::Serialize;
 use std::collections::HashMap;
 use std::sync::Arc;
-use tracing::{debug, error, info, warn};
+use tracing::{debug, error, info};
 
 const SECRET_TYPE_SERVICE_ACCOUNT_TOKEN: &str = "kubernetes.io/service-account-token";
 const SA_NAME_ANNOTATION: &str = "kubernetes.io/service-account.name";
@@ -97,7 +97,9 @@ struct Queues {
     secrets: WorkQueue,
 }
 
-/// ServiceAccountController: the union of upstream's two ServiceAccount controllers.
+/// ServiceAccountController: upstream's two ServiceAccount controllers, each
+/// runnable alone ([`Self::run_service_accounts_controller`],
+/// [`Self::run_tokens_controller`]).
 ///
 /// 1. Creates the "default" ServiceAccount in each namespace — upstream
 ///    `pkg/controller/serviceaccount/serviceaccounts_controller.go`
@@ -111,11 +113,6 @@ struct Queues {
 ///    creates a Secret.
 pub struct ServiceAccountController<S: Storage> {
     pub storage: Arc<S>,
-    /// What the TokensController half reads and writes with: the root client
-    /// (`tokens-controller`, cmd/kube-controller-manager/app/
-    /// service_accounts.go), while the ServiceAccounts controller half has its
-    /// own identity. The same as `storage` unless set.
-    pub token_storage: Arc<S>,
     /// The token generator's private key (`--service-account-private-key-file`):
     /// RSA (RS256) or ECDSA (ES256 / ES384 by curve), as
     /// `serviceaccount.JWTTokenGenerator` accepts (pkg/serviceaccount/jwt.go:61-89).
@@ -133,32 +130,22 @@ pub struct ServiceAccountController<S: Storage> {
     token_workers: usize,
 }
 
+/// Why there is no tokens controller without `signing_key`.
+const NO_PRIVATE_KEY: &str = "there is no private key";
+
 /// `ConcurrentSATokenSyncs`
 /// (pkg/controller/serviceaccount/config/v1alpha1/defaults.go).
 const CONCURRENT_SA_TOKEN_SYNCS: usize = 5;
 
 impl<S: Storage + 'static> ServiceAccountController<S> {
     pub fn new(storage: Arc<S>) -> Self {
-        // Try to load the signing key from environment or default location
-        let signing_key = Self::load_signing_key();
-
-        if signing_key.is_none() {
-            warn!("ServiceAccount signing key not found - tokens will be unsigned. Set SA_SIGNING_KEY_PATH environment variable to enable JWT signing.");
-        }
-
         Self {
             token_workers: CONCURRENT_SA_TOKEN_SYNCS,
-            token_storage: Arc::clone(&storage),
             storage,
-            signing_key,
+            signing_key: None,
             ca_cert_pem: None,
             deleted_tokens: Default::default(),
         }
-    }
-
-    pub fn with_token_storage(mut self, token_storage: Arc<S>) -> Self {
-        self.token_storage = token_storage;
-        self
     }
 
     pub fn with_ca_cert(mut self, ca_cert_pem: Option<String>) -> Self {
@@ -168,44 +155,10 @@ impl<S: Storage + 'static> ServiceAccountController<S> {
 
     /// Use `key` as the token generator's private key (the KCM's
     /// `--service-account-private-key-file`, loaded with
-    /// [`load_signing_key_file`]). Replaces any key found by [`Self::new`].
+    /// [`load_signing_key_file`]).
     pub fn with_signing_key(mut self, key: SigningKey) -> Self {
         self.signing_key = Some(key);
         self
-    }
-
-    /// Legacy key discovery (kubernetes-rs-only): `SA_SIGNING_KEY_PATH`, else
-    /// `~/.kubernetes-rs/keys/sa-signing-key.pem`. RSA or ECDSA.
-    fn load_signing_key() -> Option<SigningKey> {
-        let key_path = std::env::var("SA_SIGNING_KEY_PATH").unwrap_or_else(|_| {
-            let home = std::env::var("HOME").unwrap_or_else(|_| "/root".to_string());
-            format!("{}/.kubernetes-rs/keys/sa-signing-key.pem", home)
-        });
-
-        match std::fs::read(&key_path) {
-            Ok(key_bytes) => {
-                match kubernetes_rs_common::sa_keys::signing_key_from_pem(&key_bytes) {
-                    Ok(key) => {
-                        info!("Loaded ServiceAccount signing key from {}", key_path);
-                        Some(key)
-                    }
-                    Err(e) => {
-                        error!(
-                            "Failed to parse ServiceAccount signing key from {}: {}",
-                            key_path, e
-                        );
-                        None
-                    }
-                }
-            }
-            Err(e) => {
-                debug!(
-                    "Failed to read ServiceAccount signing key from {}: {}",
-                    key_path, e
-                );
-                None
-            }
-        }
     }
 
     /// Watch-based run loop. Watches for serviceaccount changes and
@@ -216,7 +169,27 @@ impl<S: Storage + 'static> ServiceAccountController<S> {
         self
     }
 
+    /// Run both controllers.
     pub async fn run(self: Arc<Self>) -> Result<()> {
+        self.run_controllers(true, true).await
+    }
+
+    /// `serviceaccount-controller` alone (`newServiceAccountControllerDescriptor`,
+    /// cmd/kube-controller-manager/app/core.go).
+    pub async fn run_service_accounts_controller(self: Arc<Self>) -> Result<()> {
+        self.run_controllers(true, false).await
+    }
+
+    /// `serviceaccount-token-controller` alone (`newServiceAccountTokenController`,
+    /// cmd/kube-controller-manager/app/service_accounts.go).
+    pub async fn run_tokens_controller(self: Arc<Self>) -> Result<()> {
+        self.run_controllers(false, true).await
+    }
+
+    async fn run_controllers(self: Arc<Self>, accounts: bool, tokens: bool) -> Result<()> {
+        // No private key, no tokens controller (service_accounts.go:47-53).
+        let tokens = tokens && self.signing_key.is_some();
+        anyhow::ensure!(accounts || tokens, NO_PRIVATE_KEY);
         let queues = Queues {
             namespaces: WorkQueue::named("serviceaccount"),
             service_accounts: WorkQueue::named("serviceaccount_tokens_service"),
@@ -225,13 +198,16 @@ impl<S: Storage + 'static> ServiceAccountController<S> {
 
         // `ServiceAccountsController.Run(ctx, 1)`
         // (cmd/kube-controller-manager/app/core.go:709).
-        spawn_workers(1, &queues.namespaces, |queue| {
-            let this = Arc::clone(&self);
-            async move { this.worker(queue).await }
-        });
+        if accounts {
+            spawn_workers(1, &queues.namespaces, |queue| {
+                let this = Arc::clone(&self);
+                async move { this.worker(queue).await }
+            });
+        }
         // `TokensController.Run` starts `workers` for each of its two queues
         // (tokens_controller.go:183-186).
-        for queue in [&queues.service_accounts, &queues.secrets] {
+        let token_queues = [&queues.service_accounts, &queues.secrets];
+        for queue in token_queues.into_iter().filter(|_| tokens) {
             spawn_workers(self.token_workers, queue, |queue| {
                 let this = Arc::clone(&self);
                 async move { this.token_worker(queue).await }
@@ -253,19 +229,21 @@ impl<S: Storage + 'static> ServiceAccountController<S> {
                     continue;
                 }
             };
-            self.enqueue_all(&queues).await;
+            self.enqueue_all(&queues, accounts, tokens).await;
 
-            let (mut watch, mut secret_watch, mut ns_watch) =
-                match self.open_watches(list_rev).await {
-                    Ok(w) => w,
-                    Err(e) => {
-                        // A compacted/too-old revision (Gone) is handled the way
-                        // the reflector does: relist and watch again.
-                        tracing::error!("Failed to establish watches: {}, relisting", e);
-                        tokio::time::sleep(std::time::Duration::from_secs(5)).await;
-                        continue;
-                    }
-                };
+            let (mut watch, mut secret_watch, mut ns_watch) = match self
+                .open_controller_watches(list_rev, accounts, tokens)
+                .await
+            {
+                Ok(w) => w,
+                Err(e) => {
+                    // A compacted/too-old revision (Gone) is handled the way
+                    // the reflector does: relist and watch again.
+                    tracing::error!("Failed to establish watches: {}, relisting", e);
+                    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                    continue;
+                }
+            };
 
             let mut resync = tokio::time::interval(std::time::Duration::from_secs(30));
             resync.tick().await;
@@ -277,8 +255,12 @@ impl<S: Storage + 'static> ServiceAccountController<S> {
                         match event {
                             Some(Ok(ev)) => {
                                 let key = extract_key(&ev);
-                                queues.namespaces.add(key.clone()).await;
-                                queues.service_accounts.add(key).await;
+                                if accounts {
+                                    queues.namespaces.add(key.clone()).await;
+                                }
+                                if tokens {
+                                    queues.service_accounts.add(key).await;
+                                }
                             }
                             Some(Err(e)) => {
                                 tracing::warn!("Watch error: {}, reconnecting", e);
@@ -324,7 +306,7 @@ impl<S: Storage + 'static> ServiceAccountController<S> {
                         }
                     }
                     _ = resync.tick() => {
-                        self.enqueue_all(&queues).await;
+                        self.enqueue_all(&queues, accounts, tokens).await;
                     }
                 }
             }
@@ -345,20 +327,38 @@ impl<S: Storage + 'static> ServiceAccountController<S> {
         kubernetes_rs_storage::WatchStream,
         kubernetes_rs_storage::WatchStream,
     )> {
+        self.open_controller_watches(list_rev, true, true).await
+    }
+
+    /// [`Self::open_watches`] for the controllers that run: a resource only
+    /// the other one reads gets a silent stream, as upstream's controllers
+    /// register handlers on their own informers only.
+    async fn open_controller_watches(
+        &self,
+        list_rev: i64,
+        accounts: bool,
+        tokens: bool,
+    ) -> Result<(
+        kubernetes_rs_storage::WatchStream,
+        kubernetes_rs_storage::WatchStream,
+        kubernetes_rs_storage::WatchStream,
+    )> {
         let from = list_rev + 1;
-        let sa = self
-            .storage
-            .watch_from_revision(&build_prefix("serviceaccounts", None), from)
-            .await?;
-        let secrets = self
-            .storage
-            .watch_from_revision(&build_prefix("secrets", None), from)
-            .await?;
-        let namespaces = self
-            .storage
-            .watch_from_revision(&build_prefix("namespaces", None), from)
-            .await?;
-        Ok((sa, secrets, namespaces))
+        let watch = |resource: &'static str, wanted: bool| async move {
+            let stream: kubernetes_rs_storage::WatchStream = if wanted {
+                self.storage
+                    .watch_from_revision(&build_prefix(resource, None), from)
+                    .await?
+            } else {
+                Box::pin(futures::stream::pending())
+            };
+            anyhow::Ok(stream)
+        };
+        Ok((
+            watch("serviceaccounts", true).await?,
+            watch("secrets", tokens).await?,
+            watch("namespaces", accounts).await?,
+        ))
     }
 
     /// Whether `namespace` is being deleted: nothing is synced there, so as
@@ -415,7 +415,16 @@ impl<S: Storage + 'static> ServiceAccountController<S> {
         queue.done(&key).await;
     }
 
-    async fn enqueue_all(&self, queues: &Queues) {
+    async fn enqueue_all(&self, queues: &Queues, accounts: bool, tokens: bool) {
+        if tokens {
+            self.enqueue_tokens(queues).await;
+        }
+        if accounts {
+            self.enqueue_namespaces(queues).await;
+        }
+    }
+
+    async fn enqueue_tokens(&self, queues: &Queues) {
         // Enqueue all existing service accounts
         match self
             .storage
@@ -451,7 +460,10 @@ impl<S: Storage + 'static> ServiceAccountController<S> {
                 tracing::error!("Failed to list secrets for token sync: {}", e);
             }
         }
-        // Also ensure default SA in all namespaces
+    }
+
+    /// The default ServiceAccount of every namespace.
+    async fn enqueue_namespaces(&self, queues: &Queues) {
         match self
             .storage
             .list::<Namespace>("/registry/namespaces/")
@@ -574,41 +586,29 @@ impl<S: Storage + 'static> ServiceAccountController<S> {
         sa_uid: &str,
         secret_name: &str,
     ) -> Result<String> {
-        // If we have a signing key, generate a proper JWT
-        if let Some(ref signing_key) = self.signing_key {
-            let claims = LegacyTokenClaims {
-                iss: kubernetes_rs_common::auth::LEGACY_ISSUER,
-                sub: format!("system:serviceaccount:{}:{}", namespace, sa_name),
-                service_account_name: sa_name,
-                service_account_uid: sa_uid,
-                secret_name,
-                namespace,
-            };
+        let signing_key = self.signing_key.as_ref().context(NO_PRIVATE_KEY)?;
+        let claims = LegacyTokenClaims {
+            iss: kubernetes_rs_common::auth::LEGACY_ISSUER,
+            sub: format!("system:serviceaccount:{}:{}", namespace, sa_name),
+            service_account_name: sa_name,
+            service_account_uid: sa_uid,
+            secret_name,
+            namespace,
+        };
 
-            // `signerFromRSAPrivateKey` / `signerFromECDSAPrivateKey`
-            // (jwt.go:114-200): `alg` from the key (RS256, or ES256/ES384/ES512 by
-            // curve) and `kid` = `keyIDFromPublicKey`; go-jose writes no `typ`.
-            let token = signing_key
-                .signer
-                .sign(None, Some(&signing_key.key_id), &claims)
-                .map_err(|e| anyhow::anyhow!("Failed to encode JWT token: {}", e))?;
+        // `signerFromRSAPrivateKey` / `signerFromECDSAPrivateKey`
+        // (jwt.go:114-200): `alg` from the key (RS256, or ES256/ES384/ES512 by
+        // curve) and `kid` = `keyIDFromPublicKey`; go-jose writes no `typ`.
+        let token = signing_key
+            .signer
+            .sign(None, Some(&signing_key.key_id), &claims)
+            .map_err(|e| anyhow::anyhow!("Failed to encode JWT token: {}", e))?;
 
-            info!(
-                "Generated signed JWT token for ServiceAccount {}/{}",
-                namespace, sa_name
-            );
-            Ok(token)
-        } else {
-            // Fallback to simple token format if no signing key
-            warn!(
-                "No signing key available - generating unsigned token for ServiceAccount {}/{}",
-                namespace, sa_name
-            );
-            Ok(format!(
-                "kubernetes-rs-sa-{}-{}-token-{}",
-                namespace, sa_name, sa_uid
-            ))
-        }
+        info!(
+            "Generated signed JWT token for ServiceAccount {}/{}",
+            namespace, sa_name
+        );
+        Ok(token)
     }
 
     /// Upstream `TokensController.syncSecret` (default branch) +
@@ -626,7 +626,7 @@ impl<S: Storage + 'static> ServiceAccountController<S> {
     /// directly, so the object read here already is the live one.
     pub async fn sync_token_secret(&self, namespace: &str, name: &str) -> Result<()> {
         let secret_key = build_key("secrets", Some(namespace), name);
-        let mut secret: Secret = match self.token_storage.get(&secret_key).await {
+        let mut secret: Secret = match self.storage.get(&secret_key).await {
             Ok(s) => s,
             // A deleted token only has its reference removed from the
             // ServiceAccount's secrets list (`syncSecret`, secret == nil,
@@ -654,13 +654,12 @@ impl<S: Storage + 'static> ServiceAccountController<S> {
 
         // getServiceAccount(ns, name, uid): nil when absent or the uid differs.
         let sa_key = build_key("serviceaccounts", Some(namespace), &sa_name);
-        let sa: Option<ServiceAccount> =
-            match self.token_storage.get::<ServiceAccount>(&sa_key).await {
-                Ok(sa) if want_uid.is_empty() || want_uid == sa.metadata.uid => Some(sa),
-                Ok(_) => None,
-                Err(kubernetes_rs_common::Error::NotFound(_)) => None,
-                Err(e) => return Err(e.into()),
-            };
+        let sa: Option<ServiceAccount> = match self.storage.get::<ServiceAccount>(&sa_key).await {
+            Ok(sa) if want_uid.is_empty() || want_uid == sa.metadata.uid => Some(sa),
+            Ok(_) => None,
+            Err(kubernetes_rs_common::Error::NotFound(_)) => None,
+            Err(e) => return Err(e.into()),
+        };
         let Some(sa) = sa else {
             let uid = secret.metadata.uid.clone();
             return self.delete_token(namespace, name, &uid).await;
@@ -698,7 +697,7 @@ impl<S: Storage + 'static> ServiceAccountController<S> {
         annotations.insert(SA_NAME_ANNOTATION.to_string(), sa.metadata.name.clone());
         annotations.insert(SA_UID_ANNOTATION.to_string(), sa.metadata.uid.clone());
 
-        match self.token_storage.update(&secret_key, &secret).await {
+        match self.storage.update(&secret_key, &secret).await {
             Ok(_) => {
                 info!(
                     "Populated service account token Secret {}/{} for ServiceAccount {}",
@@ -797,7 +796,7 @@ impl<S: Storage + 'static> ServiceAccountController<S> {
         secret_name: &str,
     ) -> std::result::Result<(), kubernetes_rs_common::Error> {
         let key = build_key("serviceaccounts", Some(namespace), sa_name);
-        let mut sa: ServiceAccount = match self.token_storage.get(&key).await {
+        let mut sa: ServiceAccount = match self.storage.get(&key).await {
             Ok(sa) => sa,
             // Ignore NotFound errors when attempting to remove a reference.
             Err(kubernetes_rs_common::Error::NotFound(_)) => return Ok(()),
@@ -818,7 +817,7 @@ impl<S: Storage + 'static> ServiceAccountController<S> {
             .filter(|r| r.name.as_deref() != Some(secret_name))
             .collect();
         sa.secrets = if kept.is_empty() { None } else { Some(kept) };
-        match self.token_storage.update(&key, &sa).await {
+        match self.storage.update(&key, &sa).await {
             Ok(_) | Err(kubernetes_rs_common::Error::NotFound(_)) => Ok(()),
             Err(e) => Err(e),
         }
@@ -829,7 +828,7 @@ impl<S: Storage + 'static> ServiceAccountController<S> {
     async fn delete_token(&self, namespace: &str, name: &str, uid: &str) -> Result<()> {
         let key = build_key("secrets", Some(namespace), name);
         if !uid.is_empty() {
-            match self.token_storage.get::<Secret>(&key).await {
+            match self.storage.get::<Secret>(&key).await {
                 Ok(live) if live.metadata.uid != uid => return Ok(()),
                 Ok(_) => {}
                 Err(kubernetes_rs_common::Error::NotFound(_)) => return Ok(()),
@@ -840,7 +839,7 @@ impl<S: Storage + 'static> ServiceAccountController<S> {
             "Service account does not exist, deleting token Secret {}/{}",
             namespace, name
         );
-        match self.token_storage.delete(&key).await {
+        match self.storage.delete(&key).await {
             Ok(_) | Err(kubernetes_rs_common::Error::NotFound(_)) => Ok(()),
             Err(e) => Err(e.into()),
         }
@@ -856,7 +855,7 @@ impl<S: Storage + 'static> ServiceAccountController<S> {
         sa_uid: Option<&str>,
     ) -> Result<()> {
         let prefix = build_prefix("secrets", Some(namespace));
-        let secrets: Vec<Secret> = self.token_storage.list(&prefix).await?;
+        let secrets: Vec<Secret> = self.storage.list(&prefix).await?;
         for secret in secrets {
             if is_service_account_token(&secret, sa_name, sa_uid) {
                 if let Err(e) = self

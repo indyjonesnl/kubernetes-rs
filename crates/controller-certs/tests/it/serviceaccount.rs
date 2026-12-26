@@ -25,16 +25,32 @@ mod tests {
         let _controller = ServiceAccountController::new(storage);
     }
 
-    #[test]
-    fn test_token_generation() {
-        let storage = Arc::new(MemoryStorage::new());
-        let controller = ServiceAccountController::new(storage);
-        let token = controller
-            .generate_token("default", "default", "test-uid-123", "tok")
+    /// No private key, no tokens controller (`newServiceAccountTokenController`,
+    /// service_accounts.go:47-53): nothing signs, and `run` leaves token
+    /// Secrets alone.
+    #[tokio::test]
+    async fn no_tokens_are_issued_without_a_signing_key() {
+        use kubernetes_rs_common::resources::Secret;
+        let storage = token_fixture().await;
+        let controller = Arc::new(ServiceAccountController::new(storage.clone()));
+        assert!(controller.generate_token("ns", "sa", "u", "tok").is_err());
+        let alone = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            controller.clone().run_tokens_controller(),
+        )
+        .await;
+        assert!(matches!(alone, Ok(Err(_))), "{alone:?}");
+
+        let handle = tokio::spawn(controller.run());
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        handle.abort();
+        let default_sa = build_key("serviceaccounts", Some("ns"), "default");
+        assert!(storage.get::<ServiceAccount>(&default_sa).await.is_ok());
+        let secret: Secret = storage
+            .get(&build_key("secrets", Some("ns"), "tok"))
+            .await
             .unwrap();
-        // Without a signing key, should generate a simple token
-        assert!(token.contains("default"));
-        assert!(token.contains("test-uid-123"));
+        assert!(secret.data.is_none_or(|d| !d.contains_key("token")));
     }
 
     const TEST_RSA_PRIVATE_PEM: &str = "-----BEGIN RSA PRIVATE KEY-----\nMIIEogIBAAKCAQEAqB2YGMQG0Td9BCuf4kL3OS0Ze1DV6kQCou6tfUrFgsURkNCS\nfhDbojJ7AXvYfPyaZ6gZHD2BYCL7w9Q4umhP8jnrJvdOIJ71r+oY8MauKsk0Zeoo\nP/Sm2eyQ+91uMWd0nEo0o3D9Q0UlAdotCDjV7WE0onUmU/lTyiamcGsNk2WLOT7B\n2iVXZmzoSOPw2R/nt3bsNV21Pkb/YQj237PTqqT9wcsDlpG8NdJUox1E1+QTxPZU\nFYZDxL15jsoVABqKfb+ktKfnKjD2iMblE60lK/WetPNMuJcxF3qaQIl6J49Az+ha\nBCRUbbBwVwRsPTKCWG3LSqBxbwW7MbvvXvyIowIDAQABAoIBACsXGssOQ6kQjeyp\nudtmyrNPCf7/ozTepcZZYwKATcvM80mpDENf0svqIHkq4zx2CqWTAoyofybDEMEK\n/ldZMVSm380nClF2LQcf+7CLXEz/MX0F3bc24CVva2IDSaFEITGGG6Pg7Cl36Zpl\n77Dx0HN9vN3/JQnVGFLyQSsDZYFn1T2RddfX43t0HrZofcJZdeKtx0TdwY+Gy7bi\ni7HMIWD1eQk1MNuzGGisZ69R2ZT5iW+UwjrUDweBe056GioPMPV3nY/RZ2QRfhUm\nOWjWgPT9xWZpMQE1jmDGpMMOolhw/osrFG6UoT8900E/5nM7iIfwTS3IZIuxkJxs\n1kbyS6ECgYEA1CdUE1CKLKt6XeC14tBFVifTT65vo22YZ0y8VYKSecoP2T4Vscf2\nAsfZ0YBsLZqtm2XjZSRTibJG0gBQVEgLxT3ZSOXO9ase3Co9EGbrTib+eHZLw4Cl\nBnPS8MrI2TK9xqrAbiYVea3Gb63+Ek08Pesfk1KbNrbK4CNwSNWoxnkCgYEAytxK\nw12ohwCw+d0VB0FYQ4fXZb65DwWeucOtHt/cY0dolMqxO/hOLpj3IpwxADbbHa1I\nPtYJRsYK9PnVo8K8Rs8tPS81vGiX99NsgCsoh5DyuU6d6c2QFrsb26ov29OyX2lv\nvOc3XWNcao+tsKpoQ/KFKB432fHlYri/P/HVcPsCgYAfdW18J7c1hH/yp72Q0n1V\nlzY4XI9lVn0A5FoQ+/moYZQUDKa+4/3Qz7222SoxYPxZTLR5bPeONYdW4IEI3l4Q\nc2li6+DSgPtkfkbrxbcisZmOV0xIwyy1VjtzRT6fJm0Jpow+SRtqHaCNMum34QgL\nzm+yMs+dP2G59sdRpY0PUQKBgAKf9xewDo4wpBmXkr4VSl8VUuQuI5beK7+bmJHd\ns6xVMDU8qi5seBaCRDBedQPbsdogc97cRiJ0TY/965XC30zLQXqZMcjOUakTQ0Ql\nStD2Py3GpqRv1H12zlV5TkU56AT0CE4Zb831iyyVz1mJ2u+GI9LxESfwyVcNrOvW\n5TwhAoGAQjU0xBQzdO5CN6awzK0UIBYD+T9kWYfuvo3U/HM2Rvkqwkoy/joTJQW6\nVYLNOHpsxvFtfDXq1VH61L618sKgsiMzK6ccSXS6K7w1nLxtooDwFkNLFKScg/lG\nLb5SNwMRw0msssuqZ6s3jXac1UcJCNZC6P7OLAgJoNw16QyLnlU=\n-----END RSA PRIVATE KEY-----\n";
@@ -173,6 +189,82 @@ mod tests {
         assert!(found, "default SA not created within 5s of namespace add");
     }
 
+    /// A namespace holding a ServiceAccount and an empty token Secret for it.
+    async fn token_fixture() -> Arc<MemoryStorage> {
+        use kubernetes_rs_common::resources::Secret;
+        let storage = Arc::new(MemoryStorage::new());
+        let namespace: kubernetes_rs_common::resources::Namespace =
+            serde_json::from_value(serde_json::json!({
+                "apiVersion": "v1", "kind": "Namespace", "metadata": {"name": "ns"}
+            }))
+            .unwrap();
+        storage
+            .create(&build_key("namespaces", None, "ns"), &namespace)
+            .await
+            .unwrap();
+        let account: ServiceAccount = serde_json::from_value(serde_json::json!({
+            "apiVersion": "v1", "kind": "ServiceAccount",
+            "metadata": {"name": "sa", "namespace": "ns", "uid": "u"}
+        }))
+        .unwrap();
+        storage
+            .create(&build_key("serviceaccounts", Some("ns"), "sa"), &account)
+            .await
+            .unwrap();
+        let secret: Secret = serde_json::from_value(serde_json::json!({
+            "apiVersion": "v1", "kind": "Secret",
+            "type": "kubernetes.io/service-account-token",
+            "metadata": {"name": "tok", "namespace": "ns",
+                "annotations": {"kubernetes.io/service-account.name": "sa"}}
+        }))
+        .unwrap();
+        let secret_key = build_key("secrets", Some("ns"), "tok");
+        storage.create(&secret_key, &secret).await.unwrap();
+        storage
+    }
+
+    fn test_signing_key() -> kubernetes_rs_common::sa_keys::SigningKey {
+        kubernetes_rs_common::sa_keys::signing_key_from_pem(TEST_RSA_PRIVATE_PEM.as_bytes())
+            .unwrap()
+    }
+
+    /// Upstream runs `serviceaccount-controller` and
+    /// `serviceaccount-token-controller` as two controllers
+    /// (cmd/kube-controller-manager/app/core.go, service_accounts.go): each
+    /// does its own work only.
+    #[tokio::test]
+    async fn each_serviceaccount_controller_runs_alone() {
+        use kubernetes_rs_common::resources::Secret;
+        for tokens in [false, true] {
+            let storage = token_fixture().await;
+            let controller = Arc::new(
+                ServiceAccountController::new(storage.clone()).with_signing_key(test_signing_key()),
+            );
+            let handle = if tokens {
+                tokio::spawn(controller.run_tokens_controller())
+            } else {
+                tokio::spawn(controller.run_service_accounts_controller())
+            };
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            handle.abort();
+            let default_sa = build_key("serviceaccounts", Some("ns"), "default");
+            assert_eq!(
+                storage.get::<ServiceAccount>(&default_sa).await.is_ok(),
+                !tokens,
+                "default ServiceAccount, tokens={tokens}"
+            );
+            let secret: Secret = storage
+                .get(&build_key("secrets", Some("ns"), "tok"))
+                .await
+                .unwrap();
+            assert_eq!(
+                secret.data.is_some_and(|d| d.contains_key("token")),
+                tokens,
+                "token Secret, tokens={tokens}"
+            );
+        }
+    }
+
     /// `--concurrent-serviceaccount-token-syncs` is the worker count of the
     /// TokensController only; the ServiceAccounts controller has its own one
     /// worker (cmd/kube-controller-manager/app/core.go:709,
@@ -181,41 +273,10 @@ mod tests {
     async fn token_workers_populate_token_secrets() {
         use kubernetes_rs_common::resources::Secret;
         for (workers, populated) in [(0, false), (2, true)] {
-            let storage = Arc::new(MemoryStorage::new());
-            let key = kubernetes_rs_common::sa_keys::signing_key_from_pem(
-                TEST_RSA_PRIVATE_PEM.as_bytes(),
-            )
-            .unwrap();
-            let namespace: kubernetes_rs_common::resources::Namespace =
-                serde_json::from_value(serde_json::json!({
-                    "apiVersion": "v1", "kind": "Namespace", "metadata": {"name": "ns"}
-                }))
-                .unwrap();
-            storage
-                .create(&build_key("namespaces", None, "ns"), &namespace)
-                .await
-                .unwrap();
-            let account: ServiceAccount = serde_json::from_value(serde_json::json!({
-                "apiVersion": "v1", "kind": "ServiceAccount",
-                "metadata": {"name": "sa", "namespace": "ns", "uid": "u"}
-            }))
-            .unwrap();
-            storage
-                .create(&build_key("serviceaccounts", Some("ns"), "sa"), &account)
-                .await
-                .unwrap();
-            let secret: Secret = serde_json::from_value(serde_json::json!({
-                "apiVersion": "v1", "kind": "Secret",
-                "type": "kubernetes.io/service-account-token",
-                "metadata": {"name": "tok", "namespace": "ns",
-                    "annotations": {"kubernetes.io/service-account.name": "sa"}}
-            }))
-            .unwrap();
+            let storage = token_fixture().await;
             let secret_key = build_key("secrets", Some("ns"), "tok");
-            storage.create(&secret_key, &secret).await.unwrap();
-
             let controller = ServiceAccountController::new(storage.clone())
-                .with_signing_key(key)
+                .with_signing_key(test_signing_key())
                 .with_token_workers(workers);
             let handle = tokio::spawn(Arc::new(controller).run());
             let default_sa = build_key("serviceaccounts", Some("ns"), "default");

@@ -48,7 +48,9 @@ async fn runs_the_resource_version_controller_and_the_svm_controller() {
                     "names": {"plural": "widgets", "singular": "widget", "kind": "Widget"},
                     "versions": [{"name": "v1", "served": true, "storage": true}],
                 },
-                "status": {"conditions": [{"type": "Established", "status": "True"}]},
+                "status": {
+                "acceptedNames": {"plural": "widgets", "singular": "widget", "kind": "Widget"},
+                "conditions": [{"type": "Established", "status": "True"}]},
             }),
         )
         .await

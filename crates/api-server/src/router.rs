@@ -517,16 +517,16 @@ async fn custom_resource_fallback_inner(
             }
             let namespaced =
                 crd.spec.scope == kubernetes_rs_common::resources::ResourceScope::Namespaced;
-            let verbs = vec![
-                "create",
-                "delete",
-                "deletecollection",
-                "get",
-                "list",
-                "patch",
-                "update",
-                "watch",
-            ];
+            let verbs = kubernetes_rs_discovery::custom_resource_verbs(
+                kubernetes_rs_validation::crd::is_crd_condition_true(crd, "Terminating"),
+            );
+            // `sync` publishes the accepted names, not the requested ones; only
+            // the storage version hash is of `spec.names.kind`.
+            let names = crd
+                .status
+                .as_ref()
+                .and_then(|s| s.accepted_names.clone())
+                .unwrap_or_default();
             // customresource_discovery_controller.go:133-135: the hash of the
             // storage:true version (the last one, as upstream's loop
             // overwrites), with the CRD's Spec.Names.Kind.
@@ -539,20 +539,20 @@ async fn custom_resource_fallback_inner(
                     )
                 });
             let mut res = serde_json::json!({
-                "name": crd.spec.names.plural,
-                "singularName": crd.spec.names.singular,
+                "name": names.plural,
+                "singularName": names.singular.clone().unwrap_or_default(),
                 "namespaced": namespaced,
-                "kind": crd.spec.names.kind,
+                "kind": names.kind,
                 "verbs": verbs,
             });
             // `omitempty`: absent when no version is the storage version.
             if let Some(h) = storage_version_hash {
                 res["storageVersionHash"] = serde_json::json!(h);
             }
-            if let Some(ref short) = crd.spec.names.short_names {
+            if let Some(short) = names.short_names.as_ref().filter(|v| !v.is_empty()) {
                 res["shortNames"] = serde_json::json!(short);
             }
-            if let Some(ref categories) = crd.spec.names.categories {
+            if let Some(categories) = names.categories.as_ref().filter(|v| !v.is_empty()) {
                 res["categories"] = serde_json::json!(categories);
             }
             resources.push(res);
@@ -561,16 +561,16 @@ async fn custom_resource_fallback_inner(
                 if let Some(ref sub) = ver.subresources {
                     if sub.status.is_some() {
                         resources.push(serde_json::json!({
-                            "name": format!("{}/status", crd.spec.names.plural),
+                            "name": format!("{}/status", names.plural),
                             "singularName": "",
                             "namespaced": namespaced,
-                            "kind": crd.spec.names.kind,
+                            "kind": names.kind,
                             "verbs": ["get", "patch", "update"],
                         }));
                     }
                     if sub.scale.is_some() {
                         resources.push(serde_json::json!({
-                            "name": format!("{}/scale", crd.spec.names.plural),
+                            "name": format!("{}/scale", names.plural),
                             "singularName": "",
                             "namespaced": namespaced,
                             "kind": "Scale",

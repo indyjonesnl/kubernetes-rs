@@ -403,3 +403,75 @@ async fn apis_unknown_group_without_trailing_slash_is_404() {
     let (status, _) = send(&router, Method::GET, "/apis/no-such.example.com", None).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
+
+// ---------------------------------------------------------------------------
+// Discovery publishes status.acceptedNames, not spec.names.
+// ---------------------------------------------------------------------------
+
+/// Poll the CRD until `condition` has `status`.
+async fn wait_condition(router: &TestApiServer, name: &str, condition: &str, status: &str) {
+    for _ in 0..500 {
+        let (_, crd) = router.get(&format!("{CRDS_URI}/{name}")).await;
+        let found = crd["status"]["conditions"].as_array().is_some_and(|c| {
+            c.iter()
+                .any(|c| c["type"] == condition && c["status"] == status)
+        });
+        if found {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("{name} never had {condition}={status}");
+}
+
+/// `customresource_discovery_controller.go` `sync` publishes
+/// `status.acceptedNames` in both discovery documents: names that conflict
+/// with another CRD of the group are not published.
+#[tokio::test]
+async fn discovery_publishes_the_accepted_names_of_a_conflicting_crd() {
+    let router = spawn_router();
+    let group = "names.example.com";
+    for (plural, kind, short) in [("firsts", "First", "one"), ("seconds", "Second", "two")] {
+        let mut body = crd_body(group, plural, kind, &[("v1", true, true)]);
+        body["spec"]["names"]["shortNames"] = json!([short]);
+        body["spec"]["names"]["categories"] = json!(["mine"]);
+        let (s, body) = router.post(CRDS_URI, &body).await;
+        assert_eq!(s, StatusCode::CREATED, "{body}");
+        router
+            .wait_crd_established(&format!("{plural}.{group}"))
+            .await;
+    }
+
+    // "one" belongs to `firsts`, so `seconds` keeps "two".
+    let name = format!("seconds.{group}");
+    let (_, mut crd) = router.get(&format!("{CRDS_URI}/{name}")).await;
+    crd["spec"]["names"]["shortNames"] = json!(["one"]);
+    let (s, body) = router.put(&format!("{CRDS_URI}/{name}"), &crd).await;
+    assert_eq!(s, StatusCode::OK, "{body}");
+    wait_condition(&router, &name, "NamesAccepted", "False").await;
+
+    let (_, list) = router.get(&format!("/apis/{group}/v1")).await;
+    let second = list["resources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["name"] == "seconds")
+        .unwrap();
+    assert_eq!(second["shortNames"], json!(["two"]), "{second}");
+
+    let (_, doc) = send_accept(&router, Method::GET, "/apis", None, AGG_ACCEPT).await;
+    let g = doc["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|g| g["metadata"]["name"] == group)
+        .unwrap();
+    let second = g["versions"][0]["resources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["resource"] == "seconds")
+        .unwrap();
+    assert_eq!(second["shortNames"], json!(["two"]), "{second}");
+    assert_eq!(second["categories"], json!(["mine"]), "{second}");
+}

@@ -1,3 +1,4 @@
+pub mod check_err;
 pub mod command_headers;
 pub mod commands;
 pub mod config_flags;

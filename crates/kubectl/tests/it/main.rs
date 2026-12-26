@@ -52,6 +52,7 @@ mod auth_reconcile;
 mod auth_tests;
 mod autoscale_builder;
 mod certificate;
+mod check_err;
 mod cluster_info_dump;
 mod cluster_info_services;
 mod command_headers;

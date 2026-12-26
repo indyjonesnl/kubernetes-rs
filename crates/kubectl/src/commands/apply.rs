@@ -1,3 +1,4 @@
+use super::apply_patcher::{self, Applied, OpenApiPatch};
 use crate::commands::apply_prune;
 use crate::commands::create_common::get_validation_directive;
 use crate::commands::edit::{preserve_on_error, resource_of, EditSession, Editor};
@@ -196,14 +197,16 @@ pub async fn execute_with_options(client: &ApiClient, options: &ApplyOptions) ->
         anyhow::bail!("no objects passed to apply");
     }
 
+    let openapi = OpenApiPatch::new(client);
     for value in &documents {
-        let result = match apply_resource(client, &mut mapper, value, &query, options).await {
-            Ok(result) => result,
-            Err(e) => {
-                errs.push(e);
-                continue;
-            }
-        };
+        let result =
+            match apply_resource(client, &openapi, &mut mapper, value, &query, options).await {
+                Ok(result) => result,
+                Err(e) => {
+                    errs.push(e);
+                    continue;
+                }
+            };
         if let Some(uid) = result.response["metadata"]["uid"].as_str() {
             visited.uids.insert(uid.to_string());
         }
@@ -398,7 +401,7 @@ pub fn build_query_string(options: &ApplyOptions) -> String {
     }
 
     if options.server_side {
-        params.push(format!("fieldManager={}", options.field_manager));
+        params.extend(field_manager_param(&options.field_manager));
         if options.force_conflicts {
             params.push("force=true".to_string());
         }
@@ -421,6 +424,17 @@ pub fn build_query_string(options: &ApplyOptions) -> String {
     }
 }
 
+/// The `fieldManager` query parameter, form-encoded as `url.Values` does it.
+/// An empty name sends none (cli-runtime `resource.Helper`,
+/// pkg/resource/helper.go: `if m.FieldManager != ""`).
+pub(crate) fn field_manager_param(field_manager: &str) -> Option<String> {
+    (!field_manager.is_empty()).then(|| {
+        url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("fieldManager", field_manager)
+            .finish()
+    })
+}
+
 // ---------------------------------------------------------------------------
 // Output formatting
 // ---------------------------------------------------------------------------
@@ -439,6 +453,8 @@ pub struct ApplyResult {
 pub enum ApplyAction {
     Created,
     Configured,
+    /// Client-side apply had nothing to patch.
+    Unchanged,
     ServerSideApplied,
     Pruned,
 }
@@ -481,6 +497,7 @@ pub fn format_output(result: &ApplyResult, options: &ApplyOptions) -> Result<()>
             let action = match result.action {
                 ApplyAction::Created => "created",
                 ApplyAction::Configured => "configured",
+                ApplyAction::Unchanged => "unchanged",
                 ApplyAction::ServerSideApplied => "serverside-applied",
                 ApplyAction::Pruned => "pruned",
             };
@@ -854,6 +871,7 @@ async fn run_set_last_applied(
 
 async fn apply_resource(
     client: &ApiClient,
+    openapi: &OpenApiPatch,
     mapper: &mut RestMapper,
     value: &Value,
     query: &str,
@@ -887,6 +905,7 @@ async fn apply_resource(
 
     let (action, response) = if options.server_side {
         let response = server_side_apply(client, mapping, &json, query, options).await?;
+        apply_patcher::warn_if_deleting(&response);
         (ApplyAction::ServerSideApplied, response)
     } else if dry_run_is_client(options.dry_run.as_deref()) {
         // apply.go `applyOneObject`: the object is looked up, nothing is sent.
@@ -914,12 +933,20 @@ async fn apply_resource(
     } else {
         // last-applied-configuration annotation (client-side apply only).
         set_last_applied_annotation(&mut json);
-        let (action_str, response) =
-            crate::ops::apply_value(client, mapping, ns.as_deref(), &json, query).await?;
-        let action = if action_str == "created" {
-            ApplyAction::Created
-        } else {
-            ApplyAction::Configured
+        // `applyOneObject` and `Patcher` write under the client-side field
+        // manager; the server-side query already names one.
+        let mut query = query.to_string();
+        if let Some(param) = field_manager_param(&options.field_manager) {
+            query.push(if query.is_empty() { '?' } else { '&' });
+            query.push_str(&param);
+        }
+        let (applied, response) =
+            apply_patcher::apply_object(client, openapi, mapping, ns.as_deref(), &json, &query)
+                .await?;
+        let action = match applied {
+            Applied::Created => ApplyAction::Created,
+            Applied::Configured => ApplyAction::Configured,
+            Applied::Unchanged => ApplyAction::Unchanged,
         };
         (action, response)
     };

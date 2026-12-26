@@ -75,6 +75,10 @@ pub(crate) struct Field {
 pub(crate) struct Defs {
     defs: HashMap<String, Vec<Field>>,
     gvk: HashMap<String, String>,
+    /// Definitions read from a served OpenAPI document: a field is found by
+    /// its exact name only (meta.go `PatchMetaFromOpenAPIV3.traverse`, and
+    /// `kindItem.VisitKind` for v2).
+    exact: bool,
 }
 
 impl Defs {
@@ -107,6 +111,54 @@ impl Defs {
             }
         }
         out
+    }
+
+    /// Add the definition `name` of an OpenAPI schema and of the objects
+    /// declared inline in it.
+    fn add_openapi(&mut self, name: &str, schema: &Value, ref_prefix: &str) {
+        let mut fields = Vec::new();
+        let properties = schema.get("properties").and_then(Value::as_object);
+        for (field, sub) in properties.into_iter().flatten() {
+            // `parsePatchMetadata`: the extensions of the field's own schema,
+            // not of the one it refers to.
+            let extension = |key: &str| sub.get(key).and_then(Value::as_str).unwrap_or("");
+            fields.push(Field {
+                name: field.clone(),
+                // '#' cannot occur in a definition name.
+                ty: self.openapi_ty(&format!("{name}#{field}"), sub, ref_prefix),
+                meta: PatchMeta {
+                    strategies: extension("x-kubernetes-patch-strategy")
+                        .split(',')
+                        .map(str::to_string)
+                        .collect(),
+                    merge_key: extension("x-kubernetes-patch-merge-key").to_string(),
+                },
+            });
+        }
+        self.defs.insert(name.to_string(), fields);
+    }
+
+    /// The type of one OpenAPI schema; `resolve` (meta.go) reads through
+    /// `allOf[0]` and `$ref`.
+    fn openapi_ty(&mut self, name: &str, schema: &Value, ref_prefix: &str) -> Ty {
+        let schema = schema.pointer("/allOf/0").unwrap_or(schema);
+        if let Some(r) = schema.get("$ref").and_then(Value::as_str) {
+            return Ty::Struct(r.strip_prefix(ref_prefix).unwrap_or(r).to_string());
+        }
+        let type_name = schema.get("type").and_then(Value::as_str);
+        if type_name == Some("array") {
+            let items = schema.get("items").unwrap_or(&Value::Null);
+            return Ty::Slice(Box::new(self.openapi_ty(name, items, ref_prefix)));
+        }
+        if schema.get("properties").is_some() {
+            self.add_openapi(name, schema, ref_prefix);
+            return Ty::Struct(name.to_string());
+        }
+        match schema.get("additionalProperties") {
+            Some(values) => Ty::Map(Box::new(self.openapi_ty(name, values, ref_prefix))),
+            None if type_name == Some("object") => Ty::Map(Box::new(Ty::Prim(String::new()))),
+            None => Ty::Prim(type_name.unwrap_or_default().to_string()),
+        }
     }
 
     /// The definition name of a served kind.
@@ -216,6 +268,27 @@ impl PatchSchema {
         })
     }
 
+    /// The schema `root` of the definitions of a served OpenAPI document
+    /// (`PatchMetaFromOpenAPIV3`, `PatchMetaFromOpenAPI`). `ref_prefix` is
+    /// `#/components/schemas/` for v3 and `#/definitions/` for v2.
+    pub fn from_openapi(
+        definitions: &serde_json::Map<String, Value>,
+        root: &str,
+        ref_prefix: &str,
+    ) -> PatchSchema {
+        let mut defs = Defs {
+            exact: true,
+            ..Defs::default()
+        };
+        for (name, schema) in definitions {
+            defs.add_openapi(name, schema, ref_prefix);
+        }
+        PatchSchema {
+            defs: Arc::new(defs),
+            ty: Ty::Struct(root.to_string()),
+        }
+    }
+
     /// The schema named by the object's own `apiVersion`/`kind`.
     pub fn for_object(obj: &Value) -> Option<PatchSchema> {
         let api_version = obj.get("apiVersion")?.as_str()?;
@@ -289,6 +362,9 @@ impl PatchSchema {
         // fields.go:44-53: an exact name wins, else the first
         // case-insensitive match.
         let found = fields.iter().find(|f| f.name == key).or_else(|| {
+            if self.defs.exact {
+                return None;
+            }
             let k = key.to_lowercase();
             fields.iter().find(|f| f.name.to_lowercase() == k)
         });

@@ -7,13 +7,15 @@ use crate::stateful_set_revisions::{
     StatefulSetRevisions, STATEFUL_SET_REVISION_LABEL,
 };
 use crate::stateful_set_utils::{
-    get_ordinal, get_parent_name_and_ordinal, get_persistent_volume_claim_name, get_pod_name,
-    is_member_of, sort_ascending_ordinal_by, sort_descending_ordinal_by,
+    claim_retention_policy, get_ordinal, get_persistent_volume_claim_name, get_pod_name,
+    get_start_ordinal, has_stale_pod_ref, has_unexpected_controller, is_claim_owner_up_to_date,
+    is_member_of, pod_in_ordinal_range, sort_ascending_ordinal_by, sort_descending_ordinal_by,
+    update_claim_owner_ref_for_set_and_pod,
 };
 use anyhow::Result;
 use futures::StreamExt;
 use kubernetes_rs_common::resources::{
-    PersistentVolumeClaim, Pod, PodStatus, StatefulSet, StatefulSetStatus,
+    EventType, PersistentVolumeClaim, Pod, PodStatus, StatefulSet, StatefulSetStatus,
 };
 use kubernetes_rs_common::types::{
     label_selector_as_selector, ObjectMeta, OwnerReference, Phase, Selector, TypeMeta,
@@ -486,6 +488,18 @@ impl<S: Storage + 'static> StatefulSetController<S> {
             .filter(|p| p.metadata.deletion_timestamp.is_none())
             .count() as i32;
 
+        // `updateStatefulSet`: the pods in [start, end] are the replicas, the
+        // other members are condemned.
+        let start_ordinal = get_start_ordinal(statefulset);
+        let in_range_replicas = statefulset_pods
+            .iter()
+            .filter(|p| p.metadata.deletion_timestamp.is_none())
+            .filter(|p| pod_in_ordinal_range(statefulset, &p.metadata.name))
+            .count() as i32;
+        let has_condemned = statefulset_pods
+            .iter()
+            .any(|p| !pod_in_ordinal_range(statefulset, &p.metadata.name));
+
         debug!(
             "StatefulSet {}/{}: desired={}, current={}",
             namespace, name, desired_replicas, current_replicas
@@ -507,12 +521,17 @@ impl<S: Storage + 'static> StatefulSetController<S> {
             .and_then(|ru| ru.partition)
             .unwrap_or(0);
 
+        // `processReplica`'s claim invariants, then `fixPodClaim` over the
+        // condemned pods: a claim has its ownerReferences before its pod goes.
+        self.sync_claims(statefulset, &statefulset_pods, is_ordered_ready)
+            .await?;
+
         // Scale up or down
-        if current_replicas < desired_replicas {
+        if in_range_replicas < desired_replicas {
             // Scale up: create any missing pods in ordinal order.
             // During rolling updates, gaps can appear at any ordinal (not just at the end),
-            // so we check all ordinals 0..desired rather than current..desired.
-            for i in 0..desired_replicas {
+            // so we check every ordinal of the range.
+            for i in start_ordinal..start_ordinal.saturating_add(desired_replicas) {
                 let pod_name = get_pod_name(name, i);
                 let pod_key = build_key("pods", Some(namespace), &pod_name);
                 // `processReplica` (stateful_set_control.go): an existing pod
@@ -526,7 +545,7 @@ impl<S: Storage + 'static> StatefulSetController<S> {
                 }
                 // For OrderedReady policy, check that the previous pod is Ready before
                 // creating the next one. If it's not ready, halt scaling.
-                if is_ordered_ready && i > 0 {
+                if is_ordered_ready && i > start_ordinal {
                     let prev_pod_name = get_pod_name(name, i - 1);
                     let prev_pod_key = build_key("pods", Some(namespace), &prev_pod_name);
                     match self.storage.get::<Pod>(&prev_pod_key).await {
@@ -561,6 +580,12 @@ impl<S: Storage + 'static> StatefulSetController<S> {
                     }
                 }
 
+                // "If a pod has a stale PVC, no more work can be done this
+                // round."
+                if self.pod_claim_is_stale(statefulset, i, namespace).await? {
+                    break;
+                }
+
                 // Ensure PVCs exist for this ordinal before creating the pod
                 self.ensure_pvcs_for_ordinal(statefulset, i, namespace)
                     .await?;
@@ -572,14 +597,17 @@ impl<S: Storage + 'static> StatefulSetController<S> {
                 let strategy = statefulset.spec.update_strategy.as_ref();
                 let rolling_update = strategy.and_then(|s| s.rolling_update.as_ref());
                 let use_current = match rolling_update {
-                    Some(rolling_update) => i < rolling_update.partition.unwrap_or(0),
+                    Some(rolling_update) => {
+                        i - start_ordinal < rolling_update.partition.unwrap_or(0)
+                    }
                     None => {
                         strategy.and_then(|s| s.strategy_type.as_deref()) == Some("RollingUpdate")
-                            && i < statefulset
-                                .status
-                                .as_ref()
-                                .and_then(|s| s.current_replicas)
-                                .unwrap_or(0)
+                            && i - start_ordinal
+                                < statefulset
+                                    .status
+                                    .as_ref()
+                                    .and_then(|s| s.current_replicas)
+                                    .unwrap_or(0)
                     }
                 };
                 let (set, revision) = if use_current {
@@ -589,10 +617,15 @@ impl<S: Storage + 'static> StatefulSetController<S> {
                 };
                 self.create_pod(set, i, namespace, revision).await?;
                 info!("Created pod {}-{}", name, i);
+                // "Set PVC policy as much as is possible at this point."
+                let pod_key = build_key("pods", Some(namespace), &pod_name);
+                let pod: Pod = self.storage.get(&pod_key).await?;
+                self.update_pod_claims_for_retention_policy(statefulset, &pod)
+                    .await?;
             }
-        } else if current_replicas > desired_replicas {
+        } else if has_condemned {
             // Scale down following K8s processCondemned() logic:
-            // Pods with ordinal >= desired_replicas are "condemned" (to be deleted).
+            // Pods outside the ordinal range are "condemned" (to be deleted).
             // Process them in REVERSE ordinal order (highest first).
             // For OrderedReady policy, enforce:
             //   - If any pod is terminating, BLOCK (wait for it)
@@ -629,10 +662,10 @@ impl<S: Storage + 'static> StatefulSetController<S> {
                 None
             };
 
-            // Process condemned pods (ordinal >= desired_replicas) in reverse order
+            // Process condemned pods in reverse ordinal order
             let mut condemned: Vec<&Pod> = statefulset_pods
                 .iter()
-                .filter(|p| get_ordinal(&p.metadata.name) >= desired_replicas)
+                .filter(|p| !pod_in_ordinal_range(statefulset, &p.metadata.name))
                 .collect();
             sort_descending_ordinal_by(&mut condemned, |p| &p.metadata.name);
 
@@ -718,14 +751,6 @@ impl<S: Storage + 'static> StatefulSetController<S> {
             }
         }
 
-        // PVC retention policy: when `whenScaled=Delete`, garbage-collect PVCs
-        // whose ordinal is beyond the desired replica count. K8s creates a PVC
-        // per ordinal from `volumeClaimTemplates`; on scale-down those PVCs
-        // become orphaned and must be reclaimed (default policy is `Retain`).
-        // See: pkg/controller/statefulset/stateful_set_control.go (PVC GC).
-        self.gc_scaled_down_pvcs(statefulset, namespace, desired_replicas)
-            .await?;
-
         // Rolling update: if replica count matches but pods have old revision, delete one at a time.
         // The controller will recreate them with the new template on the next reconcile.
         // Skip if updateStrategy is OnDelete (user must manually delete pods to trigger update).
@@ -757,8 +782,10 @@ impl<S: Storage + 'static> StatefulSetController<S> {
             for pod in statefulset_pods.iter().rev() {
                 let ordinal = get_ordinal(&pod.metadata.name);
 
-                // Only update pods with ordinal >= partition
-                if ordinal < partition {
+                // Only replicas from `start + partition` up are updated.
+                if !pod_in_ordinal_range(statefulset, &pod.metadata.name)
+                    || ordinal - start_ordinal < partition
+                {
                     continue;
                 }
 
@@ -1240,22 +1267,23 @@ impl<S: Storage + 'static> StatefulSetController<S> {
                     ObjectMeta::new(&pvc_name).with_namespace(namespace.to_string());
 
                 // Copy labels and annotations from template metadata
-                if let Some(ref tmpl_labels) = template.metadata.labels {
-                    pvc_metadata.labels = Some(tmpl_labels.clone());
+                // `getPersistentVolumeClaims`: plus the selector's labels, and
+                // no owner (the retention policy decides that).
+                pvc_metadata.labels = template.metadata.labels.clone();
+                if let Some(match_labels) = statefulset
+                    .spec
+                    .selector
+                    .as_ref()
+                    .and_then(|s| s.match_labels.clone())
+                {
+                    pvc_metadata
+                        .labels
+                        .get_or_insert_with(Default::default)
+                        .extend(match_labels);
                 }
                 if let Some(ref tmpl_annotations) = template.metadata.annotations {
                     pvc_metadata.annotations = Some(tmpl_annotations.clone());
                 }
-
-                // Set owner reference to the StatefulSet
-                pvc_metadata.owner_references = Some(vec![OwnerReference {
-                    api_version: "apps/v1".to_string(),
-                    kind: "StatefulSet".to_string(),
-                    name: statefulset.metadata.name.clone(),
-                    uid: statefulset.metadata.uid.clone(),
-                    controller: Some(true),
-                    block_owner_deletion: Some(true),
-                }]);
 
                 // Apply DefaultStorageClass defaulting. The api-server runs this
                 // admission on PVCs created via the REST handler, but the
@@ -1319,80 +1347,149 @@ impl<S: Storage + 'static> StatefulSetController<S> {
         Err(anyhow::anyhow!(error))
     }
 
-    /// Delete PVCs for ordinals at or above `desired_replicas` when the
-    /// StatefulSet's `persistentVolumeClaimRetentionPolicy.whenScaled` is
-    /// `Delete`. PVCs are matched via the `<template>-<statefulset>-<ordinal>`
-    /// naming scheme used in `ensure_pvcs_for_ordinal`. Other policies
-    /// (`Retain`, unset) leave the PVCs in place.
-    async fn gc_scaled_down_pvcs(
+    /// The claims of the pod named `pod_name`, in template order; a claim that
+    /// does not exist yet is left out.
+    async fn pod_claims(
         &self,
-        statefulset: &StatefulSet,
+        set: &StatefulSet,
+        pod_name: &str,
         namespace: &str,
-        desired_replicas: i32,
-    ) -> Result<()> {
-        let when_scaled = statefulset
-            .spec
-            .persistent_volume_claim_retention_policy
-            .as_ref()
-            .and_then(|p| p.when_scaled.as_deref());
-        if when_scaled != Some("Delete") {
-            return Ok(());
-        }
-        let Some(templates) = statefulset.spec.volume_claim_templates.as_ref() else {
-            return Ok(());
-        };
-        if templates.is_empty() {
-            return Ok(());
-        }
-
-        let ss_name = &statefulset.metadata.name;
-        let ss_uid = &statefulset.metadata.uid;
-        let pvc_prefix = format!("/registry/persistentvolumeclaims/{}/", namespace);
-        let pvcs: Vec<PersistentVolumeClaim> =
-            self.storage.list(&pvc_prefix).await.unwrap_or_default();
-
-        for pvc in pvcs {
-            // A claim of this set is named by `getPersistentVolumeClaimName`:
-            // "<template>-<pod name>" for a member pod of the set.
-            let pvc_name = &pvc.metadata.name;
-            let Some(ordinal) = templates.iter().find_map(|t| {
-                let pod_name = pvc_name.strip_prefix(&format!("{}-", t.metadata.name))?;
-                let (parent, ordinal) = get_parent_name_and_ordinal(pod_name);
-                (parent == *ss_name && ordinal >= 0).then_some(ordinal)
-            }) else {
-                continue;
-            };
-            // Defensive: only delete PVCs we actually own. The ownerRef is set
-            // in ensure_pvcs_for_ordinal — if it points at this StatefulSet's
-            // UID we're clear to reclaim it. Skip otherwise to avoid stomping
-            // on a PVC the user adopted manually.
-            let owned = pvc
-                .metadata
-                .owner_references
-                .as_ref()
-                .map(|refs| refs.iter().any(|r| &r.uid == ss_uid))
-                .unwrap_or(false);
-            if !owned {
-                continue;
-            }
-            if ordinal < desired_replicas {
-                continue;
-            }
-
-            let key = build_key("persistentvolumeclaims", Some(namespace), pvc_name);
-            match self.storage.delete(&key).await {
-                Ok(_) => info!(
-                    "PVC retention (whenScaled=Delete): deleted PVC {} for StatefulSet {}/{}",
-                    pvc_name, namespace, ss_name
-                ),
+    ) -> Result<Vec<PersistentVolumeClaim>> {
+        let mut claims = Vec::new();
+        for template in set.spec.volume_claim_templates.iter().flatten() {
+            let claim_name = get_persistent_volume_claim_name(
+                &set.metadata.name,
+                &template.metadata.name,
+                get_ordinal(pod_name),
+            );
+            let key = build_key("persistentvolumeclaims", Some(namespace), &claim_name);
+            match self.storage.get::<PersistentVolumeClaim>(&key).await {
+                Ok(claim) => claims.push(claim),
                 Err(kubernetes_rs_common::Error::NotFound(_)) => {}
                 Err(e) => {
-                    warn!(
-                        "PVC retention: failed to delete PVC {} for {}/{}: {}",
-                        pvc_name, namespace, ss_name, e
-                    );
+                    return Err(anyhow::anyhow!(
+                        "Could not retrieve claim {claim_name} for {pod_name} when checking PVC \
+                         deletion policy: {e}"
+                    ))
                 }
             }
+        }
+        Ok(claims)
+    }
+
+    /// `PodClaimIsStale`, for the pod about to be created: under
+    /// `whenScaled=Delete` a claim still owned by an earlier pod of that name
+    /// is about to be collected. The new pod has no UID yet, so any reference
+    /// to its name is stale.
+    async fn pod_claim_is_stale(
+        &self,
+        set: &StatefulSet,
+        ordinal: i32,
+        namespace: &str,
+    ) -> Result<bool> {
+        if !claim_retention_policy(set).1 {
+            return Ok(false);
+        }
+        let mut pod = ObjectMeta::new(get_pod_name(&set.metadata.name, ordinal));
+        pod.uid = String::new();
+        let claims = self.pod_claims(set, &pod.name, namespace).await?;
+        Ok(claims.iter().any(|claim| has_stale_pod_ref(claim, &pod)))
+    }
+
+    /// `UpdatePodClaimForRetentionPolicy`, writing only the claims that
+    /// `isClaimOwnerUpToDate` rejects.
+    async fn update_pod_claims_for_retention_policy(
+        &self,
+        set: &StatefulSet,
+        pod: &Pod,
+    ) -> Result<()> {
+        let namespace = set.metadata.namespace.as_deref().unwrap_or_default();
+        let in_range = pod_in_ordinal_range(set, &pod.metadata.name);
+        let result: Result<()> = async {
+            for mut claim in self.pod_claims(set, &pod.metadata.name, namespace).await? {
+                let claim_name = claim.metadata.name.clone();
+                if has_unexpected_controller(&claim, set, pod) {
+                    let message = format!(
+                        "PersistentVolumeClaim {claim_name} has a conflicting OwnerReference \
+                         that acts as a manging controller, the retention policy is ignored for \
+                         this claim"
+                    );
+                    self.record_set_event(
+                        set,
+                        EventType::Warning,
+                        "ConflictingController",
+                        &message,
+                    )
+                    .await;
+                }
+                if is_claim_owner_up_to_date(&claim, set, pod, in_range) {
+                    continue;
+                }
+                update_claim_owner_ref_for_set_and_pod(&mut claim, set, pod, in_range);
+                let key = build_key("persistentvolumeclaims", Some(namespace), &claim_name);
+                self.storage.update(&key, &claim).await.map_err(|e| {
+                    anyhow::anyhow!(
+                        "could not update claim {claim_name} for delete policy ownerRefs: {e}"
+                    )
+                })?;
+            }
+            Ok(())
+        }
+        .await;
+        if let Err(e) = &result {
+            self.record_pod_event("Update", set, &pod.metadata.name, Some(&e.to_string()))
+                .await;
+        }
+        result
+    }
+
+    /// The claim half of `processReplica` for the pods that exist, then
+    /// `fixPodClaim` for the condemned ones (stateful_set_control.go). Under
+    /// monotonic management the first unhealthy replica ends the walk, as
+    /// upstream's does, before any condemned pod.
+    async fn sync_claims(&self, set: &StatefulSet, pods: &[Pod], monotonic: bool) -> Result<()> {
+        if set
+            .spec
+            .volume_claim_templates
+            .as_ref()
+            .is_none_or(|t| t.is_empty())
+        {
+            return Ok(());
+        }
+        let namespace = set.metadata.namespace.as_deref().unwrap_or_default();
+        let (replicas, condemned): (Vec<&Pod>, Vec<&Pod>) = pods
+            .iter()
+            .partition(|p| pod_in_ordinal_range(set, &p.metadata.name));
+        let min_ready_seconds = set.spec.min_ready_seconds.unwrap_or(0);
+        for (ordinal, pod) in (get_start_ordinal(set)..).zip(replicas) {
+            let pending = matches!(
+                pod.status.as_ref().and_then(|s| s.phase.as_ref()),
+                None | Some(Phase::Pending)
+            );
+            if pending {
+                // `createMissingPersistentVolumeClaims`.
+                self.ensure_pvcs_for_ordinal(set, get_ordinal(&pod.metadata.name), namespace)
+                    .await?;
+                self.update_pod_claims_for_retention_policy(set, pod)
+                    .await?;
+            }
+            if monotonic
+                && (get_ordinal(&pod.metadata.name) != ordinal
+                    || pod.metadata.deletion_timestamp.is_some()
+                    || !matches!(
+                        pod.status.as_ref().and_then(|s| s.phase.as_ref()),
+                        Some(Phase::Running)
+                    )
+                    || !Self::is_pod_available(pod, min_ready_seconds))
+            {
+                return Ok(());
+            }
+            self.update_pod_claims_for_retention_policy(set, pod)
+                .await?;
+        }
+        for pod in condemned {
+            self.update_pod_claims_for_retention_policy(set, pod)
+                .await?;
         }
         Ok(())
     }

@@ -384,11 +384,12 @@ async fn statefulset_pvc_retention_retain_on_scale_down() {
     assert_eq!(final_pods.len(), 1, "Only 1 pod remains after scale down");
 }
 
-/// StatefulSet with PVC retention policy Delete should remove PVCs on scale down
+/// StatefulSet with PVC retention policy Delete hands the claims of removed
+/// ordinals to the garbage collector
 ///
 /// Upstream: k8s.io/kubernetes/test/e2e/apps/statefulset.go
-/// Tests WhenPVCRetentionPolicyOnScaleDown is set to Delete, PVCs are removed
-/// when reducing replica count.
+/// Tests WhenPVCRetentionPolicyOnScaleDown is set to Delete, the claims of
+/// removed ordinals are owned by their pods when reducing replica count.
 #[tokio::test]
 async fn statefulset_pvc_retention_delete_on_scale_down() {
     let storage = setup_test().await;
@@ -461,18 +462,29 @@ async fn statefulset_pvc_retention_delete_on_scale_down() {
         simulate_kubelet_cleanup(&storage, ns).await;
     }
 
-    // With Delete policy, only 1 PVC should remain
+    // Each removed ordinal's claim is owned by its (gone) pod; the one that
+    // stays is owned by the set
     let final_pvcs: Vec<PersistentVolumeClaim> = storage
         .list("/registry/persistentvolumeclaims/default/")
         .await
         .unwrap();
 
-    assert_eq!(
-        final_pvcs.len(),
-        1,
-        "Delete policy removes PVCs on scale down"
-    );
-    assert_eq!(final_pvcs[0].metadata.name, "data-delete-pvc-0");
+    assert_eq!(final_pvcs.len(), 3);
+    for pvc in &final_pvcs {
+        let owners: Vec<&str> = pvc
+            .metadata
+            .owner_references
+            .iter()
+            .flatten()
+            .map(|r| r.kind.as_str())
+            .collect();
+        let want = if pvc.metadata.name == "data-delete-pvc-0" {
+            "StatefulSet"
+        } else {
+            "Pod"
+        };
+        assert_eq!(owners, [want], "{}", pvc.metadata.name);
+    }
 
     let final_pods: Vec<Pod> = storage.list("/registry/pods/default/").await.unwrap();
     assert_eq!(final_pods.len(), 1);
@@ -955,21 +967,12 @@ async fn statefulset_with_pvc_creates_per_ordinal_claims_and_mounts() {
     assert_eq!(pvcs[0].metadata.name, "data-pvc-mount-0");
     assert_eq!(pvcs[1].metadata.name, "data-pvc-mount-1");
 
-    // Each PVC must carry an ownerReference back to the StatefulSet so the
-    // garbage collector cascades on delete and the retention policy applies.
-    let ss_uid = ss.metadata.uid.clone();
+    // Under the default Retain policy a claim has no owner, so deleting the
+    // StatefulSet leaves it.
     for pvc in &pvcs {
-        let refs = pvc
-            .metadata
-            .owner_references
-            .as_ref()
-            .expect("PVC must have ownerReferences");
-        let owned = refs
-            .iter()
-            .any(|r| r.uid == ss_uid && r.kind == "StatefulSet");
         assert!(
-            owned,
-            "PVC {} must be owned by StatefulSet",
+            pvc.metadata.owner_references.is_none(),
+            "PVC {} must have no owner",
             pvc.metadata.name
         );
     }

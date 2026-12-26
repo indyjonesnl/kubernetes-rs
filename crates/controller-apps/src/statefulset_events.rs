@@ -9,7 +9,7 @@ use tracing::warn;
 impl<S: Storage + 'static> StatefulSetController<S> {
     /// A failure to record is logged and dropped: it must not mask the sync
     /// outcome.
-    async fn record_set_event(
+    pub(crate) async fn record_set_event(
         &self,
         set: &StatefulSet,
         event_type: EventType,

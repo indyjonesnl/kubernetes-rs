@@ -949,6 +949,8 @@ pub struct Kubelet {
     /// One admission at a time (`HandlePodAdditions`).
     admission_lock: tokio::sync::Mutex<()>,
     admission_metrics: crate::admission_metrics::AdmissionMetrics,
+    /// `kubeDeps.PodStartupLatencyTracker`.
+    pub startup_latency: Arc<crate::pod_startup_latency_tracker::PodStartupLatencyTracker>,
     /// `Kubelet.nodeIPs` (kubelet.go:1450): the parsed `--node-ip`, threaded
     /// from `RunKubelet` -> `createAndInitKubelet` -> `NewMainKubelet`
     /// (server.go:1216-1240, kubelet.go:428, 637).
@@ -1506,6 +1508,8 @@ impl Kubelet {
         // Shared with the runtime so it can translate a mirror pod's UID to the
         // static pod's (`podManager.TranslatePodUID`).
         let static_pods: Arc<Mutex<HashMap<String, Pod>>> = Arc::new(Mutex::new(HashMap::new()));
+        let startup_latency =
+            Arc::new(crate::pod_startup_latency_tracker::PodStartupLatencyTracker::default());
         let runtime = CriContainerRuntime::connect(&socket, log_root)
             .await
             .map_err(|e| anyhow::anyhow!("connecting to CRI runtime at {socket}: {e}"))?
@@ -1514,6 +1518,7 @@ impl Kubelet {
                 crate::swap_util::is_cgroup2_unified_mode(),
             ))
             .with_static_pods(static_pods.clone())
+            .with_pull_time_recorder(startup_latency.clone())
             .with_volumes(volumes)
             .with_userns_manager(userns_manager)
             .with_event_recorder(storage.clone())
@@ -1667,6 +1672,7 @@ impl Kubelet {
             rejected_pods: Default::default(),
             admission_lock: Default::default(),
             admission_metrics: Default::default(),
+            startup_latency,
             node_ips,
             external_cloud_provider,
             node_labels: HashMap::new(),
@@ -2753,6 +2759,7 @@ impl Kubelet {
         let watch_pod_cache = self.pod_cache.clone();
         let watch_cert_manager = self.pod_certificate_manager.clone();
         let watch_pod_states = self.pod_states.clone();
+        let watch_startup_latency = self.startup_latency.clone();
         let watch_grace_periods = self.grace_periods.clone();
         tokio::spawn(async move {
             let prefix = build_prefix("pods", None);
@@ -2769,12 +2776,14 @@ impl Kubelet {
                                     // Typed parse first: one pass yields both the nodeName
                                     // check and the pod the pod manager keeps.
                                     if let Ok(typed) = serde_json::from_str::<Pod>(&value) {
-                                        let on_node = typed
-                                            .spec
-                                            .as_ref()
-                                            .and_then(|s| s.node_name.as_deref())
-                                            == Some(node_name.as_str());
-                                        if on_node {
+                                        // Also the node filter of the source, and
+                                        // `startupSLIObserver.ObservedPodOnWatch`
+                                        // (config/config.go:249-251).
+                                        if watch_startup_latency.observe_api_source_pod(
+                                            &typed,
+                                            &node_name,
+                                            chrono::Utc::now(),
+                                        ) {
                                             // The pod manager first: a sync
                                             // that starts after the request
                                             // reads the new pod from it.
@@ -2814,6 +2823,7 @@ impl Kubelet {
                                                 .pointer("/metadata/uid")
                                                 .and_then(|v| v.as_str())
                                             {
+                                                watch_startup_latency.delete_pod_startup_state(uid);
                                                 watch_pod_cache.handle_pod_remove(
                                                     uid,
                                                     watch_cert_manager.as_ref(),
@@ -5373,7 +5383,7 @@ impl Kubelet {
                     replace_kubelet_conditions(&original, status);
                 }
                 if !pod_status_equal(&original, &p) {
-                    let _ = self.storage.update_status(&key, &p).await;
+                    let _ = self.update_status(&key, &p).await;
                 }
             }
         }
@@ -5466,7 +5476,7 @@ impl Kubelet {
                             },
                         ));
                         self.apply_host_ips_to_pod(&mut failed_pod).await;
-                        let _ = self.storage.update_status(&key, &failed_pod).await;
+                        let _ = self.update_status(&key, &failed_pod).await;
                         // The same kill as for any pod that finished on its
                         // own: the dead containers stay for their logs.
                         let grace = self.grace_periods.effective(pod, None);
@@ -5682,7 +5692,7 @@ impl Kubelet {
                 self.init_failure_status(&p, init_statuses, Phase::Pending, Some(qos))
                     .await,
             );
-            let _ = self.storage.update_status(&key, &p).await;
+            let _ = self.update_status(&key, &p).await;
         }
         Ok(())
     }
@@ -5751,7 +5761,7 @@ impl Kubelet {
         let key = build_key("pods", Some(namespace), pod_name);
         if let Ok(mut p) = self.storage.get::<Pod>(&key).await {
             self.init_start_pending_status(&mut p, init_statuses).await;
-            let _ = self.storage.update_status(&key, &p).await;
+            let _ = self.update_status(&key, &p).await;
         }
         Ok(())
     }
@@ -5799,7 +5809,7 @@ impl Kubelet {
                         self.init_failure_status(&p, init_statuses, Phase::Failed, Some(qos))
                             .await,
                     );
-                    let _ = self.storage.update_status(&key, &p).await;
+                    let _ = self.update_status(&key, &p).await;
                 } else if has_startup_gated_sidecar(&p) {
                     self.sync_starting_sidecar(&key, p).await;
                 }
@@ -5880,7 +5890,7 @@ impl Kubelet {
                 p.status = Some(self.volume_wait_pod_status(&p, container_statuses));
                 self.apply_host_ips_to_pod(&mut p).await;
                 if !pod_status_equal(&original, &p) {
-                    let _ = self.storage.update_status(&key, &p).await;
+                    let _ = self.update_status(&key, &p).await;
                 }
             }
             return Ok(());
@@ -5953,7 +5963,7 @@ impl Kubelet {
             ));
             self.apply_host_ips_to_pod(&mut new_pod).await;
 
-            if let Err(e) = self.storage.update_status(&key, &new_pod).await {
+            if let Err(e) = self.update_status(&key, &new_pod).await {
                 warn!(
                     "Failed to update pod {}/{} status to container error: {}, retrying",
                     namespace, pod_name, e
@@ -5961,7 +5971,7 @@ impl Kubelet {
                 // CAS retry — re-read and apply status
                 if let Ok(mut retry_pod) = self.storage.get::<Pod>(&key).await {
                     retry_pod.status = new_pod.status.clone();
-                    let _ = self.storage.update_status(&key, &retry_pod).await;
+                    let _ = self.update_status(&key, &retry_pod).await;
                 }
             }
         } else {
@@ -6027,7 +6037,7 @@ impl Kubelet {
                 .await;
             }
 
-            if let Err(e) = self.storage.update_status(&key, &new_pod).await {
+            if let Err(e) = self.update_status(&key, &new_pod).await {
                 warn!(
                     "Failed to update pod {}/{} status after start error: {}",
                     namespace, pod_name, e
@@ -6141,7 +6151,7 @@ impl Kubelet {
         ));
         self.apply_host_ips_to_pod(&mut new_pod).await;
 
-        if let Err(e) = self.storage.update_status(&key, &new_pod).await {
+        if let Err(e) = self.update_status(&key, &new_pod).await {
             // Retry with fresh read on conflict (K8s pattern)
             if crate::lifecycle::is_status_write_conflict(&e) {
                 if let Some(fresh_pod) =
@@ -6184,7 +6194,7 @@ impl Kubelet {
                     }
                     retry_pod.status = Some(self.generate_api_pod_status(&retry_pod, input));
                     self.apply_host_ips_to_pod(&mut retry_pod).await;
-                    if let Err(e2) = self.storage.update_status(&key, &retry_pod).await {
+                    if let Err(e2) = self.update_status(&key, &retry_pod).await {
                         warn!(
                             "Failed to update pod {}/{} status to Running after retry: {}",
                             namespace, pod_name, e2
@@ -6315,7 +6325,7 @@ impl Kubelet {
 
             // Use non-fatal update: if the write fails (e.g., concurrency conflict),
             // the next sync will retry via the Pending+is_running path.
-            if let Err(e) = self.storage.update_status(&key, &new_pod).await {
+            if let Err(e) = self.update_status(&key, &new_pod).await {
                 warn!(
                     "Failed to update pod {}/{} to Running (will retry): {}",
                     namespace, pod_name, e
@@ -6672,7 +6682,7 @@ impl Kubelet {
                 return Ok(());
             }
 
-            if let Err(e) = self.storage.update_status(&key, &new_pod).await {
+            if let Err(e) = self.update_status(&key, &new_pod).await {
                 // CAS conflict — re-read and retry once
                 debug!("Pod status update CAS conflict, retrying: {}", e);
                 if let Ok(mut fresh_pod) = self.storage.get::<Pod>(&key).await {
@@ -6700,7 +6710,7 @@ impl Kubelet {
                             }
                         }
                     }
-                    if let Err(e2) = self.storage.update_status(&key, &fresh_pod).await {
+                    if let Err(e2) = self.update_status(&key, &fresh_pod).await {
                         warn!("Failed to update pod status after retry: {}", e2);
                     }
                 }
@@ -6786,7 +6796,7 @@ impl Kubelet {
                         if let Some(ref mut status) = p.status {
                             status.ephemeral_container_statuses = ec_statuses;
                         }
-                        let _ = self.storage.update_status(&key, &p).await;
+                        let _ = self.update_status(&key, &p).await;
                     }
                 }
             }
@@ -7198,7 +7208,7 @@ impl Kubelet {
                         s.init_container_statuses = init_statuses;
                     }
                 }
-                let _ = self.storage.update_status(&key, &fresh_pod).await;
+                let _ = self.update_status(&key, &fresh_pod).await;
             }
         }
     }
@@ -7343,9 +7353,18 @@ impl Kubelet {
         }
         fresh.status = Some(self.generate_api_pod_status(&fresh, input));
         if !pod_status_equal(&original, &fresh) {
-            self.storage.update_status(&key, &fresh).await?;
+            self.update_status(&key, &fresh).await?;
         }
         Ok(())
+    }
+
+    /// A pod status write. `statusManager.syncPod` tells the startup latency
+    /// tracker about each one the apiserver accepted
+    /// (status/status_manager.go:1077).
+    async fn update_status(&self, key: &str, pod: &Pod) -> kubernetes_rs_common::Result<Pod> {
+        let updated = self.storage.update_status(key, pod).await?;
+        self.startup_latency.record_status_updated(&updated);
+        Ok(updated)
     }
 
     /// Record one more failed terminal finalize for `key` (the object is still
@@ -7583,7 +7602,7 @@ impl Kubelet {
             status.conditions = Some(conditions);
             pod.status = Some(status);
         }
-        let _ = self.storage.update_status(key, &pod).await;
+        let _ = self.update_status(key, &pod).await;
     }
 
     /// Init-container start-path status write: the `Phase::Pending` status
@@ -7874,7 +7893,7 @@ impl Kubelet {
 
         // Gate the write so a no-op call doesn't emit a MODIFIED watch event.
         if !pod_status_equal(&original, &new_pod) {
-            self.storage.update_status(&key, &new_pod).await?;
+            self.update_status(&key, &new_pod).await?;
         }
 
         Ok(())
@@ -8033,7 +8052,7 @@ impl Kubelet {
         // a host-IP-only delta still lands the status.
         self.apply_host_ips_to_pod(&mut p).await;
         if !pod_status_equal(&original, &p) {
-            let _ = self.storage.update_status(&key, &p).await;
+            let _ = self.update_status(&key, &p).await;
         }
     }
 
@@ -8513,7 +8532,7 @@ impl Kubelet {
         let original = p.clone();
         p.status = Some(crate::pod_status::rejected_pod_status(&p, reason, message));
         if !pod_status_equal(&original, &p) {
-            let _ = self.storage.update_status(&key, &p).await;
+            let _ = self.update_status(&key, &p).await;
         }
     }
 

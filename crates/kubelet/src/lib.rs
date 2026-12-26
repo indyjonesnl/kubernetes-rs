@@ -25,6 +25,7 @@ pub mod pluginmanager;
 pub mod pod_conditions;
 pub mod pod_features;
 pub mod pod_phase;
+pub mod pod_startup_latency_tracker;
 pub mod pod_status;
 pub mod podresources;
 pub mod poll;

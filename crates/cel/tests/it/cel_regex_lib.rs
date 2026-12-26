@@ -6,7 +6,7 @@
 use kubernetes_rs_cel::cel::{CELContext, CELEvaluator};
 use kubernetes_rs_cel::cel_checker_shadow::{compile_rule, RuleCompilation, SelfScope};
 use kubernetes_rs_cel::cel_env::ExpectedOutput;
-use kubernetes_rs_cel::cel_regex::program_failure;
+use kubernetes_rs_cel::cel_regex::{literal_failure, program_failure};
 use kubernetes_rs_cel::cel_schema_types::schema_decl_type;
 use kubernetes_rs_cel::cel_versions::{EnvSet, EnvType};
 use kubernetes_rs_common::feature_gates::Version;
@@ -303,5 +303,29 @@ fn case_folding_follows_unicode_15() {
         "'ABC'.find('(?i)abc') == 'ABC'",
     ] {
         assert_eq!(eval(expr), Ok(true), "{expr}");
+    }
+}
+
+/// The literal validators run with the check, before the program is built.
+#[test]
+fn invalid_literals_fail_the_compilation() {
+    for (expr, function) in [
+        ("duration('1x') == duration('1s')", "duration"),
+        ("[1].all(x, timestamp('nope') == timestamp(x))", "timestamp"),
+        ("'a'.matches('(')", "matches"),
+    ] {
+        let got = literal_failure(expr).unwrap_or_default();
+        assert!(
+            got.starts_with("compilation failed: ERROR: <input>:1:")
+                && got.contains(&format!("invalid {function} argument")),
+            "{expr}: {got}"
+        );
+    }
+    for expr in [
+        "duration('1h') > duration('1s')",
+        "duration(object.d) > duration('1s')",
+        "'a'.matches('a+')",
+    ] {
+        assert_eq!(literal_failure(expr), None, "{expr}");
     }
 }

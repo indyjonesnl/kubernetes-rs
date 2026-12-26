@@ -84,6 +84,17 @@ mod preexisting_expression_tests {
         assert!(errors(&other, Some(&c)).contains("undeclared reference to 'semver'"));
     }
 
+    /// The literal validators run with the check, before the output type.
+    #[test]
+    fn match_condition_invalid_literal_precedes_the_output_type() {
+        let got = errors(&config("duration('1x')"), None);
+        assert!(
+            got.contains("compilation failed: ERROR: <input>:1:10: invalid duration argument")
+                && !got.contains("must evaluate to"),
+            "{got}"
+        );
+    }
+
     /// `CompileCELExpression` type-checks and requires the exact output type
     /// `bool` (compile.go:166-203; `dyn` does not match) (#3277).
     #[test]

@@ -603,6 +603,11 @@ pub fn validate_selector_slice_in(
                     // `envset.Env(envType)` omits it (`compile.go:166`).
                     errs.push(Error::invalid(&expr_path, cel.expression.clone(), detail));
                 } else if let Some(detail) =
+                    kubernetes_rs_cel::cel_regex::literal_failure(&cel.expression)
+                {
+                    // Part of the check (`environment/base.go:105-112`).
+                    errs.push(Error::invalid(&expr_path, cel.expression.clone(), detail));
+                } else if let Some(detail) =
                     kubernetes_rs_cel::cel_regex::program_failure(&cel.expression)
                 {
                     // `env.Program` (compile.go:187-194), an internal error.

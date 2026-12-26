@@ -73,6 +73,24 @@ mod tests {
     }
 
     /// Port of `CEL-cost` (validation_resourceclaim_test.go:610).
+    /// The literal validators are part of the check, so an invalid value and
+    /// not the internal error of `env.Program`.
+    #[test]
+    fn selector_invalid_literal_is_an_invalid_value() {
+        for (expression, function) in [
+            ("duration('1x') == duration('1s')", "duration"),
+            ("device.driver.matches('(')", "matches"),
+        ] {
+            let e = selector_errs(expression);
+            assert!(
+                e.iter().any(|m| m.contains("Invalid value")
+                    && m.contains(&format!("invalid {function} argument"))),
+                "{e:?}"
+            );
+            assert!(!e.iter().any(|m| m.contains("Internal error")), "{e:?}");
+        }
+    }
+
     #[test]
     fn selector_exceeding_cost_limit_is_forbidden() {
         let e = selector_errs(

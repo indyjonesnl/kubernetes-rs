@@ -168,7 +168,7 @@ type LabelSet = HashMap<String, String>;
 /// Port of `endpointsliceutil.PodProjectionKey`
 /// (`staging/src/k8s.io/endpointslice/util/controller_utils.go:48-53`): all pod
 /// information needed to find the services that may need an update.
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 pub struct PodProjectionKey {
     pub namespace: String,
     /// The pod's current labels.

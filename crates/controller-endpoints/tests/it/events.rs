@@ -22,6 +22,8 @@ pub(crate) enum Fail {
 pub(crate) struct FailingStorage {
     pub(crate) inner: MemoryStorage,
     pub(crate) fail: std::sync::Mutex<Option<Fail>>,
+    /// No watch delivers an event.
+    pub(crate) silent_watch: bool,
 }
 
 impl FailingStorage {
@@ -101,6 +103,9 @@ impl Storage for FailingStorage {
         &self,
         prefix: &str,
     ) -> kubernetes_rs_common::Result<kubernetes_rs_storage::WatchStream> {
+        if self.silent_watch {
+            return Ok(Box::pin(futures::stream::pending()));
+        }
         self.inner.watch(prefix).await
     }
 
@@ -125,6 +130,7 @@ pub(crate) fn storage(fail: Option<Fail>) -> Arc<FailingStorage> {
     Arc::new(FailingStorage {
         inner: MemoryStorage::new(),
         fail: std::sync::Mutex::new(fail),
+        silent_watch: false,
     })
 }
 

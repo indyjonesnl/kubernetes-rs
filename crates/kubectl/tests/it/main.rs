@@ -74,6 +74,7 @@ mod create_filename;
 mod create_generator_flags;
 mod create_job_from;
 mod create_namespace_enforcement;
+mod create_role;
 mod create_server_errors;
 mod create_service_clusterip;
 mod create_subcommand_flags;

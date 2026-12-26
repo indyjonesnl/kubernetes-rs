@@ -74,10 +74,10 @@ pub enum CreateCommands {
         #[arg(long)]
         resource_name: Vec<String>,
         /// Non-resource URLs to include in the rule
-        #[arg(long)]
+        #[arg(long, value_delimiter = ',')]
         non_resource_url: Vec<String>,
         /// Aggregation rule label selectors (key=value)
-        #[arg(long)]
+        #[arg(long, value_delimiter = ',')]
         aggregation_rule: Vec<String>,
         #[command(flatten)]
         flags: CreateFlags,

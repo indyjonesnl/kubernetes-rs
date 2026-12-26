@@ -22,7 +22,16 @@ mod tests {
     fn test_build_cluster_role_basic() {
         let verbs = vec!["get".to_string(), "list".to_string()];
         let resources = vec!["pods".to_string()];
-        let result = build_cluster_role("test-cr", &verbs, &resources, &[], &[], &[]).unwrap();
+        let result = build_cluster_role(
+            &crate::kc_unit::rbac_mapper(),
+            "test-cr",
+            &verbs,
+            &resources,
+            &[],
+            &[],
+            &[],
+        )
+        .unwrap();
         assert_eq!(result["kind"], "ClusterRole");
         assert_eq!(result["metadata"]["name"], "test-cr");
         assert!(result["rules"].is_array());
@@ -32,7 +41,16 @@ mod tests {
     #[test]
     fn test_build_cluster_role_aggregation() {
         let agg = vec!["rbac.example.com/aggregate-to-admin=true".to_string()];
-        let result = build_cluster_role("agg-cr", &[], &[], &[], &[], &agg).unwrap();
+        let result = build_cluster_role(
+            &crate::kc_unit::rbac_mapper(),
+            "agg-cr",
+            &[],
+            &[],
+            &[],
+            &[],
+            &agg,
+        )
+        .unwrap();
         assert!(result["aggregationRule"]["clusterRoleSelectors"].is_array());
         assert!(result.get("rules").is_none() || result["rules"].is_null());
     }
@@ -157,7 +175,15 @@ mod tests {
     fn test_build_role_basic() {
         let verbs = vec!["get".to_string()];
         let resources = vec!["pods".to_string()];
-        let result = build_role("test-role", "default", &verbs, &resources, &[]).unwrap();
+        let result = build_role(
+            &crate::kc_unit::rbac_mapper(),
+            "test-role",
+            "default",
+            &verbs,
+            &resources,
+            &[],
+        )
+        .unwrap();
         assert_eq!(result["kind"], "Role");
         assert_eq!(result["metadata"]["namespace"], "default");
     }
@@ -165,7 +191,14 @@ mod tests {
     // 18. build_role — error: no verbs
     #[test]
     fn test_build_role_no_verbs() {
-        let result = build_role("bad-role", "default", &[], &["pods".to_string()], &[]);
+        let result = build_role(
+            &crate::kc_unit::rbac_mapper(),
+            "bad-role",
+            "default",
+            &[],
+            &["pods".to_string()],
+            &[],
+        );
         assert!(result.is_err());
     }
 
@@ -261,22 +294,6 @@ mod tests {
         assert_eq!(result["spec"]["expirationSeconds"], 3600);
     }
 
-    // 27. parse_resource_group — with group
-    #[test]
-    fn test_parse_resource_group_with_group() {
-        let (resource, group) = parse_resource_group("deployments.apps");
-        assert_eq!(resource, "deployments");
-        assert_eq!(group, "apps");
-    }
-
-    // 28. parse_resource_group — without group
-    #[test]
-    fn test_parse_resource_group_without_group() {
-        let (resource, group) = parse_resource_group("pods");
-        assert_eq!(resource, "pods");
-        assert_eq!(group, "");
-    }
-
     // Additional helpers that are private but callable from tests module
     #[test]
     fn test_parse_file_source_with_key() {
@@ -341,26 +358,6 @@ mod tests {
     fn test_build_ingress_backend_named_port() {
         let backend = build_ingress_backend("my-svc", "http");
         assert_eq!(backend["service"]["port"]["name"], "http");
-    }
-
-    #[test]
-    fn test_build_policy_rules_basic() {
-        let verbs = vec!["get".to_string(), "list".to_string()];
-        let resources = vec!["pods".to_string()];
-        let result = build_policy_rules(&verbs, &resources, &[], &[]);
-        assert!(result.is_array());
-        let rules = result.as_array().unwrap();
-        assert_eq!(rules.len(), 1);
-        assert_eq!(rules[0]["verbs"][0], "get");
-    }
-
-    #[test]
-    fn test_build_policy_rules_non_resource_urls() {
-        let verbs = vec!["get".to_string()];
-        let urls = vec!["/healthz".to_string()];
-        let result = build_policy_rules(&verbs, &[], &[], &urls);
-        let rules = result.as_array().unwrap();
-        assert_eq!(rules[0]["nonResourceURLs"][0], "/healthz");
     }
 
     #[test]
@@ -454,13 +451,6 @@ mod tests {
     fn test_build_pdb_max_unavailable_percentage() {
         let result = build_pdb("pdb-pct", "default", "app=web", None, Some("25%")).unwrap();
         assert_eq!(result["spec"]["maxUnavailable"], "25%");
-    }
-
-    #[test]
-    fn test_parse_resource_group_with_subresource() {
-        let (resource, group) = parse_resource_group("pods/status");
-        assert_eq!(resource, "pods/status");
-        assert_eq!(group, "");
     }
 
     #[test]

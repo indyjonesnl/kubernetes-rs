@@ -19,7 +19,8 @@ const GENERATORS: &[&[&str]] = &[
         "--min-available=1",
     ],
     &["quota", "q", "--hard=pods=1"],
-    &["role", "r", "--verb=get", "--resource=pods"],
+    // `*` needs no discovery, which a client dry run has no server for.
+    &["role", "r", "--verb=get", "--resource=*"],
     &["rolebinding", "rb", "--role=r", "--user=u"],
     &["secret", "generic", "s", "--from-literal=a=b"],
     &[

@@ -20,7 +20,6 @@ use kubernetes_rs_client::http::ApiClient;
 use kubernetes_rs_common::label_selector::LabelSelector;
 use kubernetes_rs_validation_base::metav1::{is_dns1123_subdomain, is_valid_port_name};
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write;
 
@@ -57,6 +56,17 @@ async fn finish(
     Ok(())
 }
 
+/// The mapper `Validate` and the rule generation read `resources` through.
+/// Upstream's is lazy, so nothing is discovered when no resource is named.
+async fn rule_mapper(client: &ApiClient, resources: &[String]) -> Result<RestMapper> {
+    if resources.iter().all(|r| r == "*") {
+        return Ok(RestMapper::new(Vec::new()));
+    }
+    RestMapper::from_server(client).await
+}
+
+pub use crate::commands::create_role::{build_cluster_role, build_role};
+
 /// `CreateSubcommandOptions.Complete` (create.go:372).
 pub fn complete_options(flags: &CreateFlags, namespace: &str) -> Result<CreateSubcommandOptions> {
     create_printer(flags.output.as_deref().unwrap_or(""))?;
@@ -91,7 +101,9 @@ pub async fn execute_subcommand(
             non_resource_url,
             aggregation_rule,
         } => {
+            let mapper = rule_mapper(client, resource).await?;
             let body = build_cluster_role(
+                &mapper,
                 name,
                 verb,
                 resource,
@@ -218,7 +230,8 @@ pub async fn execute_subcommand(
             namespace,
         } => {
             let ns = namespace.as_deref().unwrap_or(default_namespace);
-            let body = build_role(name, ns, verb, resource, resource_name)?;
+            let mapper = rule_mapper(client, resource).await?;
+            let body = build_role(&mapper, name, ns, verb, resource, resource_name)?;
             finish(client, flags, ns, enforced(namespace), &body).await?;
         }
         CreateCommands::RoleBinding {
@@ -432,39 +445,6 @@ async fn execute_secret_subcommand(
 }
 
 // ── JSON builders (public for testing) ──────────────────────────────────────
-
-pub fn build_cluster_role(
-    name: &str,
-    verbs: &[String],
-    resources: &[String],
-    resource_names: &[String],
-    non_resource_urls: &[String],
-    aggregation_rule: &[String],
-) -> Result<Value> {
-    let mut cr = json!({
-        "apiVersion": "rbac.authorization.k8s.io/v1",
-        "kind": "ClusterRole",
-        "metadata": { "name": name },
-    });
-
-    if !aggregation_rule.is_empty() {
-        let mut match_labels = serde_json::Map::new();
-        for item in aggregation_rule {
-            let parts: Vec<&str> = item.splitn(2, '=').collect();
-            if parts.len() == 2 {
-                match_labels.insert(parts[0].to_string(), json!(parts[1]));
-            }
-        }
-        cr["aggregationRule"] = json!({
-            "clusterRoleSelectors": [{ "matchLabels": match_labels }]
-        });
-    } else {
-        let rules = build_policy_rules(verbs, resources, resource_names, non_resource_urls);
-        cr["rules"] = rules;
-    }
-
-    Ok(cr)
-}
 
 pub fn build_cluster_role_binding(
     name: &str,
@@ -811,33 +791,6 @@ pub fn build_pdb(
             "namespace": namespace,
         },
         "spec": spec,
-    }))
-}
-
-pub fn build_role(
-    name: &str,
-    namespace: &str,
-    verbs: &[String],
-    resources: &[String],
-    resource_names: &[String],
-) -> Result<Value> {
-    if verbs.is_empty() {
-        anyhow::bail!("At least one --verb must be specified");
-    }
-    if resources.is_empty() {
-        anyhow::bail!("At least one --resource must be specified");
-    }
-
-    let rules = build_policy_rules(verbs, resources, resource_names, &[]);
-
-    Ok(json!({
-        "apiVersion": "rbac.authorization.k8s.io/v1",
-        "kind": "Role",
-        "metadata": {
-            "name": name,
-            "namespace": namespace,
-        },
-        "rules": rules,
     }))
 }
 
@@ -1307,45 +1260,6 @@ pub fn build_quota(name: &str, namespace: &str, hard: Option<&str>) -> Result<Va
 
 // ── Helpers ─────────────────────────────────────────────────────────────────
 
-pub fn build_policy_rules(
-    verbs: &[String],
-    resources: &[String],
-    resource_names: &[String],
-    non_resource_urls: &[String],
-) -> Value {
-    // Group resources by API group
-    let mut group_map: BTreeMap<String, Vec<String>> = BTreeMap::new();
-
-    for res in resources {
-        let (resource, group) = parse_resource_group(res);
-        group_map.entry(group).or_default().push(resource);
-    }
-
-    let verb_list: Vec<&str> = verbs.iter().map(|s| s.as_str()).collect();
-    let mut rules: Vec<Value> = Vec::new();
-
-    for (group, res_list) in &group_map {
-        let mut rule = json!({
-            "apiGroups": [group],
-            "resources": res_list,
-            "verbs": verb_list,
-        });
-        if !resource_names.is_empty() {
-            rule["resourceNames"] = json!(resource_names);
-        }
-        rules.push(rule);
-    }
-
-    if !non_resource_urls.is_empty() {
-        rules.push(json!({
-            "nonResourceURLs": non_resource_urls,
-            "verbs": verb_list,
-        }));
-    }
-
-    json!(rules)
-}
-
 pub fn build_subjects(
     users: &[String],
     groups: &[String],
@@ -1382,30 +1296,6 @@ pub fn build_subjects(
     }
 
     Ok(json!(subjects))
-}
-
-/// Parse "resource.group/subresource" into (resource_with_sub, api_group)
-pub fn parse_resource_group(input: &str) -> (String, String) {
-    let (main, sub) = if let Some(idx) = input.find('/') {
-        (&input[..idx], Some(&input[idx + 1..]))
-    } else {
-        (input, None)
-    };
-
-    let parts: Vec<&str> = main.splitn(2, '.').collect();
-    let (resource, group) = if parts.len() == 2 {
-        (parts[0].to_string(), parts[1].to_string())
-    } else {
-        (parts[0].to_string(), String::new())
-    };
-
-    let full_resource = if let Some(s) = sub {
-        format!("{}/{}", resource, s)
-    } else {
-        resource
-    };
-
-    (full_resource, group)
 }
 
 /// `parsePorts` (create_service.go): `port[:targetPort]`, the target a number

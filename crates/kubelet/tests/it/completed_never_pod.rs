@@ -163,3 +163,14 @@ async fn check_failed_init_container() {
         }
     }
 }
+
+/// `generateAPIPodStatus` (kubelet_pods.go:1926-1936) only copies a previous
+/// `status.message`; the kubelet writes none of its own on a finished pod.
+#[tokio::test]
+#[serial_test::serial]
+async fn a_finished_pod_gets_no_invented_message() {
+    for exit_code in [0, 1] {
+        let status = sync_pod_with_exited("c", exit_code, serde_json::json!([]), false).await;
+        assert_eq!(status.message, None, "exit code {exit_code}");
+    }
+}

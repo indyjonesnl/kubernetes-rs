@@ -7419,9 +7419,12 @@ impl Kubelet {
 
     /// A pod status write. `statusManager.syncPod` tells the startup latency
     /// tracker about each one the apiserver accepted
-    /// (status/status_manager.go:1077).
+    /// (status/status_manager.go:1077). The status is normalized first, as
+    /// `updateStatusInternal` does before anything is sent.
     async fn update_status(&self, key: &str, pod: &Pod) -> kubernetes_rs_common::Result<Pod> {
-        let updated = self.storage.update_status(key, pod).await?;
+        let mut pod = pod.clone();
+        crate::cri_runtime::status::normalize_status(&mut pod);
+        let updated = self.storage.update_status(key, &pod).await?;
         self.startup_latency.record_status_updated(&updated);
         Ok(updated)
     }

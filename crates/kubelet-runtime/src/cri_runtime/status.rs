@@ -11,6 +11,7 @@ use kubernetes_rs_common::resources::pod::{
     Container, ContainerState, ContainerStateRunning, ContainerStateTerminated,
     ContainerStateWaiting, ContainerStatus,
 };
+use kubernetes_rs_common::resources::Pod;
 use kubernetes_rs_common::types::ResourceRequirements;
 use kubernetes_rs_cri::v1;
 use std::collections::HashMap;
@@ -225,6 +226,57 @@ fn empty_to_none(s: &str) -> Option<String> {
 /// `pkg/kubelet/container/runtime.go`): the termination message is capped at 4
 /// KiB, keeping the trailing bytes.
 pub const MAX_TERMINATION_MESSAGE_LENGTH: usize = 1024 * 4;
+
+/// `kubecontainer.MaxPodTerminationMessageLogLength` (pkg/kubelet/container/
+/// runtime.go): the termination messages of one pod, all containers together.
+pub const MAX_POD_TERMINATION_MESSAGE_LOG_LENGTH: usize = 1024 * 12;
+
+/// The message cap of `normalizeStatus` (pkg/kubelet/status/status_manager.go):
+/// every container of the pod gets an even share of the pod limit and keeps the
+/// head of its message. Go cuts at the byte; here the cut moves back to a
+/// character boundary.
+pub fn cap_termination_message(message: &mut String, pod: &Pod) {
+    let containers = pod.spec.as_ref().map_or(0, |spec| {
+        spec.containers.len()
+            + spec.init_containers.iter().flatten().count()
+            + spec.ephemeral_containers.iter().flatten().count()
+    });
+    let mut limit = MAX_POD_TERMINATION_MESSAGE_LOG_LENGTH / containers.max(1);
+    if message.len() > limit {
+        while !message.is_char_boundary(limit) {
+            limit -= 1;
+        }
+        message.truncate(limit);
+    }
+}
+
+/// The termination-message part of `normalizeStatus`
+/// (pkg/kubelet/status/status_manager.go), which `updateStatusInternal` runs on
+/// every status before it is sent, whatever produced it: `state` and
+/// `lastState` of the regular, init and ephemeral containers.
+pub fn normalize_status(pod: &mut Pod) {
+    let Some(mut status) = pod.status.take() else {
+        return;
+    };
+    let statuses = status
+        .container_statuses
+        .iter_mut()
+        .chain(status.init_container_statuses.iter_mut())
+        .chain(status.ephemeral_container_statuses.iter_mut())
+        .flatten();
+    for container in statuses {
+        for state in [&mut container.state, &mut container.last_state] {
+            let message = state
+                .as_mut()
+                .and_then(|s| s.terminated.as_mut())
+                .and_then(|t| t.message.as_mut());
+            if let Some(message) = message {
+                cap_termination_message(message, pod);
+            }
+        }
+    }
+    pod.status = Some(status);
+}
 
 /// Upstream `kubecontainer.MaxContainerTerminationMessageLogLength` (release-1.35,
 /// `pkg/kubelet/container/runtime.go`): the log-fallback tail is capped at 2 KiB.

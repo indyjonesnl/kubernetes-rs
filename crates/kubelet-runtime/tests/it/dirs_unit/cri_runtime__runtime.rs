@@ -1823,6 +1823,64 @@ mod tests {
         assert_eq!(format_runtime_version(&v), "containerd-rs://0.1.2");
     }
 
+    /// `normalizeStatus` (status_manager.go): the pod's termination messages
+    /// share `MaxPodTerminationMessageLogLength` (12 KiB) evenly between its
+    /// containers, each keeping its head.
+    #[tokio::test]
+    async fn termination_messages_share_the_pod_limit() {
+        let fake = kubernetes_rs_cri::fake::FakeCri::new();
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("cri.sock");
+        fake.serve(&sock);
+        let runtime = CriContainerRuntime::connect(&sock, dir.path().to_str().unwrap())
+            .await
+            .expect("connect to fake CRI");
+        let containers = |prefix: &str, n: usize| -> Vec<Container> {
+            (0..n)
+                .map(|i| Container {
+                    name: format!("{prefix}{i}"),
+                    ..Default::default()
+                })
+                .collect()
+        };
+        let mut pod = Pod::new(
+            "web",
+            PodSpec {
+                containers: containers("app", 4),
+                init_containers: Some(containers("init", 2)),
+                ..Default::default()
+            },
+        );
+        pod.metadata.uid = "uid-1".to_string();
+        // Two dead instances: the older one is `lastState`.
+        for (id, created_at) in [("c0", 1), ("c1", 2)] {
+            fake.add_container(
+                id,
+                &[
+                    (translate::labels::POD_UID, "uid-1"),
+                    (translate::labels::CONTAINER_NAME, "app0"),
+                ],
+                v1::ContainerState::ContainerExited,
+            );
+            fake.set_created_at(id, created_at);
+        }
+        let log_dir = dir.path().join("default_web_uid-1/app0");
+        std::fs::create_dir_all(&log_dir).unwrap();
+        let message = format!("{}{}", "a".repeat(2048), "b".repeat(2048));
+        std::fs::write(log_dir.join("0-termination-log"), message).unwrap();
+
+        let statuses = runtime.get_container_statuses(&pod).await.unwrap();
+
+        for state in [&statuses[0].state, &statuses[0].last_state] {
+            let terminated = state.as_ref().unwrap().terminated.as_ref();
+            assert_eq!(
+                terminated.unwrap().message.as_deref(),
+                Some("a".repeat(2048).as_str()),
+                "12 KiB over 6 containers"
+            );
+        }
+    }
+
     #[test]
     fn find_container_searches_regular_and_init() {
         let spec = PodSpec {

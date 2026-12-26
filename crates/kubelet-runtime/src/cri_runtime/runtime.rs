@@ -2918,6 +2918,9 @@ impl CriContainerRuntime {
         if let Some(m) = resolved {
             *message = Some(m);
         }
+        if let Some(m) = message.as_mut() {
+            status::cap_termination_message(m, pod);
+        }
     }
 
     /// `startSpec.getTargetID` (kuberuntime_container.go:130-140): the newest

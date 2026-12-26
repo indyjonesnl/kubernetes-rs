@@ -1478,7 +1478,7 @@ enum Commands {
     /// Explain resource documentation
     Explain {
         /// Resource type (e.g., pod, pod.spec, pod.spec.containers)
-        resource: String,
+        resource: Vec<String>,
 
         /// API version to use
         #[arg(long)]
@@ -3555,9 +3555,16 @@ async fn run() -> Result<()> {
             api_version,
             recursive,
         } => {
+            let resource = match commands::explain::validate(&resource) {
+                Ok(resource) => resource,
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    std::process::exit(1);
+                }
+            };
             commands::explain::run_explain(
                 &client,
-                &resource,
+                resource,
                 api_version.as_deref(),
                 recursive,
                 &output,

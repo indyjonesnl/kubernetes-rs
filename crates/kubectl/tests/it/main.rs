@@ -99,6 +99,7 @@ mod edit_editor_tests;
 mod events_command;
 mod exec_attach_portforward_tests;
 mod exec_websocket;
+mod explain_args;
 mod explain_openapiv2;
 mod expose_builder;
 mod filename_param;

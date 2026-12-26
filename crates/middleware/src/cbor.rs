@@ -587,6 +587,12 @@ fn time_of(tag: u64, item: Item) -> Result<JsonValue, CborError> {
     Ok(JsonValue::String(text))
 }
 
+/// Whether the CBOR serializer is in `SupportedMediaTypes()`
+/// (`CBORServingAndStorage`, apiserver/pkg/server/config.go).
+pub fn serving_enabled() -> bool {
+    kubernetes_rs_common::feature_gates::gate_enabled("CBORServingAndStorage").unwrap_or(false)
+}
+
 /// Return `true` if `content_type` denotes any CBOR media type the
 /// apiserver understands. Used by middleware to gate the CBOR codec.
 pub fn is_cbor_content_type(content_type: &str) -> bool {

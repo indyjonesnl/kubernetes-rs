@@ -41,6 +41,7 @@ pub mod handlers;
 pub mod upstream_flags;
 pub use kubernetes_rs_admission_webhook::service_resolver;
 pub use kubernetes_rs_middleware as middleware;
+pub mod negotiate_input;
 pub mod negotiate_output;
 /// The registry layer: the shared base crate plus the slices that moved into the handler crates (#5497),
 /// re-exported together so `registry::<group>` paths keep working.

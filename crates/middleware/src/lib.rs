@@ -1580,7 +1580,10 @@ pub async fn normalize_content_type_middleware(
         // object encoding) and `application/apply-patch+cbor` (SSA patches).
         // Mirrors upstream `runtime/serializer/cbor` whose `Decode` produces
         // a JSON-equivalent runtime.Object.
-        if cbor::is_cbor_content_type(&content_type) {
+        // Without the gate there is no CBOR serializer: the request goes on as
+        // it was sent, to be refused by the endpoint or proxied unchanged.
+        let cbor_body = cbor::is_cbor_content_type(&content_type);
+        if cbor_body && cbor::serving_enabled() {
             debug!(
                 "Decoding CBOR body to JSON for: {} {}",
                 request.method(),
@@ -1702,7 +1705,8 @@ pub async fn normalize_content_type_middleware(
                 axum::http::header::CONTENT_TYPE,
                 axum::http::HeaderValue::from_static("application/json"),
             );
-        } else if !content_type.starts_with("application/json")
+        } else if !cbor_body
+            && !content_type.starts_with("application/json")
             && !content_type.starts_with("application/apply-patch+yaml")
         {
             request.headers_mut().insert(

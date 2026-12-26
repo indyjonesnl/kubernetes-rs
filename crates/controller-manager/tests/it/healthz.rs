@@ -266,3 +266,25 @@ async fn lease_candidate_adds_an_informer_sync_check() {
     synced.store(true, std::sync::atomic::Ordering::SeqCst);
     assert_eq!(status().await, 200);
 }
+
+/// The two ServiceAccount controllers are built separately, each with its own
+/// check (service_accounts.go, core.go).
+#[test]
+fn each_serviceaccount_controller_has_its_own_check() {
+    use kubernetes_rs_controller_manager::healthz::{built_controller_checks, BuildFacts};
+    let facts = BuildFacts {
+        service_account_key: true,
+        ..Default::default()
+    };
+    let names = |client| {
+        built_controller_checks(&[client], &facts)
+            .iter()
+            .map(|c| c.name().to_string())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(names("ServiceAccount"), ["serviceaccount-controller"]);
+    assert_eq!(
+        names("TokensController"),
+        ["serviceaccount-token-controller"]
+    );
+}

@@ -149,6 +149,9 @@ pub const INDEPENDENT_OF_CONTROLLERS_FLAG: &[&str] = &[
     "Service controller",
     "PriorityClass controller",
     "APIService availability controller",
+    // `requiresSpecialHandling` (controllermanager.go, `BuildControllers`):
+    // neither `--controllers` nor leader migration selects it.
+    "ServiceAccount token controller",
 ];
 
 /// The upstream controller a spawn display name implements, if any.

@@ -1169,9 +1169,11 @@ async fn wait_until_leading(elector: &kubernetes_rs_common::leaderelection::Lead
 fn campaign_once_leading(
     main_elector: Arc<kubernetes_rs_common::leaderelection::LeaderElector>,
     migration: Arc<kubernetes_rs_common::leaderelection::LeaderElector>,
+    migration_ready: impl std::future::Future<Output = ()> + Send + 'static,
 ) {
     tokio::spawn(async move {
         wait_until_leading(&main_elector).await;
+        migration_ready.await;
         migration
             .run_or_die(kubernetes_rs_common::signal::ShutdownContext::new())
             .await
@@ -1325,7 +1327,9 @@ pub async fn run_api_mode(
                     crate::leader_migration::KUBE_CONTROLLER_MANAGER,
                 ),
                 leading: Box::pin(async move {
-                    campaign_once_leading(elector_of_main, migration_elector.clone());
+                    // The lib waits for the tokens controller before this.
+                    let ready = std::future::ready(());
+                    campaign_once_leading(elector_of_main, migration_elector.clone(), ready);
                     wait_until_leading(&migration_elector).await;
                 }),
             });
@@ -1726,7 +1730,9 @@ async fn run_controller_manager(
             crate::leader_migration::KUBE_CONTROLLER_MANAGER,
         )
     });
-    // The migration lock (controllermanager.go, `Run`).
+    // The migration lock (controllermanager.go, `Run`), sought once the
+    // tokens controller has started (`<-leaderMigrator.MigrationReady`).
+    let migration_ready = Arc::new(tokio::sync::Notify::new());
     let migration_elector = match (&migration, &leader_elector) {
         (Some(config), Some(main_elector)) => {
             let elector = migration_elector(
@@ -1737,7 +1743,10 @@ async fn run_controller_manager(
                 storage.clone(),
                 healthz_watchdog.clone(),
             )?;
-            campaign_once_leading(main_elector.clone(), elector.clone());
+            let ready = migration_ready.clone();
+            campaign_once_leading(main_elector.clone(), elector.clone(), async move {
+                ready.notified().await
+            });
             Some(elector)
         }
         _ => None,
@@ -1783,6 +1792,9 @@ async fn run_controller_manager(
                 {
                     Some(name) => vec![name],
                     None if $name == "CertificateSigningRequest controller" => csr_names.clone(),
+                    None if $name == "ServiceAccount token controller" => {
+                        vec!["serviceaccount-token-controller"]
+                    }
                     None => Vec::new(),
                 };
                 let add_checks = move || {
@@ -2775,17 +2787,40 @@ async fn run_controller_manager(
         }
     });
 
+    // Start the ServiceAccount token controller: under the main lock and not
+    // subject to `--controllers` (`requiresSpecialHandling`), and only with a
+    // key (service_accounts.go:47-53).
+    if let Some(key) = sa_signing_key {
+        let tokens_controller = Arc::new(
+            ServiceAccountController::new(storage.clone())
+                .with_signing_key(key)
+                .with_ca_cert(ns_ca)
+                .with_token_workers(workers(
+                    args.concurrent_syncs_flags
+                        .concurrent_serviceaccount_token_syncs,
+                )),
+        );
+        spawn_controller!("ServiceAccount token controller", leader_elector, {
+            let controller = tokens_controller.clone();
+            let ready = migration_ready.clone();
+            async move {
+                ready.notify_one();
+                if let Err(e) = controller.run_tokens_controller().await {
+                    tracing::error!("ServiceAccount token controller error: {}", e);
+                }
+            }
+        });
+    } else {
+        info!("ServiceAccount token controller is disabled because there is no private key");
+        migration_ready.notify_one();
+    }
+
     // Start ServiceAccount controller (watch-based)
-    let serviceaccount_controller = Arc::new(match sa_signing_key {
-        Some(k) => ServiceAccountController::new(storage.clone())
-            .with_ca_cert(ns_ca)
-            .with_signing_key(k),
-        None => ServiceAccountController::new(storage.clone()).with_ca_cert(ns_ca),
-    });
+    let serviceaccount_controller = Arc::new(ServiceAccountController::new(storage.clone()));
     spawn_controller!("ServiceAccount controller", leader_elector, {
         let controller = serviceaccount_controller.clone();
         async move {
-            if let Err(e) = controller.run().await {
+            if let Err(e) = controller.run_service_accounts_controller().await {
                 tracing::error!("ServiceAccount controller error: {}", e);
             }
         }

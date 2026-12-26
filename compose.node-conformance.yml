@@ -219,7 +219,13 @@ services:
       - ./.kubernetes-rs/certs:/etc/kubernetes/pki:ro
     environment:
       - RUST_LOG=info
-    command: ["--etcd-servers", "http://rhino:2379", "--sync-interval", "2"]
+    command:
+      - "--etcd-servers"
+      - "http://rhino:2379"
+      - "--sync-interval"
+      - "2"
+      - "--service-account-private-key-file"
+      - "/etc/kubernetes/pki/sa.key"
 
   # Shared CRI runtime: containerd (CRI plugin) + crun. The kubelet drives pod
   # lifecycle over CRI v1 through this service instead of a Docker/Podman socket

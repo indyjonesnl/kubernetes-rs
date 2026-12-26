@@ -179,12 +179,9 @@ mod per_controller_client_tests {
 
         let built = built.into_inner().unwrap();
         assert!(!handles.is_empty());
-        // The ServiceAccount task runs upstream's serviceaccount and
-        // serviceaccount-token controllers, and the latter has its own client
-        // (`tokens-controller`, app/service_accounts.go).
         assert_eq!(
             built.len(),
-            handles.len() + 1,
+            handles.len(),
             "exactly one client per controller started"
         );
 

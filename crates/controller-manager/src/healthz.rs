@@ -20,7 +20,7 @@
 //!   `kube-controller-manager` and its informer-sync check
 //!   ([`coordinated_lease_candidate`]).
 
-use crate::{ControllerManagerConfig, NAMESPACE_CONTROLLER_CLIENT};
+use crate::{ControllerManagerConfig, NAMESPACE_CONTROLLER_CLIENT, TOKENS_CONTROLLER_CLIENT};
 use kubernetes_rs_common::compatibility::EffectiveVersion;
 use kubernetes_rs_common::feature_gates::Version;
 use kubernetes_rs_common::resources::coordination::{LeaseCandidateSpec, OLDEST_EMULATION_VERSION};
@@ -163,14 +163,9 @@ fn controller_names(client: &str, facts: &BuildFacts) -> Vec<&'static str> {
         "RootCACertPublisher" => "root-ca-certificate-publisher-controller",
         "TaintEviction" => "taint-eviction-controller",
         "ClusterRoleAggregation" => "clusterrole-aggregation-controller",
-        "ServiceAccount" => {
-            let mut names = vec!["serviceaccount-controller"];
-            // The tokens controller needs the key (service_accounts.go:47-53).
-            if facts.service_account_key {
-                names.push("serviceaccount-token-controller");
-            }
-            return names;
-        }
+        "ServiceAccount" => "serviceaccount-controller",
+        // The tokens controller needs the key (service_accounts.go:47-53).
+        TOKENS_CONTROLLER_CLIENT if facts.service_account_key => "serviceaccount-token-controller",
         "LegacyServiceAccountTokenCleaner" => "legacy-serviceaccount-token-cleaner-controller",
         "Node" => "node-lifecycle-controller",
         "NodeIPAM" => "node-ipam-controller",

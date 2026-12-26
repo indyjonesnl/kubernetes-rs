@@ -114,7 +114,7 @@ test_attacher_socket_dir_is_mounted() {
     local facts
     facts="$(CSI_ATTACHERS='hostpath.csi.k8s.io=/var/lib/kubelet/plugins/csi-hostpath/csi.sock,b.csi=unix:///run/b/csi.sock' \
         render | pod_facts)" || facts="<render-failed>"
-    assert_eq "args=--api-server-url https://api-server:6443 --kubeconfig /certs/controller-manager.conf --authentication-kubeconfig /certs/controller-manager.conf --authorization-kubeconfig /certs/controller-manager.conf --client-ca-file /certs/ca.crt --requestheader-client-ca-file /certs/front-proxy-ca.crt --sync-interval 5 --use-service-account-credentials=true --csi-attacher hostpath.csi.k8s.io=/var/lib/kubelet/plugins/csi-hostpath/csi.sock --csi-attacher b.csi=unix:///run/b/csi.sock" \
+    assert_eq "args=--api-server-url https://api-server:6443 --kubeconfig /certs/controller-manager.conf --authentication-kubeconfig /certs/controller-manager.conf --authorization-kubeconfig /certs/controller-manager.conf --client-ca-file /certs/ca.crt --requestheader-client-ca-file /certs/front-proxy-ca.crt --sync-interval 5 --use-service-account-credentials=true --service-account-private-key-file /certs/sa.key --csi-attacher hostpath.csi.k8s.io=/var/lib/kubelet/plugins/csi-hostpath/csi.sock --csi-attacher b.csi=unix:///run/b/csi.sock" \
         "$(printf '%s\n' "$facts" | grep '^args=')" "attacher args"
     assert_eq "mount=certs:/certs:True
 mount=csi-socket-0:/var/lib/kubelet/plugins/csi-hostpath:False

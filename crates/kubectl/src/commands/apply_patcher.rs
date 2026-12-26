@@ -250,21 +250,57 @@ fn from_builtins(
     }
 }
 
-/// `patchSimple`: the object as it is after patching `current`.
-async fn patch_simple(
-    client: &ApiClient,
-    openapi: &OpenApiPatch,
-    mapping: &ResourceMapping,
-    path: &str,
-    modified: &Value,
-    current: &Value,
-) -> Result<(Applied, Value)> {
-    let (content_type, patch) = openapi.create_patch(mapping, modified, current).await?;
-    if patch.as_object().is_some_and(|p| p.is_empty()) {
-        return Ok((Applied::Unchanged, current.clone()));
+/// What a `Patcher` writes to: one object of one resource.
+pub struct Patcher<'a> {
+    pub client: &'a ApiClient,
+    pub openapi: &'a OpenApiPatch,
+    pub mapping: &'a ResourceMapping,
+    /// The object, to read it again after a conflict.
+    pub item: &'a str,
+    /// The query of the write.
+    pub query: &'a str,
+    /// `Patcher.ResourceVersion`: the version the patch is locked to.
+    pub resource_version: Option<&'a str>,
+}
+
+impl Patcher<'_> {
+    /// `patchSimple`: the object as it is after patching `current`.
+    async fn patch_simple(&self, modified: &Value, current: &Value) -> Result<(Applied, Value)> {
+        let (content_type, mut patch) = self
+            .openapi
+            .create_patch(self.mapping, modified, current)
+            .await?;
+        if patch.as_object().is_some_and(|p| p.is_empty()) {
+            return Ok((Applied::Unchanged, current.clone()));
+        }
+        // `addResourceVersion`.
+        if let Some(version) = self.resource_version {
+            patch["metadata"]["resourceVersion"] = Value::from(version);
+        }
+        let path = format!("{}{}", self.item, self.query);
+        let patched = self.client.patch(&path, &patch, content_type).await?;
+        Ok((Applied::Configured, patched))
     }
-    let patched = client.patch(path, &patch, content_type).await?;
-    Ok((Applied::Configured, patched))
+
+    /// `Patcher.Patch`: a conflict is retried on the object read again.
+    pub async fn patch(&self, modified: &Value, current: &Value) -> Result<(Applied, Value)> {
+        let mut result = self.patch_simple(modified, current).await;
+        for attempt in 1..=MAX_PATCH_RETRY {
+            if !result.as_ref().is_err_and(is_conflict) {
+                break;
+            }
+            if attempt > TRIES_BEFORE_BACK_OFF {
+                tokio::time::sleep(PATCH_RETRY_BACK_OFF).await;
+            }
+            let current = self
+                .client
+                .get::<Value>(self.item)
+                .await
+                .map_err(map_get_error)?;
+            result = self.patch_simple(modified, &current).await;
+        }
+        result
+    }
 }
 
 /// Create the object, or patch the one that exists.
@@ -323,20 +359,15 @@ pub async fn apply_object(
         modified["metadata"]["namespace"] = Value::from(namespace);
     }
 
-    // `Patcher.Patch`.
-    let path = format!("{item}{query}");
-    let mut result = patch_simple(client, openapi, mapping, &path, &modified, &current).await;
-    for attempt in 1..=MAX_PATCH_RETRY {
-        if !result.as_ref().is_err_and(is_conflict) {
-            break;
-        }
-        if attempt > TRIES_BEFORE_BACK_OFF {
-            tokio::time::sleep(PATCH_RETRY_BACK_OFF).await;
-        }
-        let current = client.get::<Value>(&item).await.map_err(map_get_error)?;
-        result = patch_simple(client, openapi, mapping, &path, &modified, &current).await;
-    }
-    let (applied, object) = result?;
+    let patcher = Patcher {
+        client,
+        openapi,
+        mapping,
+        item: &item,
+        query,
+        resource_version: None,
+    };
+    let (applied, object) = patcher.patch(&modified, &current).await?;
     warn_if_deleting(&object);
     Ok((applied, object))
 }

@@ -1,8 +1,13 @@
-use crate::discovery::RestMapper;
+use crate::commands::apply_patcher::{self, OpenApiPatch, Patcher};
+use crate::discovery::{ResourceMapping, RestMapper};
 use crate::ops::build_path;
 use anyhow::{Context, Result};
+use kubernetes_rs_client::api_status::is_conflict;
 use kubernetes_rs_client::http::{ApiClient, GetError};
 use serde_json::Value;
+
+/// `maxRetries`: the tries of one object that keeps changing.
+const MAX_RETRIES: usize = 4;
 
 /// Options of `kubectl diff` (`DiffOptions`, diff.go:117).
 #[derive(Debug, Clone, Default)]
@@ -129,10 +134,12 @@ pub async fn execute(
     let differ = Differ::new("LIVE", "MERGED")?;
     let files = crate::commands::apply::collect_files(&opts.files, opts.recursive)?;
     let mut mapper = RestMapper::from_server(client).await?;
+    let openapi = OpenApiPatch::new(client);
     for file in &files {
         for value in crate::manifest::read_documents(file)? {
             diff_object(
                 client,
+                &openapi,
                 &mut mapper,
                 &differ,
                 &value,
@@ -147,6 +154,7 @@ pub async fn execute(
 
 async fn diff_object(
     client: &ApiClient,
+    openapi: &OpenApiPatch,
     mapper: &mut RestMapper,
     differ: &Differ,
     value: &serde_yaml::Value,
@@ -171,22 +179,40 @@ async fn diff_object(
     });
     let item = build_path(mapping, ns.as_deref(), Some(&name));
 
-    // `info.Get()`: NotFound means the object does not exist yet.
-    let live = match client.get::<Value>(&item).await {
-        Ok(v) => Some(v),
-        Err(GetError::NotFound(_)) => None,
-        Err(GetError::Other(e)) => return Err(e),
+    // `DiffOptions.Run`: a conflict means the object changed under the
+    // patch. The last try is not locked to the version that was read.
+    let mut attempt = 1;
+    let (live, merged) = loop {
+        // `info.Get()`: NotFound means the object does not exist yet.
+        let live = match client.get::<Value>(&item).await {
+            Ok(v) => Some(v),
+            Err(GetError::NotFound(_)) => None,
+            Err(GetError::Other(e)) => return Err(e),
+        };
+        let force = attempt == MAX_RETRIES;
+        if force {
+            eprintln!(
+                "Warning: Object ({}: {name}) keeps changing, diffing without lock",
+                mapping.kind
+            );
+        }
+        let object = Object {
+            mapping,
+            item: &item,
+            namespace: ns.as_deref(),
+            local: &local,
+            live: live.as_ref(),
+            force,
+        };
+        match object.merged(client, openapi, opts).await {
+            Ok(merged) => break (live, merged),
+            Err(e) if !force && is_conflict(&e) => attempt += 1,
+            Err(e) => return Err(e),
+        }
     };
-    let merged = merged_object(
-        client,
-        mapping,
-        &item,
-        ns.as_deref(),
-        &local,
-        live.is_some(),
-        opts,
-    )
-    .await?;
+    if let Some(live) = &live {
+        apply_patcher::warn_if_deleting(live);
+    }
     let file = object_name(
         &mapping.group,
         &mapping.version,
@@ -197,39 +223,73 @@ async fn diff_object(
     differ.diff(&file, live, Some(merged), opts.show_managed_fields)
 }
 
-/// `InfoObject.Merged` (diff.go:346): the object as it would look if applied
-/// or created, from a dry-run request. Server-side apply patches with the
-/// apply patch type, forcing conflicts when asked; otherwise a missing object
-/// is dry-run created and an existing one dry-run replaced, including the
-/// last-applied annotation. Upstream patches the existing one instead, with
-/// apply's `Patcher`.
-async fn merged_object(
-    client: &ApiClient,
-    mapping: &crate::discovery::ResourceMapping,
-    item: &str,
-    ns: Option<&str>,
-    local: &Value,
-    exists: bool,
-    opts: &DiffOptions,
-) -> Result<Value> {
-    if opts.server_side {
-        let mut q = format!("?dryRun=All&force={}", opts.force_conflicts);
+/// `InfoObject` (diff.go): one object of the files and its live version.
+struct Object<'a> {
+    mapping: &'a ResourceMapping,
+    item: &'a str,
+    namespace: Option<&'a str>,
+    local: &'a Value,
+    live: Option<&'a Value>,
+    /// Whether the patch is sent without the live resourceVersion.
+    force: bool,
+}
+
+impl Object<'_> {
+    /// `InfoObject.Merged` (diff.go:346): the object as it would look if
+    /// applied or created, from a dry-run request. Server-side apply patches
+    /// with the apply patch type, forcing conflicts when asked; otherwise a
+    /// missing object is created and an existing one is patched by apply's
+    /// `Patcher`.
+    async fn merged(
+        &self,
+        client: &ApiClient,
+        openapi: &OpenApiPatch,
+        opts: &DiffOptions,
+    ) -> Result<Value> {
+        let mut query = "?dryRun=All".to_string();
         if let Some(param) = crate::commands::apply::field_manager_param(&opts.field_manager) {
-            q = format!("{q}&{param}");
+            query = format!("{query}&{param}");
         }
-        return client
-            .patch(&format!("{item}{q}"), local, "application/apply-patch+yaml")
-            .await;
-    }
-    let mut body = local.clone();
-    crate::commands::apply::set_last_applied_annotation(&mut body);
-    let query = "?dryRun=All";
-    if exists {
-        client.put(&format!("{item}{query}"), &body).await
-    } else {
-        client
-            .post(&format!("{}{query}", build_path(mapping, ns, None)), &body)
-            .await
+        if opts.server_side {
+            let path = format!("{}{query}&force={}", self.item, opts.force_conflicts);
+            return client
+                .patch(&path, self.local, "application/apply-patch+yaml")
+                .await;
+        }
+        // The builder sets the namespace on every namespaced object it reads.
+        let mut local = self.local.clone();
+        if let Some(namespace) = self.namespace {
+            local["metadata"]["namespace"] = Value::from(namespace);
+        }
+        let Some(live) = self.live else {
+            // `Helper.CreateWithOptions` with `modify`.
+            if let Some(metadata) = local.get_mut("metadata").and_then(Value::as_object_mut) {
+                metadata.remove("resourceVersion");
+            }
+            let collection = build_path(self.mapping, self.namespace, None);
+            return client.post(&format!("{collection}{query}"), &local).await;
+        };
+        // `util.GetModifiedConfiguration` without the annotation.
+        if let Some(annotations) = local
+            .pointer_mut("/metadata/annotations")
+            .and_then(Value::as_object_mut)
+        {
+            annotations.remove(crate::commands::apply::LAST_APPLIED_ANNOTATION);
+        }
+        let resource_version = live
+            .pointer("/metadata/resourceVersion")
+            .and_then(Value::as_str)
+            .filter(|_| !self.force);
+        let patcher = Patcher {
+            client,
+            openapi,
+            mapping: self.mapping,
+            item: self.item,
+            query: &query,
+            resource_version,
+        };
+        let (_, merged) = patcher.patch(&local, live).await?;
+        Ok(merged)
     }
 }
 

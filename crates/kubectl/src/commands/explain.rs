@@ -226,6 +226,16 @@ pub fn split_and_parse_resource_request_with_matching_prefix(
 const PLAINTEXT: &str = "plaintext";
 const PLAINTEXT_OPENAPIV2: &str = "plaintext-openapiv2";
 
+/// `ExplainOptions.Validate` (kubectl/pkg/cmd/explain/explain.go:165): exactly
+/// one argument, which is returned.
+pub fn validate(args: &[String]) -> std::result::Result<&str, &'static str> {
+    match args {
+        [resource] => Ok(resource),
+        [] => Err("You must specify the type of resource to explain. Use \"kubectl api-resources\" for a complete list of supported resources."),
+        _ => Err("We accept only this format: explain RESOURCE"),
+    }
+}
+
 /// `ExplainOptions.Run` (kubectl/pkg/cmd/explain/explain.go:180-228): render
 /// from the factory's cached `OpenAPIV3Client()`
 /// (factory_client_access.go:211-218), or from OpenAPI v2 when asked for or

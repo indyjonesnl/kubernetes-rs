@@ -180,6 +180,21 @@ impl WorkQueue {
         q
     }
 
+    /// A named queue whose only rate limiter is
+    /// `NewTypedItemExponentialFailureRateLimiter(base_delay, max_delay)`,
+    /// without the overall token bucket the other constructors add.
+    pub fn named_with_item_exponential(
+        name: &str,
+        base_delay: Duration,
+        max_delay: Duration,
+    ) -> Self {
+        let mut q = Self::named(name);
+        q.limiter = Arc::new(ItemExponentialFailureRateLimiter::<String>::new(
+            base_delay, max_delay,
+        ));
+        q
+    }
+
     /// Create a new work queue with custom rate limiting configuration.
     pub fn with_config(config: WorkQueueConfig) -> Self {
         Self::build(config, None)

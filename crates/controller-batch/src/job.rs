@@ -7,7 +7,7 @@ use kubernetes_rs_common::resources::workloads::{
 use kubernetes_rs_common::resources::{
     EnvVar, EventSource, EventType, ObjectReference, Pod, PodSpec, PodStatus,
 };
-use kubernetes_rs_common::types::{OwnerReference, Phase};
+use kubernetes_rs_common::types::{LabelSelector, OwnerReference, Phase};
 use kubernetes_rs_controller_core::worker_pool::spawn_workers;
 use kubernetes_rs_storage::{
     build_key, build_prefix, extract_key, EventRecorder, Storage, WorkQueue,
@@ -45,6 +45,10 @@ use tracing::{debug, error, info, warn};
 /// pkg/controller/job/job_controller.go:268-270). Upstream also starts one
 /// `orphanWorker` per worker (:272): see `orphan_queue` / `orphan_worker`.
 const CONCURRENT_JOB_SYNCS: usize = 5;
+
+/// Marks an orphan-queue key holding a selector (`OrphanPodKeyKindSelector`);
+/// a namespace cannot contain ':'.
+const ORPHAN_SELECTOR_KEY: &str = "selector:";
 
 /// `batch.JobControllerName`.
 const JOB_CONTROLLER_NAME: &str = "kubernetes.io/job-controller";
@@ -104,6 +108,16 @@ impl<S: Storage> JobController<S> {
         self.workers = workers;
         self
     }
+}
+
+/// `DefaultJobApiBackOff` (`job_controller.go:66`).
+const DEFAULT_JOB_API_BACK_OFF: Duration = Duration::from_secs(1);
+/// `MaxJobApiBackOff` (`job_controller.go:68`).
+const MAX_JOB_API_BACK_OFF: Duration = Duration::from_secs(60);
+
+/// The `job` and `job_orphan_pod` queues (`newControllerWithClock`).
+pub fn job_queue(name: &str) -> WorkQueue {
+    WorkQueue::named_with_item_exponential(name, DEFAULT_JOB_API_BACK_OFF, MAX_JOB_API_BACK_OFF)
 }
 
 /// `SyncJobBatchPeriod` (`job_controller.go:64`).
@@ -545,7 +559,7 @@ impl<S: Storage + 'static> JobController<S> {
             finalizer_expectations: FinalizerExpectations::new(),
             requeue_delays: std::sync::Mutex::new(HashMap::new()),
             backoff_store: BackoffStore::default(),
-            orphan_queue: WorkQueue::named("job_orphan_pod"),
+            orphan_queue: job_queue("job_orphan_pod"),
             external_jobs: Default::default(),
         }
     }
@@ -932,22 +946,32 @@ impl<S: Storage + 'static> JobController<S> {
     /// Returns the UIDs whose finalizer is confirmed gone, so the caller can
     /// fold exactly those into the counters — upstream deletes the same UIDs
     /// from `uidsWithFinalizer` before re-running
-    /// `cleanUncountedPodsWithoutFinalizers`.
+    /// `cleanUncountedPodsWithoutFinalizers`. The first failure is returned
+    /// too: the sync fails and is retried rate-limited
+    /// (`removeTrackingFinalizerFromPods`, job_controller.go:1472).
     async fn release_tracked_pods(
         &self,
         job_key: &str,
         namespace: &str,
         pods: &[Pod],
-    ) -> HashSet<String> {
+    ) -> (HashSet<String>, Option<kubernetes_rs_common::Error>) {
         let mut released = HashSet::new();
+        let mut first_err = None;
         for pod in pods {
             let pod_key = build_key("pods", Some(namespace), &pod.metadata.name);
-            let Ok(mut fresh) = self.storage.get::<Pod>(&pod_key).await else {
+            let mut fresh = match self.storage.get::<Pod>(&pod_key).await {
+                Ok(fresh) => fresh,
                 // Already gone: nothing holds it, so the expectation is moot.
-                self.finalizer_expectations
-                    .removal_observed(job_key, &pod.metadata.uid);
-                released.insert(pod.metadata.uid.clone());
-                continue;
+                Err(kubernetes_rs_common::Error::NotFound(_)) => {
+                    self.finalizer_expectations
+                        .removal_observed(job_key, &pod.metadata.uid);
+                    released.insert(pod.metadata.uid.clone());
+                    continue;
+                }
+                Err(e) => {
+                    first_err.get_or_insert(e);
+                    continue;
+                }
             };
             if !remove_tracking_finalizer(&mut fresh) {
                 released.insert(pod.metadata.uid.clone());
@@ -958,20 +982,32 @@ impl<S: Storage + 'static> JobController<S> {
             // stops the pod being counted a second time.
             self.finalizer_expectations
                 .expect_removed(job_key, [pod.metadata.uid.clone()]);
-            if let Err(e) = self.storage.update(&pod_key, &fresh).await {
-                // The removal did not happen, so it must not stay expected —
-                // otherwise the pod is skipped forever and its outcome is lost.
-                self.finalizer_expectations
-                    .removal_observed(job_key, &pod.metadata.uid);
-                warn!(
-                    "Failed to remove the job-tracking finalizer from pod {}: {}",
-                    pod.metadata.name, e
-                );
-            } else {
-                released.insert(pod.metadata.uid.clone());
+            match self.storage.update(&pod_key, &fresh).await {
+                Ok(_) => {
+                    released.insert(pod.metadata.uid.clone());
+                }
+                // "if the pod was deleted when this function was called, it's
+                // considered as the finalizer was removed successfully"
+                // (`removeTrackingFinalizerFromPods`, job_controller.go:1469).
+                Err(kubernetes_rs_common::Error::NotFound(_)) => {
+                    self.finalizer_expectations
+                        .removal_observed(job_key, &pod.metadata.uid);
+                    released.insert(pod.metadata.uid.clone());
+                }
+                Err(e) => {
+                    // The removal did not happen, so it must not stay expected —
+                    // otherwise the pod is skipped forever and its outcome is lost.
+                    self.finalizer_expectations
+                        .removal_observed(job_key, &pod.metadata.uid);
+                    warn!(
+                        "Failed to remove the job-tracking finalizer from pod {}: {}",
+                        pod.metadata.name, e
+                    );
+                    first_err.get_or_insert(e);
+                }
             }
         }
-        released
+        (released, first_err)
     }
 
     /// Write `.status`, release the pods it accounted for, then fold those
@@ -1079,11 +1115,11 @@ impl<S: Storage + 'static> JobController<S> {
             }
         }
 
-        let released = self
+        let (released, release_err) = self
             .release_tracked_pods(job_tracking_key, namespace, &to_release)
             .await;
         if released.is_empty() {
-            return Ok(());
+            return release_err.map_or(Ok(()), |e| Err(e.into()));
         }
 
         let mut folded = false;
@@ -1116,7 +1152,7 @@ impl<S: Storage + 'static> JobController<S> {
         if folded {
             self.write_status(key, job).await?;
         }
-        Ok(())
+        release_err.map_or(Ok(()), |e| Err(e.into()))
     }
 
     /// Persist `job.status` conditionally on the resourceVersion of the Job
@@ -1133,11 +1169,12 @@ impl<S: Storage + 'static> JobController<S> {
     async fn write_status(&self, key: &str, job: &mut Job) -> Result<()> {
         let persisted = match self.storage.get::<Job>(key).await {
             Ok(j) => j,
-            Err(e) => {
+            Err(kubernetes_rs_common::Error::NotFound(_)) => {
                 // The Job was deleted between the list and this write.
-                debug!("Job {} no longer exists: {}", key, e);
+                debug!("Job {} no longer exists", key);
                 return Ok(());
             }
+            Err(e) => return Err(e.into()),
         };
         // Counters must not go backwards against what is already persisted, or
         // the api-server refuses this and every later write (#1955).
@@ -1166,7 +1203,7 @@ impl<S: Storage + 'static> JobController<S> {
         info!("Starting JobController (watch-based)");
         let retry_interval = Duration::from_secs(5);
 
-        let queue = WorkQueue::named("job");
+        let queue = job_queue("job");
 
         // Upstream starts `workers` goroutines over one queue (job_controller.go:268-270).
         spawn_workers(self.workers, &queue, |worker_queue| {
@@ -1195,17 +1232,12 @@ impl<S: Storage + 'static> JobController<S> {
         self.pod_informer.start();
 
         loop {
-            // Initial full reconciliation. The orphan sweep stays (#2050): the
-            // informer's `addPod` does not clean a pod whose controller Job is
-            // already gone (`resolveControllerRef` nil returns, :331-333);
-            // upstream leaves that pod to the garbage collector's delete.
-            self.enqueue_all(&queue).await;
-            self.reconcile_orphan_pods().await;
-
-            // Watch for changes to Jobs AND Pods
-            let prefix = "/registry/jobs/";
-            let watch_result = self.storage.watch(prefix).await;
-            let mut watch = match watch_result {
+            // Watch before the list, so no Job change falls between the two.
+            // There is no periodic re-add: upstream enqueues from the Job and
+            // Pod event handlers (job_controller.go:213-233) and retries a
+            // failed sync with the queue's rate limiter (`:652-669`), which a
+            // re-add would skip.
+            let mut watch = match self.storage.watch("/registry/jobs/").await {
                 Ok(w) => w,
                 Err(e) => {
                     error!(
@@ -1217,51 +1249,79 @@ impl<S: Storage + 'static> JobController<S> {
                 }
             };
 
-            // Periodic full resync as safety net
-            let mut resync = tokio::time::interval(Duration::from_secs(5));
-            resync.tick().await; // consume first immediate tick
+            // Initial full reconciliation. The orphan sweep stays (#2050): the
+            // informer's `addPod` does not clean a pod whose controller Job is
+            // already gone (`resolveControllerRef` nil returns, :331-333);
+            // upstream leaves that pod to the garbage collector's delete.
+            let mut generations = match self.enqueue_all(&queue).await {
+                Ok(generations) => generations,
+                Err(e) => {
+                    error!(
+                        "Failed to list jobs for enqueue: {}, retrying in {:?}",
+                        e, retry_interval
+                    );
+                    time::sleep(retry_interval).await;
+                    continue;
+                }
+            };
+            if let Err(e) = self.reconcile_orphan_pods().await {
+                error!(
+                    "Failed to list pods for the orphan sweep: {}, retrying in {:?}",
+                    e, retry_interval
+                );
+                time::sleep(retry_interval).await;
+                continue;
+            }
 
-            let mut watch_broken = false;
-            while !watch_broken {
-                tokio::select! {
-                    event = watch.next() => {
-                        match event {
-                            Some(Ok(ev)) => {
-                                match &ev {
-                                    kubernetes_rs_storage::WatchEvent::Added(_, value) => {
-                                        if let Ok(job) = serde_json::from_str::<Job>(value) {
-                                            self.observe_job_added(&job);
-                                        }
-                                    }
-                                    kubernetes_rs_storage::WatchEvent::Deleted(_, prev) => {
-                                        if let Ok(job) = serde_json::from_str::<Job>(prev) {
-                                            self.external_jobs.lock().unwrap().remove(&job.metadata.uid);
-                                            self.release_orphans_of_deleted_job(&job).await;
-                                        }
-                                    }
-                                    kubernetes_rs_storage::WatchEvent::Modified(..) => {}
+            loop {
+                match watch.next().await {
+                    Some(Ok(ev)) => {
+                        let key = extract_key(&ev);
+                        match &ev {
+                            kubernetes_rs_storage::WatchEvent::Added(_, value) => {
+                                if let Ok(job) = serde_json::from_str::<Job>(value) {
+                                    self.observe_job_added(&job);
+                                    generations.insert(key.clone(), job.metadata.generation);
                                 }
-                                let key = extract_key(&ev);
                                 queue.add(key).await;
                             }
-                            Some(Err(e)) => {
-                                warn!("Watch error: {}, reconnecting", e);
-                                watch_broken = true;
+                            kubernetes_rs_storage::WatchEvent::Modified(_, value) => {
+                                // `updateJob` (job_controller.go:516-524):
+                                // status updates are batched, spec changes are
+                                // synced at once.
+                                let generation = serde_json::from_str::<Job>(value)
+                                    .ok()
+                                    .and_then(|job| job.metadata.generation);
+                                if generations.insert(key.clone(), generation) == Some(generation) {
+                                    queue.add_after(key, SYNC_JOB_BATCH_PERIOD).await;
+                                } else {
+                                    queue.add(key).await;
+                                }
                             }
-                            None => {
-                                warn!("Watch stream ended, reconnecting");
-                                watch_broken = true;
+                            kubernetes_rs_storage::WatchEvent::Deleted(_, prev) => {
+                                generations.remove(&key);
+                                if let Ok(job) = serde_json::from_str::<Job>(prev) {
+                                    self.external_jobs.lock().unwrap().remove(&job.metadata.uid);
+                                    self.enqueue_orphans_of_deleted_job(&job).await;
+                                }
+                                queue.add(key).await;
                             }
                         }
                     }
-                    _ = resync.tick() => {
-                        self.enqueue_all(&queue).await;
+                    Some(Err(e)) => {
+                        warn!("Watch error: {}, reconnecting", e);
+                        break;
+                    }
+                    None => {
+                        warn!("Watch stream ended, reconnecting");
+                        break;
                     }
                 }
             }
             // Watch broke — loop back to re-establish
         }
     }
+
     async fn worker(&self, queue: WorkQueue) {
         while let Some(key) = queue.get().await {
             let parts: Vec<&str> = key.splitn(3, '/').collect();
@@ -1289,16 +1349,24 @@ impl<S: Storage + 'static> JobController<S> {
                         }
                     }
                 }
-                Err(_) => {
+                Err(kubernetes_rs_common::Error::NotFound(_)) => {
                     // Resource was deleted — nothing to reconcile. Drop its
                     // expectations so a Job recreated under the same name
                     // starts clean (`DeleteExpectations`,
                     // job_controller.go:839).
                     self.expectations
                         .delete_expectations(&format!("{}/{}", ns, name));
+                    self.finalizer_expectations
+                        .forget(&format!("{}/{}", ns, name));
                     // `job_controller.go:842`: and the backoff record.
                     self.backoff_store.remove(&format!("{}/{}", ns, name));
                     queue.forget(&key).await;
+                }
+                // Upstream reads its informer cache; a failed read here is a
+                // failed sync (`processNextWorkItem`, job_controller.go:666).
+                Err(e) => {
+                    error!("Failed to get {}: {}", key, e);
+                    queue.requeue_rate_limited(key.clone()).await;
                 }
             }
             queue.done(&key).await;
@@ -1319,9 +1387,15 @@ impl<S: Storage + 'static> JobController<S> {
         }
     }
 
-    /// `syncOrphanPod` for `OrphanPodKeyKindName` (`job_controller.go:691-708`):
-    /// a pod that is already gone is done, any other read error is retried.
+    /// `syncOrphanPod` (`job_controller.go:694-718`). For a pod name, a pod
+    /// that is already gone is done and any other read error is retried.
     pub async fn sync_orphan_pod(&self, key: &str) -> Result<()> {
+        if let Some(by_selector) = key.strip_prefix(ORPHAN_SELECTOR_KEY) {
+            let Some((namespace, selector)) = by_selector.split_once('/') else {
+                return Ok(());
+            };
+            return self.sync_orphan_pods_by_selector(namespace, selector).await;
+        }
         let Some((namespace, name)) = key.split_once('/') else {
             return Ok(());
         };
@@ -1336,22 +1410,21 @@ impl<S: Storage + 'static> JobController<S> {
         }
     }
 
-    async fn enqueue_all(&self, queue: &WorkQueue) {
-        match self.storage.list::<Job>("/registry/jobs/").await {
-            Ok(items) => {
-                for item in &items {
-                    self.observe_job_added(item);
-                    let key = {
-                        let ns = item.metadata.namespace.as_deref().unwrap_or("");
-                        format!("jobs/{}/{}", ns, item.metadata.name)
-                    };
-                    queue.add(key).await;
-                }
-            }
-            Err(e) => {
-                error!("Failed to list jobs for enqueue: {}", e);
-            }
+    /// Enqueue every Job; returns the listed generations, keyed as queued.
+    async fn enqueue_all(
+        &self,
+        queue: &WorkQueue,
+    ) -> kubernetes_rs_common::Result<HashMap<String, Option<i64>>> {
+        let items = self.storage.list::<Job>("/registry/jobs/").await?;
+        let mut generations = HashMap::with_capacity(items.len());
+        for item in &items {
+            self.observe_job_added(item);
+            let ns = item.metadata.namespace.as_deref().unwrap_or("");
+            let key = format!("jobs/{}/{}", ns, item.metadata.name);
+            generations.insert(key.clone(), item.metadata.generation);
+            queue.add(key).await;
         }
+        Ok(generations)
     }
 
     /// `addJob` (job_controller.go:490-499) counts a Job managed by an
@@ -1383,7 +1456,7 @@ impl<S: Storage + 'static> JobController<S> {
             }
         }
 
-        self.reconcile_orphan_pods().await;
+        self.reconcile_orphan_pods().await?;
 
         Ok(())
     }
@@ -1402,42 +1475,51 @@ impl<S: Storage + 'static> JobController<S> {
     /// namespace stuck in `Terminating`: the garbage collector deletes the Job,
     /// `reconcile` never runs for it again, and its pods hold a finalizer that
     /// nobody is left to remove.
-    async fn reconcile_orphan_pods(&self) {
-        let Ok(pods) = self.storage.list::<Pod>("/registry/pods/").await else {
-            return;
-        };
+    async fn reconcile_orphan_pods(&self) -> kubernetes_rs_common::Result<()> {
+        let pods = self.storage.list::<Pod>("/registry/pods/").await?;
         for pod in &pods {
             self.release_orphan_or_requeue(pod).await;
         }
+        Ok(())
     }
 
     /// `deleteJob` -> `enqueueLabelSelector` (`job_controller.go:561-581`):
     /// once a Job is gone, sweep the pods its selector matched, since the
     /// deletion itself produces no pod event to reach them by.
-    async fn release_orphans_of_deleted_job(&self, job: &Job) {
-        let Some(namespace) = job.metadata.namespace.as_deref() else {
+    async fn enqueue_orphans_of_deleted_job(&self, job: &Job) {
+        let (Some(namespace), Some(selector)) = (
+            job.metadata.namespace.as_deref(),
+            job.spec.selector.as_ref(),
+        ) else {
             return;
         };
-        let Some(selector) = job.spec.selector.as_ref() else {
+        let Ok(selector) = serde_json::to_string(selector) else {
             return;
         };
-        let Ok(selector) = kubernetes_rs_common::types::label_selector_as_selector(Some(selector))
+        self.orphan_queue
+            .add(format!("{ORPHAN_SELECTOR_KEY}{namespace}/{selector}"))
+            .await;
+    }
+
+    /// `syncOrphanPodsBySelector` (`job_controller.go:721-741`): a failed list
+    /// fails the key, which `orphan_worker` requeues rate-limited.
+    async fn sync_orphan_pods_by_selector(&self, namespace: &str, selector: &str) -> Result<()> {
+        let selector: LabelSelector = serde_json::from_str(selector)?;
+        let Ok(selector) = kubernetes_rs_common::types::label_selector_as_selector(Some(&selector))
         else {
-            return;
+            return Ok(());
         };
-        let Ok(pods) = self
+        let pods = self
             .storage
             .list::<Pod>(&build_prefix("pods", Some(namespace)))
-            .await
-        else {
-            return;
-        };
+            .await?;
         for pod in pods
             .iter()
             .filter(|p| selector.matches(p.metadata.labels.as_ref()))
         {
             self.release_orphan_or_requeue(pod).await;
         }
+        Ok(())
     }
 
     /// `syncOrphanPodsBySelector` (`job_controller.go:745-756`): a pod that
@@ -1487,7 +1569,14 @@ impl<S: Storage + 'static> JobController<S> {
                 return Ok(());
             }
             let job_key = build_key("jobs", Some(namespace), &owner.name);
-            if let Ok(job) = self.storage.get::<Job>(&job_key).await {
+            // `resolveControllerRef` reads upstream's cache: only a missing
+            // Job makes the pod an orphan, a failed read is retried.
+            let job = match self.storage.get::<Job>(&job_key).await {
+                Ok(job) => Some(job),
+                Err(kubernetes_rs_common::Error::NotFound(_)) => None,
+                Err(e) => return Err(e.into()),
+            };
+            if let Some(job) = job {
                 if job.metadata.uid == owner.uid {
                     // Managed by an external controller: not ours either.
                     if job
@@ -1552,6 +1641,165 @@ impl<S: Storage + 'static> JobController<S> {
         result
     }
 
+    /// `getPodsForJob` (job_controller.go:779-825) over `ClaimPods` /
+    /// `ClaimObject` (controller_ref_manager.go:69-128, :183-218): the Job's
+    /// pods, after releasing those its selector no longer matches and adopting
+    /// matching orphans. Every pod is attempted; the first failure is returned.
+    ///
+    /// Deviation (pre-existing): a Job without a selector, which the apiserver
+    /// never leaves, adopts by the `job-name` label and releases nothing.
+    async fn claim_pods(&self, job: &Job, namespace: &str, all_pods: Vec<Pod>) -> Result<Vec<Pod>> {
+        let name = job.metadata.name.as_str();
+        let job_uid = &job.metadata.uid;
+        let selector = job
+            .spec
+            .selector
+            .as_ref()
+            .map(|s| kubernetes_rs_common::types::label_selector_as_selector(Some(s)))
+            .transpose()
+            .map_err(|e| anyhow::anyhow!("couldn't convert Job selector: {e}"))?;
+        let mut claimed = Vec::new();
+        let mut first_err: Option<anyhow::Error> = None;
+        // `CanAdopt` runs at most once, before the first adoption.
+        let mut can_adopt: Option<bool> = None;
+        for mut pod in all_pods {
+            let refs = pod.metadata.owner_references.as_deref().unwrap_or_default();
+            let owned = refs.iter().any(|r| &r.uid == job_uid);
+            if !owned && refs.iter().any(|r| r.controller == Some(true)) {
+                continue;
+            }
+            let labels = pod.metadata.labels.as_ref();
+            let matches = match &selector {
+                Some(selector) => selector.matches(labels),
+                None => {
+                    owned
+                        || labels
+                            .and_then(|l| l.get("job-name"))
+                            .is_some_and(|j| j == name)
+                }
+            };
+            if owned {
+                if matches {
+                    claimed.push(pod);
+                } else if let Err(e) = self
+                    .release_pod(namespace, &pod.metadata.name, job_uid)
+                    .await
+                {
+                    first_err.get_or_insert(e.into());
+                }
+                continue;
+            }
+            if !matches || pod.metadata.deletion_timestamp.is_some() {
+                continue;
+            }
+            if can_adopt.is_none() {
+                can_adopt = Some(
+                    match self.recheck_deletion_timestamp(job, namespace).await {
+                        Ok(()) => true,
+                        Err(e) => {
+                            first_err.get_or_insert(e);
+                            false
+                        }
+                    },
+                );
+            }
+            if can_adopt != Some(true) {
+                continue;
+            }
+            // "When adopting Pods, this operation adds an ownerRef and
+            // finalizers" (`job_controller.go:807`): without the tracking
+            // finalizer the pod is invisible to the accounting protocol.
+            pod.metadata
+                .owner_references
+                .get_or_insert_with(Vec::new)
+                .push(OwnerReference {
+                    api_version: "batch/v1".to_string(),
+                    kind: "Job".to_string(),
+                    name: name.to_string(),
+                    uid: job_uid.clone(),
+                    controller: Some(true),
+                    block_owner_deletion: Some(true),
+                });
+            if !has_job_tracking_finalizer(&pod) {
+                pod.metadata
+                    .finalizers
+                    .get_or_insert_with(Vec::new)
+                    .push(JOB_TRACKING_FINALIZER.to_string());
+            }
+            let pod_key = build_key("pods", Some(namespace), &pod.metadata.name);
+            match self.storage.update(&pod_key, &pod).await {
+                Ok(_) => {
+                    info!(
+                        "Adopted orphaned pod {} for job {}/{}",
+                        pod.metadata.name, namespace, name
+                    );
+                    claimed.push(pod);
+                }
+                Err(kubernetes_rs_common::Error::NotFound(_)) => {}
+                Err(e) => {
+                    warn!("Failed to adopt pod {}: {}", pod.metadata.name, e);
+                    first_err.get_or_insert(e.into());
+                }
+            }
+        }
+        first_err.map_or(Ok(claimed), Err)
+    }
+
+    /// `RecheckDeletionTimestamp` (controller_ref_manager.go): no adoption for
+    /// a Job that is gone, replaced or being deleted.
+    async fn recheck_deletion_timestamp(&self, job: &Job, namespace: &str) -> Result<()> {
+        let key = build_key("jobs", Some(namespace), &job.metadata.name);
+        let fresh: Job = self.storage.get(&key).await?;
+        anyhow::ensure!(
+            fresh.metadata.uid == job.metadata.uid,
+            "original Job {namespace}/{} is gone",
+            job.metadata.name
+        );
+        anyhow::ensure!(
+            !fresh.metadata.is_being_deleted(),
+            "{namespace}/{} has just been deleted",
+            job.metadata.name
+        );
+        Ok(())
+    }
+
+    /// `ReleasePod` (controller_ref_manager.go:238-264): drop the Job's owner
+    /// reference and tracking finalizer, nothing else (the conformance spec
+    /// "Job should adopt matching orphans and release non-matching pods" polls
+    /// the pod afterwards). NotFound and Invalid are ignored; a lost update is
+    /// retried on a fresh read, as the upstream patch cannot conflict.
+    async fn release_pod(
+        &self,
+        namespace: &str,
+        pod_name: &str,
+        job_uid: &str,
+    ) -> kubernetes_rs_common::Result<()> {
+        let pod_key = build_key("pods", Some(namespace), pod_name);
+        let ignored = |e: &kubernetes_rs_common::Error| e.is_not_found() || e.reason() == "Invalid";
+        let mut attempts = 0;
+        loop {
+            let mut fresh = match self.storage.get::<Pod>(&pod_key).await {
+                Ok(fresh) => fresh,
+                Err(e) if ignored(&e) => return Ok(()),
+                Err(e) => return Err(e),
+            };
+            if let Some(ref mut refs) = fresh.metadata.owner_references {
+                refs.retain(|r| r.uid != job_uid);
+            }
+            remove_tracking_finalizer(&mut fresh);
+            attempts += 1;
+            match self.storage.update(&pod_key, &fresh).await {
+                Ok(_) => {
+                    info!("Released pod {namespace}/{pod_name} (labels no longer match)");
+                    return Ok(());
+                }
+                Err(e) if ignored(&e) => return Ok(()),
+                Err(e) if e.is_conflict() && attempts < 3 => {}
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
     /// `syncJob`; `action` is its metrics label.
     async fn sync_job(&self, job: &mut Job, action: &mut Option<&'static str>) -> Result<()> {
         // Owned, not borrowed from `job`: the status flush needs `&mut job`
@@ -1570,20 +1818,23 @@ impl<S: Storage + 'static> JobController<S> {
             // outright when `jobCtx.job.DeletionTimestamp != nil`.
             let job_tracking_key = format!("{}/{}", namespace, name);
             let pod_prefix = format!("/registry/pods/{}/", namespace);
-            if let Ok(all_pods) = self.storage.list::<Pod>(&pod_prefix).await {
-                let held: Vec<Pod> = all_pods
-                    .into_iter()
-                    .filter(|p| {
-                        has_job_tracking_finalizer(p)
-                            && p.metadata
-                                .owner_references
-                                .as_ref()
-                                .is_some_and(|refs| refs.iter().any(|r| r.uid == job.metadata.uid))
-                    })
-                    .collect();
-                if !held.is_empty() {
-                    self.release_tracked_pods(&job_tracking_key, namespace, &held)
-                        .await;
+            let all_pods: Vec<Pod> = self.storage.list(&pod_prefix).await?;
+            let held: Vec<Pod> = all_pods
+                .into_iter()
+                .filter(|p| {
+                    has_job_tracking_finalizer(p)
+                        && p.metadata
+                            .owner_references
+                            .as_ref()
+                            .is_some_and(|refs| refs.iter().any(|r| r.uid == job.metadata.uid))
+                })
+                .collect();
+            if !held.is_empty() {
+                let (_, err) = self
+                    .release_tracked_pods(&job_tracking_key, namespace, &held)
+                    .await;
+                if let Some(e) = err {
+                    return Err(e.into());
                 }
             }
             // Upstream drops the job's entry from `uidTrackingExpectations`
@@ -1642,20 +1893,28 @@ impl<S: Storage + 'static> JobController<S> {
                                     namespace, name, ttl, elapsed
                                 );
                                 let key = build_key("jobs", Some(namespace), name);
-                                if let Ok(fresh_job) = self.storage.get::<Job>(&key).await {
-                                    if fresh_job.metadata.deletion_timestamp.is_none() {
-                                        // DELETE, never stamp deletionTimestamp:
-                                        // the field is immutable on update, so an
-                                        // api-server that enforces that rejects the
-                                        // write and the finished Job is never
-                                        // collected. Upstream's TTL controller
-                                        // deletes through the API
-                                        // (pkg/controller/ttlafterfinished/
-                                        // ttlafterfinished_controller.go:256 ->
-                                        // Jobs(ns).Delete). Same defect class
-                                        // as #1812.
-                                        let _ = self.storage.delete_gracefully(&key).await;
+                                match self.storage.get::<Job>(&key).await {
+                                    // DELETE, never stamp deletionTimestamp:
+                                    // the field is immutable on update, so an
+                                    // api-server that enforces that rejects the
+                                    // write and the finished Job is never
+                                    // collected. Upstream's TTL controller
+                                    // deletes through the API
+                                    // (pkg/controller/ttlafterfinished/
+                                    // ttlafterfinished_controller.go:256 ->
+                                    // Jobs(ns).Delete). Same defect class
+                                    // as #1812.
+                                    Ok(fresh_job)
+                                        if fresh_job.metadata.deletion_timestamp.is_none() =>
+                                    {
+                                        match self.storage.delete_gracefully(&key).await {
+                                            Ok(_)
+                                            | Err(kubernetes_rs_common::Error::NotFound(_)) => {}
+                                            Err(e) => return Err(e.into()),
+                                        }
                                     }
+                                    Ok(_) | Err(kubernetes_rs_common::Error::NotFound(_)) => {}
+                                    Err(e) => return Err(e.into()),
                                 }
                                 return Ok(());
                             }
@@ -1683,17 +1942,20 @@ impl<S: Storage + 'static> JobController<S> {
                     if status.terminating != Some(terminating) {
                         let key = build_key("jobs", Some(namespace), name);
                         // Re-read for fresh resourceVersion to avoid CAS conflict
-                        if let Ok(mut fresh_job) = self.storage.get::<Job>(&key).await {
-                            if fresh_job.status.as_ref().and_then(|s| s.terminating)
-                                != Some(terminating)
-                            {
-                                if let Some(ref mut s) = fresh_job.status {
-                                    s.terminating = Some(terminating);
-                                }
-                                // Status subresource write (#1723), conditional
-                                // on the fresh read's resourceVersion (#2160).
-                                let _ = self.storage.update_status_cas(&key, &fresh_job).await;
+                        let mut fresh_job = match self.storage.get::<Job>(&key).await {
+                            Ok(fresh_job) => fresh_job,
+                            Err(kubernetes_rs_common::Error::NotFound(_)) => return Ok(()),
+                            Err(e) => return Err(e.into()),
+                        };
+                        if fresh_job.status.as_ref().and_then(|s| s.terminating)
+                            != Some(terminating)
+                        {
+                            if let Some(ref mut s) = fresh_job.status {
+                                s.terminating = Some(terminating);
                             }
+                            // Status subresource write (#1723), conditional
+                            // on the fresh read's resourceVersion (#2160).
+                            self.storage.update_status_cas(&key, &fresh_job).await?;
                         }
                     }
                     return Ok(());
@@ -1762,171 +2024,9 @@ impl<S: Storage + 'static> JobController<S> {
             satisfied_expectations = self.expectations.satisfied(&exp_key);
         }
 
-        // Find pods owned by this Job via ownerReferences (authoritative),
-        // or matching selector labels (for orphan adoption).
-        // Also fall back to job-name label matching for backwards compatibility.
-        let job_uid = &job.metadata.uid;
-        let selector_labels = job
-            .spec
-            .selector
-            .as_ref()
-            .and_then(|s| s.match_labels.as_ref());
-        let mut job_pods: Vec<Pod> = all_pods
-            .into_iter()
-            .filter(|pod| {
-                let owned_by_ref = pod
-                    .metadata
-                    .owner_references
-                    .as_ref()
-                    .map(|refs| refs.iter().any(|r| &r.uid == job_uid))
-                    .unwrap_or(false);
-                if owned_by_ref {
-                    return true;
-                }
-                // Check if the pod is an orphan (no controller ownerRef) that matches our selector
-                let has_any_controller = pod
-                    .metadata
-                    .owner_references
-                    .as_ref()
-                    .map(|refs| refs.iter().any(|r| r.controller.unwrap_or(false)))
-                    .unwrap_or(false);
-                if has_any_controller {
-                    return false; // Pod is owned by another controller, skip
-                }
-                // Match by selector labels (primary) or job-name label (fallback)
-                let pod_labels = pod.metadata.labels.as_ref();
-                let matches_selector = selector_labels
-                    .map(|sel| {
-                        pod_labels
-                            .map(|pl| sel.iter().all(|(k, v)| pl.get(k) == Some(v)))
-                            .unwrap_or(false)
-                    })
-                    .unwrap_or(false);
-                let matches_job_name = pod_labels
-                    .and_then(|labels| labels.get("job-name"))
-                    .map(|j| j == name)
-                    .unwrap_or(false);
-                matches_selector || matches_job_name
-            })
-            .collect();
-
-        // Release pods whose labels no longer match the Job selector
-        let selector = job
-            .spec
-            .selector
-            .as_ref()
-            .and_then(|s| s.match_labels.as_ref());
-        if selector.is_none() && !job_pods.is_empty() {
-            debug!(
-                "Job {}/{} has no matchLabels selector, skipping release check for {} pods",
-                namespace,
-                name,
-                job_pods.len()
-            );
-        }
-        for pod in &job_pods {
-            if let Some(sel) = selector {
-                let labels = pod.metadata.labels.as_ref();
-                let matches = labels.is_some_and(|l| sel.iter().all(|(k, v)| l.get(k) == Some(v)));
-                if !matches {
-                    // Pod no longer matches the selector — RELEASE it, which
-                    // upstream defines as removing the controller ownerRef and
-                    // nothing else: `ReleasePod` issues one patch generated by
-                    // `GenerateDeleteOwnerRefStrategicMergeBytes` and never
-                    // touches the pod's lifecycle
-                    // (pkg/controller/controller_ref_manager.go:238-264).
-                    //
-                    // We used to also stamp a deletionTimestamp here, citing
-                    // upstream for it — that citation was wrong. Deleting a pod
-                    // the user has deliberately detached is destructive, and it
-                    // fails the Conformance spec "Job should adopt matching
-                    // orphans and release non-matching pods", which strips the
-                    // labels and then polls the pod until its controllerRef is
-                    // nil (test/e2e/apps/job.go:960-973).
-                    //
-                    // CAS retry handles concurrent updates.
-                    let pod_key = build_key("pods", Some(namespace), &pod.metadata.name);
-                    for _ in 0..3 {
-                        match self.storage.get::<Pod>(&pod_key).await {
-                            Ok(mut fresh_pod) => {
-                                if let Some(ref mut refs) = fresh_pod.metadata.owner_references {
-                                    refs.retain(|r| &r.uid != job_uid);
-                                }
-                                match self.storage.update(&pod_key, &fresh_pod).await {
-                                    Ok(_) => {
-                                        info!(
-                                            "Released pod {} from job {}/{} (labels no longer match)",
-                                            pod.metadata.name, namespace, name
-                                        );
-                                        break;
-                                    }
-                                    Err(e) => {
-                                        warn!(
-                                            "CAS retry releasing pod {}: {}",
-                                            pod.metadata.name, e
-                                        );
-                                    }
-                                }
-                            }
-                            Err(_) => break,
-                        }
-                    }
-                    continue;
-                }
-            }
-        }
-
-        // Adopt orphaned pods — re-add ownerReference if pod matches by label but not by ownerRef
-        for slot in job_pods.iter_mut() {
-            let has_owner_ref = slot
-                .metadata
-                .owner_references
-                .as_ref()
-                .map(|refs| refs.iter().any(|r| &r.uid == job_uid))
-                .unwrap_or(false);
-            if has_owner_ref {
-                continue;
-            }
-            let mut adopted_pod = slot.clone();
-            let owner_ref = kubernetes_rs_common::types::OwnerReference {
-                api_version: "batch/v1".to_string(),
-                kind: "Job".to_string(),
-                name: name.to_string(),
-                uid: job.metadata.uid.clone(),
-                controller: Some(true),
-                block_owner_deletion: Some(true),
-            };
-            adopted_pod
-                .metadata
-                .owner_references
-                .get_or_insert_with(Vec::new)
-                .push(owner_ref);
-            // Adoption also takes on the tracking finalizer, or the adopted pod
-            // is invisible to the accounting protocol for the rest of its life.
-            // Upstream does exactly this, with the comment "When adopting Pods,
-            // this operation adds an ownerRef and finalizers"
-            // (`job_controller.go:795-814`).
-            if !has_job_tracking_finalizer(&adopted_pod) {
-                adopted_pod
-                    .metadata
-                    .finalizers
-                    .get_or_insert_with(Vec::new)
-                    .push(JOB_TRACKING_FINALIZER.to_string());
-            }
-            let pod_key = build_key("pods", Some(namespace), &adopted_pod.metadata.name);
-            if let Err(e) = self.storage.update(&pod_key, &adopted_pod).await {
-                tracing::warn!("Failed to adopt pod {}: {}", adopted_pod.metadata.name, e);
-            } else {
-                info!(
-                    "Adopted orphaned pod {} for job {}/{}",
-                    adopted_pod.metadata.name, namespace, name
-                );
-                // Keep the local view in step, as upstream does, so this pass
-                // already accounts for the pod it just adopted.
-                *slot = adopted_pod;
-            }
-        }
-        let job_pods = job_pods;
+        // `syncJob` (job_controller.go:910-913): a failed claim ends the sync
+        // before anything is counted or written.
+        let job_pods = self.claim_pods(job, namespace, all_pods).await?;
 
         let is_indexed = job.spec.completion_mode.as_deref() == Some("Indexed");
 
@@ -2643,7 +2743,7 @@ impl<S: Storage + 'static> JobController<S> {
                     pod.metadata
                         .owner_references
                         .as_ref()
-                        .map(|refs| refs.iter().any(|r| &r.uid == job_uid))
+                        .map(|refs| refs.iter().any(|r| r.uid == job.metadata.uid))
                         .unwrap_or(false)
                         || pod
                             .metadata

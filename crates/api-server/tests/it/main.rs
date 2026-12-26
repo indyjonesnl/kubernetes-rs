@@ -346,6 +346,7 @@ mod service_store_test;
 mod service_update_ip_families_test;
 mod serviceaccount_list_watch_fieldselector_test;
 mod serviceaccount_store_test;
+mod servicecidr_api_finalize_test;
 mod small_api_decode_when_absent_test;
 mod ssa_configmap_apply_test;
 mod ssa_reset_fields_batch_test;

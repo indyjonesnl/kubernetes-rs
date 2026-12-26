@@ -1689,8 +1689,11 @@ impl VolumeManager {
     /// controller attaches enters the actual state once its attachment is
     /// reported attached; one that needs no attach enters at once. Under
     /// `pendingOperations` keyed on the volume, so a volume still waiting for
-    /// its attachment backs off. Only the CSI plugin's attachments are
-    /// consulted; `node.status.volumesAttached` / `VolumesInUse` are not.
+    /// its attachment backs off. An attachable volume also waits until
+    /// `node.status.volumesInUse` lists it (`ReportedInUse`), so the
+    /// attach/detach controller cannot detach it while it is mounted. The
+    /// attachment itself is read from the CSI plugin, not
+    /// `node.status.volumesAttached` (#6929).
     pub async fn verify_controller_attached_volume(
         &self,
         volume_to_mount: &crate::volume_plugins::util::operation_executor::VolumeToMount,
@@ -1706,6 +1709,11 @@ impl VolumeManager {
                 "",
                 "verify_controller_attached_volume",
                 async {
+                    if volume_to_mount.plugin_is_attachable && !volume_to_mount.reported_in_use {
+                        return Err("Volume has not been added to the list of VolumesInUse in \
+                                    the node's volume status"
+                            .to_string());
+                    }
                     let spec = volume_to_mount.volume_spec.as_spec();
                     if volume_to_mount.plugin_is_attachable && self.csi_plugin.can_support(&spec) {
                         match self

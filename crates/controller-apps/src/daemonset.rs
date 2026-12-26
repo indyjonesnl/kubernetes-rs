@@ -526,7 +526,7 @@ impl<S: Storage + 'static> DaemonSetController<S> {
                         }
                     }
                 }
-                Err(_) => {
+                Err(kubernetes_rs_common::Error::NotFound(_)) => {
                     // Resource was deleted — nothing to reconcile. Drop its
                     // expectations so a DaemonSet recreated under the same
                     // name starts clean (`DeleteExpectations`,
@@ -535,6 +535,12 @@ impl<S: Storage + 'static> DaemonSetController<S> {
                     self.expectations
                         .delete_expectations(&format!("{}/{}", ns, name));
                     queue.forget(&key).await;
+                }
+                // `daemon_controller.go syncDaemonSet`: only NotFound means deleted; any other
+                // read error is returned and the key requeued.
+                Err(e) => {
+                    error!("Failed to get {}: {}", key, e);
+                    queue.requeue_rate_limited(key.clone()).await;
                 }
             }
             queue.done(&key).await;

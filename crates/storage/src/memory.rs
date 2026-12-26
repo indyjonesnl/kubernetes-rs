@@ -49,6 +49,8 @@ pub struct MemoryStorage {
     conflict_update_count: Arc<AtomicUsize>,
     /// Number of remaining list() calls that fail. Test hook.
     failing_list_count: Arc<AtomicUsize>,
+    /// Keys whose next `get()` fails, with the number of failures left. Test hook.
+    failing_gets: Arc<Mutex<HashMap<String, usize>>>,
     /// When set, `apply()` answers `Error::UnsupportedMediaType` (a server
     /// without Server Side Apply rejecting the apply PATCH, `415`). Test hook.
     reject_apply: Arc<std::sync::atomic::AtomicBool>,
@@ -96,6 +98,7 @@ impl MemoryStorage {
             bus: crate::EventBus::new(crate::event_bus::DEFAULT_CAPACITY),
             conflict_update_count: Arc::new(AtomicUsize::new(0)),
             failing_list_count: Arc::new(AtomicUsize::new(0)),
+            failing_gets: Arc::default(),
             reject_apply: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             apply_calls: Arc::new(AtomicUsize::new(0)),
             compacted_revision: Arc::new(std::sync::atomic::AtomicI64::new(0)),
@@ -226,6 +229,12 @@ impl MemoryStorage {
     /// Arrange for the next `n` calls to `list()` to fail with a storage error.
     pub fn inject_list_errors(&self, n: usize) {
         self.failing_list_count.store(n, Ordering::SeqCst);
+    }
+
+    /// Arrange for the next `n` calls to `get()` of `key` to fail with a
+    /// storage error.
+    pub fn inject_get_errors(&self, key: &str, n: usize) {
+        self.failing_gets.lock().unwrap().insert(key.to_string(), n);
     }
 
     /// Make every `apply()` fail with `Error::UnsupportedMediaType`, as an
@@ -399,6 +408,12 @@ impl Storage for MemoryStorage {
     where
         T: DeserializeOwned + Send + Sync,
     {
+        if let Some(left) = self.failing_gets.lock().unwrap().get_mut(key) {
+            if *left > 0 {
+                *left -= 1;
+                return Err(Error::Storage("injected get error for test".to_string()));
+            }
+        }
         let data = self.data.read().unwrap();
         let value = data
             .get(key)

@@ -256,10 +256,16 @@ impl<S: Storage + 'static> HorizontalPodAutoscalerController<S> {
                     // `AddRateLimited` so it is processed every sync period.
                     queue.requeue_rate_limited(key.clone()).await;
                 }
-                Err(_) => {
+                Err(kubernetes_rs_common::Error::NotFound(_)) => {
                     // Resource was deleted — nothing to reconcile
                     self.selectors.delete(ns, name);
                     queue.forget(&key).await;
+                }
+                // `horizontal.go reconcileKey`: only NotFound means deleted; any other
+                // read error is returned and the key requeued.
+                Err(e) => {
+                    error!("Failed to get {}: {}", key, e);
+                    queue.requeue_rate_limited(key.clone()).await;
                 }
             }
             queue.done(&key).await;

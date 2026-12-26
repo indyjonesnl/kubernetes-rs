@@ -852,12 +852,18 @@ impl<S: Storage + 'static> EndpointSliceController<S> {
                         queue.requeue_rate_limited(key.clone()).await;
                     }
                 },
-                Err(_) => {
+                Err(kubernetes_rs_common::Error::NotFound(_)) => {
                     // `c.endpointSliceTracker.DeleteService`
                     // (endpointslice_controller.go:388-390).
                     self.trigger_time_tracker.delete_service(ns, name);
                     self.slice_tracker.delete_service(ns, name);
                     queue.forget(&key).await;
+                }
+                // `endpointslice_controller.go syncService`: only NotFound means deleted; any other
+                // read error is returned and the key requeued.
+                Err(e) => {
+                    tracing::error!("Failed to get {}: {}", key, e);
+                    queue.requeue_rate_limited(key.clone()).await;
                 }
             }
             queue.done(&key).await;

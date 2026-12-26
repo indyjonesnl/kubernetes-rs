@@ -468,9 +468,15 @@ impl<S: Storage + 'static> ResourceQuotaController<S> {
                         queue.requeue_rate_limited(key.clone()).await;
                     }
                 },
-                Err(_) => {
+                Err(kubernetes_rs_common::Error::NotFound(_)) => {
                     // Resource was deleted — nothing to reconcile
                     queue.forget(&key).await;
+                }
+                // `resource_quota_controller.go syncResourceQuotaFromKey`: only NotFound means deleted; any other
+                // read error is returned and the key requeued.
+                Err(e) => {
+                    error!("Failed to get {}: {}", key, e);
+                    queue.requeue_rate_limited(key.clone()).await;
                 }
             }
             queue.done(&key).await;

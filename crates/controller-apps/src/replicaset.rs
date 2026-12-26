@@ -240,11 +240,17 @@ impl<S: Storage + 'static> ReplicaSetController<S> {
                         queue.requeue_rate_limited(key.clone()).await;
                     }
                 },
-                Err(_) => {
+                Err(kubernetes_rs_common::Error::NotFound(_)) => {
                     // Resource was deleted — nothing to reconcile; drop any
                     // tracked expectations so the map doesn't leak entries.
                     self.clear_expectations(&format!("{}/{}", ns, name));
                     queue.forget(&key).await;
+                }
+                // `replica_set.go syncReplicaSet`: only NotFound means deleted; any other
+                // read error is returned and the key requeued.
+                Err(e) => {
+                    error!("Failed to get {}: {}", key, e);
+                    queue.requeue_rate_limited(key.clone()).await;
                 }
             }
             queue.done(&key).await;

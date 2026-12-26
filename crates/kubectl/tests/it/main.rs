@@ -145,6 +145,7 @@ mod printers;
 mod proxy_listen;
 mod proxy_streaming;
 mod proxy_transport;
+mod proxy_upgrade;
 mod proxy_www;
 mod record_create;
 mod record_edit;

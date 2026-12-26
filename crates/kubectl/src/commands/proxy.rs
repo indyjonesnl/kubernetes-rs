@@ -6,6 +6,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::os::unix::fs::FileTypeExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::{TcpListener, UnixListener};
 
@@ -40,6 +41,19 @@ pub struct ProxyConfig {
     pub static_dir: Option<String>,
     /// Prefix to serve them under (`--www-prefix`)
     pub static_prefix: String,
+    /// `--keepalive`, a Go duration in nanoseconds: the period of the
+    /// keepalive probes on an upgraded connection to the server
+    pub keepalive: i64,
+}
+
+/// `net.Dialer.KeepAlive`: zero is Go's default period and a negative value
+/// disables the probes.
+fn dialer_keepalive(nanos: i64) -> Option<Duration> {
+    match u64::try_from(nanos) {
+        Ok(0) => Some(Duration::from_secs(15)),
+        Ok(nanos) => Some(Duration::from_nanos(nanos)),
+        Err(_) => None,
+    }
 }
 
 /// `defaultAPIPrefix` (kubectl/pkg/cmd/proxy/proxy.go).
@@ -371,6 +385,8 @@ struct ProxyState {
     /// The server URL requests are appended to.
     target: String,
     client: ApiClient,
+    /// `UpgradeAwareHandler.UpgradeTransport`
+    upgrade_transport: reqwest::Client,
 }
 
 /// Execute the proxy command: bind, print the address, and serve forever.
@@ -450,12 +466,16 @@ fn proxy_state(config: ProxyConfig, filter: Option<FilterServer>) -> Result<Arc<
     };
     let target = target.trim_end_matches('/').to_string();
 
+    let client = config.client.into_forwarding()?;
+    let upgrade_transport = client.upgrade_transport(dialer_keepalive(config.keepalive))?;
+
     Ok(Arc::new(ProxyState {
         api_prefix,
         files,
         filter,
         target,
-        client: config.client.into_forwarding()?,
+        client,
+        upgrade_transport,
     }))
 }
 
@@ -503,19 +523,136 @@ fn outgoing_headers(incoming: &HeaderMap, client_ip: Option<IpAddr>) -> HeaderMa
     if wants_trailers {
         headers.insert(header::TE, HeaderValue::from_static("trailers"));
     }
-    if let Some(ip) = client_ip {
-        let mut chain: Vec<&[u8]> = incoming
-            .get_all("x-forwarded-for")
-            .iter()
-            .map(HeaderValue::as_bytes)
-            .collect();
-        let ip = ip.to_canonical().to_string();
-        chain.push(ip.as_bytes());
-        if let Ok(value) = HeaderValue::from_bytes(&chain.join(&b", "[..])) {
-            headers.insert("x-forwarded-for", value);
+    append_forwarded_for(&mut headers, client_ip);
+    headers
+}
+
+/// `utilnet.AppendForwardedForHeader`.
+fn append_forwarded_for(headers: &mut HeaderMap, client_ip: Option<IpAddr>) {
+    let Some(ip) = client_ip else {
+        return;
+    };
+    let ip = ip.to_canonical().to_string();
+    let mut chain: Vec<&[u8]> = headers
+        .get_all("x-forwarded-for")
+        .iter()
+        .map(HeaderValue::as_bytes)
+        .collect();
+    chain.push(ip.as_bytes());
+    if let Ok(value) = HeaderValue::from_bytes(&chain.join(&b", "[..])) {
+        headers.insert("x-forwarded-for", value);
+    }
+}
+
+/// `httpstream.IsUpgradeRequest` (apimachinery/pkg/util/httpstream).
+fn is_upgrade_request(headers: &HeaderMap) -> bool {
+    headers
+        .get_all(header::CONNECTION)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .any(|v| v.to_ascii_lowercase().contains("upgrade"))
+}
+
+/// `http.Error` of the proxy's `responder.Error` (proxy_server.go).
+fn responder_error(message: &str) -> Response<ReplyBody> {
+    let mut response = Response::new(full(format!("{message}\n")));
+    *response.status_mut() = hyper::StatusCode::INTERNAL_SERVER_ERROR;
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/plain; charset=utf-8"),
+    );
+    response
+}
+
+/// `UpgradeAwareHandler.tryUpgrade`
+/// (apimachinery/pkg/util/proxy/upgradeaware.go): the request goes to the
+/// server with all its headers, and once the server switches protocols the two
+/// connections are joined until either ends.
+async fn upgrade(
+    mut req: Request<Incoming>,
+    target_url: &str,
+    state: &ProxyState,
+    client_ip: Option<IpAddr>,
+) -> Response<ReplyBody> {
+    let mut headers = req.headers().clone();
+    headers.remove(header::HOST);
+    append_forwarded_for(&mut headers, client_ip);
+    let method = req.method().clone();
+    let client_upgrade = hyper::upgrade::on(&mut req);
+    let body = (!req.body().is_end_stream()).then(|| reqwest::Body::wrap(req.into_body()));
+
+    let sent =
+        state
+            .client
+            .forward_upgrade(&state.upgrade_transport, method, target_url, headers, body);
+    let backend = match sent.await {
+        Ok(backend) => backend,
+        Err(err) => return responder_error(&format!("{err:#}")),
+    };
+    let status = backend.status();
+    if status != hyper::StatusCode::SWITCHING_PROTOCOLS && status.as_u16() < 400 {
+        return responder_error(&format!(
+            "invalid upgrade response: status code {}",
+            status.as_u16()
+        ));
+    }
+    let mut head = Response::builder().status(status);
+    for (key, value) in backend.headers() {
+        head = head.header(key, value);
+    }
+    if status != hyper::StatusCode::SWITCHING_PROTOCOLS {
+        // The server's answer is echoed and the connection closed.
+        if let Some(headers) = head.headers_mut() {
+            headers.remove(header::TRANSFER_ENCODING);
+            headers.insert(header::CONNECTION, HeaderValue::from_static("close"));
+        }
+        let frames = backend
+            .bytes_stream()
+            .map_ok(Frame::data)
+            .map_err(std::io::Error::other);
+        return head
+            .body(StreamBody::new(frames).boxed_unsync())
+            .unwrap_or_else(|err| responder_error(&err.to_string()));
+    }
+    tokio::spawn(async move {
+        let (client, backend) = tokio::join!(client_upgrade, backend.upgrade());
+        match (client, backend) {
+            (Ok(client), Ok(backend)) => splice(TokioIo::new(client), backend).await,
+            (client, backend) => {
+                if let Some(err) = client.err() {
+                    eprintln!("Unable to hijack response: {err}");
+                }
+                if let Some(err) = backend.err() {
+                    eprintln!("Proxy connection error: {err}");
+                }
+            }
+        }
+    });
+    head.body(full(""))
+        .unwrap_or_else(|err| responder_error(&err.to_string()))
+}
+
+/// Copy both ways until one direction ends; dropping the halves closes both
+/// connections.
+async fn splice<C, B>(client: C, backend: B)
+where
+    C: AsyncRead + AsyncWrite,
+    B: AsyncRead + AsyncWrite,
+{
+    let (mut client_read, mut client_write) = tokio::io::split(client);
+    let (mut backend_read, mut backend_write) = tokio::io::split(backend);
+    tokio::select! {
+        result = tokio::io::copy(&mut client_read, &mut backend_write) => {
+            if let Err(err) = result {
+                eprintln!("Error proxying data from client to backend: {err}");
+            }
+        }
+        result = tokio::io::copy(&mut backend_read, &mut client_write) => {
+            if let Err(err) = result {
+                eprintln!("Error proxying data from backend to client: {err}");
+            }
         }
     }
-    headers
 }
 
 fn serve_connection<S>(stream: S, state: Arc<ProxyState>, client_ip: Option<IpAddr>)
@@ -528,7 +665,9 @@ where
             async move { handle_request(req, &state, client_ip).await }
         });
 
-        let connection = http1::Builder::new().serve_connection(TokioIo::new(stream), service);
+        let connection = http1::Builder::new()
+            .serve_connection(TokioIo::new(stream), service)
+            .with_upgrades();
         if let Err(err) = connection.await {
             eprintln!("proxy connection error: {}", err);
         }
@@ -625,6 +764,11 @@ async fn handle_request(
     let query = uri.query().map(|q| format!("?{q}")).unwrap_or_default();
 
     let target_url = format!("{}{forward}{query}", state.target);
+
+    // `UpgradeAwareHandler.ServeHTTP` tries this first.
+    if is_upgrade_request(req.headers()) {
+        return Ok(upgrade(req, &target_url, state, client_ip).await);
+    }
 
     let headers = outgoing_headers(req.headers(), client_ip);
 

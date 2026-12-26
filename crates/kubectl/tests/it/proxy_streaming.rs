@@ -23,6 +23,7 @@ async fn connect(url: &str) -> TcpStream {
         unix_socket: None,
         static_dir: None,
         static_prefix: "/static/".to_string(),
+        keepalive: 0,
     };
     tokio::spawn(serve(listener, config, Some(FilterServer::with_defaults())));
     TcpStream::connect(addr).await.unwrap()

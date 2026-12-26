@@ -109,7 +109,7 @@ mod go_time {
 
 /// `atomicWrite` (storage.go:69-95): write a temp file next to `filename`,
 /// chmod, fsync, then rename over it.
-fn atomic_write(filename: &Path, data: &[u8], perm: u32) -> std::io::Result<()> {
+pub(crate) fn atomic_write(filename: &Path, data: &[u8], perm: u32) -> std::io::Result<()> {
     let dir = filename.parent().unwrap_or_else(|| Path::new("."));
     let base = filename
         .file_name()

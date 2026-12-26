@@ -1,12 +1,12 @@
 //! The device registry half of `ManagerImpl`
 //! (`pkg/kubelet/cm/devicemanager/manager.go`): plugin registration and
 //! disconnection, the `ListAndWatch` device state and `GetCapacity`.
+//! `Allocate` and the checkpoint file are in `allocate`.
 //!
-//! Not ported yet (#4871): the checkpoint file (`writeCheckpoint` /
-//! `readCheckpoint`, which need upstream's spew-based checksum), `Allocate`,
-//! `UpdatePluginResources`, `GetDeviceRunContainerOptions` and the kubelet
-//! wiring. Nothing calls this module yet: advertising extended resources
-//! without `Allocate` would run pods without their devices.
+//! Not ported yet (#4871): `UpdatePluginResources`,
+//! `GetDeviceRunContainerOptions` and the kubelet wiring. Nothing calls this
+//! module yet: advertising extended resources before the devices reach the
+//! container would run pods without them.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::os::unix::fs::FileTypeExt;
@@ -22,6 +22,9 @@ use super::plugin::{ClientHandler, DevicePlugin, PluginError};
 use super::pluginapi::{Device, DevicePluginOptions, Empty, ListAndWatchResponse, HEALTHY};
 use super::pod_devices::PodDevices;
 use super::server::{RegistrationHandler, Server, ServerError};
+
+mod allocate;
+pub use allocate::{InitialContainer, KubeletView};
 
 /// `kubeletDeviceManagerCheckpoint` (`types.go`).
 const CHECKPOINT_FILE: &str = "kubelet_internal_checkpoint";
@@ -39,7 +42,6 @@ pub struct DeviceCapacity {
 
 struct EndpointInfo {
     endpoint: Arc<dyn Endpoint>,
-    #[allow(dead_code)] // read by `Allocate`, the next slice
     options: DevicePluginOptions,
 }
 
@@ -50,6 +52,8 @@ struct Devices {
     all: HashMap<String, HashMap<String, Device>>,
     healthy: HashMap<String, HashSet<String>>,
     unhealthy: HashMap<String, HashSet<String>>,
+    /// `allocatedDevices`: the IDs in use, by resource.
+    allocated: HashMap<String, HashSet<String>>,
 }
 
 impl Devices {
@@ -72,6 +76,7 @@ struct State {
     pod_devices: PodDevices,
     checkpoint: PathBuf,
     updates: mpsc::Sender<Vec<String>>,
+    view: Mutex<KubeletView>,
 }
 
 impl RegistrationHandler for State {
@@ -189,6 +194,8 @@ impl ClientHandler for State {
         {
             tracing::error!("device update channel is full, discarding pods info");
         }
+        // Failures are logged by `write_checkpoint`.
+        let _ = self.write_checkpoint();
     }
 }
 
@@ -196,6 +203,8 @@ impl ClientHandler for State {
 pub struct Manager {
     state: Arc<State>,
     server: Server,
+    /// `devicesToReuse`, by pod UID. Held across `Allocate`.
+    reusable: tokio::sync::Mutex<HashMap<String, HashMap<String, HashSet<String>>>>,
 }
 
 impl Manager {
@@ -212,9 +221,16 @@ impl Manager {
             pod_devices: PodDevices::new(),
             checkpoint,
             updates,
+            view: Mutex::default(),
         });
         let server = Server::new(socket_path, state.clone(), state.clone())?;
-        Ok((Self { state, server }, receiver))
+        let reusable = tokio::sync::Mutex::default();
+        let manager = Self {
+            state,
+            server,
+            reusable,
+        };
+        Ok((manager, receiver))
     }
 
     /// The registration server (`GetWatcherHandler`, `Start`, `Stop`).
@@ -265,6 +281,10 @@ impl Manager {
             devices.endpoints.remove(resource);
             devices.healthy.remove(resource);
             devices.unhealthy.remove(resource);
+        }
+        drop(devices);
+        if !removed.is_empty() {
+            let _ = self.state.write_checkpoint();
         }
         result.removed = removed.into_iter().collect();
         result.removed.sort();

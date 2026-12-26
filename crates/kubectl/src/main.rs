@@ -1706,6 +1706,11 @@ enum Commands {
         /// Prefix to serve static files under, if static file directory is specified
         #[arg(short = 'P', long = "www-prefix", default_value = commands::proxy::DEFAULT_STATIC_PREFIX)]
         www_prefix: String,
+
+        /// The keep-alive period for an active network connection. Set to 0 to disable keepalive
+        #[arg(long, default_value = "0s", allow_hyphen_values = true,
+              value_parser = kubernetes_rs_common::go_duration::parse_go_duration)]
+        keepalive: i64,
     },
 
     /// Auto-scale a deployment, replica set, stateful set, or replication controller
@@ -3761,6 +3766,7 @@ async fn run() -> Result<()> {
             unix_socket,
             www,
             www_prefix,
+            keepalive,
         } => {
             commands::proxy::validate(port, unix_socket.as_deref())?;
             if let Some(warning) = www.as_deref().and_then(commands::proxy::static_dir_warning) {
@@ -3781,6 +3787,7 @@ async fn run() -> Result<()> {
                 unix_socket,
                 static_dir: www,
                 static_prefix: www_prefix,
+                keepalive,
             };
             // proxy.go `Complete` (:166-182): --disable-filter drops the
             // filter (with a warning); otherwise it is built from the flags
@@ -4077,6 +4084,23 @@ mod proxy_flag_tests {
             assert_eq!(accept_hosts, "^localhost$,^127\\.0\\.0\\.1$,^\\[::1\\]$");
             assert_eq!(reject_methods, "^$");
             assert!(!disable_filter);
+        });
+    }
+
+    #[test]
+    fn proxy_keepalive_is_a_go_duration() {
+        big_stack(|| {
+            for (args, nanos) in [
+                (&["kubectl", "proxy"][..], 0),
+                (&["kubectl", "proxy", "--keepalive", "1m"], 60_000_000_000),
+                (&["kubectl", "proxy", "--keepalive", "-1s"], -1_000_000_000),
+            ] {
+                let cli = Cli::try_parse_from(args).unwrap();
+                let Commands::Proxy { keepalive, .. } = cli.command else {
+                    panic!("not proxy");
+                };
+                assert_eq!(keepalive, nanos);
+            }
         });
     }
 

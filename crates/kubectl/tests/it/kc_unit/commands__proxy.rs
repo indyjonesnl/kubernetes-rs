@@ -32,6 +32,7 @@ mod tests {
             append_server_path: false,
             static_dir: None,
             static_prefix: "/static/".to_string(),
+            keepalive: 0,
             api_prefix: "/".to_string(),
             unix_socket: None,
         };
@@ -102,6 +103,7 @@ mod tests {
             append_server_path: false,
             static_dir: None,
             static_prefix: "/static/".to_string(),
+            keepalive: 0,
             api_prefix: "/".to_string(),
             unix_socket: None,
         };
@@ -138,6 +140,7 @@ mod tests {
             append_server_path: false,
             static_dir: None,
             static_prefix: "/static/".to_string(),
+            keepalive: 0,
             api_prefix: "/".to_string(),
             unix_socket: None,
         };
@@ -160,6 +163,7 @@ mod tests {
             append_server_path: false,
             static_dir: None,
             static_prefix: "/static/".to_string(),
+            keepalive: 0,
             api_prefix: "/".to_string(),
             unix_socket: None,
         };
@@ -192,6 +196,7 @@ mod tests {
             append_server_path: false,
             static_dir: None,
             static_prefix: "/static/".to_string(),
+            keepalive: 0,
             api_prefix: "/".to_string(),
             unix_socket: None,
         };
@@ -218,6 +223,7 @@ mod tests {
             append_server_path: false,
             static_dir: None,
             static_prefix: "/static/".to_string(),
+            keepalive: 0,
             api_prefix: "/".to_string(),
             unix_socket: None,
         };
@@ -236,6 +242,7 @@ mod tests {
             append_server_path: false,
             static_dir: None,
             static_prefix: "/static/".to_string(),
+            keepalive: 0,
             api_prefix: "/".to_string(),
             unix_socket: None,
         };
@@ -376,6 +383,7 @@ mod proxy_filter {
             append_server_path: false,
             static_dir: None,
             static_prefix: "/static/".to_string(),
+            keepalive: 0,
             api_prefix: "/".to_string(),
             unix_socket: None,
         };
@@ -482,6 +490,7 @@ mod proxy_flag_filters {
             append_server_path: false,
             static_dir: None,
             static_prefix: "/static/".to_string(),
+            keepalive: 0,
             api_prefix: "/".to_string(),
             unix_socket: None,
         };

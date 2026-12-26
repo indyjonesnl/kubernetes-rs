@@ -715,8 +715,22 @@ fn build_reqwest_client(
     identity: Option<&ClientIdentity>,
     total_timeout: Option<std::time::Duration>,
 ) -> Result<Client> {
-    build_reqwest_client_with(tls, identity, total_timeout, false)
+    build_reqwest_client_with(tls, identity, total_timeout, false, DIALER)
 }
+
+/// How a client's connections are dialled.
+#[derive(Clone, Copy)]
+struct Dialer {
+    connect_timeout: std::time::Duration,
+    /// `None` sends no keepalive probes.
+    keepalive: Option<std::time::Duration>,
+}
+
+/// The dialer of every client but a proxy's upgrade transport.
+const DIALER: Dialer = Dialer {
+    connect_timeout: std::time::Duration::from_secs(15),
+    keepalive: Some(std::time::Duration::from_secs(60)),
+};
 
 /// [`build_reqwest_client`], optionally HTTP/1.1 only (no ALPN `h2`): a
 /// websocket upgrade cannot be carried over HTTP/2.
@@ -725,10 +739,12 @@ fn build_reqwest_client_with(
     identity: Option<&ClientIdentity>,
     total_timeout: Option<std::time::Duration>,
     http1_only: bool,
+    dialer: Dialer,
 ) -> Result<Client> {
     let mut builder = Client::builder()
-        .connect_timeout(std::time::Duration::from_secs(15))
-        .tcp_keepalive(std::time::Duration::from_secs(60));
+        .connect_timeout(dialer.connect_timeout)
+        .tcp_keepalive(dialer.keepalive)
+        .tcp_keepalive_interval(dialer.keepalive);
     if let Some(t) = &tls.tunnel {
         *t.identity.lock().unwrap_or_else(|e| e.into_inner()) = identity.cloned();
         builder =
@@ -2310,6 +2326,7 @@ impl ApiClient {
                     identity.as_ref(),
                     None,
                     true,
+                    DIALER,
                 )?,
                 timeouts,
                 identity_pem,
@@ -2836,8 +2853,13 @@ impl ApiClient {
         protocols: &[&str],
     ) -> Result<reqwest::Response> {
         let url = format!("{}{}", self.base_url, path);
-        let client =
-            build_reqwest_client_with(&self.base_tls, self.base_tls.identity.as_ref(), None, true)?;
+        let client = build_reqwest_client_with(
+            &self.base_tls,
+            self.base_tls.identity.as_ref(),
+            None,
+            true,
+            DIALER,
+        )?;
         let mut request = client
             .get(&url)
             .version(reqwest::Version::HTTP_11)
@@ -3370,6 +3392,23 @@ impl ApiClient {
         Ok(self)
     }
 
+    /// A transport for requests that upgrade their connection, which HTTP/2
+    /// cannot carry (`makeUpgradeTransport`,
+    /// kubectl/pkg/proxy/proxy_server.go), for [`Self::forward_upgrade`].
+    /// `keepalive` is its dialer's; `None` disables it.
+    pub fn upgrade_transport(&self, keepalive: Option<std::time::Duration>) -> Result<Client> {
+        build_reqwest_client_with(
+            &self.base_tls,
+            self.base_tls.identity.as_ref(),
+            None,
+            true,
+            Dialer {
+                connect_timeout: std::time::Duration::from_secs(30),
+                keepalive,
+            },
+        )
+    }
+
     /// Send another client's request to `url`, a URL of this client's server,
     /// adding what the transport's round trippers add: credentials, the client
     /// certificate, impersonation and `User-Agent`. Each leaves alone a
@@ -3385,11 +3424,39 @@ impl ApiClient {
         headers: reqwest::header::HeaderMap,
         body: Option<reqwest::Body>,
     ) -> Result<reqwest::Response> {
+        let request = self.stream_client.request(method, url);
+        self.forward_on(request, ClientKind::Stream, headers, body)
+            .await
+    }
+
+    /// [`Self::forward`] on a transport of [`Self::upgrade_transport`].
+    pub async fn forward_upgrade(
+        &self,
+        transport: &Client,
+        method: reqwest::Method,
+        url: &str,
+        headers: reqwest::header::HeaderMap,
+        body: Option<reqwest::Body>,
+    ) -> Result<reqwest::Response> {
+        let request = transport
+            .request(method, url)
+            .version(reqwest::Version::HTTP_11);
+        self.forward_on(request, ClientKind::Upgrade, headers, body)
+            .await
+    }
+
+    async fn forward_on(
+        &self,
+        request: reqwest::RequestBuilder,
+        kind: ClientKind,
+        headers: reqwest::header::HeaderMap,
+        body: Option<reqwest::Body>,
+    ) -> Result<reqwest::Response> {
         let authorization = reqwest::header::AUTHORIZATION;
         let has_auth = headers.contains_key(&authorization);
         let has_user_agent = headers.contains_key(reqwest::header::USER_AGENT);
         let impersonates = headers.contains_key("impersonate-user");
-        let mut request = self.stream_client.request(method, url).headers(headers);
+        let mut request = request.headers(headers);
         if !has_user_agent {
             request = self.with_user_agent(request);
         }
@@ -3409,7 +3476,7 @@ impl ApiClient {
                 request = request.header(k.as_str(), v.as_str());
             }
         }
-        let (mut request, creds) = self.with_exec_creds_on(request, ClientKind::Stream).await?;
+        let (mut request, creds) = self.with_exec_creds_on(request, kind).await?;
         // Added last: a streamed body cannot be cloned, which looking at the
         // headers of a request does.
         if let Some(body) = body {

@@ -1,7 +1,12 @@
-use anyhow::{Context, Result};
+use crate::commands::describe::events::human_duration;
+use crate::printers::custom_columns::escape_terminal;
+use crate::printers::table::tab_format;
+use anyhow::Result;
 use chrono::{DateTime, Utc};
+use futures::StreamExt;
 use kubernetes_rs_client::http::ApiClient;
 use serde_json::Value;
+use std::io::Write;
 
 /// List events in a namespace, optionally filtered by resource.
 ///
@@ -29,18 +34,6 @@ pub async fn execute(
         format!("/api/v1/namespaces/{}/events", namespace)
     };
 
-    // Build field selector for --for filtering
-    let path = if let Some(for_obj) = for_object {
-        let (kind, obj_name) = parse_for_object(for_obj)?;
-        let field_selector = format!(
-            "involvedObject.kind={},involvedObject.name={}",
-            kind, obj_name
-        );
-        format!("{}?fieldSelector={}", ns_path, urlencoding(&field_selector))
-    } else {
-        ns_path
-    };
-
     // Parse type filters
     let type_filters: Vec<String> = types
         .map(|t| t.split(',').map(|s| s.trim().to_string()).collect())
@@ -53,6 +46,18 @@ pub async fn execute(
         }
     }
 
+    let selector = match for_object {
+        Some(for_object) => for_selector(client, for_object).await?,
+        None => None,
+    };
+    let path = match selector {
+        Some(selector) => format!(
+            "{ns_path}?fieldSelector={}",
+            super::cp::urlencoding::encode(&selector)
+        ),
+        None => ns_path,
+    };
+
     if watch {
         // `ToPrinter` (events.go `ToOptions`) fails before anything is listed.
         let printer = output
@@ -64,34 +69,16 @@ pub async fn execute(
             .map(super::get::OutputFormat::from_str)
             .transpose()?
             .map(super::get::OutputFormat::typed);
-        return execute_watch(
-            client,
-            &path,
-            &type_filters,
-            all_namespaces,
-            no_headers,
-            printer,
-        )
-        .await;
+        let printer_table = EventPrinter::new(no_headers, all_namespaces);
+        return execute_watch(client, &path, &type_filters, printer_table, printer).await;
     }
 
     let items = list_all_events(client, &path).await?;
 
-    // Filter by type if specified
+    // `filteredEventType`.
     let filtered: Vec<&Value> = items
         .iter()
-        .filter(|event| {
-            if type_filters.is_empty() {
-                return true;
-            }
-            let event_type = event
-                .get("type")
-                .and_then(|t| t.as_str())
-                .unwrap_or("Normal");
-            type_filters
-                .iter()
-                .any(|f| f.eq_ignore_ascii_case(event_type))
-        })
+        .filter(|event| of_type(event, &type_filters))
         .collect();
 
     if filtered.is_empty() {
@@ -137,119 +124,81 @@ pub async fn execute(
             super::get::format_output(&output_list, &format)?;
         }
         _ => {
-            // Table output
-            if !no_headers {
-                if all_namespaces {
-                    println!(
-                        "{:<12} {:<8} {:<6} {:<40} {:<20} {:<}",
-                        "NAMESPACE", "LAST SEEN", "TYPE", "REASON", "OBJECT", "MESSAGE"
-                    );
-                } else {
-                    println!(
-                        "{:<8} {:<8} {:<6} {:<40} {:<20} {:<}",
-                        "LAST SEEN", "TYPE", "COUNT", "REASON", "OBJECT", "MESSAGE"
-                    );
-                }
-            }
-
-            for event in &sorted {
-                print_event_row(event, all_namespaces);
-            }
+            let mut table = EventPrinter::new(no_headers, all_namespaces);
+            print!("{}", table.print(&sorted, Utc::now()));
         }
     }
 
     Ok(())
 }
 
+/// `decodeResourceTypeName` and the selector of `EventsOptions.Run`
+/// (events.go). The type is resolved either way, but `Run` selects only when
+/// the name is not empty: `--for pod/` lists everything.
+async fn for_selector(client: &ApiClient, for_object: &str) -> Result<Option<String>> {
+    let segments: Vec<&str> = for_object.split('/').collect();
+    let (resource, name) = match segments[..] {
+        [_] => anyhow::bail!("--for must be in resource/name form"),
+        [resource, name] => (resource, name),
+        _ => anyhow::bail!("arguments in resource/name form may not have more than one slash"),
+    };
+    let mut mapper = crate::discovery::RestMapper::from_server(client).await?;
+    let mapping = mapper
+        .resolve_or_refresh(client, &resource.to_lowercase())
+        .await
+        .ok_or_else(|| anyhow::anyhow!("the server doesn't have a resource type \"{resource}\""))?;
+    if name.is_empty() {
+        return Ok(None);
+    }
+    let api_version = match mapping.group.as_str() {
+        "" => mapping.version.clone(),
+        group => format!("{group}/{}", mapping.version),
+    };
+    // `fields.EscapeValue`.
+    let name = name
+        .replace('\\', r"\\")
+        .replace(',', r"\,")
+        .replace('=', r"\=");
+    Ok(Some(format!(
+        "involvedObject.kind={},involvedObject.apiVersion={api_version},involvedObject.name={name}",
+        mapping.kind
+    )))
+}
+
+fn of_type(event: &Value, types: &[String]) -> bool {
+    let event_type = event.get("type").and_then(Value::as_str).unwrap_or("");
+    types.is_empty() || types.iter().any(|t| t.eq_ignore_ascii_case(event_type))
+}
+
+/// `runWatch` (events.go): the watch itself delivers the existing events, and
+/// each is printed and flushed as it arrives.
 async fn execute_watch(
     client: &ApiClient,
     path: &str,
     type_filters: &[String],
-    all_namespaces: bool,
-    no_headers: bool,
+    mut table: EventPrinter,
     printer: Option<super::get::OutputFormat>,
 ) -> Result<()> {
-    // First list existing events
-    let events: Value = client
-        .get(path)
+    let watch_path = format!("{}&watch=true", list_path(path, DEFAULT_CHUNK_SIZE, ""));
+    let response = client
+        .get_stream(&watch_path)
         .await
-        .map_err(|e| anyhow::anyhow!("failed to list events: {}", e))?;
-
-    let items = events
-        .get("items")
-        .and_then(|i| i.as_array())
-        .cloned()
-        .unwrap_or_default();
-
-    if !no_headers && printer.is_none() {
-        if all_namespaces {
-            println!(
-                "{:<12} {:<8} {:<6} {:<40} {:<20} {:<}",
-                "NAMESPACE", "LAST SEEN", "TYPE", "REASON", "OBJECT", "MESSAGE"
-            );
-        } else {
-            println!(
-                "{:<8} {:<8} {:<6} {:<40} {:<20} {:<}",
-                "LAST SEEN", "TYPE", "COUNT", "REASON", "OBJECT", "MESSAGE"
-            );
-        }
-    }
-
-    for event in &items {
-        if !type_filters.is_empty() {
-            let event_type = event
-                .get("type")
-                .and_then(|t| t.as_str())
-                .unwrap_or("Normal");
-            if !type_filters
-                .iter()
-                .any(|f| f.eq_ignore_ascii_case(event_type))
-            {
+        .map_err(crate::ops::map_get_error)?;
+    let mut stream = response.bytes_stream();
+    let mut buffer = Vec::new();
+    // `UntilWithoutRetry`'s error is dropped: the watch just ends.
+    while let Some(Ok(chunk)) = stream.next().await {
+        buffer.extend_from_slice(&chunk);
+        while let Some(end) = buffer.iter().position(|b| *b == b'\n') {
+            let line: Vec<u8> = buffer.drain(..=end).collect();
+            let Ok(watch_event) = serde_json::from_slice::<Value>(&line) else {
                 continue;
-            }
-        }
-        print_watched_event(event, all_namespaces, printer.as_ref())?;
-    }
-
-    // Get resource version for watch
-    let resource_version = events
-        .get("metadata")
-        .and_then(|m| m.get("resourceVersion"))
-        .and_then(|r| r.as_str())
-        .unwrap_or("0");
-
-    let watch_path = if path.contains('?') {
-        format!("{}&watch=true&resourceVersion={}", path, resource_version)
-    } else {
-        format!("{}?watch=true&resourceVersion={}", path, resource_version)
-    };
-
-    // Stream watch events
-    let text = client
-        .get_text(&watch_path)
-        .await
-        .context("Failed to watch events")?;
-
-    for line in text.lines() {
-        if let Ok(watch_event) = serde_json::from_str::<Value>(line) {
-            if let Some(event) = watched_event(&watch_event) {
-                if !type_filters.is_empty() {
-                    let event_type = event
-                        .get("type")
-                        .and_then(|t| t.as_str())
-                        .unwrap_or("Normal");
-                    if !type_filters
-                        .iter()
-                        .any(|f| f.eq_ignore_ascii_case(event_type))
-                    {
-                        continue;
-                    }
-                }
-                print_watched_event(event, all_namespaces, printer.as_ref())?;
+            };
+            if let Some(event) = watched_event(&watch_event).filter(|e| of_type(e, type_filters)) {
+                print_watched_event(event, &mut table, printer.as_ref())?;
             }
         }
     }
-
     Ok(())
 }
 
@@ -257,7 +206,7 @@ async fn execute_watch(
 /// that are not Events (a `Status`, a bookmark) are not printed.
 fn watched_event(watch_event: &Value) -> Option<&Value> {
     let event_type = watch_event.get("type").and_then(Value::as_str)?;
-    if !matches!(event_type, "ADDED" | "MODIFIED") {
+    if event_type == "DELETED" {
         return None;
     }
     watch_event
@@ -268,11 +217,12 @@ fn watched_event(watch_event: &Value) -> Option<&Value> {
 /// `runWatch`: every event goes through the selected printer, as a `v1.Event`.
 fn print_watched_event(
     event: &Value,
-    all_namespaces: bool,
+    table: &mut EventPrinter,
     printer: Option<&super::get::OutputFormat>,
 ) -> Result<()> {
     let Some(format) = printer else {
-        print_event_row(event, all_namespaces);
+        print!("{}", table.print(&[event], Utc::now()));
+        std::io::stdout().flush()?;
         return Ok(());
     };
     let mut event = event.clone();
@@ -281,45 +231,6 @@ fn print_watched_event(
         object.entry("kind").or_insert_with(|| "Event".into());
     }
     super::get::format_output(&event, format)
-}
-
-pub fn parse_for_object(for_obj: &str) -> Result<(String, &str)> {
-    let (kind_str, name) = for_obj
-        .split_once('/')
-        .ok_or_else(|| anyhow::anyhow!("--for must be in resource/name form (e.g., pod/nginx)"))?;
-
-    // Capitalize and singularize the kind
-    let kind = match kind_str.to_lowercase().as_str() {
-        "pod" | "pods" | "po" => "Pod",
-        "service" | "services" | "svc" => "Service",
-        "deployment" | "deployments" | "deploy" => "Deployment",
-        "replicaset" | "replicasets" | "rs" => "ReplicaSet",
-        "statefulset" | "statefulsets" | "sts" => "StatefulSet",
-        "daemonset" | "daemonsets" | "ds" => "DaemonSet",
-        "job" | "jobs" => "Job",
-        "cronjob" | "cronjobs" | "cj" => "CronJob",
-        "node" | "nodes" | "no" => "Node",
-        "namespace" | "namespaces" | "ns" => "Namespace",
-        "configmap" | "configmaps" | "cm" => "ConfigMap",
-        "secret" | "secrets" => "Secret",
-        "persistentvolumeclaim" | "persistentvolumeclaims" | "pvc" => "PersistentVolumeClaim",
-        "persistentvolume" | "persistentvolumes" | "pv" => "PersistentVolume",
-        "ingress" | "ingresses" | "ing" => "Ingress",
-        "horizontalpodautoscaler" | "horizontalpodautoscalers" | "hpa" => "HorizontalPodAutoscaler",
-        other => {
-            // Try to capitalize first letter
-            let mut chars = other.chars();
-            match chars.next() {
-                None => return Err(anyhow::anyhow!("empty resource type")),
-                Some(first) => {
-                    let capitalized: String = first.to_uppercase().chain(chars).collect();
-                    return Ok((capitalized, name));
-                }
-            }
-        }
-    };
-
-    Ok((kind.to_string(), name))
 }
 
 /// `cmdutil.DefaultChunkSize` (`kubectl/pkg/cmd/util/helpers.go:55`).
@@ -331,7 +242,7 @@ pub fn list_path(path: &str, limit: i64, continue_token: &str) -> String {
     let mut p = format!("{path}{sep}limit={limit}");
     if !continue_token.is_empty() {
         p.push_str("&continue=");
-        p.push_str(&urlencoding(continue_token));
+        p.push_str(&super::cp::urlencoding::encode(continue_token));
     }
     p
 }
@@ -380,96 +291,76 @@ pub fn event_time(event: &Value) -> DateTime<Utc> {
     parse_time(event.get("eventTime")).unwrap_or(zero)
 }
 
-/// The timestamp string shown as LAST SEEN, chosen like [`event_time`].
-pub fn get_event_time(event: &Value) -> String {
-    let pick = |v: Option<&Value>| v.and_then(|t| t.as_str()).unwrap_or("").to_string();
+/// `translateTimestampSince` / `translateMicroTimestampSince`
+/// (event_printer.go).
+fn since(timestamp: Option<&Value>, now: DateTime<Utc>) -> String {
+    match parse_time(timestamp) {
+        Some(t) => human_duration(now - t),
+        None => "<unknown>".to_string(),
+    }
+}
+
+/// `getInterval` (event_printer.go).
+pub fn interval(event: &Value, now: DateTime<Utc>) -> String {
+    let first = match parse_time(event.get("eventTime")) {
+        Some(t) => human_duration(now - t),
+        None => since(event.get("firstTimestamp"), now),
+    };
+    let count = |v: &Value| v.get("count").and_then(Value::as_i64).unwrap_or(0);
     if let Some(series) = event.get("series").filter(|s| !s.is_null()) {
-        return pick(series.get("lastObservedTime"));
-    }
-    let last = pick(event.get("lastTimestamp"));
-    if !last.is_empty() {
-        return last;
-    }
-    let et = pick(event.get("eventTime"));
-    if !et.is_empty() {
-        return et;
-    }
-    // Display only: not part of upstream eventTime(), kept for old events.
-    pick(event.get("firstTimestamp"))
-}
-
-pub fn format_age(timestamp: &str) -> String {
-    if timestamp.is_empty() {
-        return "<unknown>".to_string();
-    }
-
-    let parsed = DateTime::parse_from_rfc3339(timestamp)
-        .map(|dt| dt.with_timezone(&Utc))
-        .ok();
-
-    match parsed {
-        Some(dt) => {
-            let now = Utc::now();
-            let duration = now.signed_duration_since(dt);
-            let seconds = duration.num_seconds();
-            if seconds < 0 {
-                return "<future>".to_string();
-            }
-            if seconds < 60 {
-                format!("{}s", seconds)
-            } else if seconds < 3600 {
-                format!("{}m", seconds / 60)
-            } else if seconds < 86400 {
-                format!("{}h", seconds / 3600)
-            } else {
-                format!("{}d", seconds / 86400)
-            }
-        }
-        None => timestamp.to_string(),
-    }
-}
-
-pub fn print_event_row(event: &Value, all_namespaces: bool) {
-    let last_seen = get_event_time(event);
-    let age = format_age(&last_seen);
-    let event_type = event
-        .get("type")
-        .and_then(|t| t.as_str())
-        .unwrap_or("Normal");
-    let reason = event.get("reason").and_then(|r| r.as_str()).unwrap_or("");
-    let message = event.get("message").and_then(|m| m.as_str()).unwrap_or("");
-    let count = event.get("count").and_then(|c| c.as_i64()).unwrap_or(1);
-
-    // Build object reference
-    let involved = event.get("involvedObject");
-    let obj_kind = involved
-        .and_then(|o| o.get("kind"))
-        .and_then(|k| k.as_str())
-        .unwrap_or("");
-    let obj_name = involved
-        .and_then(|o| o.get("name"))
-        .and_then(|n| n.as_str())
-        .unwrap_or("");
-    let object = format!("{}/{}", obj_kind.to_lowercase(), obj_name);
-
-    if all_namespaces {
-        let ns = event
-            .get("metadata")
-            .and_then(|m| m.get("namespace"))
-            .and_then(|n| n.as_str())
-            .unwrap_or("");
-        println!(
-            "{:<12} {:<8} {:<6} {:<40} {:<20} {}",
-            ns, age, event_type, reason, object, message
-        );
+        let last = since(series.get("lastObservedTime"), now);
+        format!("{last} (x{} over {first})", count(series))
+    } else if count(event) > 1 {
+        let last = since(event.get("lastTimestamp"), now);
+        format!("{last} (x{} over {first})", count(event))
     } else {
-        println!(
-            "{:<8} {:<8} {:<6} {:<40} {:<20} {}",
-            age, event_type, count, reason, object, message
-        );
+        first
     }
 }
 
-pub fn urlencoding(s: &str) -> String {
-    s.replace('=', "%3D").replace(',', "%2C")
+/// `EventPrinter` (event_printer.go) on a `GetNewTabWriter`: every `print` is
+/// one flush, and the headings are written once.
+pub struct EventPrinter {
+    headings: bool,
+    all_namespaces: bool,
+}
+
+impl EventPrinter {
+    pub fn new(no_headers: bool, all_namespaces: bool) -> Self {
+        Self {
+            headings: !no_headers,
+            all_namespaces,
+        }
+    }
+
+    pub fn print(&mut self, events: &[&Value], now: DateTime<Utc>) -> String {
+        let mut out = String::new();
+        if std::mem::take(&mut self.headings) {
+            if self.all_namespaces {
+                out.push_str("NAMESPACE\t");
+            }
+            out.push_str("LAST SEEN\tTYPE\tREASON\tOBJECT\tMESSAGE\n");
+        }
+        for event in events {
+            let field = |pointer: &str| {
+                let value = event.pointer(pointer).and_then(Value::as_str);
+                escape_terminal(value.unwrap_or(""))
+            };
+            if self.all_namespaces {
+                out.push_str(&field("/metadata/namespace"));
+                out.push('\t');
+            }
+            let message = event.get("message").and_then(Value::as_str).unwrap_or("");
+            out.push_str(&format!(
+                "{}\t{}\t{}\t{}/{}\t{}\n",
+                interval(event, now),
+                field("/type"),
+                field("/reason"),
+                field("/involvedObject/kind"),
+                field("/involvedObject/name"),
+                escape_terminal(message.trim()),
+            ));
+        }
+        tab_format(&out)
+    }
 }

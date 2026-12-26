@@ -12,7 +12,9 @@
 //! class and different cgroup shares than the identical manifest posted to the
 //! API.
 
-use kubernetes_rs_kubelet::static_pods::{parse_manifest, pod_config_hash};
+use kubernetes_rs_kubelet::static_pods::{
+    normalize_static_pod, normalize_static_pod_from, parse_manifest, pod_config_hash, SOURCE_HTTP,
+};
 
 const MANIFEST: &str = r#"
 apiVersion: v1
@@ -199,4 +201,136 @@ spec:
     assert_eq!(requests.get("memory").map(String::as_str), Some("6Mi"));
     let limits = res.limits.as_ref().unwrap();
     assert_eq!(limits.get("cpu").map(String::as_str), Some("5m"));
+}
+
+fn decode(spec: &str) -> anyhow::Result<kubernetes_rs_common::resources::Pod> {
+    let manifest = format!("apiVersion: v1\nkind: Pod\nmetadata:\n  name: p\nspec:\n{spec}");
+    normalize_static_pod(parse_manifest(manifest.as_bytes(), "p.yaml")?, "node-a")
+}
+
+/// `runtime.Decode` runs `SetObjectDefaults_Pod` (common.go:122).
+#[test]
+fn a_static_pod_gets_the_api_defaults() {
+    let pod = decode("  containers:\n  - name: c\n    image: busybox:latest\n").unwrap();
+    let spec = pod.spec.unwrap();
+    assert_eq!(
+        spec.containers[0].image_pull_policy.as_deref(),
+        Some("Always")
+    );
+    assert_eq!(spec.restart_policy.as_deref(), Some("Always"));
+    assert_eq!(spec.dns_policy.as_deref(), Some("ClusterFirst"));
+    assert_eq!(spec.termination_grace_period_seconds, Some(30));
+    assert_eq!(spec.enable_service_links, Some(true));
+}
+
+/// `applyDefaults` (common.go:60-108): the node name suffix, the `NoExecute`
+/// toleration of a file pod, and a Pending status.
+#[test]
+fn apply_defaults_names_and_tolerates_a_file_pod() {
+    let spec = "  containers:\n  - name: c\n    image: busybox\n";
+    let pod = decode(spec).unwrap();
+    assert_eq!(pod.metadata.name, "p-node-a");
+    assert_eq!(
+        pod.spec.as_ref().unwrap().node_name.as_deref(),
+        Some("node-a")
+    );
+    let tolerations = pod.spec.unwrap().tolerations.unwrap_or_default();
+    assert!(tolerations.iter().any(|t| t.key.is_none()
+        && t.operator.as_deref() == Some("Exists")
+        && t.effect.as_deref() == Some("NoExecute")));
+    assert_eq!(
+        pod.status.and_then(|s| s.phase),
+        Some(kubernetes_rs_common::types::Phase::Pending)
+    );
+
+    let manifest = format!("apiVersion: v1\nkind: Pod\nmetadata:\n  name: p\nspec:\n{spec}");
+    let http = normalize_static_pod_from(
+        parse_manifest(manifest.as_bytes(), "p.yaml").unwrap(),
+        "node-a",
+        SOURCE_HTTP,
+    )
+    .unwrap();
+    assert!(http
+        .spec
+        .unwrap()
+        .tolerations
+        .unwrap_or_default()
+        .is_empty());
+}
+
+/// `tryDecodeSinglePod` runs `ValidatePodCreate` (common.go:141-144).
+#[test]
+fn an_invalid_static_pod_is_rejected() {
+    let err = decode("  containers:\n  - name: Not_Valid\n    image: busybox\n").unwrap_err();
+    assert!(
+        err.to_string().contains("invalid pod") && err.to_string().contains("containers[0].name"),
+        "{err}"
+    );
+}
+
+/// `HasAPIObjectReference` (pkg/api/pod/util.go), gate
+/// `PreventStaticPodAPIReferences` (common.go:151-160).
+#[test]
+fn a_static_pod_may_not_reference_api_objects() {
+    let container = "  containers:\n  - name: c\n    image: busybox\n";
+    for (extra, resource) in [
+        ("  serviceAccountName: sa\n", "serviceaccounts"),
+        ("  imagePullSecrets:\n  - name: s\n", "secrets"),
+        (
+            "  volumes:\n  - name: v\n    configMap:\n      name: cm\n",
+            "configmaps",
+        ),
+        (
+            "  volumes:\n  - name: v\n    persistentVolumeClaim:\n      claimName: c\n",
+            "persistentvolumeclaims",
+        ),
+        (
+            "  volumes:\n  - name: v\n    projected:\n      sources:\n      - configMap:\n          name: cm\n",
+            "configmaps",
+        ),
+    ] {
+        let err = decode(&format!("{container}{extra}")).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            format!("static pods may not reference {resource}")
+        );
+    }
+    let allowed = "  volumes:\n  - name: h\n    hostPath:\n      path: /tmp\n  - name: e\n    emptyDir: {}\n  - name: d\n    projected:\n      sources:\n      - downwardAPI:\n          items:\n          - path: n\n            fieldRef:\n              fieldPath: metadata.name\n";
+    decode(&format!("{container}{allowed}")).unwrap();
+}
+
+/// The manifests the cluster scripts install must survive the decode.
+#[test]
+fn committed_control_plane_manifests_are_accepted() {
+    for name in ["kube-scheduler.yaml", "kube-controller-manager.yaml"] {
+        let path = format!(
+            "{}/../../manifests/control-plane/{name}",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let manifest = std::fs::read_to_string(path)
+            .unwrap()
+            .replace("@CERTS_PATH@", "/certs")
+            .replace("@CONTROL_PLANE_IMAGE@", "image:latest")
+            // The optional lines `bootstrap-cluster.sh` expands or deletes.
+            .lines()
+            .filter(|line| !(line.starts_with('@') && line.ends_with('@')))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let pod = parse_manifest(manifest.as_bytes(), name).unwrap();
+        normalize_static_pod(pod, "node-1").unwrap_or_else(|e| panic!("{name}: {e}"));
+    }
+}
+
+/// The `default` arm of `HasAPIObjectReference`'s projected source switch
+/// (pkg/api/pod/util.go): a source that is not known to be API-free is rejected.
+/// A field the decoder does not know is dropped, which leaves such a source.
+#[test]
+fn a_static_pod_with_an_unknown_projected_source_is_rejected() {
+    for source in ["{}", "bogus: {}"] {
+        let err = decode(&format!(
+            "  containers:\n  - name: c\n    image: busybox\n  volumes:\n  - name: v\n    projected:\n      sources:\n      - {source}\n"
+        ))
+        .unwrap_err();
+        assert_eq!(err.to_string(), "unknown source for projected volume \"v\"");
+    }
 }

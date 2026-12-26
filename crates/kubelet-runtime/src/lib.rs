@@ -34,6 +34,7 @@ pub mod pod_util;
 pub mod preemption;
 pub mod qos_container_manager;
 pub mod qos_policy;
+pub mod reason_cache;
 pub mod runtime_state;
 pub mod server_metrics_endpoints;
 pub mod started_metrics;

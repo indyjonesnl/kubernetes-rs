@@ -14,6 +14,8 @@ use kubernetes_rs_common::Result;
 use kubernetes_rs_middleware::AuthContext;
 use std::sync::Arc;
 
+use crate::versioned::ServedVersion;
+
 /// Watch runtimeclasses (cluster-scoped)
 pub async fn watch_runtimeclasses(
     State(state): State<Arc<ApiServerState>>,
@@ -31,32 +33,32 @@ pub async fn watch_runtimeclasses(
 }
 
 /// Watch servicecidrs (cluster-scoped)
-pub async fn watch_servicecidrs(
+pub async fn watch_servicecidrs<V: ServedVersion>(
     State(state): State<Arc<ApiServerState>>,
     Extension(auth_ctx): Extension<AuthContext>,
     Query(params): Query<WatchParams>,
 ) -> Result<Response> {
-    watch_cluster_scoped::<kubernetes_rs_common::resources::ServiceCIDR>(
+    crate::versioned::watch_cluster_scoped::<V, kubernetes_rs_common::resources::ServiceCIDR>(
         state,
         auth_ctx,
         "servicecidrs",
-        "networking.k8s.io",
+        "ServiceCIDR",
         params,
     )
     .await
 }
 
 /// Watch ipaddresses (cluster-scoped)
-pub async fn watch_ipaddresses(
+pub async fn watch_ipaddresses<V: ServedVersion>(
     State(state): State<Arc<ApiServerState>>,
     Extension(auth_ctx): Extension<AuthContext>,
     Query(params): Query<WatchParams>,
 ) -> Result<Response> {
-    watch_cluster_scoped::<kubernetes_rs_common::resources::IPAddress>(
+    crate::versioned::watch_cluster_scoped::<V, kubernetes_rs_common::resources::IPAddress>(
         state,
         auth_ctx,
         "ipaddresses",
-        "networking.k8s.io",
+        "IPAddress",
         params,
     )
     .await

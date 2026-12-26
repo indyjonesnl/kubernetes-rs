@@ -213,9 +213,12 @@ pub fn runtime_config_serves_request(
     if !info.is_resource_request {
         return true;
     }
-    runtime_config_serves_version(&info.api_group, &info.api_version)
-        && (info.resource.is_empty()
-            || runtime_config_serves_resource(&info.api_group, &info.api_version, &info.resource))
+    // `ResourceEnabled`: the resource's own setting beats its version's.
+    if info.resource.is_empty() {
+        runtime_config_serves_version(&info.api_group, &info.api_version)
+    } else {
+        runtime_config_serves_resource(&info.api_group, &info.api_version, &info.resource)
+    }
 }
 
 /// [`runtime_config_serves_request`] for a document path (OpenAPI `paths`, which

@@ -1310,6 +1310,10 @@ pub fn build_router_with_lifecycle(
             get(handlers::discovery::get_networking_v1_resources),
         )
         .route(
+            "/apis/networking.k8s.io/v1beta1",
+            get(handlers::discovery::get_networking_v1beta1_resources),
+        )
+        .route(
             "/apis/rbac.authorization.k8s.io/v1",
             get(handlers::discovery::get_rbac_v1_resources),
         )

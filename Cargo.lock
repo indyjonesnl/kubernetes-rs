@@ -3230,6 +3230,7 @@ dependencies = [
  "kubernetes-rs-storage",
  "kubernetes-rs-validation",
  "kubernetes-rs-validation-base",
+ "serde",
  "serde_json",
  "serial_test",
  "tracing",

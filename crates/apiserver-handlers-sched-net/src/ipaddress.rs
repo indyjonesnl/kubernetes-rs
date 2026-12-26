@@ -7,7 +7,7 @@ use axum::{
     body::Bytes,
     extract::{Path, Query, State},
     http::HeaderMap,
-    response::{IntoResponse, Response},
+    response::Response,
     Extension,
 };
 use kubernetes_rs_apiserver_endpoints::endpoints::handlers::{self as endpoints, RequestScope};
@@ -24,24 +24,28 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use tracing::debug;
 
-fn scope(state: &ApiServerState) -> RequestScope<IPAddress> {
+use crate::versioned::{
+    encode_response, list_response, watch_cluster_scoped, ServedVersion, GROUP,
+};
+
+fn scope<V: ServedVersion>(state: &ApiServerState) -> RequestScope<IPAddress> {
     let store =
         kubernetes_rs_apiserver_registry::networking::ipaddress::new_store(state.storage.clone());
     RequestScope {
         kind: GroupVersionKind {
             group: "networking.k8s.io".to_string(),
-            version: "v1".to_string(),
+            version: V::VERSION.to_string(),
             kind: "IPAddress".to_string(),
         },
         resource: GroupVersionResource {
             group: "networking.k8s.io".to_string(),
-            version: "v1".to_string(),
+            version: V::VERSION.to_string(),
             resource: "ipaddresses".to_string(),
         },
         subresource: None,
         store: Box::new(store),
         apply: Some(kubernetes_rs_apiserver_registry::ssa::apply_legacy::<IPAddress>),
-        convert_to_internal: None,
+        convert_to_internal: Some(V::convert_to_internal::<IPAddress>),
         patch_conversion: None,
         forbid_create: false,
     }
@@ -55,44 +59,63 @@ fn patch_content_type(headers: &HeaderMap) -> &str {
         .unwrap_or("")
 }
 
-pub async fn create_ipaddress(
+pub async fn create_ipaddress<V: ServedVersion>(
     State(state): State<Arc<ApiServerState>>,
     Extension(auth_ctx): Extension<AuthContext>,
     Query(params): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Response> {
-    endpoints::create_resource(&state, &scope(&state), &auth_ctx.user, None, &params, &body).await
+    let out = endpoints::create_resource(
+        &state,
+        &scope::<V>(&state),
+        &auth_ctx.user,
+        None,
+        &params,
+        &body,
+    )
+    .await?;
+    encode_response::<V>(out).await
 }
 
-pub async fn get_ipaddress(
+pub async fn get_ipaddress<V: ServedVersion>(
     State(state): State<Arc<ApiServerState>>,
     Extension(auth_ctx): Extension<AuthContext>,
     Path(name): Path<String>,
     axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
 ) -> Result<Response> {
-    endpoints::get_resource(&state, &scope(&state), &auth_ctx.user, None, &name, &params).await
+    let out = endpoints::get_resource(
+        &state,
+        &scope::<V>(&state),
+        &auth_ctx.user,
+        None,
+        &name,
+        &params,
+    )
+    .await?;
+    encode_response::<V>(out).await
 }
 
-pub async fn update_ipaddress(
+pub async fn update_ipaddress<V: ServedVersion>(
     State(state): State<Arc<ApiServerState>>,
     Extension(auth_ctx): Extension<AuthContext>,
     Path(name): Path<String>,
     Query(params): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Response> {
-    endpoints::update_resource(
+    let out = endpoints::update_resource(
         &state,
-        &scope(&state),
+        &scope::<V>(&state),
         &auth_ctx.user,
         None,
         &name,
         &params,
         &body,
     )
-    .await
+    .await?;
+    encode_response::<V>(out).await
 }
 
-pub async fn patch_ipaddress(
+pub async fn patch_ipaddress<V: ServedVersion>(
     State(state): State<Arc<ApiServerState>>,
     Extension(auth_ctx): Extension<AuthContext>,
     Path(name): Path<String>,
@@ -100,9 +123,9 @@ pub async fn patch_ipaddress(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response> {
-    endpoints::patch_resource(
+    let out = endpoints::patch_resource(
         &state,
-        &scope(&state),
+        &scope::<V>(&state),
         &auth_ctx.user,
         None,
         &name,
@@ -110,38 +133,49 @@ pub async fn patch_ipaddress(
         patch_content_type(&headers),
         &body,
     )
-    .await
+    .await?;
+    encode_response::<V>(out).await
 }
 
-pub async fn delete_ipaddress(
+pub async fn delete_ipaddress<V: ServedVersion>(
     State(state): State<Arc<ApiServerState>>,
     Extension(auth_ctx): Extension<AuthContext>,
     Path(name): Path<String>,
     Query(params): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Response> {
-    endpoints::delete_resource(
+    let out = endpoints::delete_resource(
         &state,
-        &scope(&state),
+        &scope::<V>(&state),
         &auth_ctx.user,
         None,
         &name,
         &params,
         &body,
     )
-    .await
+    .await?;
+    encode_response::<V>(out).await
 }
 
-pub async fn deletecollection_ipaddresses(
+pub async fn deletecollection_ipaddresses<V: ServedVersion>(
     State(state): State<Arc<ApiServerState>>,
     Extension(auth_ctx): Extension<AuthContext>,
     Query(params): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Response> {
-    endpoints::delete_collection(&state, &scope(&state), &auth_ctx.user, None, &params, &body).await
+    let out = endpoints::delete_collection(
+        &state,
+        &scope::<V>(&state),
+        &auth_ctx.user,
+        None,
+        &params,
+        &body,
+    )
+    .await?;
+    encode_response::<V>(out).await
 }
 
-pub async fn list_ipaddresses(
+pub async fn list_ipaddresses<V: ServedVersion>(
     State(state): State<Arc<ApiServerState>>,
     Extension(auth_ctx): Extension<AuthContext>,
     Query(params): Query<HashMap<String, String>>,
@@ -154,11 +188,11 @@ pub async fn list_ipaddresses(
     {
         let watch_params =
             kubernetes_rs_apiserver_handlers_core::watch::watch_params_from_query(&params);
-        return kubernetes_rs_apiserver_handlers_core::watch::watch_cluster_scoped::<IPAddress>(
+        return watch_cluster_scoped::<V, IPAddress>(
             state,
             auth_ctx,
             "ipaddresses",
-            "networking.k8s.io",
+            "IPAddress",
             watch_params,
         )
         .await;
@@ -167,8 +201,7 @@ pub async fn list_ipaddresses(
     debug!("Listing IPAddresses");
 
     // Check authorization
-    let attrs = RequestAttributes::new(auth_ctx.user, "list", "ipaddresses")
-        .with_api_group("networking.k8s.io");
+    let attrs = RequestAttributes::new(auth_ctx.user, "list", "ipaddresses").with_api_group(GROUP);
 
     match state.authorizer.authorize(&attrs).await? {
         Decision::Allow => {}
@@ -192,14 +225,10 @@ pub async fn list_ipaddresses(
     kubernetes_rs_apiserver_defaults::filtering::apply_selectors(
         &mut ipaddresses,
         &params,
-        kubernetes_rs_common::field_label::ResourceType::new(
-            "networking.k8s.io",
-            "v1",
-            "IPAddress",
-        ),
+        kubernetes_rs_common::field_label::ResourceType::new(GROUP, V::VERSION, "IPAddress"),
     )?;
 
-    let mut list = List::new("IPAddressList", "networking.k8s.io/v1", ipaddresses);
+    let mut list = List::new("IPAddressList", V::API_VERSION, ipaddresses);
     list.metadata.resource_version = Some(
         kubernetes_rs_apiserver_core::list_options::list_resource_version(
             &state.storage,
@@ -208,5 +237,5 @@ pub async fn list_ipaddresses(
         )
         .await,
     );
-    Ok(kubernetes_rs_apiserver_core::audit::json_response(list).into_response())
+    list_response::<V>(&list)
 }

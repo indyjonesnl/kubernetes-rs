@@ -218,6 +218,17 @@ impl ResourceConfig {
         self.version_disabled(group, version)
     }
 
+    /// Whether anything of `version` is installed: the version is not
+    /// disabled, or one of its resources is enabled on its own
+    /// (`ResourceEnabled`, which each `NewRESTStorage` asks per resource).
+    pub fn serves_any_of_version(&self, group: &str, version: &str) -> bool {
+        !self.version_disabled(group, version)
+            || self
+                .resource_configs
+                .iter()
+                .any(|(r, enabled)| *enabled && r.0 == group && r.1 == version)
+    }
+
     /// `AnyResourceForGroupEnabled`.
     pub fn any_resource_for_group_enabled(&self, group: &str) -> bool {
         self.group_version_configs

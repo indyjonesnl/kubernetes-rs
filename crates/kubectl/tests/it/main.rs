@@ -146,6 +146,7 @@ mod terminal;
 mod top_tests;
 mod verbosity;
 mod version_command;
+mod wait_filenames;
 mod wait_tests;
 mod warnings_as_errors;
 mod yaml_printers;

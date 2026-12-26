@@ -137,6 +137,12 @@ const NO_PRIVATE_KEY: &str = "there is no private key";
 /// (pkg/controller/serviceaccount/config/v1alpha1/defaults.go).
 const CONCURRENT_SA_TOKEN_SYNCS: usize = 5;
 
+/// `TokensControllerOptions.MaxRetries`' default (tokens_controller.go:88-91).
+const TOKEN_MAX_RETRIES: u32 = 10;
+
+/// Delay before relisting after a failed list or watch.
+const RETRY_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5);
+
 impl<S: Storage + 'static> ServiceAccountController<S> {
     pub fn new(storage: Arc<S>) -> Self {
         Self {
@@ -161,8 +167,6 @@ impl<S: Storage + 'static> ServiceAccountController<S> {
         self
     }
 
-    /// Watch-based run loop. Watches for serviceaccount changes and
-    /// periodically resyncs every 30s.
     /// Set the TokensController's worker count.
     pub fn with_token_workers(mut self, workers: usize) -> Self {
         self.token_workers = workers;
@@ -225,11 +229,17 @@ impl<S: Storage + 'static> ServiceAccountController<S> {
                 Ok(r) => r,
                 Err(e) => {
                     tracing::error!("Failed to read storage revision: {}, retrying", e);
-                    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                    tokio::time::sleep(RETRY_INTERVAL).await;
                     continue;
                 }
             };
-            self.enqueue_all(&queues, accounts, tokens).await;
+            // The watch below starts at `list_rev`, so a failed list must be
+            // repeated, not skipped.
+            if let Err(e) = self.enqueue_all(&queues, accounts, tokens).await {
+                tracing::error!("Failed to list: {}, retrying", e);
+                tokio::time::sleep(RETRY_INTERVAL).await;
+                continue;
+            }
 
             let (mut watch, mut secret_watch, mut ns_watch) = match self
                 .open_controller_watches(list_rev, accounts, tokens)
@@ -240,14 +250,15 @@ impl<S: Storage + 'static> ServiceAccountController<S> {
                     // A compacted/too-old revision (Gone) is handled the way
                     // the reflector does: relist and watch again.
                     tracing::error!("Failed to establish watches: {}, relisting", e);
-                    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                    tokio::time::sleep(RETRY_INTERVAL).await;
                     continue;
                 }
             };
 
-            let mut resync = tokio::time::interval(std::time::Duration::from_secs(30));
-            resync.tick().await;
-
+            // No informer resync: every handler of both controllers is
+            // registered with a zero period (`options.ServiceAccountResync`,
+            // `NamespaceResync`, `SecretResync`; core.go:697-703,
+            // service_accounts.go:81-90).
             let mut watch_broken = false;
             while !watch_broken {
                 tokio::select! {
@@ -304,9 +315,6 @@ impl<S: Storage + 'static> ServiceAccountController<S> {
                                 watch_broken = true;
                             }
                         }
-                    }
-                    _ = resync.tick() => {
-                        self.enqueue_all(&queues, accounts, tokens).await;
                     }
                 }
             }
@@ -372,7 +380,7 @@ impl<S: Storage + 'static> ServiceAccountController<S> {
 
     /// The ServiceAccounts controller's worker: ensures the default
     /// ServiceAccount of a key's namespace. A failed sync is re-queued with
-    /// `AddRateLimited` rather than waiting for the resync.
+    /// `AddRateLimited`.
     async fn worker(&self, queue: WorkQueue) {
         while let Some(key) = queue.get().await {
             let result = match key.split('/').nth(1) {
@@ -381,7 +389,7 @@ impl<S: Storage + 'static> ServiceAccountController<S> {
                 }
                 _ => Ok(()),
             };
-            Self::finish(&queue, key, result).await;
+            Self::finish(&queue, key, result, None).await;
         }
     }
 
@@ -400,87 +408,70 @@ impl<S: Storage + 'static> ServiceAccountController<S> {
                 }
                 _ => Ok(()),
             };
-            Self::finish(&queue, key, result).await;
+            Self::finish(&queue, key, result, Some(TOKEN_MAX_RETRIES)).await;
         }
     }
 
-    async fn finish(queue: &WorkQueue, key: String, result: Result<()>) {
+    /// A failed key is re-queued with `AddRateLimited`; past `max_retries` it
+    /// is forgotten (`retryOrForget`, tokens_controller.go:190-205). The
+    /// ServiceAccounts controller has no limit.
+    async fn finish(queue: &WorkQueue, key: String, result: Result<()>, max_retries: Option<u32>) {
         match result {
             Ok(()) => queue.forget(&key).await,
             Err(e) => {
                 tracing::error!("Failed to sync {}: {}", key, e);
-                queue.requeue_rate_limited(key.clone()).await;
+                match max_retries {
+                    Some(max) if queue.num_requeues(&key).await >= max => queue.forget(&key).await,
+                    _ => queue.requeue_rate_limited(key.clone()).await,
+                }
             }
         }
         queue.done(&key).await;
     }
 
-    async fn enqueue_all(&self, queues: &Queues, accounts: bool, tokens: bool) {
+    async fn enqueue_all(&self, queues: &Queues, accounts: bool, tokens: bool) -> Result<()> {
         if tokens {
-            self.enqueue_tokens(queues).await;
+            self.enqueue_tokens(queues).await?;
         }
         if accounts {
-            self.enqueue_namespaces(queues).await;
+            self.enqueue_namespaces(queues).await?;
         }
+        Ok(())
     }
 
-    async fn enqueue_tokens(&self, queues: &Queues) {
+    async fn enqueue_tokens(&self, queues: &Queues) -> Result<()> {
         // Enqueue all existing service accounts
-        match self
-            .storage
-            .list::<ServiceAccount>("/registry/serviceaccounts/")
-            .await
-        {
-            Ok(items) => {
-                for item in &items {
-                    let ns = item.metadata.namespace.as_deref().unwrap_or("");
-                    let key = format!("serviceaccounts/{}/{}", ns, item.metadata.name);
-                    queues.service_accounts.add(key).await;
-                }
-            }
-            Err(e) => {
-                tracing::error!("Failed to list serviceaccounts for enqueue: {}", e);
-            }
+        let accounts: Vec<ServiceAccount> = self.storage.list("/registry/serviceaccounts/").await?;
+        for item in &accounts {
+            let ns = item.metadata.namespace.as_deref().unwrap_or("");
+            let key = format!("serviceaccounts/{}/{}", ns, item.metadata.name);
+            queues.service_accounts.add(key).await;
         }
         // Re-sync every service-account-token Secret
-        match self.storage.list::<Secret>("/registry/secrets/").await {
-            Ok(secrets) => {
-                for secret in secrets
-                    .iter()
-                    .filter(|s| s.secret_type.as_deref() == Some(SECRET_TYPE_SERVICE_ACCOUNT_TOKEN))
-                {
-                    let ns = secret.metadata.namespace.as_deref().unwrap_or("");
-                    queues
-                        .secrets
-                        .add(format!("secrets/{}/{}", ns, secret.metadata.name))
-                        .await;
-                }
-            }
-            Err(e) => {
-                tracing::error!("Failed to list secrets for token sync: {}", e);
-            }
+        let secrets: Vec<Secret> = self.storage.list("/registry/secrets/").await?;
+        for secret in secrets
+            .iter()
+            .filter(|s| s.secret_type.as_deref() == Some(SECRET_TYPE_SERVICE_ACCOUNT_TOKEN))
+        {
+            let ns = secret.metadata.namespace.as_deref().unwrap_or("");
+            queues
+                .secrets
+                .add(format!("secrets/{}/{}", ns, secret.metadata.name))
+                .await;
         }
+        Ok(())
     }
 
     /// The default ServiceAccount of every namespace.
-    async fn enqueue_namespaces(&self, queues: &Queues) {
-        match self
-            .storage
-            .list::<Namespace>("/registry/namespaces/")
-            .await
-        {
-            Ok(namespaces) => {
-                for ns in &namespaces {
-                    if ns.metadata.deletion_timestamp.is_none() {
-                        let key = format!("serviceaccounts/{}/default", ns.metadata.name);
-                        queues.namespaces.add(key).await;
-                    }
-                }
-            }
-            Err(e) => {
-                tracing::error!("Failed to list namespaces for SA enqueue: {}", e);
+    async fn enqueue_namespaces(&self, queues: &Queues) -> Result<()> {
+        let namespaces: Vec<Namespace> = self.storage.list("/registry/namespaces/").await?;
+        for ns in &namespaces {
+            if ns.metadata.deletion_timestamp.is_none() {
+                let key = format!("serviceaccounts/{}/default", ns.metadata.name);
+                queues.namespaces.add(key).await;
             }
         }
+        Ok(())
     }
 
     pub async fn reconcile_all(&self) -> Result<()> {
@@ -856,19 +847,22 @@ impl<S: Storage + 'static> ServiceAccountController<S> {
     ) -> Result<()> {
         let prefix = build_prefix("secrets", Some(namespace));
         let secrets: Vec<Secret> = self.storage.list(&prefix).await?;
+        // Every token is tried; the errors are returned together.
+        let mut errs = Vec::new();
         for secret in secrets {
             if is_service_account_token(&secret, sa_name, sa_uid) {
                 if let Err(e) = self
                     .delete_token(namespace, &secret.metadata.name, &secret.metadata.uid)
                     .await
                 {
-                    error!(
-                        "Failed to delete token secret {}: {}",
-                        secret.metadata.name, e
-                    );
+                    errs.push(format!(
+                        "failed to delete token secret {}: {e}",
+                        secret.metadata.name
+                    ));
                 }
             }
         }
+        anyhow::ensure!(errs.is_empty(), errs.join("; "));
         Ok(())
     }
 

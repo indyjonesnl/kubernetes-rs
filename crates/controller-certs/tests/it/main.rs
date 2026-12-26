@@ -15,3 +15,4 @@ mod root_ca_cert_publisher;
 mod sa_token_api;
 mod sa_token_source;
 mod serviceaccount;
+mod serviceaccount_run;

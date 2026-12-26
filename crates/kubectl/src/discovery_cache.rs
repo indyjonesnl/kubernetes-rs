@@ -647,26 +647,7 @@ pub async fn fetch_bytes(
         None => client.get_raw_with_headers(path, &headers).await?,
     };
     if !(200..300).contains(&resp.status) {
-        // Typed, so callers can ask `IsNotFound` of it.
-        let reason = serde_json::from_slice::<Value>(&resp.body)
-            .ok()
-            .and_then(|v| Some(v.get("reason")?.as_str()?.to_string()))
-            .unwrap_or_default();
-        return Err(anyhow::Error::new(
-            kubernetes_rs_client::api_status::ApiStatusError {
-                code: resp.status,
-                reason,
-                message: format!(
-                    "request to {path} failed: {}: {}",
-                    resp.status,
-                    String::from_utf8_lossy(&resp.body)
-                ),
-                retry_after_seconds: None,
-                causes: Vec::new(),
-                cause_messages: Vec::new(),
-                cause_fields: None,
-            },
-        ));
+        return Err(client.raw_status_error(path, &resp));
     }
     Ok(resp.body)
 }

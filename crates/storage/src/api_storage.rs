@@ -41,7 +41,10 @@
 //!   upstream at the revision (see `watch_inner`); the shared stream tracks
 //!   bookmark revisions and resumes from them.
 
-use crate::{ScaleResource, ServerResource, ServerResources, Storage, WatchEvent, WatchStream};
+use crate::{
+    DiscoveryDocument, ScaleResource, ServerResource, ServerResources, Storage, WatchEvent,
+    WatchStream,
+};
 use async_trait::async_trait;
 use futures::StreamExt;
 use kubernetes_rs_client::api_status::{
@@ -864,6 +867,14 @@ impl Storage for ApiStorage {
         }
         self.map_discovered(&found).await;
         Ok(Some(found))
+    }
+
+    async fn discovery_document(&self, path: &str) -> Result<DiscoveryDocument> {
+        match self.reader().get::<Value>(path).await {
+            Ok(document) => Ok(DiscoveryDocument::Found(document)),
+            Err(GetError::NotFound(_)) => Ok(DiscoveryDocument::NotFound),
+            Err(e) => Err(map_get_err(e)),
+        }
     }
 
     async fn kind_mapping(

@@ -221,3 +221,81 @@ async fn run_reconciles_policies_added_after_start() {
         .unwrap();
     assert_eq!(tc.expression_warnings.unwrap().len(), 1);
 }
+
+/// An established CronTab CRD, as the e2e spec's `crontabExampleCRD`
+/// (test/e2e/apimachinery/validatingadmissionpolicy.go).
+async fn seed_crontab_crd(storage: &MemoryStorage) {
+    let crd = json!({
+        "apiVersion": "apiextensions.k8s.io/v1",
+        "kind": "CustomResourceDefinition",
+        "metadata": {"name": "crontabs.stable.example.com", "uid": "crd-uid"},
+        "spec": {
+            "group": "stable.example.com",
+            "scope": "Namespaced",
+            "names": {"plural": "crontabs", "singular": "crontab", "kind": "CronTab"},
+            "versions": [{
+                "name": "v1", "served": true, "storage": true,
+                "schema": {"openAPIV3Schema": {"type": "object", "properties": {
+                    "spec": {"type": "object", "properties": {
+                        "cronSpec": {"type": "string"},
+                        "replicas": {"type": "integer"},
+                    }},
+                }}},
+            }],
+        },
+        "status": {
+            "acceptedNames": {"plural": "crontabs", "singular": "crontab", "kind": "CronTab"},
+            "conditions": [{"type": "Established", "status": "True"}],
+        },
+    });
+    let key = build_key(
+        "customresourcedefinitions",
+        None,
+        "crontabs.stable.example.com",
+    );
+    storage.create(&key, &crd).await.unwrap();
+}
+
+/// "should type check a CRD": upstream combines the definitions resolver with a
+/// `ClientDiscoveryResolver` for custom resources.
+#[tokio::test]
+async fn custom_resource_is_type_checked() {
+    let storage = Arc::new(MemoryStorage::new());
+    seed_crontab_crd(&storage).await;
+    let mut p = policy(
+        "crontab",
+        1,
+        &[
+            "object.spec.replicas > 1 && object.metadata.name != ''",
+            "object.spec.replicas > '1'",
+            "object.spec.maxRetries < 10",
+        ],
+    );
+    p["spec"]["matchConstraints"]["resourceRules"][0]["apiGroups"] = json!(["stable.example.com"]);
+    p["spec"]["matchConstraints"]["resourceRules"][0]["resources"] = json!(["crontabs"]);
+    let name = seed(&storage, p).await;
+    let c = VapStatusController::new(storage.clone());
+    c.sync(&format!("{KEY_PLURAL}/{name}")).await.unwrap();
+    let w = stored(&storage, &name)
+        .await
+        .status
+        .and_then(|s| s.type_checking)
+        .and_then(|t| t.expression_warnings)
+        .unwrap_or_default();
+    let refs: Vec<_> = w.iter().map(|w| w.field_ref.as_str()).collect();
+    assert_eq!(
+        refs,
+        [
+            "spec.validations[1].expression",
+            "spec.validations[2].expression"
+        ],
+        "{w:?}"
+    );
+    assert!(w[0]
+        .warning
+        .starts_with("stable.example.com/v1, Kind=CronTab: "));
+    assert!(w[0]
+        .warning
+        .contains("found no matching overload for '_>_' applied to '(int, string)'"));
+    assert!(w[1].warning.contains("undefined field 'maxRetries'"));
+}

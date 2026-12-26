@@ -7,99 +7,11 @@ mod __parent {
     pub use kubernetes_rs_kubectl::types::AuthCommands;
     pub use serde::{Deserialize, Serialize};
     pub use serde_json::{json, Value};
-    pub use std::fs;
 }
 
 mod auth_reconcile_tests {
     use super::__parent::*;
     use kubernetes_rs_kubectl::commands::auth::*;
-
-    #[test]
-    fn test_reconcile_merge_rules() {
-        let current_rules =
-            vec![json!({"apiGroups": [""], "resources": ["pods"], "verbs": ["get"]})];
-        let desired_rules = vec![
-            json!({"apiGroups": [""], "resources": ["pods"], "verbs": ["get"]}),
-            json!({"apiGroups": [""], "resources": ["services"], "verbs": ["list"]}),
-        ];
-
-        let mut merged = current_rules;
-        for rule in desired_rules {
-            if !merged.contains(&rule) {
-                merged.push(rule);
-            }
-        }
-
-        assert_eq!(merged.len(), 2);
-    }
-
-    #[test]
-    fn test_reconcile_merge_subjects() {
-        let current_subjects =
-            vec![json!({"kind": "User", "name": "alice", "apiGroup": "rbac.authorization.k8s.io"})];
-        let desired_subjects = vec![
-            json!({"kind": "User", "name": "alice", "apiGroup": "rbac.authorization.k8s.io"}),
-            json!({"kind": "User", "name": "bob", "apiGroup": "rbac.authorization.k8s.io"}),
-        ];
-
-        let mut merged = current_subjects;
-        for sub in desired_subjects {
-            if !merged.contains(&sub) {
-                merged.push(sub);
-            }
-        }
-
-        assert_eq!(merged.len(), 2);
-    }
-
-    #[test]
-    fn test_reconcile_replace_rules_when_remove_extra() {
-        let current_rules = vec![
-            json!({"apiGroups": [""], "resources": ["pods"], "verbs": ["get"]}),
-            json!({"apiGroups": [""], "resources": ["nodes"], "verbs": ["list"]}),
-        ];
-        let desired_rules =
-            vec![json!({"apiGroups": [""], "resources": ["pods"], "verbs": ["get"]})];
-
-        let remove_extra_permissions = true;
-        let result = if remove_extra_permissions {
-            desired_rules.clone()
-        } else {
-            let mut merged = current_rules;
-            for rule in desired_rules {
-                if !merged.contains(&rule) {
-                    merged.push(rule);
-                }
-            }
-            merged
-        };
-
-        assert_eq!(result.len(), 1);
-    }
-
-    #[test]
-    fn test_reconcile_replace_subjects_when_remove_extra() {
-        let current_subjects = vec![
-            json!({"kind": "User", "name": "alice"}),
-            json!({"kind": "User", "name": "charlie"}),
-        ];
-        let desired_subjects = vec![json!({"kind": "User", "name": "alice"})];
-
-        let remove_extra_subjects = true;
-        let result = if remove_extra_subjects {
-            desired_subjects.clone()
-        } else {
-            let mut merged = current_subjects;
-            for sub in desired_subjects {
-                if !merged.contains(&sub) {
-                    merged.push(sub);
-                }
-            }
-            merged
-        };
-
-        assert_eq!(result.len(), 1);
-    }
 
     #[test]
     fn test_self_subject_access_review_serialization() {

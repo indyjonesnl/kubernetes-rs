@@ -6,6 +6,7 @@ pub mod apply_patcher;
 pub mod apply_prune;
 pub mod attach;
 pub mod auth;
+pub mod auth_reconcile;
 pub mod autoscale;
 pub mod certificate;
 pub mod cluster_info;

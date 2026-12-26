@@ -18,6 +18,7 @@
 
 use crate::eviction::ContainerDiskUsage;
 use crate::lifecycle::set_termination_grace_period;
+use crate::reason_cache::{ReasonCache, ReasonItem};
 use crate::server_metrics_endpoints::{observe_probe, ProbeResult, ProbeType};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -256,6 +257,35 @@ fn start_error_code(err: &anyhow::Error) -> &'static str {
         "PostStartHookError"
     } else {
         crate::lifecycle::reason_from_anyhow(err).unwrap_or("CreateContainerConfigError")
+    }
+}
+
+/// The status message of a failed RPC (`s.Message()`).
+fn rpc_message(e: &CriError) -> String {
+    match e {
+        CriError::Rpc { source, .. } => source.message().to_string(),
+        other => format!("{other:#}"),
+    }
+}
+
+/// The error and message `startContainer` returns for a failed start, as the
+/// reason cache stores them.
+fn start_failure_reason(err: &anyhow::Error) -> ReasonItem {
+    let message = if let Some(c) = err.downcast_ref::<CreateContainerFailed>() {
+        c.msg.clone()
+    } else if let Some(r) = err.downcast_ref::<RunContainerFailed>() {
+        rpc_message(&r.0)
+    } else {
+        let text = err.to_string();
+        ["CreateContainerConfigError: ", "PostStartHookError: "]
+            .iter()
+            .find_map(|prefix| text.strip_prefix(prefix))
+            .map(str::to_string)
+            .unwrap_or(text)
+    };
+    ReasonItem {
+        reason: start_error_code(err),
+        message,
     }
 }
 
@@ -719,6 +749,26 @@ pub fn find_container<'a>(pod: &'a Pod, name: &str) -> Option<&'a Container> {
         .find(|c| c.name == name)
 }
 
+/// The runtime state behind an API status; `None` for a container the runtime
+/// never created.
+fn runtime_status_of(status: &ContainerStatus) -> Option<crate::lifecycle::RuntimeContainerStatus> {
+    use crate::lifecycle::RuntimeContainerState;
+    let state = status.state.as_ref()?;
+    let (state, exit_code) = if state.running.is_some() {
+        (RuntimeContainerState::Running, 0)
+    } else if let Some(terminated) = &state.terminated {
+        (RuntimeContainerState::Exited, terminated.exit_code)
+    } else {
+        status.container_id.as_ref()?;
+        (RuntimeContainerState::Created, 0)
+    };
+    Some(crate::lifecycle::RuntimeContainerStatus {
+        name: status.name.clone(),
+        state,
+        exit_code,
+    })
+}
+
 /// Newest first, the order upstream keeps a pod's container statuses in
 /// (`containerStatusByCreated`, kuberuntime/helpers.go:63-67), so that the
 /// first one of a name is the current instance
@@ -1069,6 +1119,9 @@ pub struct CriContainerRuntime {
     /// The published pods the worker tasks probe, by UID
     /// (`statusManager.GetPodStatus` in `doProbe`).
     probe_pods: Arc<Mutex<std::collections::HashMap<String, Pod>>>,
+    /// `kubelet.reasonCache`: why containers failed to start. `Arc` so clones
+    /// share it.
+    reason_cache: Arc<ReasonCache>,
     /// `manager.start` of the prober manager (prober_manager.go).
     prober_start: chrono::DateTime<Utc>,
     /// `NewDefaultDockerKeyring()` (`kuberuntime_manager.go:348`): node-level
@@ -1283,6 +1336,7 @@ impl CriContainerRuntime {
             probe_workers: ProbeWorkers::default(),
             probe_updates: Default::default(),
             probe_pods: Default::default(),
+            reason_cache: Default::default(),
             prober_start: Utc::now(),
             node_keyring: Arc::new(crate::credentialprovider::NodeKeyring::default()),
             event_recorder: None,
@@ -2881,6 +2935,14 @@ impl CriContainerRuntime {
             container,
             &image_volumes,
         );
+        // `reasonCache.Update` (reason_cache.go, kubelet.go:2161).
+        let uid = self.pod_uid(pod);
+        match &res {
+            Err(e) => self
+                .reason_cache
+                .add(&uid, &container.name, start_failure_reason(e)),
+            Ok(_) => self.reason_cache.remove(&uid, &container.name),
+        }
         res
     }
 
@@ -3267,10 +3329,7 @@ impl CriContainerRuntime {
             .map_err(|e| {
                 // `ErrCreateContainer` with `s.Message()` (`:277-282`); the
                 // error text itself is unchanged.
-                let msg = match &e {
-                    CriError::Rpc { source, .. } => source.message().to_string(),
-                    other => format!("{other:#}"),
-                };
+                let msg = rpc_message(&e);
                 anyhow::Error::new(CreateContainerFailed { msg, source: e })
             })?;
         // Emit Created event after the container is created — mirrors upstream
@@ -4075,8 +4134,56 @@ impl CriContainerRuntime {
         {
             fix_not_started_init_waiting_reason(&mut statuses);
         }
+        self.apply_start_failures(pod, &mut statuses);
         self.update_probed_statuses(pod, &mut statuses);
         Ok(statuses)
+    }
+
+    /// The containers that failed to start and are to be started again are
+    /// `Waiting` with the cached reason
+    /// (`convertToAPIContainerStatuses`, kubelet_pods.go:2630-2668).
+    pub fn apply_start_failures(&self, pod: &Pod, statuses: &mut [ContainerStatus]) {
+        let uid = self.pod_uid(pod);
+        let runtime: Vec<_> = statuses.iter().filter_map(runtime_status_of).collect();
+        for status in statuses {
+            let Some(container) = find_container(pod, &status.name) else {
+                continue;
+            };
+            let terminated = status.state.as_ref().and_then(|s| s.terminated.as_ref());
+            // An init container that exited 0 is not restarted. Upstream gates
+            // this on `isInitContainer` alone (kubelet_pods.go:2632-2637), so
+            // a sidecar that exited 0 keeps its terminated state too.
+            let init_done = terminated.is_some_and(|t| t.exit_code == 0)
+                && pod
+                    .spec
+                    .as_ref()
+                    .and_then(|s| s.init_containers.as_ref())
+                    .is_some_and(|inits| inits.iter().any(|c| c.name == container.name));
+            if init_done
+                || !crate::lifecycle::should_container_be_restarted(container, pod, &runtime)
+            {
+                continue;
+            }
+            let Some(item) = self.reason_cache.get(&uid, &container.name) else {
+                continue;
+            };
+            if status
+                .state
+                .as_ref()
+                .is_some_and(|s| s.terminated.is_some())
+            {
+                status.last_state = status.state.take();
+            }
+            status.state = Some(ContainerState {
+                waiting: Some(ContainerStateWaiting {
+                    reason: Some(item.reason.to_string()),
+                    message: Some(item.message),
+                }),
+                ..Default::default()
+            });
+            status.ready = false;
+            status.started = Some(false);
+        }
     }
 
     /// Statuses for the pod's init containers, in spec order. `None` if the pod
@@ -4124,6 +4231,7 @@ impl CriContainerRuntime {
         // RestartAlways pod" gets the expected `waiting.reason`.
         fix_not_started_init_waiting_reason(&mut statuses);
         self.update_probed_statuses(pod, &mut statuses);
+        self.apply_start_failures(pod, &mut statuses);
         Ok(Some(statuses))
     }
 

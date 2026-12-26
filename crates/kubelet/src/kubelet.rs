@@ -223,11 +223,11 @@ pub fn app_container_waiting_reason(
     }
 }
 
-/// True while a container waits on an error that the last start published.
+/// True while an app container waits on an error that the last start published.
 fn waits_on_start_error(status: &PodStatus) -> bool {
-    [&status.container_statuses, &status.init_container_statuses]
-        .into_iter()
-        .flatten()
+    status
+        .container_statuses
+        .iter()
         .flatten()
         .filter_map(|c| c.state.as_ref()?.waiting.as_ref()?.reason.as_deref())
         .any(|reason| {
@@ -5951,6 +5951,7 @@ impl Kubelet {
                 init_container_statuses,
                 qos,
             ));
+            self.apply_start_failures(&mut new_pod);
             self.apply_host_ips_to_pod(&mut new_pod).await;
 
             if let Err(e) = self.storage.update_status(&key, &new_pod).await {
@@ -6020,12 +6021,12 @@ impl Kubelet {
                 self.apply_app_start_error_status(
                     &mut new_pod,
                     init_container_statuses,
-                    &err_msg,
                     is_port_conflict,
                     qos,
                 )
                 .await;
             }
+            self.apply_start_failures(&mut new_pod);
 
             if let Err(e) = self.storage.update_status(&key, &new_pod).await {
                 warn!(
@@ -6035,6 +6036,18 @@ impl Kubelet {
             }
         }
         Ok(())
+    }
+
+    /// The per-container reasons of the reason cache, over the statuses of a
+    /// failed start.
+    fn apply_start_failures(&self, pod: &mut Pod) {
+        let Some(mut status) = pod.status.take() else {
+            return;
+        };
+        if let Some(statuses) = status.container_statuses.as_mut() {
+            self.runtime.apply_start_failures(pod, statuses);
+        }
+        pod.status = Some(status);
     }
 
     /// The status of a pod that `start_pod` started.
@@ -7475,32 +7488,21 @@ impl Kubelet {
         &self,
         new_pod: &mut Pod,
         init_container_statuses: Option<Vec<ContainerStatus>>,
-        err_msg: &str,
         is_port_conflict: bool,
         qos: String,
     ) {
-        // App-container start error. Waiting{ContainerCreating}
-        // carries the error message; phase is Failed only for a
-        // permanent port conflict, otherwise Pending to retry.
+        // Phase is Failed only for a permanent port conflict, otherwise
+        // Pending to retry.
         let phase = if is_port_conflict {
             Phase::Failed
         } else {
             Phase::Pending
         };
-        // App containers blocked behind an incomplete
-        // init container must report PodInitializing (not
-        // ContainerCreating), and carry no init-error
-        // message — the failure belongs on the init
-        // container's status. Genuine app-container start
-        // errors (init already done) keep ContainerCreating
-        // + the error message. Mirrors upstream
-        // convertToAPIContainerStatuses (kubelet_pods.go).
+        // App containers blocked behind an incomplete init container report
+        // PodInitializing, not ContainerCreating. A waiting message is only
+        // ever the reason cache's (`convertToAPIContainerStatuses`,
+        // kubelet_pods.go).
         let app_reason = app_container_waiting_reason(new_pod, init_container_statuses.as_deref());
-        let app_message = if app_reason == "PodInitializing" {
-            None
-        } else {
-            Some(err_msg.to_string())
-        };
         let container_statuses: Option<Vec<ContainerStatus>> = new_pod.spec.as_ref().map(|spec| {
             spec.containers
                 .iter()
@@ -7511,7 +7513,7 @@ impl Kubelet {
                     state: Some(ContainerState {
                         waiting: Some(ContainerStateWaiting {
                             reason: Some(app_reason.to_string()),
-                            message: app_message.clone(),
+                            message: None,
                         }),
                         ..Default::default()
                     }),

@@ -2587,7 +2587,7 @@ mod tests {
         let storage = std::sync::Arc::new(StorageBackend::new_memory());
         let k = node_ip_kubelet(&dir, storage, "node-hn", &["10.1.1.1"], false).await;
         let mut pod = host_network_pod_for_3687("hn-start-err");
-        k.apply_app_start_error_status(&mut pod, None, "boom", false, "BestEffort".to_string())
+        k.apply_app_start_error_status(&mut pod, None, false, "BestEffort".to_string())
             .await;
         let st = pod.status.unwrap();
         assert_eq!((st.reason.as_deref(), st.message.as_deref()), (None, None));
@@ -4949,6 +4949,57 @@ mod sync_pod_fake_cri_tests {
 
     const KEY: &str = "/registry/pods/ns/p";
 
+    /// A sidecar whose restart fails reads the cached reason, unless its last
+    /// instance exited 0: `convertToAPIContainerStatuses` skips those for
+    /// every init container (kubelet_pods.go:2632-2637), sidecars included
+    /// (`InitContainerStatuses` pass `isInitContainer`, :2126-2133).
+    #[test]
+    #[serial_test::serial]
+    fn a_sidecar_restart_error_is_reported_unless_it_exited_zero() {
+        on_big_stack(|| async {
+            for code in [1, 0] {
+                let t = new_test_kubelet().await;
+                t.fake.add_image("busybox:latest");
+                let p = restart_pod(
+                    serde_json::json!({
+                        "nodeName": "node-test",
+                        "initContainers": [{"name": "side", "image": "busybox", "imagePullPolicy": "Never", "restartPolicy": "Always"}],
+                        "containers": [{"name": "app", "image": "busybox", "imagePullPolicy": "Never"}]
+                    }),
+                    "Running",
+                );
+                store(&t, &p).await;
+                let ids = seed_running(&t, &p, &["side", "app"]).await;
+                exit(&t, &ids[0], code).await;
+                t.fake
+                    .inject_error("CreateContainer", tonic::Status::unknown("boom"));
+                let created = count(&t.fake, "CreateContainer");
+
+                let _ = Box::pin(t.kubelet.sync_pod(&p)).await;
+
+                assert_eq!(count(&t.fake, "CreateContainer"), created + 1);
+                let live = t.kubelet.runtime.get_init_container_statuses(&p).await;
+                let status = &live.as_ref().unwrap()[0];
+                let state = status.state.as_ref().unwrap();
+                if code == 0 {
+                    assert!(state.terminated.is_some(), "{status:?}");
+                } else {
+                    assert_eq!(
+                        waiting_of(&live, "side"),
+                        (
+                            Some("CreateContainerError".to_string()),
+                            Some("boom".to_string())
+                        )
+                    );
+                    assert!(status
+                        .last_state
+                        .as_ref()
+                        .is_some_and(|s| s.terminated.is_some()));
+                }
+            }
+        });
+    }
+
     fn restart_pod(spec: serde_json::Value, phase: &str) -> Pod {
         serde_json::from_value(serde_json::json!({
             "apiVersion": "v1",
@@ -5880,6 +5931,86 @@ mod sync_pod_fake_cri_tests {
             assert_eq!(status.phase, Some(Phase::Pending));
             assert_eq!(status.reason, None, "{status:?}");
             assert_eq!(status.message, None, "{status:?}");
+        });
+    }
+
+    // ---- The reason cache (#6775) ----
+
+    fn waiting_of(
+        statuses: &Option<Vec<kubernetes_rs_common::resources::ContainerStatus>>,
+        name: &str,
+    ) -> (Option<String>, Option<String>) {
+        let waiting = statuses
+            .iter()
+            .flatten()
+            .find(|c| c.name == name)
+            .and_then(|c| c.state.as_ref()?.waiting.clone())
+            .unwrap_or_else(|| panic!("{name} is not waiting: {statuses:?}"));
+        (waiting.reason, waiting.message)
+    }
+
+    /// `TestGenerateAPIPodStatusWithReasonCache` (kubelet_test.go): a failed
+    /// `CreateContainer` or `StartContainer` is reported on its own container.
+    #[test]
+    #[serial_test::serial]
+    fn start_errors_are_reported_per_container() {
+        on_big_stack(|| async {
+            for (rpc, reason) in [
+                ("CreateContainer", "CreateContainerError"),
+                ("StartContainer", "RunContainerError"),
+            ] {
+                let t = new_test_kubelet().await;
+                t.fake.inject_error(rpc, tonic::Status::unknown("boom"));
+                let mut p = pod("default", "web-0", "uid-1");
+                let spec = p.spec.as_mut().unwrap();
+                let mut second = spec.containers[0].clone();
+                second.name = "second".into();
+                spec.containers.push(second);
+                store(&t, &p).await;
+
+                Box::pin(t.kubelet.sync_pod(&p)).await.unwrap();
+
+                let stored: Pod = t.storage.get("/registry/pods/default/web-0").await.unwrap();
+                let status = stored.status.unwrap();
+                assert_eq!(
+                    waiting_of(&status.container_statuses, "app"),
+                    (Some(reason.to_string()), Some("boom".to_string())),
+                    "{rpc}"
+                );
+                assert_eq!(
+                    waiting_of(&status.container_statuses, "second"),
+                    (Some("ContainerCreating".to_string()), None),
+                    "{rpc}"
+                );
+            }
+        });
+    }
+
+    /// An init container's failed start is in its status too.
+    #[test]
+    #[serial_test::serial]
+    fn init_container_create_error_is_reported() {
+        on_big_stack(|| async {
+            let t = new_test_kubelet().await;
+            t.fake
+                .inject_error("CreateContainer", tonic::Status::unknown("boom"));
+            let mut p = pod("default", "web-0", "uid-1");
+            let spec = p.spec.as_mut().unwrap();
+            let mut init = spec.containers[0].clone();
+            init.name = "init".into();
+            spec.init_containers = Some(vec![init]);
+            store(&t, &p).await;
+
+            Box::pin(t.kubelet.sync_pod(&p)).await.unwrap();
+
+            let live = t.kubelet.runtime.get_init_container_statuses(&p).await;
+            assert_eq!(
+                waiting_of(&live, "init"),
+                (
+                    Some("CreateContainerError".to_string()),
+                    Some("boom".to_string())
+                )
+            );
         });
     }
 

@@ -382,6 +382,8 @@ pub fn add_source_to_err(verb: &str, source: &str, err: anyhow::Error) -> anyhow
     if source.is_empty() {
         return err;
     }
+    // `FileVisitorForSTDIN` names its source.
+    let source = if source == "-" { "STDIN" } else { source };
     let context = format!("error when {verb} \"{source}\"");
     let mut status = match err.downcast::<ApiStatusError>() {
         Ok(status) => status,

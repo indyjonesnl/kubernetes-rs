@@ -110,7 +110,7 @@ fn never_deleted(method: &str, target: &str) -> Reply {
 }
 
 fn already_gone(method: &str, target: &str) -> Reply {
-    if method == "DELETE" {
+    if target.starts_with("/api/v1/namespaces/default/pods/web") {
         return reply(
             404,
             r#"{"kind":"Status","apiVersion":"v1","status":"Failure","message":"pods \"web\" not found","reason":"NotFound","code":404}"#,
@@ -164,9 +164,14 @@ fn a_missing_object_fails_unless_it_is_ignored() {
     assert!(!ok);
     assert!(err.contains("\"web\" not found"), "{err}");
 
-    let (ok, out, err, _) = delete(already_gone, &["--ignore-not-found"]);
+    // `TestDeleteObjectIgnoreNotFound` (delete_test.go): the DELETE's 404 is
+    // ignored and nothing is printed. The object was still visited, so it is
+    // neither "No resources found" nor left out of the wait.
+    let (ok, out, err, requests) = delete(already_gone, &["--ignore-not-found"]);
     assert!(ok, "{err}");
-    assert_eq!(out, "No resources found\n");
+    assert_eq!(out, "");
+    assert_eq!(requests.len(), 2, "{requests:?}");
+    assert!(requests[1].starts_with("GET "), "{requests:?}");
 }
 
 #[test]

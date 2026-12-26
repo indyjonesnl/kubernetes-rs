@@ -1,4 +1,6 @@
+use crate::resource_builder::{add_source_to_err, aggregate};
 use anyhow::{Context, Result};
+use kubernetes_rs_client::api_status::is_not_found;
 use kubernetes_rs_client::http::{ApiClient, GetError};
 use kubernetes_rs_client::reflector::{ApiListWatch, Store};
 use kubernetes_rs_client::watch::WatchEvent;
@@ -648,7 +650,13 @@ pub async fn run_with_prompt(
     let mut mapper = crate::discovery::RestMapper::from_server(client).await?;
     let selector_given = a.selector.as_deref().is_some_and(|s| !s.is_empty())
         || a.field_selector.as_deref().is_some_and(|s| !s.is_empty());
-    let mut targets: Vec<(crate::discovery::ResourceMapping, Option<String>, String)> = Vec::new();
+    // Each with `Info.Source`: the file it came from, empty for arguments.
+    let mut targets: Vec<(
+        crate::discovery::ResourceMapping,
+        Option<String>,
+        String,
+        String,
+    )> = Vec::new();
     if let Some(f) = &a.file {
         // `visitByPaths`: every document becomes a target of the same pipeline
         // as names and selectors, so `--ignore-not-found`, `--timeout` and the
@@ -656,9 +664,11 @@ pub async fn run_with_prompt(
         // paths (visitorResult returns visitByPaths first).
         let mut documents = Vec::new();
         for source in crate::commands::apply::collect_files(std::slice::from_ref(f), false)? {
-            documents.extend(crate::manifest::read_documents(&source)?);
+            for value in crate::manifest::read_documents(&source)? {
+                documents.push((source.clone(), value));
+            }
         }
-        for value in documents {
+        for (source, value) in documents {
             let (kind, name, ns) = document_target(&value)?;
             let ns = ns.unwrap_or_else(|| a.namespace.clone());
             let kind = kind.as_str();
@@ -668,7 +678,7 @@ pub async fn run_with_prompt(
                 .ok_or_else(|| {
                     anyhow::anyhow!("the server doesn't have a resource type \"{kind}\"")
                 })?;
-            targets.push((m.clone(), Some(ns), name));
+            targets.push((m.clone(), Some(ns), name, source));
         }
     }
     let type_args = if a.file.is_some() {
@@ -688,7 +698,7 @@ pub async fn run_with_prompt(
                 if m.namespaced && a.all_namespaces {
                     anyhow::bail!("a resource cannot be retrieved by name across all namespaces");
                 }
-                targets.push((m.clone(), Some(a.namespace.clone()), n))
+                targets.push((m.clone(), Some(a.namespace.clone()), n, String::new()))
             }
             None => {
                 if !a.all && !selector_given {
@@ -712,7 +722,7 @@ pub async fn run_with_prompt(
                 for it in &items {
                     let n = crate::ops::value_name(it).context("Missing resource name")?;
                     let ns = crate::ops::value_namespace(it).or(Some(a.namespace.clone()));
-                    targets.push((m.clone(), ns, n));
+                    targets.push((m.clone(), ns, n, String::new()));
                 }
             }
         }
@@ -724,7 +734,7 @@ pub async fn run_with_prompt(
     if let Some(mut prompt) = prompt {
         let resources: Vec<String> = targets
             .iter()
-            .map(|(m, _, name)| {
+            .map(|(m, _, name, _)| {
                 let kind = m.kind.to_lowercase();
                 if m.group.is_empty() {
                     format!("{kind}/{name}")
@@ -740,7 +750,9 @@ pub async fn run_with_prompt(
     }
     let mut found = 0;
     let mut deleted: Vec<(String, Option<String>)> = Vec::new();
-    for (m, ns, name) in &targets {
+    // `ContinueOnError`: a failed delete does not stop the others.
+    let mut errs = Vec::new();
+    for (m, ns, name, source) in &targets {
         // `DeleteResult`: a client dry run prints and returns before the
         // request, so there is nothing to wait for either.
         if opts.client_dry_run {
@@ -749,10 +761,17 @@ pub async fn run_with_prompt(
             found += 1;
             continue;
         }
-        if let Some(d) = delete_one(client, m, name, ns.as_deref(), &opts).await? {
-            found += 1;
-            deleted.push(d);
+        match delete_one(client, m, name, ns.as_deref(), &opts).await {
+            Ok(d) => {
+                found += 1;
+                deleted.push(d);
+            }
+            // `deleteResource` (delete.go).
+            Err(e) => errs.push(add_source_to_err("deleting", source, e)),
         }
+    }
+    if let Some(e) = aggregate(errs) {
+        return Err(e);
     }
     if found == 0 {
         println!("No resources found");
@@ -800,18 +819,26 @@ pub fn delete_response_uid(response: &serde_json::Value) -> Option<String> {
         .map(String::from)
 }
 
-/// Delete one object; `Ok(None)` when it was NotFound and ignored. Returns the
-/// object's API path (for `--wait`) otherwise.
+/// Delete one object and return its API path and UID (for `--wait`).
+///
+/// An ignored NotFound answer to the DELETE prints nothing but is otherwise a
+/// visited object: `DeleteResult`'s `IgnoreErrors(IsNotFound)` (delete.go)
+/// filters what `Result.Visit` returns (cli-runtime result.go), the visitor
+/// function's errors included, after `found` and `deletedInfos` were recorded.
 async fn delete_one(
     client: &ApiClient,
     mapping: &crate::discovery::ResourceMapping,
     name: &str,
     namespace: Option<&str>,
     opts: &DeleteOptions,
-) -> Result<Option<(String, Option<String>)>> {
+) -> Result<(String, Option<String>)> {
+    let ns = mapping
+        .namespaced
+        .then(|| namespace.unwrap_or("default").to_string());
+    let path = crate::ops::build_path(mapping, ns.as_deref(), Some(name));
     let query = build_query_string(opts);
     let body = opts.delete_body();
-    let (status, response) = crate::ops::delete_value_with_response(
+    let response = match crate::ops::delete_value_checked(
         client,
         mapping,
         namespace,
@@ -820,17 +847,10 @@ async fn delete_one(
         body.as_ref(),
     )
     .await
-    .with_context(|| format!("Failed to delete {} {}", mapping.singular, name))?;
-    if status == reqwest::StatusCode::NOT_FOUND {
-        if opts.ignore_not_found {
-            return Ok(None);
-        }
-        anyhow::bail!("{} \"{}\" not found", mapping.singular, name);
-    }
-    let ns = if mapping.namespaced {
-        Some(namespace.unwrap_or("default").to_string())
-    } else {
-        None
+    {
+        Ok(response) => response,
+        Err(e) if opts.ignore_not_found && is_not_found(&e) => return Ok((path, None)),
+        Err(e) => return Err(e),
     };
     println!(
         "{}",
@@ -838,10 +858,7 @@ async fn delete_one(
     );
     // `uidMap[resourceLocation] = metadata.uid` from the delete response.
     let uid = response.as_ref().and_then(delete_response_uid);
-    Ok(Some((
-        crate::ops::build_path(mapping, ns.as_deref(), Some(name)),
-        uid,
-    )))
+    Ok((path, uid))
 }
 
 /// `IsDeleted` (kubectl/pkg/cmd/wait/delete.go:40-112): done when the object

@@ -4,10 +4,9 @@
 
 use anyhow::{bail, Result};
 use regex::Regex;
-use serde::de::value::MapAccessDeserializer;
-use serde::de::{Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
+use serde::de::{DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde::Deserialize;
-use serde_yaml::Value;
+use serde_yaml::{Mapping, Value};
 use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::fmt;
@@ -241,164 +240,163 @@ pub(super) fn reject_duplicates(docs: &[Value]) -> Result<()> {
     Ok(())
 }
 
-/// An object as far as `keep_scalar_text` needs it, every scalar as text.
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Raw {
-    api_version: Option<String>,
-    kind: Option<String>,
-    metadata: Option<RawMeta>,
-    /// Any resource may have a field of this name, of any shape.
-    #[serde(default)]
-    items: RawItems,
-}
+/// Reads a document again, shaped like its parsed value, with every scalar as
+/// its source text.
+struct Text<'a>(&'a Value);
 
-/// The mappings of `items` if it is a list, and nothing of any other value.
-/// The visitors hand the underlying mapping on, so that scalars keep their text.
-#[derive(Default)]
-struct RawItems(Vec<Raw>);
+impl<'de> DeserializeSeed<'de> for Text<'_> {
+    type Value = Value;
 
-struct RawItem(Option<Raw>);
-
-/// Ignores the scalar values: `deserialize_any` names each type.
-macro_rules! ignore_scalars {
-    ($empty:expr) => {
-        fn visit_bool<E>(self, _: bool) -> Result<Self::Value, E> {
-            Ok($empty)
+    fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<Value, D::Error> {
+        match self.0 {
+            Value::Mapping(map) => d.deserialize_map(TextMap(map)),
+            Value::Sequence(seq) => d.deserialize_seq(TextSeq(seq)),
+            Value::Tagged(tagged) => Text(&tagged.value).deserialize(d),
+            _ => String::deserialize(d).map(Value::String),
         }
-        fn visit_i64<E>(self, _: i64) -> Result<Self::Value, E> {
-            Ok($empty)
-        }
-        fn visit_u64<E>(self, _: u64) -> Result<Self::Value, E> {
-            Ok($empty)
-        }
-        fn visit_f64<E>(self, _: f64) -> Result<Self::Value, E> {
-            Ok($empty)
-        }
-        fn visit_str<E>(self, _: &str) -> Result<Self::Value, E> {
-            Ok($empty)
-        }
-        fn visit_unit<E>(self) -> Result<Self::Value, E> {
-            Ok($empty)
-        }
-    };
-}
-
-impl<'de> Deserialize<'de> for RawItems {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        struct Items;
-        impl<'de> Visitor<'de> for Items {
-            type Value = RawItems;
-            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
-                f.write_str("any value")
-            }
-            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<RawItems, A::Error> {
-                let mut items = Vec::new();
-                while let Some(RawItem(item)) = seq.next_element()? {
-                    items.extend(item);
-                }
-                Ok(RawItems(items))
-            }
-            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<RawItems, A::Error> {
-                while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
-                Ok(RawItems::default())
-            }
-            ignore_scalars!(RawItems::default());
-        }
-        d.deserialize_any(Items)
     }
 }
 
-impl<'de> Deserialize<'de> for RawItem {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        struct Item;
-        impl<'de> Visitor<'de> for Item {
-            type Value = RawItem;
-            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
-                f.write_str("any value")
-            }
-            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<RawItem, A::Error> {
-                Raw::deserialize(MapAccessDeserializer::new(map)).map(|r| RawItem(Some(r)))
-            }
-            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<RawItem, A::Error> {
-                while seq.next_element::<IgnoredAny>()?.is_some() {}
-                Ok(RawItem(None))
-            }
-            ignore_scalars!(RawItem(None));
+struct TextMap<'a>(&'a Mapping);
+
+impl<'de> Visitor<'de> for TextMap<'_> {
+    type Value = Value;
+
+    fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str("the parsed mapping")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Value, A::Error> {
+        let mut out = Mapping::new();
+        // The parsed mapping keeps the document's order.
+        for value in self.0.values() {
+            let Some(key) = map.next_key::<String>()? else {
+                break;
+            };
+            out.insert(Value::String(key), map.next_value_seed(Text(value))?);
         }
-        d.deserialize_any(Item)
+        Ok(Value::Mapping(out))
     }
 }
 
-#[derive(Deserialize)]
-struct RawMeta {
-    name: Option<String>,
-    namespace: Option<String>,
-    annotations: Option<RawAnnotations>,
+struct TextSeq<'a>(&'a [Value]);
+
+impl<'de> Visitor<'de> for TextSeq<'_> {
+    type Value = Value;
+
+    fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str("the parsed sequence")
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Value, A::Error> {
+        let mut out = Vec::new();
+        for value in self.0 {
+            let Some(text) = seq.next_element_seed(Text(value))? else {
+                break;
+            };
+            out.push(text);
+        }
+        Ok(Value::Sequence(out))
+    }
 }
 
-#[derive(Deserialize)]
-struct RawAnnotations {
-    #[serde(rename = "config.kubernetes.io/local-config")]
-    local_config: Option<String>,
-}
-
-/// kyaml reads an annotation as the scalar's text (`RNode.GetValue`), so
-/// `FALSE` is not `false`, though both parse as the same boolean. Puts that
-/// text back into the objects read from `text`.
-pub(super) fn keep_scalar_text(text: &str, docs: &mut [Value]) {
-    let mut queue: Vec<Raw> = serde_yaml::Deserializer::from_str(text)
-        .filter_map(|d| Raw::deserialize(d).ok())
+/// The objects of `text`, list items included, as `Text` with merge keys
+/// expanded. A document with a key that is no scalar is left out.
+fn source_texts(text: &str) -> Vec<Value> {
+    let mut queue: Vec<Value> = serde_yaml::Deserializer::from_str(text)
+        .zip(serde_yaml::Deserializer::from_str(text))
+        .filter_map(|(parsed, again)| {
+            let parsed = Value::deserialize(parsed).ok()?;
+            let mut source = Text(&parsed).deserialize(again).ok()?;
+            source.apply_merge().ok()?;
+            Some(source)
+        })
         .collect();
-    while let Some(raw) = queue.pop() {
-        queue.extend(raw.items.0);
-        let Some(meta) = raw.metadata else { continue };
-        let Some(local) = meta.annotations.and_then(|a| a.local_config) else {
+    let mut objects = Vec::new();
+    while let Some(object) = queue.pop() {
+        if let Some(Value::Sequence(items)) = object.get("items") {
+            queue.extend(items.iter().cloned());
+        }
+        objects.push(object);
+    }
+    objects
+}
+
+/// `yaml.merge`: the `<<` keys of every mapping are expanded, a key of the
+/// mapping itself winning over a merged one.
+pub(super) fn expand_merge_keys(docs: &mut [Value]) -> Result<()> {
+    docs.iter_mut()
+        .try_for_each(|doc| doc.apply_merge().map_err(Into::into))
+}
+
+/// `RNode.SetAnnotations` (kyaml/yaml/rnode.go), which the build runs on every
+/// resource: each value is a string holding the scalar's text (`GetValue`, so
+/// `TRUE` is not `true`; empty for a list or mapping), and an empty map is
+/// removed. Puts that text back into the objects read from `text`.
+pub(super) fn stringify_annotations(text: &str, docs: &mut [Value]) {
+    let sources = source_texts(text);
+    for doc in docs.iter_mut() {
+        let id = id(doc);
+        let source = sources.iter().find(|source| {
+            // A null is read as its text.
+            let same = |value: &str, path: &[&str]| {
+                let text = path
+                    .iter()
+                    .try_fold(*source, |v, key| v.get(*key))
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                value == text || (value.is_empty() && matches!(text, "~" | "null"))
+            };
+            same(id.api_version, &["apiVersion"])
+                && same(id.kind, &["kind"])
+                && same(&id.name, &["metadata", "name"])
+                && same(&id.namespace, &["metadata", "namespace"])
+        });
+        let texts = source
+            .and_then(|s| s.get("metadata"))
+            .and_then(|m| m.get("annotations"));
+        let Value::Mapping(doc) = doc else { continue };
+        // Writing the annotations creates `metadata`.
+        let metadata = doc.entry("metadata".into()).or_insert(Value::Null);
+        if metadata.is_null() {
+            *metadata = Value::Mapping(Default::default());
+        }
+        let Value::Mapping(metadata) = metadata else {
             continue;
         };
-        // `drop_local` takes a boolean `false` as the text "false".
-        if local == "false" {
-            continue;
-        }
-        let same = |value: &str, raw: &Option<String>| value == raw.as_deref().unwrap_or_default();
-        for doc in docs.iter_mut() {
-            let id = id(doc);
-            if same(id.api_version, &raw.api_version)
-                && same(id.kind, &raw.kind)
-                && same(&id.name, &meta.name)
-                && same(&id.namespace, &meta.namespace)
-            {
-                if let Some(value) = doc
-                    .get_mut("metadata")
-                    .and_then(|m| m.get_mut("annotations"))
-                    .and_then(|a| a.get_mut(LOCAL_CONFIG))
-                {
-                    *value = Value::String(local.clone());
+        match metadata.get_mut("annotations") {
+            Some(Value::Mapping(annotations)) if !annotations.is_empty() => {
+                for (key, value) in annotations.iter_mut() {
+                    let source = key.as_str().and_then(|k| texts?.get(k));
+                    let text = match (source.and_then(Value::as_str), &*value) {
+                        (_, Value::Sequence(_) | Value::Mapping(_)) => String::new(),
+                        (Some(text), _) => text.to_string(),
+                        // The document could not be read as text.
+                        (None, Value::String(s)) => s.clone(),
+                        (None, Value::Bool(b)) => b.to_string(),
+                        (None, Value::Number(n)) => n.to_string(),
+                        (None, _) => String::new(),
+                    };
+                    *value = Value::String(text);
                 }
             }
+            Some(_) => {
+                metadata.remove("annotations");
+            }
+            None => {}
         }
     }
 }
 
 /// `KustTarget.IgnoreLocal` (`Factory.DropLocalNodes`). Only the root target
 /// runs it, after accumulation: a local object still counts in
-/// `reject_duplicates`. A kept annotation is written back as a string
-/// (`SetAnnotations`, kyaml/yaml/rnode.go).
+/// `reject_duplicates`.
 pub(super) fn drop_local(docs: &mut Vec<Value>) {
-    docs.retain_mut(|doc| {
-        let Some(value) = doc
-            .get_mut("metadata")
-            .and_then(|m| m.get_mut("annotations"))
-            .and_then(|a| a.get_mut(LOCAL_CONFIG))
-        else {
-            return true;
-        };
-        // `GetValue` is the scalar's text, so an unquoted `false` keeps it.
-        let keep = value.as_bool() == Some(false) || value.as_str() == Some("false");
-        if keep {
-            *value = Value::String("false".into());
-        }
-        keep
+    docs.retain(|doc| {
+        doc.get("metadata")
+            .and_then(|m| m.get("annotations"))
+            .and_then(|a| a.get(LOCAL_CONFIG))
+            .is_none_or(|value| value.as_str() == Some("false"))
     });
 }
 

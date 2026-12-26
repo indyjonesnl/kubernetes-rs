@@ -128,6 +128,7 @@ mod label_wiring;
 mod logs_tests;
 mod mock_client_example;
 mod openapi_mock;
+mod options;
 mod pair_builder;
 mod patch_wiring;
 mod plugin_binary;

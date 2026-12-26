@@ -3891,7 +3891,11 @@ async fn main() -> Result<()> {
             commands::help::execute::<Cli>(command.as_deref())?;
         }
         Commands::Options {} => {
-            commands::options::execute()?;
+            commands::options::execute(
+                &cli_command(),
+                kubernetes_rs_kubectl::term::stdout_width(),
+                &mut std::io::stdout(),
+            )?;
         }
         Commands::Kustomize { dir, options } => {
             commands::kustomize::execute(&dir, &options)?;

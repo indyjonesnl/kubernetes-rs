@@ -64,6 +64,46 @@ pub fn stdin() -> tokio::io::DuplexStream {
 #[cfg(unix)]
 pub use unix::Raw;
 
+/// The width of stdout's terminal, if it is one: `GetWinsize` of
+/// `moby/term` (`term_unix.go`, `term_windows.go`).
+pub fn stdout_width() -> Option<u16> {
+    #[cfg(unix)]
+    {
+        unix::size().map(|s| s.width)
+    }
+    #[cfg(windows)]
+    {
+        windows::width()
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        None
+    }
+}
+
+/// The columns of a console window whose edges are both inclusive.
+#[cfg(any(windows, test))]
+fn window_width(left: i16, right: i16) -> u16 {
+    (i32::from(right) - i32::from(left) + 1) as u16
+}
+
+#[cfg(windows)]
+mod windows {
+    use windows_sys::Win32::System::Console::{
+        GetConsoleScreenBufferInfo, GetStdHandle, CONSOLE_SCREEN_BUFFER_INFO, STD_OUTPUT_HANDLE,
+    };
+
+    /// `getWinsize`: the visible window, not the screen buffer. `None` when
+    /// stdout is not a console.
+    pub(super) fn width() -> Option<u16> {
+        // SAFETY: an all-zero CONSOLE_SCREEN_BUFFER_INFO is a valid value.
+        let mut info: CONSOLE_SCREEN_BUFFER_INFO = unsafe { std::mem::zeroed() };
+        // SAFETY: `info` is writable; a bad handle makes the call fail.
+        let ok = unsafe { GetConsoleScreenBufferInfo(GetStdHandle(STD_OUTPUT_HANDLE), &mut info) };
+        (ok != 0).then(|| super::window_width(info.srWindow.Left, info.srWindow.Right))
+    }
+}
+
 #[cfg(unix)]
 mod unix {
     use super::TerminalSize;
@@ -152,7 +192,7 @@ mod unix {
     }
 
     /// `GetSize(t.Out)`: `None` when stdout is not a terminal.
-    fn size() -> Option<TerminalSize> {
+    pub(super) fn size() -> Option<TerminalSize> {
         // SAFETY: an all-zero winsize is valid, and TIOCGWINSZ fills it.
         let mut ws: libc::winsize = unsafe { std::mem::zeroed() };
         // SAFETY: `ws` is writable.
@@ -228,5 +268,16 @@ pub struct Raw {
 impl Raw {
     pub fn enter(_nudge_size: bool) -> std::io::Result<Option<Self>> {
         Ok(None)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::window_width;
+
+    #[test]
+    fn window_width_counts_both_edges() {
+        assert_eq!(window_width(0, 79), 80);
+        assert_eq!(window_width(40, 159), 120);
     }
 }

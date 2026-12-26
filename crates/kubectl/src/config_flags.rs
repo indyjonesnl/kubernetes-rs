@@ -29,7 +29,7 @@ use serde::Deserialize;
 #[derive(Args, Debug, Clone, Default)]
 pub struct ConfigFlags {
     /// Path to the kubeconfig file to use for CLI requests.
-    #[arg(long = "kubeconfig", global = true)]
+    #[arg(long = "kubeconfig", global = true, verbatim_doc_comment)]
     pub kubeconfig: Option<String>,
     /// Default cache directory
     #[arg(long = "cache-dir", global = true)]
@@ -44,16 +44,16 @@ pub struct ConfigFlags {
     #[arg(long = "token", global = true)]
     pub token: Option<String>,
     /// Username to impersonate for the operation. User could be a regular user or a service account in a namespace.
-    #[arg(long = "as", global = true)]
+    #[arg(long = "as", global = true, verbatim_doc_comment)]
     pub impersonate: Option<String>,
     /// UID to impersonate for the operation.
-    #[arg(long = "as-uid", global = true)]
+    #[arg(long = "as-uid", global = true, verbatim_doc_comment)]
     pub impersonate_uid: Option<String>,
     /// Group to impersonate for the operation, this flag can be repeated to specify multiple groups.
-    #[arg(long = "as-group", global = true)]
+    #[arg(long = "as-group", global = true, verbatim_doc_comment)]
     pub impersonate_group: Vec<String>,
     /// User extras to impersonate for the operation, this flag can be repeated to specify multiple values for the same key.
-    #[arg(long = "as-user-extra", global = true)]
+    #[arg(long = "as-user-extra", global = true, verbatim_doc_comment)]
     pub impersonate_user_extra: Vec<String>,
     /// Username for basic authentication to the API server
     #[arg(long = "username", global = true)]
@@ -86,7 +86,12 @@ pub struct ConfigFlags {
     #[arg(long = "certificate-authority", global = true)]
     pub certificate_authority: Option<String>,
     /// The length of time to wait before giving up on a single server request. Non-zero values should contain a corresponding time unit (e.g. 1s, 2m, 3h). A value of zero means don't timeout requests.
-    #[arg(long = "request-timeout", global = true, default_value = "0")]
+    #[arg(
+        long = "request-timeout",
+        global = true,
+        verbatim_doc_comment,
+        default_value = "0"
+    )]
     pub request_timeout: String,
     /// If true, opt-out of response compression for all requests to the server
     #[arg(long = "disable-compression", global = true)]

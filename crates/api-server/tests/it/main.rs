@@ -204,6 +204,7 @@ mod map_admission_plugin_test;
 mod map_discovery_test;
 mod map_registry_test;
 mod metrics_reset_test;
+mod metrics_slis_test;
 mod minimal_body_decodes_test;
 mod mtls_client_cert_authn_test;
 mod mux_discovery_router_test;

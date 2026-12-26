@@ -315,7 +315,8 @@ fn printing_commands_take_the_template_flag() {
         assert!(err.contains("no template given"), "{args:?}: {err}");
     }
     std::fs::remove_file(manifest).unwrap();
-    // `events --watch` prints each event through the same printer.
+    // `events --watch` prints each event through the same printer. It only
+    // watches (events.go `runWatch`): the listed `ev-a` does not show up.
     let (ok, out, err) = kubectl(
         &url,
         &[
@@ -325,7 +326,7 @@ fn printing_commands_take_the_template_flag() {
         ],
     );
     assert!(ok, "{err}");
-    assert_eq!(out, "Event/ev-a;Event/ev-b;");
+    assert_eq!(out, "Event/ev-b;");
     let (ok, out, err) = kubectl(&url, &["events", "--watch", "-o", "go-template"]);
     assert!(!ok, "{out}");
     assert!(err.contains("no template given"), "{err}");

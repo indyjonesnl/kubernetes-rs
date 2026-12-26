@@ -67,7 +67,7 @@ fn split_on_whitespace(line: &str) -> Vec<&str> {
 }
 
 /// `terminalEscaper` (cli-runtime/pkg/printers/terminal.go): ESC -> `^[`, CR -> `\r`.
-fn escape_terminal(s: &str) -> String {
+pub(crate) fn escape_terminal(s: &str) -> String {
     s.replace('\x1b', "^[").replace('\r', "\\r")
 }
 

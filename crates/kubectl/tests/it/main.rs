@@ -91,6 +91,7 @@ mod diff_prune;
 mod drain_tests;
 mod edit_command;
 mod edit_editor_tests;
+mod events_command;
 mod exec_attach_portforward_tests;
 mod exec_websocket;
 mod explain_openapiv2;

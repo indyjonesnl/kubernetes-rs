@@ -125,6 +125,7 @@ mod devicetaintrule_3804_test;
 mod devicetaintrule_registry_test;
 mod discovery_etag_apply;
 mod discovery_not_acceptable_test;
+mod discovery_runtime_config_test;
 mod dra_finalizers_test;
 mod dynamic_ca_reload_test;
 mod e2e_inprocess_smoke_test;

@@ -187,9 +187,8 @@ pub enum Feature {
     /// the admission plugin (`admission/plugin/policy/mutating/plugin.go:124`);
     /// the REST resource is gated by the `admissionregistration.k8s.io/v1beta1`
     /// API group, which is in `betaAPIGroupVersionsDisabledByDefault`
-    /// (`pkg/controlplane/instance.go`). kubernetes-rs has no `--runtime-config`,
-    /// so this gate stands in for both, as `ClusterTrustBundle` does for
-    /// `certificates.k8s.io/v1beta1`.
+    /// (`pkg/controlplane/instance.go`): here the resource needs both this gate
+    /// and `--runtime-config`.
     MutatingAdmissionPolicy,
 
     /// Upstream gate `DeploymentReplicaSetTerminatingReplicas` (1.33 Alpha,

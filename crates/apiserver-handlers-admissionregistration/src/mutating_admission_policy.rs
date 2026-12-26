@@ -9,9 +9,8 @@
 //! registers the storage only when `admissionregistration.k8s.io/v1beta1` is
 //! enabled (`pkg/registry/admissionregistration/rest/storage_apiserver.go:187-
 //! 205`), a group-version that is in `betaAPIGroupVersionsDisabledByDefault`
-//! (`pkg/controlplane/instance.go`). kubernetes-rs has no `--runtime-config`, so
-//! the gate stands in for it, as `ClusterTrustBundle` does for
-//! `certificates.k8s.io/v1beta1`; with it off every verb is a 404.
+//! (`pkg/controlplane/instance.go`). Every verb is a 404 unless
+//! `--runtime-config` enables the version and the gate is on.
 
 use crate::registry::admissionregistration::{
     mutatingadmissionpolicy, mutatingadmissionpolicybinding,

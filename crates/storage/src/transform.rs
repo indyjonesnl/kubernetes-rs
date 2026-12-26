@@ -173,6 +173,8 @@ const BUILTIN_GROUPS: &[(&str, &[&str])] = &[
         ],
     ),
     ("internal.apiserver.k8s.io", &["storageversions"]),
+    // staging/src/k8s.io/api/storagemigration/v1beta1/register.go `GroupName`
+    ("storagemigration.k8s.io", &["storageversionmigrations"]),
 ];
 
 /// The group of a built-in storage-key resource segment; `None` for anything
@@ -558,6 +560,19 @@ mod backend {
 #[cfg(test)]
 mod resource_context_tests {
     use super::*;
+
+    /// A rule naming `storageversionmigrations.storagemigration.k8s.io` (or
+    /// `*.storagemigration.k8s.io`) selects the resource's stored objects.
+    #[test]
+    fn storage_version_migrations_have_their_group() {
+        assert_eq!(
+            group_resource_of_key("/registry/storageversionmigrations/m"),
+            Some((
+                "storagemigration.k8s.io".to_string(),
+                "storageversionmigrations".to_string()
+            ))
+        );
+    }
 
     /// `schema.GroupResource.String()`; a key with no known group has none.
     #[test]

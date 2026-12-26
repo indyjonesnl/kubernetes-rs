@@ -460,7 +460,7 @@ pub fn build_cluster_role_binding(
     service_accounts: &[String],
 ) -> Result<Value> {
     let subjects = build_subjects(users, groups, service_accounts)?;
-    Ok(json!({
+    let mut binding = json!({
         "apiVersion": "rbac.authorization.k8s.io/v1",
         "kind": "ClusterRoleBinding",
         "metadata": { "name": name },
@@ -469,8 +469,16 @@ pub fn build_cluster_role_binding(
             "kind": "ClusterRole",
             "name": clusterrole,
         },
-        "subjects": subjects,
-    }))
+    });
+    set_subjects(&mut binding, subjects);
+    Ok(binding)
+}
+
+/// Upstream appends each subject to a nil slice, which `omitempty` drops.
+fn set_subjects(binding: &mut Value, subjects: Value) {
+    if subjects.as_array().is_some_and(|s| !s.is_empty()) {
+        binding["subjects"] = subjects;
+    }
 }
 
 pub fn build_configmap(
@@ -809,30 +817,23 @@ pub fn build_role_binding(
     groups: &[String],
     service_accounts: &[String],
 ) -> Result<Value> {
-    if clusterrole.is_none() && role.is_none() {
-        anyhow::bail!("Exactly one of --clusterrole or --role must be specified");
-    }
-    if clusterrole.is_some() && role.is_some() {
-        anyhow::bail!("Exactly one of --clusterrole or --role must be specified");
-    }
-
-    let role_ref = if let Some(cr) = clusterrole {
-        json!({
-            "apiGroup": "rbac.authorization.k8s.io",
-            "kind": "ClusterRole",
-            "name": cr,
-        })
-    } else {
-        json!({
-            "apiGroup": "rbac.authorization.k8s.io",
-            "kind": "Role",
-            "name": role.unwrap(),
-        })
+    // `RoleBindingOptions.Validate`: an empty value is an unset flag.
+    let clusterrole = clusterrole.filter(|r| !r.is_empty());
+    let role = role.filter(|r| !r.is_empty());
+    let (kind, role) = match (clusterrole, role) {
+        (Some(name), None) => ("ClusterRole", name),
+        (None, Some(name)) => ("Role", name),
+        _ => anyhow::bail!("exactly one of clusterrole or role must be specified"),
     };
+    let role_ref = json!({
+        "apiGroup": "rbac.authorization.k8s.io",
+        "kind": kind,
+        "name": role,
+    });
 
     let subjects = build_subjects(users, groups, service_accounts)?;
 
-    Ok(json!({
+    let mut binding = json!({
         "apiVersion": "rbac.authorization.k8s.io/v1",
         "kind": "RoleBinding",
         "metadata": {
@@ -840,8 +841,9 @@ pub fn build_role_binding(
             "namespace": namespace,
         },
         "roleRef": role_ref,
-        "subjects": subjects,
-    }))
+    });
+    set_subjects(&mut binding, subjects);
+    Ok(binding)
 }
 
 pub fn build_secret_generic(
@@ -1313,7 +1315,7 @@ pub fn build_subjects(
     for sa in service_accounts {
         let parts: Vec<&str> = sa.split(':').collect();
         if parts.len() != 2 || parts[0].is_empty() || parts[1].is_empty() {
-            anyhow::bail!("serviceaccount must be <namespace>:<name>, got: {}", sa);
+            anyhow::bail!("serviceaccount must be <namespace>:<name>");
         }
         subjects.push(json!({
             "kind": "ServiceAccount",

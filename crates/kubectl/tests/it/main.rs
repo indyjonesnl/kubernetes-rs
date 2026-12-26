@@ -79,6 +79,7 @@ mod describe_storage;
 mod describe_tests;
 mod describe_wiring;
 mod describe_workloads;
+mod diff_patch;
 mod drain_tests;
 mod edit_command;
 mod edit_editor_tests;

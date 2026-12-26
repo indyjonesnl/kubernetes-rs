@@ -2,6 +2,7 @@ use crate::commands::delete::{delete_response_uid, wait_for_deletion_until, Casc
 use crate::commands::get::OutputFormat;
 use crate::commands::patch::{print_object, printer};
 use crate::discovery::ResourceMapping;
+use crate::resource_builder::{add_source_to_err, aggregate};
 use crate::validation::Validator;
 use anyhow::Result;
 use kubernetes_rs_client::http::ApiClient;
@@ -376,11 +377,6 @@ impl Info {
     }
 }
 
-/// `cmdutil.AddSourceToErr` (cmd/util/helpers.go).
-fn with_source(verb: &str, source: &str, err: impl std::fmt::Display) -> String {
-    format!("error when {verb} \"{source}\": {err}")
-}
-
 /// The `resource.Builder` pipeline used by `Run` and `forceReplace`, after the
 /// optional `Schema()`: `Unstructured()`, `ContinueOnError()`,
 /// `NamespaceParam(o.Namespace).DefaultNamespace()`,
@@ -445,7 +441,9 @@ fn build_info(
 
     let name = crate::ops::value_name(object).unwrap_or_default();
     if let Some(verb) = name_verb.filter(|_| name.is_empty()) {
-        return Err(with_source(verb, source, "resource name may not be empty"));
+        return Err(format!(
+            "error when {verb} \"{source}\": resource name may not be empty"
+        ));
     }
     let namespace = if mapping.namespaced {
         let obj_ns = crate::ops::value_namespace(object).filter(|n| !n.is_empty());
@@ -481,14 +479,6 @@ fn build_info(
     })
 }
 
-fn aggregate(errs: Vec<String>) -> Result<()> {
-    if errs.is_empty() {
-        Ok(())
-    } else {
-        Err(anyhow::anyhow!(errs.join("\n")))
-    }
-}
-
 /// `ReplaceOptions.Run` after the `--force` branch (replace.go:262-300).
 async fn run_replace(
     client: &ApiClient,
@@ -505,6 +495,7 @@ async fn run_replace(
     let (objects, mut errs) = read_objects(Some(&mut validator), sources).await;
     let (infos, build_errs) = build_infos(mapper, &objects, opts, Some("replacing"));
     errs.extend(build_errs);
+    let mut errs: Vec<anyhow::Error> = errs.into_iter().map(anyhow::Error::msg).collect();
     for mut info in infos {
         create_or_update_annotation(opts, &mut info.object);
         opts.recorder.record(&mut info.object);
@@ -521,10 +512,10 @@ async fn run_replace(
         // `Helper.Replace(ns, name, true, obj)`: PUT.
         match client.put::<_, Value>(&path, &info.object).await {
             Ok(answer) => printer.print_answer(out, answer, info.object, &opts.dry_run)?,
-            Err(e) => errs.push(with_source("replacing", &info.source, e)),
+            Err(e) => errs.push(add_source_to_err("replacing", &info.source, e)),
         }
     }
-    aggregate(errs)
+    aggregate(errs).map_or(Ok(()), Err)
 }
 
 const DEFAULT_FORCE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
@@ -547,7 +538,7 @@ async fn poll_until_gone(
         match tokio::time::timeout_at(deadline, client.get::<Value>(path)).await {
             Err(_) => return Err(PollError::Timeout),
             Ok(Err(kubernetes_rs_client::http::GetError::NotFound(_))) => return Ok(()),
-            Ok(Err(e)) => return Err(PollError::Other(anyhow::anyhow!("{e}"))),
+            Ok(Err(e)) => return Err(PollError::Other(crate::ops::map_get_error(e))),
             Ok(Ok(_)) => {}
         }
         if tokio::time::timeout_at(deadline, tokio::time::sleep(Duration::from_secs(1)))
@@ -573,6 +564,7 @@ async fn force_replace(
     let (objects, mut errs) = read_objects(None, sources).await;
     let (infos, build_errs) = build_infos(mapper, &objects, opts, Some("deleting"));
     errs.extend(build_errs);
+    let mut errs: Vec<anyhow::Error> = errs.into_iter().map(anyhow::Error::msg).collect();
 
     // `DeleteResult` (delete.go) with IgnoreNotFound, which `Complete` sets.
     let mut body = serde_json::json!({
@@ -605,10 +597,10 @@ async fn force_replace(
                 deleted.push((info, response.as_ref().and_then(delete_response_uid)));
             }
             // `deleteResource` (delete.go): `AddSourceToErr("deleting", ..)`.
-            Err(e) => errs.push(with_source("deleting", &info.source, e)),
+            Err(e) => errs.push(add_source_to_err("deleting", &info.source, e)),
         }
     }
-    aggregate(errs)?;
+    aggregate(errs).map_or(Ok(()), Err)?;
     if infos.is_empty() {
         writeln!(out, "No resources found")?;
     } else if opts.wait {
@@ -646,23 +638,23 @@ async fn force_replace(
         opts.timeout
     };
     // `ContinueOnError`: every object is polled, and the errors are
-    // aggregated, equal messages once.
+    // aggregated.
     let mut poll_errs = Vec::new();
     for info in &infos {
         let path = info.subresource_path(&opts.subresource);
         match poll_until_gone(client, &path, timeout).await {
             Ok(()) => {}
-            Err(PollError::Timeout) => poll_errs.push("context deadline exceeded".to_string()),
-            Err(PollError::Other(e)) => poll_errs.push(e.to_string()),
+            Err(PollError::Timeout) => poll_errs.push(anyhow::anyhow!("context deadline exceeded")),
+            Err(PollError::Other(e)) => poll_errs.push(e),
         }
     }
-    poll_errs.dedup();
-    aggregate(poll_errs)?;
+    aggregate(poll_errs).map_or(Ok(()), Err)?;
 
     // Second builder: with Schema; `Create` accepts generateName.
     let (objects, mut errs) = read_objects(Some(&mut validator), sources).await;
     let (infos, build_errs) = build_infos(mapper, &objects, opts, None);
     errs.extend(build_errs);
+    let mut errs: Vec<anyhow::Error> = errs.into_iter().map(anyhow::Error::msg).collect();
     let mut count = 0;
     for mut info in infos {
         create_or_update_annotation(opts, &mut info.object);
@@ -677,10 +669,10 @@ async fn force_replace(
                 count += 1;
                 printer.print_answer(out, answer, info.object, "none")?;
             }
-            Err(e) => errs.push(e.to_string()),
+            Err(e) => errs.push(e),
         }
     }
-    aggregate(errs)?;
+    aggregate(errs).map_or(Ok(()), Err)?;
     if count == 0 {
         anyhow::bail!("no objects passed to replace");
     }

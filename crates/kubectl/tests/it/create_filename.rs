@@ -186,11 +186,31 @@ fn a_failed_object_is_reported_with_its_file_and_the_rest_are_created() {
     let (ok, out, err, _) = create(&["-f", file]);
     assert!(!ok, "{out}{err}");
     assert_eq!(out, "configmap/b created\n");
-    assert!(
-        err.contains(&format!("error when creating \"{file}\"")),
-        "{err}"
+    // `AddSourceToErr` keeps the status a status.
+    assert_eq!(
+        err,
+        format!(
+            "Error from server (AlreadyExists): error when creating \"{file}\": configmaps \"taken\" already exists\n"
+        )
     );
-    assert!(err.contains("already exists"), "{err}");
+}
+
+#[test]
+fn several_failed_objects_are_reported_one_per_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("two.yaml");
+    std::fs::write(
+        &file,
+        format!("{}---\n{}", configmap("taken", ""), configmap("taken", "")),
+    )
+    .unwrap();
+    let file = file.to_str().unwrap();
+    let (ok, out, err, _) = create(&["-f", file]);
+    assert!(!ok, "{out}{err}");
+    let line = format!(
+        "Error from server (AlreadyExists): error when creating \"{file}\": configmaps \"taken\" already exists\n"
+    );
+    assert_eq!(err, format!("{line}{line}"));
 }
 
 #[test]

@@ -18,7 +18,7 @@ use crate::commands::edit::{
 use crate::commands::get::OutputFormat;
 use crate::commands::patch::print_object;
 use crate::discovery::RestMapper;
-use crate::resource_builder::{aggregate, file_target, Selection, Target};
+use crate::resource_builder::{add_source_to_err, aggregate, file_target, Selection, Target};
 use anyhow::{anyhow, bail, Context, Result};
 use kubernetes_rs_client::http::ApiClient;
 use serde_json::Value;
@@ -133,7 +133,7 @@ pub async fn edit_on_create(
     // `ContinueOnError`: a failed object does not stop the others.
     for (source, object) in objects {
         if let Err(e) = create.edit_one(editor, &mut mapper, object, out).await {
-            errs.push(anyhow!("error when creating \"{source}\": {e}"));
+            errs.push(add_source_to_err("creating", &source, e));
         }
     }
     aggregate(errs).map_or(Ok(()), Err)

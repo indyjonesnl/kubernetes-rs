@@ -347,4 +347,47 @@ mod tests {
         c.reconcile_all().await.unwrap();
         assert_eq!(events(&s).await.len(), 1);
     }
+
+    /// Occurrences of the one aggregated `ExternalExpanding` event.
+    async fn occurrences(storage: &Arc<MemoryStorage>) -> i32 {
+        events(storage).await.iter().map(|e| e.count.max(1)).sum()
+    }
+
+    async fn wait_for_occurrences(storage: &Arc<MemoryStorage>, want: i32) {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while occurrences(storage).await < want {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("no sync number {want}"));
+    }
+
+    /// `NewExpandController`'s handlers (expand_controller.go:111-150): a claim
+    /// is synced when it is added, and on update only when its request or its
+    /// capacity grows. `syncs` counts them through the event each one records.
+    #[tokio::test]
+    async fn run_syncs_an_updated_claim_only_when_request_or_capacity_grows() {
+        let claim = pvc("p", "vol", "1Gi", "2Gi", "u");
+        let (s, c) = setup(Some(pv("vol", Some("com.csi.ceph"), "1Gi", "u")), &claim).await;
+        let running = tokio::spawn(Arc::new(c).run());
+        wait_for_occurrences(&s, 1).await;
+
+        let key = build_key("persistentvolumeclaims", Some("default"), "p");
+        let mut annotated: PersistentVolumeClaim = s.get(&key).await.unwrap();
+        annotated.metadata.annotations =
+            Some(HashMap::from([("note".to_string(), "x".to_string())]));
+        s.update(&key, &annotated).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!(occurrences(&s).await, 1, "an annotation is not a resize");
+
+        let grown = pvc("p", "vol", "1Gi", "3Gi", "u");
+        s.update(&key, &grown).await.unwrap();
+        wait_for_occurrences(&s, 2).await;
+
+        let resized = pvc("p", "vol", "2Gi", "3Gi", "u");
+        s.update(&key, &resized).await.unwrap();
+        wait_for_occurrences(&s, 3).await;
+        running.abort();
+    }
 }

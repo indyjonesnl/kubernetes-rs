@@ -67,8 +67,9 @@ mod worker_pool_tests {
     //! `reconcile_all`, which only tests call — see #1872) and asserting the
     //! worker pool is wider than one.
     use kubernetes_rs_controller_manager::controllers::worker_pool::test_support::{
-        meta, peak_concurrency, template,
+        meta, peak_concurrency, template, StallStorage,
     };
+    use kubernetes_rs_storage::{MemoryStorage, Storage};
     use serde_json::json;
     use std::sync::Arc;
 
@@ -411,27 +412,37 @@ mod worker_pool_tests {
         assert!(peak > 1, "apiservice run() peaked at {peak}");
     }
 
+    /// The claim comes from the informer, so the worker's first request is the
+    /// PV GET (`getPersistentVolume`): that is what overlaps. Only Bound claims
+    /// are enqueued (`enqueuePVC`).
     #[tokio::test]
     async fn volume_expansion_runs_a_worker_pool() {
-        let peak = peak_concurrency(
-            "persistentvolumeclaims",
-            12,
-            |i| {
-                json!({
-                    "apiVersion": "v1", "kind": "PersistentVolumeClaim",
-                    "metadata": meta(i),
-                    "spec": {"accessModes": ["ReadWriteOnce"], "resources": {"requests": {"storage": "1Gi"}}}
-                })
-            },
-            |s| async move {
-                let _ = Arc::new(
-                    kubernetes_rs_controller_manager::controllers::volume_expansion::VolumeExpansionController::new(s),
+        let inner = Arc::new(MemoryStorage::new());
+        for i in 0..12 {
+            let claim = json!({
+                "apiVersion": "v1", "kind": "PersistentVolumeClaim",
+                "metadata": meta(i),
+                "spec": {"volumeName": format!("pv-{i}"), "resources": {"requests": {"storage": "1Gi"}}},
+                "status": {"phase": "Bound"}
+            });
+            inner
+                .create(
+                    &format!("/registry/persistentvolumeclaims/default/obj-{i}"),
+                    &claim,
                 )
-                .run()
-                .await;
-            },
-        )
-        .await;
+                .await
+                .unwrap();
+        }
+        let storage = StallStorage::new(inner, "/registry/persistentvolumes/");
+        let controller = Arc::new(
+            kubernetes_rs_controller_manager::controllers::volume_expansion::VolumeExpansionController::new(
+                Arc::clone(&storage),
+            ),
+        );
+        let handle = tokio::spawn(controller.run());
+        tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+        handle.abort();
+        let peak = storage.peak();
         assert!(peak > 1, "volume_expansion run() peaked at {peak}");
     }
 

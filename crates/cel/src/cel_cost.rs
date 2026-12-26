@@ -22,7 +22,10 @@
 //! values in this runtime, so only their name-keyed costs are ported.
 
 use crate::cel::ErrorValue;
-use crate::cel_struct::{OBJECT_ITERABLE_FN, OPT_SELECT_FN};
+use crate::cel_struct::{
+    list_index_error, opt_select, presence_value, OBJECT_ITERABLE_FN, OPT_SELECT_FN,
+    PRESENCE_OPERAND_FN,
+};
 use crate::cel_two_var::{FREEZE_FN, MUTABLE_MAP_FN, PAIRS_FN, PAIR_VAR_PREFIX};
 use crate::cel_unstructured::{self, Schemas, Shape};
 use cel::common::ast::{
@@ -352,7 +355,7 @@ impl LazyVariables {
 const LAZY_VARIABLES_IDENT: &str = "@variables";
 
 /// `variables` or `dyn(variables)`.
-fn is_variables_operand(e: &IdedExpr) -> bool {
+pub(crate) fn is_variables_operand(e: &IdedExpr) -> bool {
     match &e.expr {
         Expr::Ident(n) => n == "variables",
         Expr::Call(c) => {
@@ -719,10 +722,15 @@ impl<'a> Tracker<'a> {
     /// A presence test charges `-SelectAndIdentCost` on the attribute unless
     /// `presenceTestHasCost` (`!tracker.presenceTestHasCost` -> `cost -= 1`).
     fn walk_select(&mut self, e: &IdedExpr, s: &SelectExpr, ctx: &Context) -> R {
-        let operand = match self.walk(&s.operand, ctx) {
+        // the guard of `has()` is applied below, at no cost
+        let tested = match &s.operand.expr {
+            Expr::Call(c) if c.func_name == PRESENCE_OPERAND_FN => &c.args[0],
+            _ => &*s.operand,
+        };
+        let operand = match self.walk(tested, ctx) {
             Ok(v) => v,
             Err(err) => {
-                if !is_attr_like(&s.operand) {
+                if !is_attr_like(tested) {
                     self.observe_failed_attribute(&err)?;
                 }
                 // the test-only node is observed (and discounted) even when
@@ -733,7 +741,7 @@ impl<'a> Tracker<'a> {
                 return Err(err);
             }
         };
-        if !is_attr_like(&s.operand) {
+        if !is_attr_like(tested) {
             // a relative attribute over a computed operand is itself observed
             self.add(SELECT_AND_IDENT_COST)?;
         }
@@ -745,7 +753,17 @@ impl<'a> Tracker<'a> {
         // optional, every later qualifier is applied through
         // `QualifyIfPresent`, the test-only one of `has()` included.
         let optional = is_optional(&operand);
-        let result = resolve_aliased(ctx, std::slice::from_ref(&operand), &out);
+        let result = if s.test {
+            presence_value(operand.clone())
+                .map_err(CostEvalError::Exec)
+                .and_then(|v| resolve_aliased(ctx, &[v], &out))
+        } else if optional {
+            // optional at run time only, e.g. a bound variable
+            opt_select(operand.clone(), Value::String(Arc::new(s.field.clone())))
+                .map_err(CostEvalError::Exec)
+        } else {
+            resolve_aliased(ctx, std::slice::from_ref(&operand), &out)
+        };
         let observed = !optional
             || if s.test {
                 has_member(&operand, &s.field)
@@ -980,7 +998,14 @@ impl<'a> Tracker<'a> {
         call.args = vec![alias(0), alias(1)];
         let mut out = e.clone();
         out.expr = Expr::Call(call);
-        let result = resolve_aliased(ctx, &[base, key], &out);
+        // the `cel` crate swallows the error of a list's optional index
+        let key_error = (optional && c.func_name != OPT_SELECT_FN)
+            .then(|| list_index_error(&base, &key))
+            .flatten();
+        let result = match key_error {
+            Some(err) => Err(CostEvalError::Exec(err)),
+            None => resolve_aliased(ctx, &[base, key], &out),
+        };
         let observed = !optional || is_present(&result);
         if computed_key {
             if observed {

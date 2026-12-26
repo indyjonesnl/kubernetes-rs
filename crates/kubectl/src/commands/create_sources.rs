@@ -190,7 +190,7 @@ pub fn go_marshal(value: &Value) -> String {
 
 /// `encodeHash(hash(..))` (hash.go): ten hex digits of the sha256, with the
 /// vowel-like ones replaced.
-fn encode_hash(data: &str) -> String {
+pub(crate) fn encode_hash(data: &str) -> String {
     Sha256::digest(data.as_bytes())
         .iter()
         .take(5)

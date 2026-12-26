@@ -3,6 +3,7 @@ use serde_yaml::Value;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+mod generators;
 mod nameref;
 mod namespace;
 mod output;
@@ -52,11 +53,12 @@ const KNOWN_KUSTOMIZATION_FIELDS: [&str; 33] = [
 
 /// Native `kustomize build` for a subset of `krusty.Kustomizer.Run`
 /// (vendor/sigs.k8s.io/kustomize/api/krusty): files and nested kustomization
-/// directories are loaded in order, then each level's `namespace`,
+/// directories are loaded in order, then each level's `configMapGenerator` and
+/// `secretGenerator` add to them, and `namespace`,
 /// `namePrefix`, `nameSuffix`, `labels`, `commonLabels`, `commonAnnotations`,
 /// `replicas` and `images` transform what it accumulated, and the root then
-/// fixes the name references. Any other transformer field (`patches`,
-/// generators, ...) is rejected instead of being silently ignored, because
+/// appends the content hashes and fixes the name references. Any other field
+/// (`patches`, `components`, ...) is rejected instead of being silently ignored, because
 /// applying a half-transformed result would be wrong; use an external
 /// `kustomize` for those.
 pub fn build(dir: &Path) -> Result<Vec<Value>> {
@@ -125,9 +127,11 @@ fn build_with(dir: &Path, options: &BuildOptions) -> Result<Vec<Value>> {
     let root_only = options.load_restrictor.as_deref() != Some("LoadRestrictionsNone");
     let Accumulated {
         mut docs,
-        histories,
+        mut histories,
         sort_options,
     } = build_at(&root, &mut vec![root.clone()], root_only)?;
+    // `KustTarget.addHashesToNames`, for the root's accumulation.
+    generators::add_hashes(&mut docs, &mut histories)?;
     // `ResAccumulator.FixBackReferences`, before `IgnoreLocal`.
     nameref::fix_references(&mut docs, &histories)?;
     // `Kustomizer.Run`: only the root's `sortOptions` count.
@@ -230,6 +234,7 @@ fn build_at(root: &Path, visited: &mut Vec<PathBuf>, root_only: bool) -> Result<
         match key {
             "apiVersion" | "kind" | "metadata" | "resources" | "bases" | "sortOptions" => {}
             _ if transformers::FIELDS.contains(&key) => {}
+            _ if generators::FIELDS.contains(&key) => {}
             _ if KNOWN_KUSTOMIZATION_FIELDS.contains(&key) => {
                 if !val.is_null() {
                     anyhow::bail!("kustomization field {key:?} is not supported")
@@ -240,6 +245,7 @@ fn build_at(root: &Path, visited: &mut Vec<PathBuf>, root_only: bool) -> Result<
     }
     // Decoded with the rest of `Unmarshal`, before any check on the content.
     let transforms = transformers::Transformers::decode(&map)?;
+    let generators = generators::Generators::decode(&map)?;
     transformers::warn_deprecated(&map);
     let sort_options = output::decode_sort_options(map.get("sortOptions"))?;
     // `Kustomization.CheckEmpty` (types/kustomization.go:310), after
@@ -256,6 +262,7 @@ fn build_at(root: &Path, visited: &mut Vec<PathBuf>, root_only: bool) -> Result<
         && !present("metadata")
         && !present("sortOptions")
         && !transforms.non_empty
+        && !generators.non_empty
     {
         anyhow::bail!("kustomization.yaml is empty");
     }
@@ -359,6 +366,7 @@ fn build_at(root: &Path, visited: &mut Vec<PathBuf>, root_only: bool) -> Result<
         out.extend(docs);
     }
     output::reject_duplicates(&out)?;
+    generators.run(&mut out, &mut histories, root, root_only)?;
     transforms.apply(&mut out, &mut histories)?;
     Ok(Accumulated {
         docs: out,

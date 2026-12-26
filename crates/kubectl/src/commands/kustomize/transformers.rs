@@ -87,7 +87,7 @@ struct Replica {
 }
 
 /// `encoding/json` leaves the zero value for an explicit `null`.
-fn null_default<'de, D, T>(d: D) -> std::result::Result<T, D::Error>
+pub(super) fn null_default<'de, D, T>(d: D) -> std::result::Result<T, D::Error>
 where
     D: Deserializer<'de>,
     T: Default + Deserialize<'de>,

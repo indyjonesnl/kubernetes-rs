@@ -1802,11 +1802,23 @@ impl ApiClient {
     /// at 9 (`DebugWrappers`, transport/round_trippers.go, and `logBody`,
     /// rest/request.go). Lines go to `out`; below 6 nothing is logged.
     pub fn with_debugging(
-        mut self,
+        self,
         verbosity: i32,
         out: Box<dyn std::io::Write + Send>,
     ) -> Result<Self> {
-        self.debugger = crate::debugging::Debugger::new(verbosity, out).map(Arc::new);
+        self.with_file_debugging(verbosity, verbosity, out)
+    }
+
+    /// [`Self::with_debugging`] under `--vmodule`, which klog applies per
+    /// source file: the levels enabled in `transport/round_trippers.go` and in
+    /// `rest/request.go`.
+    pub fn with_file_debugging(
+        mut self,
+        round_trippers: i32,
+        request: i32,
+        out: Box<dyn std::io::Write + Send>,
+    ) -> Result<Self> {
+        self.debugger = crate::debugging::Debugger::new(round_trippers, request, out).map(Arc::new);
         if self.debugger.is_some() {
             self.base_tls
                 .manual_redirects

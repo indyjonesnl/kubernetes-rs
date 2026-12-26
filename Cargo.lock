@@ -4021,6 +4021,7 @@ dependencies = [
  "hyper-util",
  "kubernetes-rs-client",
  "kubernetes-rs-common",
+ "kubernetes-rs-logging",
  "kubernetes-rs-validation-base",
  "libc",
  "mimalloc",

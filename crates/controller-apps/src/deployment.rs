@@ -117,6 +117,9 @@ fn generate_replica_set_name(deployment_name: &str, hash: &str) -> String {
 /// pkg/controller/deployment/config/v1alpha1/defaults.go:33-34, launched at cmd/kube-controller-manager/app/apps.go:146.
 const CONCURRENT_DEPLOYMENT_SYNCS: usize = 5;
 
+/// `maxRetries` (pkg/controller/deployment/deployment_controller.go:59).
+const MAX_RETRIES: u32 = 15;
+
 /// DeploymentController reconciles Deployment resources by creating and managing ReplicaSets
 /// This follows the Kubernetes pattern: Deployment -> ReplicaSet -> Pods
 pub struct DeploymentController<S: Storage> {
@@ -269,27 +272,40 @@ impl<S: Storage + 'static> DeploymentController<S> {
                 }
             };
             let storage_key = build_key("deployments", Some(ns), name);
-            match self.storage.get::<Deployment>(&storage_key).await {
-                Ok(resource) => match self.reconcile_deployment(&resource).await {
-                    Ok(()) => queue.forget(&key).await,
-                    Err(e) => {
-                        error!("Failed to reconcile {}: {}", key, e);
-                        queue.requeue_rate_limited(key.clone()).await;
-                    }
-                },
-                Err(kubernetes_rs_common::Error::NotFound(_)) => {
-                    // Resource was deleted — nothing to reconcile
-                    queue.forget(&key).await;
-                }
-                // `deployment_controller.go syncDeployment`: only NotFound means deleted; any other
-                // read error is returned and the key requeued.
-                Err(e) => {
-                    error!("Failed to get {}: {}", key, e);
-                    queue.requeue_rate_limited(key.clone()).await;
-                }
-            }
+            // `deployment_controller.go syncDeployment`: only NotFound means deleted; any other
+            // read error is returned to `handleErr`.
+            let result = match self.storage.get::<Deployment>(&storage_key).await {
+                Ok(resource) => self.reconcile_deployment(&resource).await,
+                Err(kubernetes_rs_common::Error::NotFound(_)) => Ok(()),
+                Err(e) => Err(e),
+            };
+            Self::handle_err(&queue, &key, result).await;
             queue.done(&key).await;
         }
+    }
+
+    /// `handleErr` (pkg/controller/deployment/deployment_controller.go:505-524):
+    /// forget `key` on success or a `NamespaceTerminatingCause` rejection, else
+    /// requeue it until `maxRetries`, then drop it.
+    pub async fn handle_err(
+        queue: &WorkQueue,
+        key: &str,
+        result: kubernetes_rs_common::Result<()>,
+    ) {
+        let err = match result {
+            Err(e) if !is_namespace_terminating_rejection(&e) => e,
+            _ => {
+                queue.forget(key).await;
+                return;
+            }
+        };
+        if queue.num_requeues(key).await < MAX_RETRIES {
+            info!("Error syncing deployment {}: {}", key, err);
+            queue.requeue_rate_limited(key.to_string()).await;
+            return;
+        }
+        error!("Dropping deployment {} out of the queue: {}", key, err);
+        queue.forget(key).await;
     }
 
     async fn enqueue_all(&self, queue: &WorkQueue) {

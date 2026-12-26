@@ -20,6 +20,7 @@ mod tests {
     use super::__parent::*;
     use kubernetes_rs_controller_lifecycle::namespace::*;
     use kubernetes_rs_storage::memory::MemoryStorage;
+    use kubernetes_rs_storage::{ServerResource, ServerResources};
 
     fn set_namespace_finalizers(namespace: &mut Namespace, finalizers: Vec<String>) {
         namespace
@@ -1271,6 +1272,10 @@ mod tests {
         failing_finalize: std::sync::atomic::AtomicUsize,
         /// Watches deliver nothing.
         mute_watch: std::sync::atomic::AtomicBool,
+        /// What an api-server's discovery answers, if there is one.
+        discovery: std::sync::Mutex<Option<ServerResources>>,
+        /// The prefix whose list is a 404.
+        unlistable: std::sync::Mutex<Option<String>>,
     }
 
     impl FailingList {
@@ -1281,6 +1286,8 @@ mod tests {
                 failing_delete: std::sync::Mutex::new(None),
                 failing_finalize: Default::default(),
                 mute_watch: Default::default(),
+                discovery: Default::default(),
+                unlistable: Default::default(),
             }
         }
 
@@ -1292,6 +1299,12 @@ mod tests {
 
     #[async_trait::async_trait]
     impl Storage for FailingList {
+        async fn server_preferred_resources(
+            &self,
+        ) -> kubernetes_rs_common::Result<Option<ServerResources>> {
+            Ok(self.discovery.lock().unwrap().clone())
+        }
+
         async fn create<T>(&self, key: &str, value: &T) -> kubernetes_rs_common::Result<T>
         where
             T: serde::Serialize + serde::de::DeserializeOwned + Send + Sync,
@@ -1357,6 +1370,9 @@ mod tests {
         where
             T: serde::Serialize + serde::de::DeserializeOwned + Send + Sync,
         {
+            if self.unlistable.lock().unwrap().as_deref() == Some(prefix) {
+                return Err(kubernetes_rs_common::Error::NotFound(prefix.to_string()));
+            }
             if self.failing.lock().unwrap().as_deref() == Some(prefix) {
                 return Err(kubernetes_rs_common::Error::Internal(
                     "connection refused".to_string(),
@@ -1518,6 +1534,132 @@ mod tests {
             .unwrap();
         controller.finalize_namespace(&ns).await.unwrap();
         assert!(storage.get::<serde_json::Value>(&mine).await.is_err());
+    }
+
+    /// A namespaced resource of an aggregated APIService, as discovery
+    /// reports it.
+    fn flunders() -> ServerResource {
+        ServerResource {
+            group: "wardle.example.com".into(),
+            version: "v1alpha1".into(),
+            name: "flunders".into(),
+            namespaced: true,
+            verbs: ["delete", "get", "list"].map(String::from).to_vec(),
+        }
+    }
+
+    /// A terminating namespace holding one aggregated object, over a storage
+    /// whose discovery answers `discovery`.
+    async fn doomed_flunder_namespace(discovery: ServerResources) -> (Arc<FailingList>, String) {
+        let storage = Arc::new(FailingList::new("none".to_string()));
+        *storage.discovery.lock().unwrap() = Some(discovery);
+        storage
+            .create(
+                &build_key("namespaces", None, "doomed"),
+                &terminating_namespace("doomed"),
+            )
+            .await
+            .unwrap();
+        let mine = build_key("wardle_example_com_flunders", Some("doomed"), "f1");
+        storage
+            .create(&mine, &widget("doomed", "f1", &[]))
+            .await
+            .unwrap();
+        (storage, mine)
+    }
+
+    /// `ServerPreferredNamespacedResources` includes aggregated APIs
+    /// (`namespaced_resources_deleter.go:512-519`).
+    #[tokio::test]
+    async fn aggregated_resources_are_deleted_with_the_namespace() {
+        let (storage, mine) = doomed_flunder_namespace(ServerResources {
+            resources: vec![flunders()],
+            failed_group_versions: vec![],
+        })
+        .await;
+        let ns: Namespace = storage
+            .get(&build_key("namespaces", None, "doomed"))
+            .await
+            .unwrap();
+
+        NamespaceController::new(storage.clone())
+            .finalize_namespace(&ns)
+            .await
+            .unwrap();
+
+        assert!(storage.get::<serde_json::Value>(&mine).await.is_err());
+    }
+
+    /// A group that cannot be discovered keeps the namespace, and is reported
+    /// as `ProcessDiscoverResourcesErr` words it
+    /// (`status_condition_utils.go:82-87`).
+    #[tokio::test]
+    async fn a_group_that_fails_discovery_keeps_the_namespace() {
+        let (storage, mine) = doomed_flunder_namespace(ServerResources {
+            resources: vec![flunders()],
+            failed_group_versions: vec![(
+                "metrics.k8s.io".into(),
+                "v1beta1".into(),
+                "the server is currently unable to handle the request".into(),
+            )],
+        })
+        .await;
+        // Content that stays, so the conditions are still there to read.
+        let held = build_key("wardle_example_com_flunders", Some("doomed"), "held");
+        storage
+            .create(&held, &widget("doomed", "held", &["example.com/hold"]))
+            .await
+            .unwrap();
+
+        assert_sync_keeps_failing(&storage).await;
+
+        assert!(
+            storage.get::<serde_json::Value>(&mine).await.is_err(),
+            "what was discovered is still deleted"
+        );
+        let ns: Namespace = storage
+            .get(&build_key("namespaces", None, "doomed"))
+            .await
+            .unwrap();
+        let condition = ns
+            .status
+            .and_then(|s| s.conditions)
+            .and_then(|c| {
+                c.into_iter()
+                    .find(|c| c.condition_type == "NamespaceDeletionDiscoveryFailure")
+            })
+            .expect("discovery failure condition");
+        assert_eq!(condition.status, "True");
+        assert_eq!(
+            condition.message.as_deref(),
+            Some(
+                "Discovery failed for some groups, 1 failing: unable to retrieve the complete \
+                 list of server APIs: metrics.k8s.io/v1beta1: the server is currently unable to \
+                 handle the request"
+            )
+        );
+    }
+
+    /// `listCollection` treats a resource that answers list with NotFound as
+    /// having nothing to delete, not as a failure.
+    #[tokio::test]
+    async fn a_resource_that_cannot_be_listed_does_not_block_finalization() {
+        let (storage, _) = doomed_flunder_namespace(ServerResources {
+            resources: vec![flunders()],
+            failed_group_versions: vec![],
+        })
+        .await;
+        *storage.unlistable.lock().unwrap() =
+            Some(build_prefix("wardle_example_com_flunders", Some("doomed")));
+        let ns: Namespace = storage
+            .get(&build_key("namespaces", None, "doomed"))
+            .await
+            .unwrap();
+
+        NamespaceController::new(storage.clone())
+            .finalize_namespace(&ns)
+            .await
+            .unwrap();
     }
 
     /// A list that fails is an error (`listCollection`,

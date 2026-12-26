@@ -10,6 +10,7 @@ pub mod cel_authn;
 pub mod cel_authz;
 pub mod cel_authz_library;
 pub mod cel_checker_shadow;
+mod cel_conversions;
 pub mod cel_cost;
 pub mod cel_crd_cost;
 pub mod cel_dra;
@@ -36,6 +37,7 @@ mod cel_two_var;
 mod cel_unstructured;
 pub mod cel_urls;
 pub mod cel_versions;
+mod go_parse_float;
 pub mod openapi_validate;
 mod quantity_dec;
 

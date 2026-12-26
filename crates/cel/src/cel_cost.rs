@@ -565,6 +565,7 @@ fn is_type_conversion(f: &str) -> bool {
 /// (`Object{}`) is never folded.
 fn is_const(e: &IdedExpr) -> bool {
     match &e.expr {
+        Expr::Call(c) if crate::cel_conversions::is_guard(&c.func_name) => is_const(&c.args[0]),
         Expr::Literal(_) => true,
         Expr::List(l) => l.elements.iter().all(is_const),
         Expr::Map(m) => m.entries.iter().all(|en| match &en.expr {

@@ -545,11 +545,27 @@ pub(crate) fn go_parse_duration_ok(orig: &str) -> bool {
     d < LIMIT
 }
 
-/// `time.Parse(time.RFC3339, s)` (time/format.go) reduced to the Unix time
-/// of the result, `None` where Go rejects `s`: `YYYY-MM-DDTHH:MM:SS`, an
-/// optional fractional second, then `Z` or `+hh:mm` / `-hh:mm` (hour <= 24,
-/// minute <= 60 as Go checks them).
+/// The result of `time.Parse(time.RFC3339, s)`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GoTime {
+    /// The instant, as Unix time.
+    pub unix: i64,
+    /// The fraction of the second, truncated to nanoseconds as Go does.
+    pub nanos: u32,
+    /// The zone offset in seconds east of UTC.
+    pub offset: i32,
+}
+
+/// The Unix time of [`go_parse_rfc3339`].
 pub(crate) fn go_parse_rfc3339_unix(value: &str) -> Option<i64> {
+    go_parse_rfc3339(value).map(|t| t.unix)
+}
+
+/// `time.Parse(time.RFC3339, s)` (time/format.go), `None` where Go rejects
+/// `s`: `YYYY-MM-DDTHH:MM:SS` (the hour may be one digit, as `stdHour` takes
+/// it), an optional fractional second, then `Z` or `+hh:mm` / `-hh:mm` (hour
+/// <= 24, minute <= 60 as Go checks them).
+pub fn go_parse_rfc3339(value: &str) -> Option<GoTime> {
     fn digits(s: &str, n: usize) -> Option<(i64, &str)> {
         let b = s.as_bytes();
         if b.len() < n || !b[..n].iter().all(u8::is_ascii_digit) {
@@ -569,7 +585,7 @@ pub(crate) fn go_parse_rfc3339_unix(value: &str) -> Option<i64> {
     let r = lit(r, "-")?;
     let (day, r) = digits(r, 2)?;
     let r = lit(r, "T")?;
-    let (hour, r) = digits(r, 2)?;
+    let (hour, r) = digits(r, 2).or_else(|| digits(r, 1))?;
     if hour >= 24 {
         return None;
     }
@@ -584,9 +600,13 @@ pub(crate) fn go_parse_rfc3339_unix(value: &str) -> Option<i64> {
         return None;
     }
     // a fractional second is accepted although the layout has none
+    let mut nanos = 0;
     let b = r.as_bytes();
     if b.len() >= 2 && (b[0] == b'.' || b[0] == b',') && b[1].is_ascii_digit() {
         let n = 1 + b[1..].iter().take_while(|c| c.is_ascii_digit()).count();
+        nanos = (1..10).fold(0, |acc, i| {
+            acc * 10 + if i < n { u32::from(b[i] - b'0') } else { 0 }
+        });
         r = &r[n..];
     }
     let offset: i64 = if let Some(rest) = r.strip_prefix('Z') {
@@ -629,5 +649,9 @@ pub(crate) fn go_parse_rfc3339_unix(value: &str) -> Option<i64> {
     let doy = (153 * mp + 2) / 5 + day - 1;
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     let days = era * 146_097 + doe - 719_468;
-    Some(days * 86_400 + hour * 3600 + min * 60 + sec - offset)
+    Some(GoTime {
+        unix: days * 86_400 + hour * 3600 + min * 60 + sec - offset,
+        nanos,
+        offset: i32::try_from(offset).ok()?,
+    })
 }

@@ -28,8 +28,36 @@ fn patch_for_template(template: &PodTemplateSpec) -> Result<serde_json::Value> {
     // revision must not move when a stored template gains it.
     let template = kubernetes_rs_common::defaults::template_without_service_account_alias(template);
     let mut template = serde_json::to_value(template)?;
+    numbers_as_float64(&mut template);
     template["$patch"] = "replace".into();
     Ok(serde_json::json!({"spec": {"template": template}}))
+}
+
+/// Upstream's `getPatch` reads the encoded set back with `encoding/json`,
+/// where every number is a `float64`: an integer beyond 2^53 is rounded, and
+/// marshalled with the shortest digits that give that float.
+fn numbers_as_float64(value: &mut serde_json::Value) {
+    use serde_json::Value;
+    match value {
+        Value::Number(n) if n.as_i64().is_some_and(|i| i.unsigned_abs() > 1 << 53) => {
+            let float = n.as_f64().map(Value::from).unwrap_or_default();
+            let digits = kubernetes_rs_common::go_json::marshal(&float);
+            // Near `int64`'s limits the digits fall outside it, and must
+            // fail to decode as they do upstream: above the maximum they stay
+            // unsigned, below the minimum they stay a float, which
+            // `go_json` writes with those same digits.
+            if let Ok(rounded) = digits.parse::<i64>() {
+                *n = rounded.into();
+            } else if let Ok(rounded) = digits.parse::<u64>() {
+                *n = rounded.into();
+            } else if let Value::Number(float) = float {
+                *n = float;
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(numbers_as_float64),
+        Value::Object(fields) => fields.values_mut().for_each(numbers_as_float64),
+        _ => {}
+    }
 }
 
 /// `newRevision`.

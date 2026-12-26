@@ -970,10 +970,18 @@ pub fn system_log_query_enabled(config_file: Option<&KubeletConfiguration>) -> b
 /// `#[tokio::main] async fn main() { cli::run_cli().await }` re-codegens the whole
 /// `run_cli` future even though the function lives in the library.
 pub fn main_blocking() -> Result<()> {
+    runtime()?.block_on(run_cli())
+}
+
+/// The runtime [`main_blocking`] drives. Workers get 8 MiB, as in the
+/// all-in-one binary: the sync and CRI call chains are deep in a debug build
+/// (#5781) and Linux commits stack pages lazily. Rust-specific: goroutine
+/// stacks grow.
+pub fn runtime() -> std::io::Result<tokio::runtime::Runtime> {
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
-        .build()?
-        .block_on(run_cli())
+        .thread_stack_size(8 * 1024 * 1024)
+        .build()
 }
 
 /// The flags `AddKubeletConfigFlags` registers and marks deprecated

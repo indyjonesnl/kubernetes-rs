@@ -4913,7 +4913,9 @@ impl Kubelet {
 
     /// The future is boxed, as are those of the other large calls: held by
     /// value they made each pod worker's task 256 KB and overflowed a 2 MiB
-    /// tokio stack (#5781). Rust-specific: goroutine stacks grow.
+    /// tokio stack (#5781). The branches are separate, boxed `async fn`s
+    /// because a debug build's poll frame holds the locals of the whole body.
+    /// Rust-specific: goroutine stacks grow.
     pub fn sync_pod<'a>(
         &'a self,
         pod: &'a Pod,
@@ -5036,156 +5038,7 @@ impl Kubelet {
         // K8s ref: pkg/kubelet/kubelet.go:2467 — SyncTerminatedPod
         // Container removal is NOT done here — left to the container GC.
         if matches!(current_state, PodWorkerState::TerminatedPod) {
-            let key = build_key("pods", Some(namespace), pod_name);
-
-            // Keep a gracefully-terminating pod visible (Terminating, NotReady)
-            // until its containers actually stop or the grace period elapses.
-            // stop_pod_for can return — or a concurrent sync can reach finalize —
-            // while a sidecar is still draining; finalizing then removes the pod
-            // from the API within ~2s of deletion, racing the readiness flip so
-            // watchers never observe Ready=False ("mark readiness on pods to
-            // false while pod is in progress of terminating"). Gate on the
-            // container state (fast pods, whose containers stop in ~1s, are not
-            // delayed) with a grace-period backstop for stuck containers.
-            if pod.metadata.deletion_timestamp.is_some() {
-                let grace = crate::lifecycle::set_termination_grace_period(pod, None);
-                let grace_elapsed =
-                    terminating_grace_elapsed(pod.metadata.deletion_timestamp, chrono::Utc::now());
-                let containers_running = self.runtime.is_pod_running(pod).await.unwrap_or(false);
-                if containers_running && !grace_elapsed {
-                    debug!(
-                        "Pod {}/{} terminating — keeping visible until containers stop ({}s grace)",
-                        namespace, pod_name, grace
-                    );
-                    return Ok(());
-                }
-            }
-
-            // "volumes are unmounted after the pod worker reports
-            // ShouldPodRuntimeBeRemoved (which is satisfied before
-            // syncTerminatedPod is invoked)": wait for the reconciler to unmount
-            // them (`kubelet.go:2364`, `WaitForUnmount`). An error is retried
-            // by the next sync, as upstream's pod worker retries.
-            self.volume_manager.wait_for_unmount(pod).await?;
-
-            // `kl.usernsManager.Release(pod.UID)` (`kubelet.go:2404`).
-            self.runtime.release_userns(pod_uid);
-
-            let has_finalizers = pod
-                .metadata
-                .finalizers
-                .as_ref()
-                .map(|f| !f.is_empty())
-                .unwrap_or(false);
-            if !has_finalizers {
-                // Update status to terminal phase before removing from storage.
-                // Terminal status via generateAPIPodStatus (pod_status.rs); the
-                // closure refreshes init container statuses — set ready=true for
-                // all completed init containers (when the pod reaches Succeeded,
-                // all init containers must have completed).
-                self.publish_terminal_pod_status(pod, true, |status| {
-                    // Refresh init container statuses — set ready=true for
-                    // all completed init containers. When the pod reaches
-                    // Succeeded, all init containers must have completed.
-                    if let Some(ref mut ics) = status.init_container_statuses {
-                        for ic in ics.iter_mut() {
-                            if let Some(ContainerState {
-                                terminated: Some(ContainerStateTerminated { exit_code, .. }),
-                                ..
-                            }) = &ic.state
-                            {
-                                if *exit_code == 0 {
-                                    ic.ready = true;
-                                }
-                            } else {
-                                // Docker removed the container — mark as completed
-                                ic.state = Some(ContainerState {
-                                    terminated: Some(ContainerStateTerminated {
-                                        exit_code: 0,
-                                        reason: Some("Completed".to_string()),
-                                        message: None,
-                                        started_at: None,
-                                        finished_at: None,
-                                        container_id: None,
-                                        signal: None,
-                                    }),
-                                    ..Default::default()
-                                });
-                                ic.ready = true;
-                            }
-                        }
-                    }
-                })
-                .await;
-                // Now that containers are stopped and the terminal status is
-                // persisted, decide whether the object stays or is removed. The
-                // rule lives in `finalize_terminated_pod_storage` so it can be
-                // unit-tested against real storage; see that helper for why an
-                // explicitly-deleted, finalizer-free pod must be removed.
-                // A same-named pod that replaced this incarnation is not ours to
-                // remove (statusManager.syncPod's UID translation, and the UID
-                // precondition on its delete).
-                let finalize = if pod_recreated(self.storage.as_ref(), &key, pod_uid).await {
-                    Ok(false)
-                } else {
-                    finalize_terminated_pod_storage(
-                        self.storage.as_ref(),
-                        &key,
-                        pod.metadata.deletion_timestamp.is_some(),
-                        has_finalizers,
-                    )
-                    .await
-                };
-                match finalize {
-                    Ok(true) => {
-                        // Defense in depth (#1157): a finalize that reports
-                        // removal but leaves the object behind would make this
-                        // worker re-enter TerminatingPod every reconcile and
-                        // re-stop containers forever. Verify the delete took;
-                        // if not, record a failure (drives the retry backoff at
-                        // the needs_terminating gate) and escalate the log so a
-                        // storage-delete regression is loud, not a silent loop.
-                        if self.storage.get::<Pod>(&key).await.is_ok() {
-                            let attempts = self.record_terminal_finalize_failure(&key);
-                            if attempts >= TERMINAL_FINALIZE_ERROR_THRESHOLD {
-                                error!(
-                                    "Pod {}/{}: finalize reported removal but the object is still in storage after {} attempts — storage delete is not taking effect (regression of #1156?)",
-                                    namespace, pod_name, attempts
-                                );
-                            } else {
-                                warn!(
-                                    "Pod {}/{}: finalize reported removal but the object is still in storage (attempt {}); backing off before retry",
-                                    namespace, pod_name, attempts
-                                );
-                            }
-                        } else {
-                            self.clear_terminal_finalize_failure(&key);
-                            debug!(
-                                "Pod {}/{} removed from storage (deletionTimestamp set, no finalizers)",
-                                namespace, pod_name
-                            );
-                        }
-                    }
-                    Ok(false) => {
-                        debug!("Pod {}/{} marked terminal in storage", namespace, pod_name)
-                    }
-                    Err(e) => warn!(
-                        "Pod {}/{}: failed to finalize storage state: {}",
-                        namespace, pod_name, e
-                    ),
-                }
-                // Pod is terminal — drop its CrashLoopBackOff state.
-                self.forget_restart_backoff(namespace, pod_name);
-            } else {
-                // Pod has finalizers — update status to Failed but don't delete
-                self.publish_terminal_pod_status(pod, false, |_| {}).await;
-            }
-            // Volumes are cleaned by stop_pod_for during TerminatingPod.
-            // Remove pod worker state — K8s HandlePodCleanups removes finished workers
-            self.pod_states.lock().unwrap().remove(pod_uid);
-            self.grace_periods.forget(pod_uid);
-            self.sandbox_changed.lock().unwrap().remove(pod_uid);
-            return Ok(());
+            return Box::pin(self.sync_terminated_pod(pod)).await;
         }
 
         // === TerminatingPod: stop containers, transition to TerminatedPod ===
@@ -5193,139 +5046,12 @@ impl Kubelet {
         // Stops all containers (with preStop hooks), does NOT remove them.
         // Container removal is handled by the container GC.
         if matches!(current_state, PodWorkerState::TerminatingPod) {
-            info!(
-                "Pod {}/{} terminating — stopping containers",
-                namespace, pod_name
-            );
-
-            // A pod in the process of terminating is no longer Ready, and its
-            // liveness probes are disabled (see check_liveness, which short-
-            // circuits on a deletionTimestamp). Persist Ready=False /
-            // ContainersReady=False *before* the (blocking) container stop so
-            // watchers observe the readiness flip while the pod drains during
-            // its grace period — upstream marks a terminating pod NotReady
-            // (status_manager + the prober disabling probes on termination).
-            // Conformance: "should mark readiness on pods to false … while …
-            // terminating" waits for this via an informer.
-            {
-                let key = build_key("pods", Some(namespace), pod_name);
-                if let Some(mut p) = stored_pod_of(self.storage.as_ref(), &key, pod_uid).await {
-                    let original = p.clone();
-                    if let Some(ref mut status) = p.status {
-                        if let Some(ref mut cs) = status.container_statuses {
-                            for c in cs.iter_mut() {
-                                c.ready = false;
-                            }
-                        }
-                        if let Some(ref mut ics) = status.init_container_statuses {
-                            for ic in ics.iter_mut() {
-                                ic.ready = false;
-                            }
-                        }
-                        replace_kubelet_conditions(&original, status);
-                    }
-                    if !pod_status_equal(&original, &p) {
-                        let _ = self.storage.update_status(&key, &p).await;
-                    }
-                }
-            }
-
-            let grace_period = self.grace_periods.effective(pod, None);
-
-            // Stop the pod containers, executing preStop lifecycle hooks.
-            // K8s ref: pkg/kubelet/kuberuntime/kuberuntime_container.go:849
-            //
-            // `stop_pod_for` also REMOVES the pod sandbox, and with it the
-            // exited containers and the CRI log files `kubectl logs` reads. A
-            // pod that reached a terminal phase ON ITS OWN is still wanted for
-            // that: `SyncTerminatingPod` kills what still runs (a sidecar) and
-            // stops the sandbox, releasing its network, and leaves removal to
-            // the GC.
-            if pod.metadata.deletion_timestamp.is_some() {
-                if let Err(e) = self.runtime.stop_pod_for(pod, grace_period).await {
-                    warn!("Error stopping pod {}/{}: {}", namespace, pod_name, e);
-                }
-            } else {
-                // The pod stays TerminatingPod on an error and is retried.
-                self.runtime.kill_finished_pod(pod, grace_period).await?;
-            }
-
-            // Transition to TerminatedPod — containers are stopped.
-            self.pod_states
-                .lock()
-                .unwrap()
-                .insert(pod_uid.clone(), PodWorkerState::TerminatedPod);
-
-            // Update pod status to terminal phase.
-            // K8s kubelet NEVER deletes pods from the API server.
-            self.publish_terminal_pod_status(pod, true, Self::fixup_init_container_ready)
-                .await;
-            debug!(
-                "Pod {}/{} terminated (containers stopped, left for GC)",
-                namespace, pod_name
-            );
-            return Ok(());
+            return Box::pin(self.sync_terminating_pod(pod)).await;
         }
 
         // Check activeDeadlineSeconds — terminate pod if it has been running too long
-        if let Some(ref spec) = pod.spec {
-            if let Some(deadline) = spec.active_deadline_seconds {
-                if let Some(ref status) = pod.status {
-                    // activeDeadlineHandler.ShouldEvict via generateAPIPodStatus
-                    // (kubelet_pods.go:1928-1936; active_deadline.go:70).
-                    if let Some(evict) =
-                        crate::pod_status::active_deadline_should_evict(pod, chrono::Utc::now())
-                    {
-                        info!(
-                            "Pod {}/{} exceeded activeDeadlineSeconds ({}s)",
-                            namespace, pod_name, deadline
-                        );
-                        let key = build_key("pods", Some(namespace), pod_name);
-                        let mut failed_pod = pod.clone();
-                        let not_ready = |statuses: &Option<Vec<ContainerStatus>>| {
-                            statuses.clone().map(|mut cs| {
-                                for c in cs.iter_mut() {
-                                    c.ready = false;
-                                }
-                                cs
-                            })
-                        };
-                        failed_pod.status = Some(self.generate_api_pod_status(
-                            pod,
-                            crate::pod_status::ApiPodStatusInput {
-                                resize_conditions: Vec::new(),
-                                phase: Phase::Failed,
-                                message: None,
-                                reason: None,
-                                host_ip: status.host_ip.clone(),
-                                host_ips: status.host_i_ps.clone(),
-                                pod_ip: status.pod_ip.clone(),
-                                pod_ips: status.pod_i_ps.clone(),
-                                conditions: Vec::new(),
-                                container_statuses: not_ready(&status.container_statuses),
-                                init_container_statuses: not_ready(&status.init_container_statuses),
-                                ephemeral_container_statuses:
-                                    status.ephemeral_container_statuses.clone(),
-                                qos_class: status.qos_class.clone(),
-                                start_time: preserved_start_time(
-                                    status.start_time,
-                                    chrono::Utc::now(),
-                                ),
-                                should_evict: Some(evict),
-                            },
-                        ));
-                        self.apply_host_ips_to_pod(&mut failed_pod).await;
-                        let _ = self.storage.update_status(&key, &failed_pod).await;
-                        // The same kill as for any pod that finished on its
-                        // own: the dead containers stay for their logs.
-                        let grace = self.grace_periods.effective(pod, None);
-                        if let Err(e) = self.runtime.kill_finished_pod(pod, grace).await {
-                            warn!("Error stopping pod {}/{}: {}", namespace, pod_name, e);
-                        }
-                        return Ok(());
-                    }
-                }
-            }
+        if Box::pin(self.evict_past_active_deadline(pod)).await {
+            return Ok(());
         }
 
         // Check current runtime status with timeout to prevent sync loop blocking.
@@ -5472,1183 +5198,1276 @@ impl Kubelet {
 
         match current_phase {
             // If pod is Pending and has been scheduled to this node, start it
-            Phase::Pending if !is_running => {
-                // Containers can exit before any sync sees them running.
-                // Boxed, as the other large calls of `sync_pod` are.
-                if Box::pin(self.publish_if_already_terminated(pod)).await {
-                    return Ok(());
-                }
-
-                // Don't overwrite error status — the test needs to observe it.
-                // For ErrImagePull, skip retry for this sync cycle to prevent
-                // blocking the sync loop with repeated pull failures.
-                // K8s uses exponential backoff for image pulls.
-                let already_has_error = pod
-                    .status
-                    .as_ref()
-                    .and_then(|s| s.reason.as_deref())
-                    .is_some_and(|r| {
-                        r == "CreateContainerError"
-                            || r == "CreateContainerConfigError"
-                            || r == "ErrImagePull"
-                            || r == "ErrImageNeverPull"
-                            || r == "ImagePullBackOff"
-                    });
-
-                if !already_has_error {
-                    let has_init_containers = pod
-                        .spec
-                        .as_ref()
-                        .and_then(|s| s.init_containers.as_ref())
-                        .is_some_and(|ic| {
-                            ic.iter().any(|c| {
-                                c.restart_policy.as_deref() != Some("Always")
-                                    || c.startup_probe.is_some()
-                            })
-                        });
-
-                    // For pods with init containers, use the state machine approach.
-                    // K8s ref: pkg/kubelet/kuberuntime/kuberuntime_container.go — computeInitContainerActions
-                    // Check if the pod sandbox has been created.
-                    let sandbox_exists = self.runtime.has_sandbox(pod).await;
-
-                    if has_init_containers && sandbox_exists {
-                        // Pod sandbox exists — check init container progress
-                        let (all_done, next_idx, should_retry) =
-                            self.runtime.compute_init_container_actions(pod).await;
-
-                        if all_done {
-                            // All init containers done — start_pod will skip init and start app containers
-                            info!(
-                                "All init containers completed for pod {}/{}, starting app containers",
-                                namespace, pod_name
-                            );
-                        } else if let Some(idx) = next_idx {
-                            let init_containers =
-                                pod.spec.as_ref().unwrap().init_containers.as_ref().unwrap();
-                            let ic = &init_containers[idx];
-
-                            if should_retry {
-                                // Init container failed — update status and return.
-                                // The next sync cycle will retry (with implicit backoff from sync interval).
-                                debug!(
-                                    "Init container {} failed for pod {}/{}, will retry next sync",
-                                    ic.name, namespace, pod_name
-                                );
-                                // CrashLoopBackOff gate + monotonic restartCount for
-                                // the failing init container, mirroring
-                                // reconcile_container_restarts for app containers. The
-                                // CRI attempt is reset by the remove/recreate, so the
-                                // backoff map is the source of truth for the reported
-                                // count — the "should not start app containers if init
-                                // containers fail on a RestartAlways pod" spec asserts
-                                // the init container's restartCount climbs to >= 3. The
-                                // gate also spaces retries out (was a hot ~sync-interval
-                                // loop with no backoff).
-                                let bkey = format!("{}/{}/{}", namespace, pod_name, ic.name);
-                                let now = Instant::now();
-                                let (do_restart, init_restart_count) = {
-                                    let mut map = self.restart_backoff.lock().unwrap();
-                                    match map.get_mut(&bkey) {
-                                        None => {
-                                            map.insert(
-                                                bkey.clone(),
-                                                RestartBackoff {
-                                                    restart_count: 1,
-                                                    last_restart: now,
-                                                    backoff: self.crash_loop_backoff_initial(),
-                                                },
-                                            );
-                                            (true, 1)
-                                        }
-                                        Some(entry) => {
-                                            if now.duration_since(entry.last_restart)
-                                                >= entry.backoff
-                                            {
-                                                entry.record_restart(
-                                                    now,
-                                                    self.crash_loop_backoff_max,
-                                                );
-                                                (true, entry.restart_count)
-                                            } else {
-                                                (false, entry.restart_count)
-                                            }
-                                        }
-                                    }
-                                };
-                                // `computeInitContainerActions` starts the failed
-                                // init container again once the backoff window has
-                                // elapsed; the failed instance stays behind.
-                                if do_restart {
-                                    let volume_paths = self
-                                        .runtime
-                                        .create_pod_volumes(pod)
-                                        .await
-                                        .unwrap_or_default();
-                                    let pod_ip =
-                                        pod.status.as_ref().and_then(|s| s.pod_ip.as_deref());
-                                    if let Err(e) = Box::pin(self.start_resizable_container(
-                                        pod,
-                                        ic,
-                                        &volume_paths,
-                                        pod_ip,
-                                    ))
-                                    .await
-                                    {
-                                        warn!(
-                                            "Failed to restart init container {} for {}/{}: {}",
-                                            ic.name, namespace, pod_name, e
-                                        );
-                                    }
-                                }
-                                // Update status with CrashLoopBackOff AND make sure
-                                // the PodInitialized=False condition + app-container
-                                // Waiting/PodInitializing statuses are present.
-                                //
-                                // K8s conformance ("should not start app containers if
-                                // init containers fail on a RestartAlways pod") asserts:
-                                //   - pod.status.phase == Pending
-                                //   - pod.conditions[Initialized].reason ==
-                                //         "ContainersNotInitialized"
-                                //   - pod.conditions[Initialized].message ==
-                                //         "containers with incomplete status: [<names>]"
-                                //   - every container_status.state.waiting.reason ==
-                                //         "PodInitializing"
-                                //
-                                // start_pod's failure handler sets these on the first
-                                // sync, but every subsequent retry that re-enters via
-                                // should_retry must also assert them so a partial
-                                // status overwrite from any concurrent writer can't
-                                // strip the Initialized condition or leak an app
-                                // container into a non-Waiting state.
-                                // K8s ref: pkg/kubelet/status/generate.go —
-                                //          GeneratePodInitializedCondition
-                                let key = build_key("pods", Some(namespace), pod_name);
-                                if let Ok(mut p) = self.storage.get::<Pod>(&key).await {
-                                    let mut init_statuses =
-                                        self.get_init_container_statuses(&p).await;
-                                    // Overlay the monotonic count from the backoff map
-                                    // onto the failing init container — the recreate
-                                    // resets the CRI attempt to 0, so this is the only
-                                    // record that survives across retries.
-                                    if let Some(list) = init_statuses.as_mut() {
-                                        if let Some(st) =
-                                            list.iter_mut().find(|s| s.name == ic.name)
-                                        {
-                                            st.restart_count =
-                                                st.restart_count.max(init_restart_count);
-                                            // Report the crash as CrashLoopBackOff with the
-                                            // prior termination moved into lastState — how
-                                            // upstream surfaces a backing-off container. The
-                                            // spec's watch waits for the init container's
-                                            // LastTerminationState to be set before it checks
-                                            // restartCount, so a plain Terminated status (no
-                                            // lastState) would hang the test.
-                                            if matches!(
-                                                st.state,
-                                                Some(ContainerState {
-                                                    terminated: Some(
-                                                        ContainerStateTerminated { .. }
-                                                    ),
-                                                    ..
-                                                })
-                                            ) {
-                                                st.last_state = st.state.take();
-                                                st.state = Some(ContainerState {
-                                                    waiting: Some(ContainerStateWaiting {
-                                                        reason: Some(
-                                                            "CrashLoopBackOff".to_string(),
-                                                        ),
-                                                        message: Some(
-                                                            "back-off restarting failed container"
-                                                                .to_string(),
-                                                        ),
-                                                    }),
-                                                    ..Default::default()
-                                                });
-                                                st.ready = false;
-                                                st.started = Some(false);
-                                            }
-                                        }
-                                    }
-                                    let qos = Self::compute_qos_class(&p);
-                                    p.status = Some(
-                                        self.init_failure_status(
-                                            &p,
-                                            init_statuses,
-                                            Phase::Pending,
-                                            "PodInitializing",
-                                            Some(qos),
-                                        )
-                                        .await,
-                                    );
-                                    let _ = self.storage.update_status(&key, &p).await;
-                                }
-                                return Ok(());
-                            } else {
-                                // Need to start this init container
-                                info!(
-                                    "Starting init container {} (index {}) for pod {}/{}",
-                                    ic.name, idx, namespace, pod_name
-                                );
-                                // Ensure image is available before starting
-                                let sandbox_cfg = self.runtime.pod_sandbox_config(pod).await.ok();
-                                if let Err(e) = self
-                                    .runtime
-                                    .ensure_image(
-                                        &ic.image,
-                                        ic.image_pull_policy.as_deref(),
-                                        Some((pod, ic.name.as_str())),
-                                        sandbox_cfg.as_ref(),
-                                    )
-                                    .await
-                                {
-                                    warn!(
-                                        "Failed to pull image for init container {}: {}",
-                                        ic.name, e
-                                    );
-                                    return Ok(());
-                                }
-                                // Reuse what the volume manager provisions rather
-                                // than re-deriving a path per plugin: a hostPath
-                                // volume's path is the host path itself, not a
-                                // dir under the pod dir (#1983). Upstream records
-                                // the mounted path per volume and the runtime
-                                // reads that record
-                                // (`GetMountedVolumesForPod`,
-                                // `pkg/kubelet/volumemanager/volume_manager.go:320`,
-                                // consumed at `pkg/kubelet/kubelet_pods.go:643`).
-                                // `create_pod_volumes` is idempotent, as in
-                                // `reconcile_container_restarts`.
-                                let volume_paths = self
-                                    .runtime
-                                    .create_pod_volumes(pod)
-                                    .await
-                                    .unwrap_or_default();
-                                let pod_ip = pod.status.as_ref().and_then(|s| s.pod_ip.as_deref());
-                                if let Err(e) = self
-                                    .start_resizable_container(pod, ic, &volume_paths, pod_ip)
-                                    .await
-                                {
-                                    warn!(
-                                        "Failed to start init container {} for {}/{}: {}",
-                                        ic.name, namespace, pod_name, e
-                                    );
-                                }
-                                // Update status through the single generator
-                                // (kubelet_pods.go:1889, host-IP block at
-                                // :2005-2040): fresh init-container statuses +
-                                // the PodInitializing reason, keeping the
-                                // re-read pod's prior conditions/host-IP fields.
-                                let init_statuses = self.get_init_container_statuses(pod).await;
-                                let key = build_key("pods", Some(namespace), pod_name);
-                                if let Ok(mut p) = self.storage.get::<Pod>(&key).await {
-                                    self.init_start_pending_status(&mut p, init_statuses).await;
-                                    let _ = self.storage.update_status(&key, &p).await;
-                                }
-                                return Ok(());
-                            }
-                        } else {
-                            // No next init container and not all done. When a
-                            // RestartNever init container failed, publish the
-                            // terminal Failed status instead of silently
-                            // returning with no conditions. Otherwise this is
-                            // just the "wait for a running init" case.
-                            let key = build_key("pods", Some(namespace), pod_name);
-                            if let Ok(mut p) = self.storage.get::<Pod>(&key).await {
-                                let init_statuses = self.get_init_container_statuses(&p).await;
-                                if init_container_failed_terminally(&p, init_statuses.as_deref()) {
-                                    let qos = Self::compute_qos_class(&p);
-                                    p.status = Some(
-                                        self.init_failure_status(
-                                            &p,
-                                            init_statuses,
-                                            Phase::Failed,
-                                            "FailedToStart",
-                                            Some(qos),
-                                        )
-                                        .await,
-                                    );
-                                    let _ = self.storage.update_status(&key, &p).await;
-                                } else if has_startup_gated_sidecar(&p) {
-                                    self.sync_starting_sidecar(&key, p).await;
-                                }
-                            }
-                            return Ok(());
-                        }
-                    }
-
-                    info!("Starting pod: {}/{}", namespace, pod_name);
-                    let reason = if has_init_containers && !sandbox_exists {
-                        "PodInitializing"
-                    } else {
-                        "ContainerCreating"
-                    };
-                    self.update_pod_status(pod, Phase::Pending, Some(reason), None)
-                        .await?;
-                } else {
-                    debug!(
-                        "Pod {}/{} already has CreateContainer(Config)Error, retrying without status reset",
-                        namespace, pod_name
-                    );
-                }
-
-                // Start the pod with a timeout generous enough for a cold image
-                // pull — see POD_START_TIMEOUT (#1050). Too short a cap cancels
-                // RunPodSandbox mid-pull and orphans the reserved sandbox name.
-                match tokio::time::timeout(POD_START_TIMEOUT, self.start_pod_observed(pod)).await {
-                    Err(_timeout) => {
-                        warn!(
-                            "Timeout starting pod {}/{}, will retry",
-                            namespace, pod_name
-                        );
-                        return Ok(());
-                    }
-                    Ok(result) => match result {
-                        Ok(_) => {
-                            info!("Pod {}/{} started successfully", namespace, pod_name);
-
-                            // Re-fetch the pod from etcd to get the latest resourceVersion.
-                            // Between start_pod being called and now, the admission controller or
-                            // another writer may have incremented the resourceVersion (e.g. injecting
-                            // service account tokens). Using a stale resourceVersion causes an
-                            // optimistic-concurrency conflict that silently leaves the pod in Pending,
-                            // which causes sonobuoy-worker and similar clients to mis-detect that
-                            // all containers have already finished.
-                            let key = build_key("pods", Some(namespace), pod_name);
-                            let fresh_pod: Pod = match self.storage.get(&key).await {
-                                Ok(p) => p,
-                                _ => pod.clone(),
-                            };
-
-                            // Terminal phases are sticky: if the pod already
-                            // reached Succeeded/Failed in storage, don't write
-                            // the Running status below. This subsumes the older
-                            // SysctlForbidden-specific guard (start_pod may have
-                            // rejected the pod during admission, e.g. an unsafe
-                            // sysctl -> phase=Failed, reason=SysctlForbidden,
-                            // without creating any containers) and also blocks a
-                            // genuine Succeeded->Running flap that would let the
-                            // job controller delete a completed pod (#1048).
-                            // Upstream parity: kubelet_pods.go:1934-1942
-                            // generateAPIPodStatus ("pods are not allowed to
-                            // transition out of terminal phases").
-                            if should_skip_phase_write_for(
-                                &fresh_pod,
-                                fresh_pod.status.as_ref().and_then(|s| s.phase.as_ref()),
-                                &Phase::Running,
-                            ) {
-                                debug!(
-                                    "Pod {}/{} already terminal in storage ({:?}); not overwriting with Running",
-                                    namespace,
-                                    pod_name,
-                                    fresh_pod.status.as_ref().and_then(|s| s.phase.as_ref()),
-                                );
-                                return Ok(());
-                            }
-
-                            // `start_pod` stopped at a sidecar's startup probe:
-                            // the pod stays Pending (`getPhase`).
-                            if has_startup_gated_sidecar(&fresh_pod)
-                                && !self.runtime.has_app_container(&fresh_pod).await
-                            {
-                                self.sync_starting_sidecar(&key, fresh_pod).await;
-                                return Ok(());
-                            }
-
-                            // Get container statuses and pod IP
-                            // Statuses are read AFTER the bounded IP wait (#2771):
-                            // upstream generates the whole status at write time.
-                            let (container_statuses, pod_ip) = crate::poll::observe_running_status(
-                                || async { self.get_container_statuses(&fresh_pod).await.ok() },
-                                || async { self.pod_ips(&fresh_pod).await },
-                                std::time::Duration::from_secs(10),
-                                std::time::Duration::from_millis(150),
-                            )
-                            .await;
-                            let (pod_ip, pod_i_ps) = Self::pod_ip_fields(pod_ip);
-
-                            // Write Running status using the fresh resourceVersion
-                            let mut new_pod = fresh_pod;
-                            let qos = Self::compute_qos_class(&new_pod);
-                            let init_container_statuses =
-                                self.get_init_container_statuses(&new_pod).await;
-
-                            let ephemeral_container_statuses = self
-                                .runtime
-                                .get_ephemeral_container_statuses(&new_pod)
-                                .await;
-
-                            // generateAPIPodStatus (kubelet_pods.go:1889), see pod_status.rs.
-                            let start_time = preserved_start_time(
-                                new_pod.status.as_ref().and_then(|s| s.start_time),
-                                chrono::Utc::now(),
-                            );
-                            let (host_ip, host_ips) = self.host_ip_fields();
-                            new_pod.status = Some(self.generate_api_pod_status(
-                                &new_pod,
-                                crate::pod_status::ApiPodStatusInput {
-                                    resize_conditions: Vec::new(),
-                                    phase: Phase::Running,
-                                    message: Some("All containers started".to_string()),
-                                    reason: None,
-                                    host_ip,
-                                    host_ips,
-                                    pod_ip,
-                                    pod_ips: pod_i_ps,
-                                    conditions: Vec::new(),
-                                    container_statuses,
-                                    init_container_statuses,
-                                    ephemeral_container_statuses,
-                                    qos_class: Some(qos),
-                                    start_time,
-                                    should_evict: None,
-                                },
-                            ));
-                            self.apply_host_ips_to_pod(&mut new_pod).await;
-
-                            if let Err(e) = self.storage.update_status(&key, &new_pod).await {
-                                // Retry with fresh read on conflict (K8s pattern)
-                                if crate::lifecycle::is_status_write_conflict(&e) {
-                                    if let Some(fresh_pod) = stored_pod_of(
-                                        self.storage.as_ref(),
-                                        &key,
-                                        &pod.metadata.uid,
-                                    )
-                                    .await
-                                    {
-                                        // Terminal phases are sticky — don't
-                                        // regress a Succeeded/Failed pod to
-                                        // Running on the conflict retry.
-                                        if should_skip_phase_write_for(
-                                            &fresh_pod,
-                                            fresh_pod
-                                                .status
-                                                .as_ref()
-                                                .and_then(|s| s.phase.as_ref()),
-                                            &Phase::Running,
-                                        ) {
-                                            return Ok(());
-                                        }
-                                        let mut retry_pod = fresh_pod;
-                                        // Re-fetch ALL statuses for the retry — stale
-                                        // init_container_statuses from an intermediate
-                                        // write may have ready=false for completed inits.
-                                        // K8s prober_manager.UpdatePodStatus always sets
-                                        // ready=true for terminated init containers.
-                                        let fresh_init_statuses =
-                                            self.get_init_container_statuses(pod).await;
-                                        let fresh_container_statuses =
-                                            self.get_container_statuses(pod).await.ok();
-                                        // Regenerate against the re-read object
-                                        // (generateAPIPodStatus, kubelet_pods.go:1889), so
-                                        // observedGeneration tracks the re-read generation —
-                                        // a concurrent spec update is what bumped it and
-                                        // caused this conflict (#1170).
-                                        let mut input =
-                                            crate::pod_status::ApiPodStatusInput::from_prior(
-                                                &retry_pod,
-                                                Phase::Running,
-                                                None,
-                                                Some("All containers ready".to_string()),
-                                                self.host_ip_fields(),
-                                                chrono::Utc::now(),
-                                            );
-                                        input.init_container_statuses = fresh_init_statuses;
-                                        if fresh_container_statuses.is_some() {
-                                            input.container_statuses = fresh_container_statuses;
-                                        }
-                                        retry_pod.status =
-                                            Some(self.generate_api_pod_status(&retry_pod, input));
-                                        self.apply_host_ips_to_pod(&mut retry_pod).await;
-                                        if let Err(e2) =
-                                            self.storage.update_status(&key, &retry_pod).await
-                                        {
-                                            warn!(
-                                                "Failed to update pod {}/{} status to Running after retry: {}",
-                                                namespace, pod_name, e2
-                                            );
-                                        }
-                                    }
-                                } else {
-                                    warn!(
-                                        "Failed to update pod {}/{} status to Running: {}",
-                                        namespace, pod_name, e
-                                    );
-                                }
-                            }
-                        }
-                        Err(e) => {
-                            let err_msg = e.to_string();
-
-                            // `kubelet.go:2126-2131`: the node has no room to attach the
-                            // pod's volumes, so the pod is rejected (`rejectPod`: a
-                            // warning event, then Failed with "Pod was rejected: ...").
-                            if let Some(limit) = crate::lifecycle::volume_attach_limit_error(&e) {
-                                let reason =
-                                    crate::volume_manager::VOLUME_ATTACHMENT_LIMIT_EXCEEDED_REASON;
-                                let message = limit.to_string();
-                                warn!("Pod {}/{} rejected: {}", namespace, pod_name, message);
-                                self.reject_pod(pod, reason, &message).await;
-                                return Ok(());
-                            }
-
-                            // K8s retries volume mounting when a volume source
-                            // isn't ready yet (Secret/ConfigMap not created, or a
-                            // PersistentVolumeClaim that doesn't exist / isn't
-                            // bound — #1096). The pod stays Pending with containers
-                            // in Waiting{ContainerCreating}; syncPod returns early
-                            // without creating any containers and the pod worker
-                            // retries on the next sync cycle.
-                            // K8s ref: pkg/kubelet/kubelet.go:2204 — WaitForAttachAndMount
-                            //          pkg/kubelet/kubelet_pods.go:2496 — defaultWaitingState
-                            if crate::lifecycle::is_volume_wait_error(&e) {
-                                warn!(
-                                    "Pod {}/{} waiting for volume (will retry): {}",
-                                    namespace, pod_name, err_msg
-                                );
-                                let key = build_key("pods", Some(namespace), pod_name);
-                                if let Some(mut p) =
-                                    stored_pod_of(self.storage.as_ref(), &key, &pod.metadata.uid)
-                                        .await
-                                {
-                                    // Set container statuses to Waiting{ContainerCreating}
-                                    let container_statuses: Vec<ContainerStatus> = p
-                                        .spec
-                                        .as_ref()
-                                        .map(|s| {
-                                            s.containers
-                                                .iter()
-                                                .map(|c| ContainerStatus {
-                                                    name: c.name.clone(),
-                                                    ready: false,
-                                                    restart_count: 0,
-                                                    state: Some(ContainerState {
-                                                        waiting: Some(ContainerStateWaiting {
-                                                            reason: Some(
-                                                                "ContainerCreating".to_string(),
-                                                            ),
-                                                            message: None,
-                                                        }),
-                                                        ..Default::default()
-                                                    }),
-                                                    last_state: None,
-                                                    image: Some(c.image.clone()),
-                                                    image_id: None,
-                                                    container_id: None,
-                                                    started: Some(false),
-                                                    allocated_resources: None,
-                                                    allocated_resources_status: None,
-                                                    resources: None,
-                                                    user: None,
-                                                    volume_mounts: None,
-                                                    stop_signal: None,
-                                                })
-                                                .collect()
-                                        })
-                                        .unwrap_or_default();
-                                    let original = p.clone();
-                                    p.status =
-                                        Some(self.volume_wait_pod_status(&p, container_statuses));
-                                    self.apply_host_ips_to_pod(&mut p).await;
-                                    if !pod_status_equal(&original, &p) {
-                                        let _ = self.storage.update_status(&key, &p).await;
-                                    }
-                                }
-                                return Ok(());
-                            }
-
-                            error!(
-                                "Failed to start pod {}/{}: {}",
-                                namespace, pod_name, err_msg
-                            );
-
-                            // Determine the error reason matching K8s container status reasons.
-                            // Prefers typed downcast over substring sniffing — see upstream
-                            // `pkg/kubelet/images/types.go` (sentinel errors) and
-                            // `pkg/kubelet/kuberuntime/kuberuntime_container.go`.
-                            let create_error_reason =
-                                crate::lifecycle::reason_from_anyhow(&e).map(str::to_string);
-
-                            if let Some(reason) = create_error_reason {
-                                // Container creation/config error — pod stays Pending with
-                                // container in Waiting state with appropriate reason.
-                                let key = build_key("pods", Some(namespace), pod_name);
-                                let fresh_pod: Pod = match self.storage.get(&key).await {
-                                    Ok(p) => p,
-                                    _ => pod.clone(),
-                                };
-                                let mut new_pod = fresh_pod;
-
-                                // Build container statuses with the failed container
-                                let container_statuses: Option<Vec<ContainerStatus>> =
-                                    new_pod.spec.as_ref().map(|spec| {
-                                        spec.containers
-                                            .iter()
-                                            .map(|c| ContainerStatus {
-                                                name: c.name.clone(),
-                                                ready: false,
-                                                restart_count: 0,
-                                                state: Some(ContainerState {
-                                                    waiting: Some(ContainerStateWaiting {
-                                                        reason: Some(reason.clone()),
-                                                        message: Some(err_msg.clone()),
-                                                    }),
-                                                    ..Default::default()
-                                                }),
-                                                last_state: None,
-                                                image: Some(c.image.clone()),
-                                                image_id: None,
-                                                container_id: None,
-                                                started: Some(false),
-                                                allocated_resources: c
-                                                    .resources
-                                                    .as_ref()
-                                                    .and_then(|r| r.requests.clone()),
-                                                allocated_resources_status: None,
-                                                resources: c.resources.clone(),
-                                                user: None,
-                                                volume_mounts: None,
-                                                stop_signal: None,
-                                            })
-                                            .collect()
-                                    });
-
-                                // Get init container statuses — they may have run before the error
-                                let init_container_statuses =
-                                    self.get_init_container_statuses(&new_pod).await;
-
-                                let qos = Self::compute_qos_class(&new_pod);
-                                new_pod.status = Some(self.create_error_pod_status(
-                                    &new_pod,
-                                    reason,
-                                    err_msg,
-                                    container_statuses,
-                                    init_container_statuses,
-                                    qos,
-                                ));
-                                self.apply_host_ips_to_pod(&mut new_pod).await;
-
-                                if let Err(e) = self.storage.update_status(&key, &new_pod).await {
-                                    warn!(
-                                        "Failed to update pod {}/{} status to container error: {}, retrying",
-                                        namespace, pod_name, e
-                                    );
-                                    // CAS retry — re-read and apply status
-                                    if let Ok(mut retry_pod) = self.storage.get::<Pod>(&key).await {
-                                        retry_pod.status = new_pod.status.clone();
-                                        let _ = self.storage.update_status(&key, &retry_pod).await;
-                                    }
-                                }
-                            } else {
-                                // Get init container statuses from Docker to capture
-                                // actual exit codes for failed init containers
-                                let key = build_key("pods", Some(namespace), pod_name);
-                                let fresh_pod: Pod = match self.storage.get(&key).await {
-                                    Ok(p) => p,
-                                    _ => pod.clone(),
-                                };
-                                let init_container_statuses =
-                                    self.get_init_container_statuses(&fresh_pod).await;
-                                let qos = Self::compute_qos_class(&fresh_pod);
-                                let mut new_pod = fresh_pod;
-
-                                // We only reach start_pod (and thus this error handler)
-                                // once every init container has completed — the init
-                                // state machine above returns before start_pod is ever
-                                // called while inits are pending/failing. So an
-                                // unclassified error here is almost always an
-                                // app-container / sandbox *creation* hiccup, NOT an init
-                                // failure, and MUST NOT be reported as "Init container
-                                // failed".
-                                //
-                                // Classify the error to decide the phase:
-                                // - A genuinely terminal init failure (Never-policy init
-                                //   container that exited non-zero) → Failed. Normally
-                                //   surfaced by the state machine, kept here defensively.
-                                // - A permanent host-port conflict → Failed: retrying
-                                //   can never bind the port, so the pod is stuck.
-                                //   K8s ref: pkg/kubelet/status/status_manager.go:629
-                                // - Everything else (transient create/sandbox errors,
-                                //   e.g. CRI contention) → stay Pending with containers
-                                //   Waiting{ContainerCreating} and retry on the next sync
-                                //   cycle. Upstream kubelet retries create errors in
-                                //   syncPod regardless of restartPolicy; restartPolicy
-                                //   Never only prevents restarting a container that has
-                                //   already RUN and exited, not a creation hiccup.
-                                //   K8s ref: pkg/kubelet/kubelet.go — syncPod retry;
-                                //            pkg/kubelet/pod_workers.go — podWorkerLoop
-                                let init_failed = init_container_failed_terminally(
-                                    &new_pod,
-                                    init_container_statuses.as_deref(),
-                                );
-                                let is_port_conflict = err_msg
-                                    .contains("port is already allocated")
-                                    || err_msg.contains("bind: address already in use");
-
-                                if init_failed {
-                                    new_pod.status = Some(
-                                        self.init_failure_status(
-                                            &new_pod,
-                                            init_container_statuses,
-                                            Phase::Failed,
-                                            "FailedToStart",
-                                            Some(qos),
-                                        )
-                                        .await,
-                                    );
-                                } else {
-                                    self.apply_app_start_error_status(
-                                        &mut new_pod,
-                                        init_container_statuses,
-                                        &err_msg,
-                                        is_port_conflict,
-                                        qos,
-                                    )
-                                    .await;
-                                }
-
-                                if let Err(e) = self.storage.update_status(&key, &new_pod).await {
-                                    warn!(
-                                        "Failed to update pod {}/{} status after start error: {}",
-                                        namespace, pod_name, e
-                                    );
-                                }
-                            }
-                        }
-                    }, // end inner match result
-                } // end outer match timeout
-            }
+            Phase::Pending if !is_running => Box::pin(self.sync_pending_pod(pod)).await?,
             // If pod is Pending but containers are already running, update to Running.
             // If a container has CreateContainerError/CreateContainerConfigError, retry starting it first.
-            Phase::Pending if is_running => {
-                // Check if any container is in CreateContainerError or CreateContainerConfigError
-                let has_create_error = pod.status.as_ref()
-                    .and_then(|s| s.container_statuses.as_ref())
-                    .is_some_and(|statuses| {
-                        statuses.iter().any(|cs| {
-                            matches!(&cs.state, Some(ContainerState { waiting: Some(ContainerStateWaiting { reason: Some(r), .. }), .. }) if r == "CreateContainerError" || r == "CreateContainerConfigError")
-                        })
-                    });
+            Phase::Pending if is_running => Box::pin(self.sync_started_pod(pod)).await?,
+            Phase::Running if is_running => Box::pin(self.sync_running_pod(pod)).await?,
+            Phase::Running if !is_running => Box::pin(self.sync_stopped_pod(pod)).await?,
+            Phase::Succeeded | Phase::Failed => {
+                // Terminal phase is handled by the state machine above
+                // (SyncPod → TerminatingPod → TerminatedPod).
+                // This branch should not be reached for pods in SyncPod state
+                // because needs_terminating transitions them first.
+                debug!(
+                    "Pod {}/{} reached terminal phase handler in SyncPod (should not happen)",
+                    namespace, pod_name
+                );
+            }
+            _ => {
+                debug!(
+                    "Pod {}/{} is in sync (phase: {:?}, running: {})",
+                    namespace, pod_name, current_phase, is_running
+                );
+            }
+        }
 
-                let should_update_running = if has_create_error {
-                    // Retry starting — spec/annotations may have changed
-                    debug!(
-                        "Pod {}/{} has container creation error, retrying start",
-                        namespace, pod_name
-                    );
-                    match self.start_pod_observed(pod).await {
-                        Ok(_) => {
-                            info!("Pod {}/{} retry succeeded", namespace, pod_name);
-                            true // Now update to Running
-                        }
-                        Err(e) => {
-                            debug!("Pod {}/{} retry still failing: {}", namespace, pod_name, e);
-                            false // Stay in error state
+        Ok(())
+    }
+
+    /// `SyncTerminatedPod` (kubelet.go:2344): the containers are stopped, so
+    /// publish the terminal status and release what the pod holds.
+    async fn sync_terminated_pod(&self, pod: &Pod) -> Result<()> {
+        let pod_name = &pod.metadata.name;
+        let namespace = pod.metadata.namespace.as_deref().unwrap_or("default");
+        let pod_uid = &pod.metadata.uid;
+        let key = build_key("pods", Some(namespace), pod_name);
+
+        // Keep a gracefully-terminating pod visible (Terminating, NotReady)
+        // until its containers actually stop or the grace period elapses.
+        // stop_pod_for can return — or a concurrent sync can reach finalize —
+        // while a sidecar is still draining; finalizing then removes the pod
+        // from the API within ~2s of deletion, racing the readiness flip so
+        // watchers never observe Ready=False ("mark readiness on pods to
+        // false while pod is in progress of terminating"). Gate on the
+        // container state (fast pods, whose containers stop in ~1s, are not
+        // delayed) with a grace-period backstop for stuck containers.
+        if pod.metadata.deletion_timestamp.is_some() {
+            let grace = crate::lifecycle::set_termination_grace_period(pod, None);
+            let grace_elapsed =
+                terminating_grace_elapsed(pod.metadata.deletion_timestamp, chrono::Utc::now());
+            let containers_running = self.runtime.is_pod_running(pod).await.unwrap_or(false);
+            if containers_running && !grace_elapsed {
+                debug!(
+                    "Pod {}/{} terminating — keeping visible until containers stop ({}s grace)",
+                    namespace, pod_name, grace
+                );
+                return Ok(());
+            }
+        }
+
+        // "volumes are unmounted after the pod worker reports
+        // ShouldPodRuntimeBeRemoved (which is satisfied before
+        // syncTerminatedPod is invoked)": wait for the reconciler to unmount
+        // them (`kubelet.go:2364`, `WaitForUnmount`). An error is retried
+        // by the next sync, as upstream's pod worker retries.
+        self.volume_manager.wait_for_unmount(pod).await?;
+
+        // `kl.usernsManager.Release(pod.UID)` (`kubelet.go:2404`).
+        self.runtime.release_userns(pod_uid);
+
+        let has_finalizers = pod
+            .metadata
+            .finalizers
+            .as_ref()
+            .map(|f| !f.is_empty())
+            .unwrap_or(false);
+        if !has_finalizers {
+            // Update status to terminal phase before removing from storage.
+            // Terminal status via generateAPIPodStatus (pod_status.rs); the
+            // closure refreshes init container statuses — set ready=true for
+            // all completed init containers (when the pod reaches Succeeded,
+            // all init containers must have completed).
+            self.publish_terminal_pod_status(pod, true, |status| {
+                // Refresh init container statuses — set ready=true for
+                // all completed init containers. When the pod reaches
+                // Succeeded, all init containers must have completed.
+                if let Some(ref mut ics) = status.init_container_statuses {
+                    for ic in ics.iter_mut() {
+                        if let Some(ContainerState {
+                            terminated: Some(ContainerStateTerminated { exit_code, .. }),
+                            ..
+                        }) = &ic.state
+                        {
+                            if *exit_code == 0 {
+                                ic.ready = true;
+                            }
+                        } else {
+                            // Docker removed the container — mark as completed
+                            ic.state = Some(ContainerState {
+                                terminated: Some(ContainerStateTerminated {
+                                    exit_code: 0,
+                                    reason: Some("Completed".to_string()),
+                                    message: None,
+                                    started_at: None,
+                                    finished_at: None,
+                                    container_id: None,
+                                    signal: None,
+                                }),
+                                ..Default::default()
+                            });
+                            ic.ready = true;
                         }
                     }
-                } else {
-                    true // No error, proceed to Running
-                };
+                }
+            })
+            .await;
+            // Now that containers are stopped and the terminal status is
+            // persisted, decide whether the object stays or is removed. The
+            // rule lives in `finalize_terminated_pod_storage` so it can be
+            // unit-tested against real storage; see that helper for why an
+            // explicitly-deleted, finalizer-free pod must be removed.
+            // A same-named pod that replaced this incarnation is not ours to
+            // remove (statusManager.syncPod's UID translation, and the UID
+            // precondition on its delete).
+            let finalize = if pod_recreated(self.storage.as_ref(), &key, pod_uid).await {
+                Ok(false)
+            } else {
+                finalize_terminated_pod_storage(
+                    self.storage.as_ref(),
+                    &key,
+                    pod.metadata.deletion_timestamp.is_some(),
+                    has_finalizers,
+                )
+                .await
+            };
+            match finalize {
+                Ok(true) => {
+                    // Defense in depth (#1157): a finalize that reports
+                    // removal but leaves the object behind would make this
+                    // worker re-enter TerminatingPod every reconcile and
+                    // re-stop containers forever. Verify the delete took;
+                    // if not, record a failure (drives the retry backoff at
+                    // the needs_terminating gate) and escalate the log so a
+                    // storage-delete regression is loud, not a silent loop.
+                    if self.storage.get::<Pod>(&key).await.is_ok() {
+                        let attempts = self.record_terminal_finalize_failure(&key);
+                        if attempts >= TERMINAL_FINALIZE_ERROR_THRESHOLD {
+                            error!(
+                                "Pod {}/{}: finalize reported removal but the object is still in storage after {} attempts — storage delete is not taking effect (regression of #1156?)",
+                                namespace, pod_name, attempts
+                            );
+                        } else {
+                            warn!(
+                                "Pod {}/{}: finalize reported removal but the object is still in storage (attempt {}); backing off before retry",
+                                namespace, pod_name, attempts
+                            );
+                        }
+                    } else {
+                        self.clear_terminal_finalize_failure(&key);
+                        debug!(
+                            "Pod {}/{} removed from storage (deletionTimestamp set, no finalizers)",
+                            namespace, pod_name
+                        );
+                    }
+                }
+                Ok(false) => {
+                    debug!("Pod {}/{} marked terminal in storage", namespace, pod_name)
+                }
+                Err(e) => warn!(
+                    "Pod {}/{}: failed to finalize storage state: {}",
+                    namespace, pod_name, e
+                ),
+            }
+            // Pod is terminal — drop its CrashLoopBackOff state.
+            self.forget_restart_backoff(namespace, pod_name);
+        } else {
+            // Pod has finalizers — update status to Failed but don't delete
+            self.publish_terminal_pod_status(pod, false, |_| {}).await;
+        }
+        // Volumes are cleaned by stop_pod_for during TerminatingPod.
+        // Remove pod worker state — K8s HandlePodCleanups removes finished workers
+        self.pod_states.lock().unwrap().remove(pod_uid);
+        self.grace_periods.forget(pod_uid);
+        self.sandbox_changed.lock().unwrap().remove(pod_uid);
+        Ok(())
+    }
 
-                if should_update_running {
-                    debug!(
-                        "Pod {}/{} containers are running, updating status to Running",
-                        namespace, pod_name
+    /// `SyncTerminatingPod` (kubelet.go:2187): stop the pod's containers.
+    async fn sync_terminating_pod(&self, pod: &Pod) -> Result<()> {
+        let pod_name = &pod.metadata.name;
+        let namespace = pod.metadata.namespace.as_deref().unwrap_or("default");
+        let pod_uid = &pod.metadata.uid;
+        info!(
+            "Pod {}/{} terminating — stopping containers",
+            namespace, pod_name
+        );
+
+        // A pod in the process of terminating is no longer Ready, and its
+        // liveness probes are disabled (see check_liveness, which short-
+        // circuits on a deletionTimestamp). Persist Ready=False /
+        // ContainersReady=False *before* the (blocking) container stop so
+        // watchers observe the readiness flip while the pod drains during
+        // its grace period — upstream marks a terminating pod NotReady
+        // (status_manager + the prober disabling probes on termination).
+        // Conformance: "should mark readiness on pods to false … while …
+        // terminating" waits for this via an informer.
+        {
+            let key = build_key("pods", Some(namespace), pod_name);
+            if let Some(mut p) = stored_pod_of(self.storage.as_ref(), &key, pod_uid).await {
+                let original = p.clone();
+                if let Some(ref mut status) = p.status {
+                    if let Some(ref mut cs) = status.container_statuses {
+                        for c in cs.iter_mut() {
+                            c.ready = false;
+                        }
+                    }
+                    if let Some(ref mut ics) = status.init_container_statuses {
+                        for ic in ics.iter_mut() {
+                            ic.ready = false;
+                        }
+                    }
+                    replace_kubelet_conditions(&original, status);
+                }
+                if !pod_status_equal(&original, &p) {
+                    let _ = self.storage.update_status(&key, &p).await;
+                }
+            }
+        }
+
+        let grace_period = self.grace_periods.effective(pod, None);
+
+        // Stop the pod containers, executing preStop lifecycle hooks.
+        // K8s ref: pkg/kubelet/kuberuntime/kuberuntime_container.go:849
+        //
+        // `stop_pod_for` also REMOVES the pod sandbox, and with it the
+        // exited containers and the CRI log files `kubectl logs` reads. A
+        // pod that reached a terminal phase ON ITS OWN is still wanted for
+        // that: `SyncTerminatingPod` kills what still runs (a sidecar) and
+        // stops the sandbox, releasing its network, and leaves removal to
+        // the GC.
+        if pod.metadata.deletion_timestamp.is_some() {
+            if let Err(e) = self.runtime.stop_pod_for(pod, grace_period).await {
+                warn!("Error stopping pod {}/{}: {}", namespace, pod_name, e);
+            }
+        } else {
+            // The pod stays TerminatingPod on an error and is retried.
+            self.runtime.kill_finished_pod(pod, grace_period).await?;
+        }
+
+        // Transition to TerminatedPod — containers are stopped.
+        self.pod_states
+            .lock()
+            .unwrap()
+            .insert(pod_uid.clone(), PodWorkerState::TerminatedPod);
+
+        // Update pod status to terminal phase.
+        // K8s kubelet NEVER deletes pods from the API server.
+        self.publish_terminal_pod_status(pod, true, Self::fixup_init_container_ready)
+            .await;
+        debug!(
+            "Pod {}/{} terminated (containers stopped, left for GC)",
+            namespace, pod_name
+        );
+        Ok(())
+    }
+
+    /// Fails and kills a pod past `activeDeadlineSeconds`; true when it did.
+    async fn evict_past_active_deadline(&self, pod: &Pod) -> bool {
+        let pod_name = &pod.metadata.name;
+        let namespace = pod.metadata.namespace.as_deref().unwrap_or("default");
+        if let Some(ref spec) = pod.spec {
+            if let Some(deadline) = spec.active_deadline_seconds {
+                if let Some(ref status) = pod.status {
+                    // activeDeadlineHandler.ShouldEvict via generateAPIPodStatus
+                    // (kubelet_pods.go:1928-1936; active_deadline.go:70).
+                    if let Some(evict) =
+                        crate::pod_status::active_deadline_should_evict(pod, chrono::Utc::now())
+                    {
+                        info!(
+                            "Pod {}/{} exceeded activeDeadlineSeconds ({}s)",
+                            namespace, pod_name, deadline
+                        );
+                        let key = build_key("pods", Some(namespace), pod_name);
+                        let mut failed_pod = pod.clone();
+                        let not_ready = |statuses: &Option<Vec<ContainerStatus>>| {
+                            statuses.clone().map(|mut cs| {
+                                for c in cs.iter_mut() {
+                                    c.ready = false;
+                                }
+                                cs
+                            })
+                        };
+                        failed_pod.status = Some(self.generate_api_pod_status(
+                            pod,
+                            crate::pod_status::ApiPodStatusInput {
+                                resize_conditions: Vec::new(),
+                                phase: Phase::Failed,
+                                message: None,
+                                reason: None,
+                                host_ip: status.host_ip.clone(),
+                                host_ips: status.host_i_ps.clone(),
+                                pod_ip: status.pod_ip.clone(),
+                                pod_ips: status.pod_i_ps.clone(),
+                                conditions: Vec::new(),
+                                container_statuses: not_ready(&status.container_statuses),
+                                init_container_statuses: not_ready(&status.init_container_statuses),
+                                ephemeral_container_statuses:
+                                    status.ephemeral_container_statuses.clone(),
+                                qos_class: status.qos_class.clone(),
+                                start_time: preserved_start_time(
+                                    status.start_time,
+                                    chrono::Utc::now(),
+                                ),
+                                should_evict: Some(evict),
+                            },
+                        ));
+                        self.apply_host_ips_to_pod(&mut failed_pod).await;
+                        let _ = self.storage.update_status(&key, &failed_pod).await;
+                        // The same kill as for any pod that finished on its
+                        // own: the dead containers stay for their logs.
+                        let grace = self.grace_periods.effective(pod, None);
+                        if let Err(e) = self.runtime.kill_finished_pod(pod, grace).await {
+                            warn!("Error stopping pod {}/{}: {}", namespace, pod_name, e);
+                        }
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    /// `sync_pod` for a `Pending` pod whose containers do not run yet.
+    async fn sync_pending_pod(&self, pod: &Pod) -> Result<()> {
+        let pod_name = &pod.metadata.name;
+        let namespace = pod.metadata.namespace.as_deref().unwrap_or("default");
+        // Containers can exit before any sync sees them running.
+        // Boxed, as the other large calls of `sync_pod` are.
+        if Box::pin(self.publish_if_already_terminated(pod)).await {
+            return Ok(());
+        }
+
+        // Don't overwrite error status — the test needs to observe it.
+        // For ErrImagePull, skip retry for this sync cycle to prevent
+        // blocking the sync loop with repeated pull failures.
+        // K8s uses exponential backoff for image pulls.
+        let already_has_error = pod
+            .status
+            .as_ref()
+            .and_then(|s| s.reason.as_deref())
+            .is_some_and(|r| {
+                r == "CreateContainerError"
+                    || r == "CreateContainerConfigError"
+                    || r == "ErrImagePull"
+                    || r == "ErrImageNeverPull"
+                    || r == "ImagePullBackOff"
+            });
+
+        if !already_has_error {
+            let has_init_containers = pod
+                .spec
+                .as_ref()
+                .and_then(|s| s.init_containers.as_ref())
+                .is_some_and(|ic| {
+                    ic.iter().any(|c| {
+                        c.restart_policy.as_deref() != Some("Always") || c.startup_probe.is_some()
+                    })
+                });
+
+            // For pods with init containers, use the state machine approach.
+            // K8s ref: pkg/kubelet/kuberuntime/kuberuntime_container.go — computeInitContainerActions
+            // Check if the pod sandbox has been created.
+            let sandbox_exists = self.runtime.has_sandbox(pod).await;
+
+            if has_init_containers
+                && sandbox_exists
+                && Box::pin(self.sync_pending_init_containers(pod)).await?
+            {
+                return Ok(());
+            }
+
+            info!("Starting pod: {}/{}", namespace, pod_name);
+            let reason = if has_init_containers && !sandbox_exists {
+                "PodInitializing"
+            } else {
+                "ContainerCreating"
+            };
+            self.update_pod_status(pod, Phase::Pending, Some(reason), None)
+                .await?;
+        } else {
+            debug!(
+                "Pod {}/{} already has CreateContainer(Config)Error, retrying without status reset",
+                namespace, pod_name
+            );
+        }
+
+        // Start the pod with a timeout generous enough for a cold image
+        // pull — see POD_START_TIMEOUT (#1050). Too short a cap cancels
+        // RunPodSandbox mid-pull and orphans the reserved sandbox name.
+        match tokio::time::timeout(POD_START_TIMEOUT, self.start_pod_observed(pod)).await {
+            Err(_timeout) => {
+                warn!(
+                    "Timeout starting pod {}/{}, will retry",
+                    namespace, pod_name
+                );
+                return Ok(());
+            }
+            Ok(result) => match result {
+                Ok(_) => Box::pin(self.publish_started_pod(pod)).await?,
+                Err(e) => Box::pin(self.publish_start_failure(pod, e)).await?,
+            },
+        }
+        Ok(())
+    }
+
+    /// The failed init container `ic`: restart it once its back-off elapsed.
+    async fn retry_init_container(
+        &self,
+        pod: &Pod,
+        ic: &kubernetes_rs_common::resources::Container,
+    ) -> Result<()> {
+        let pod_name = &pod.metadata.name;
+        let namespace = pod.metadata.namespace.as_deref().unwrap_or("default");
+        // Init container failed — update status and return.
+        // The next sync cycle will retry (with implicit backoff from sync interval).
+        debug!(
+            "Init container {} failed for pod {}/{}, will retry next sync",
+            ic.name, namespace, pod_name
+        );
+        // CrashLoopBackOff gate + monotonic restartCount for
+        // the failing init container, mirroring
+        // reconcile_container_restarts for app containers. The
+        // CRI attempt is reset by the remove/recreate, so the
+        // backoff map is the source of truth for the reported
+        // count — the "should not start app containers if init
+        // containers fail on a RestartAlways pod" spec asserts
+        // the init container's restartCount climbs to >= 3. The
+        // gate also spaces retries out (was a hot ~sync-interval
+        // loop with no backoff).
+        let bkey = format!("{}/{}/{}", namespace, pod_name, ic.name);
+        let now = Instant::now();
+        let (do_restart, init_restart_count) = {
+            let mut map = self.restart_backoff.lock().unwrap();
+            match map.get_mut(&bkey) {
+                None => {
+                    map.insert(
+                        bkey.clone(),
+                        RestartBackoff {
+                            restart_count: 1,
+                            last_restart: now,
+                            backoff: self.crash_loop_backoff_initial(),
+                        },
                     );
+                    (true, 1)
+                }
+                Some(entry) => {
+                    if now.duration_since(entry.last_restart) >= entry.backoff {
+                        entry.record_restart(now, self.crash_loop_backoff_max);
+                        (true, entry.restart_count)
+                    } else {
+                        (false, entry.restart_count)
+                    }
+                }
+            }
+        };
+        // `computeInitContainerActions` starts the failed
+        // init container again once the backoff window has
+        // elapsed; the failed instance stays behind.
+        if do_restart {
+            let volume_paths = self
+                .runtime
+                .create_pod_volumes(pod)
+                .await
+                .unwrap_or_default();
+            let pod_ip = pod.status.as_ref().and_then(|s| s.pod_ip.as_deref());
+            if let Err(e) =
+                Box::pin(self.start_resizable_container(pod, ic, &volume_paths, pod_ip)).await
+            {
+                warn!(
+                    "Failed to restart init container {} for {}/{}: {}",
+                    ic.name, namespace, pod_name, e
+                );
+            }
+        }
+        // Update status with CrashLoopBackOff AND make sure
+        // the PodInitialized=False condition + app-container
+        // Waiting/PodInitializing statuses are present.
+        //
+        // K8s conformance ("should not start app containers if
+        // init containers fail on a RestartAlways pod") asserts:
+        //   - pod.status.phase == Pending
+        //   - pod.conditions[Initialized].reason ==
+        //         "ContainersNotInitialized"
+        //   - pod.conditions[Initialized].message ==
+        //         "containers with incomplete status: [<names>]"
+        //   - every container_status.state.waiting.reason ==
+        //         "PodInitializing"
+        //
+        // start_pod's failure handler sets these on the first
+        // sync, but every subsequent retry that re-enters via
+        // should_retry must also assert them so a partial
+        // status overwrite from any concurrent writer can't
+        // strip the Initialized condition or leak an app
+        // container into a non-Waiting state.
+        // K8s ref: pkg/kubelet/status/generate.go —
+        //          GeneratePodInitializedCondition
+        let key = build_key("pods", Some(namespace), pod_name);
+        if let Ok(mut p) = self.storage.get::<Pod>(&key).await {
+            let mut init_statuses = self.get_init_container_statuses(&p).await;
+            // Overlay the monotonic count from the backoff map
+            // onto the failing init container — the recreate
+            // resets the CRI attempt to 0, so this is the only
+            // record that survives across retries.
+            if let Some(list) = init_statuses.as_mut() {
+                if let Some(st) = list.iter_mut().find(|s| s.name == ic.name) {
+                    st.restart_count = st.restart_count.max(init_restart_count);
+                    // Report the crash as CrashLoopBackOff with the
+                    // prior termination moved into lastState — how
+                    // upstream surfaces a backing-off container. The
+                    // spec's watch waits for the init container's
+                    // LastTerminationState to be set before it checks
+                    // restartCount, so a plain Terminated status (no
+                    // lastState) would hang the test.
+                    if matches!(
+                        st.state,
+                        Some(ContainerState {
+                            terminated: Some(ContainerStateTerminated { .. }),
+                            ..
+                        })
+                    ) {
+                        st.last_state = st.state.take();
+                        st.state = Some(ContainerState {
+                            waiting: Some(ContainerStateWaiting {
+                                reason: Some("CrashLoopBackOff".to_string()),
+                                message: Some("back-off restarting failed container".to_string()),
+                            }),
+                            ..Default::default()
+                        });
+                        st.ready = false;
+                        st.started = Some(false);
+                    }
+                }
+            }
+            let qos = Self::compute_qos_class(&p);
+            p.status = Some(
+                self.init_failure_status(
+                    &p,
+                    init_statuses,
+                    Phase::Pending,
+                    "PodInitializing",
+                    Some(qos),
+                )
+                .await,
+            );
+            let _ = self.storage.update_status(&key, &p).await;
+        }
+        Ok(())
+    }
 
-                    let key = build_key("pods", Some(namespace), pod_name);
-                    let fresh_pod: Pod = match self.storage.get(&key).await {
-                        Ok(p) => p,
-                        _ => pod.clone(),
-                    };
+    /// The next init container of `computeInitContainerActions`.
+    async fn start_next_init_container(
+        &self,
+        pod: &Pod,
+        ic: &kubernetes_rs_common::resources::Container,
+        idx: usize,
+    ) -> Result<()> {
+        let pod_name = &pod.metadata.name;
+        let namespace = pod.metadata.namespace.as_deref().unwrap_or("default");
+        // Need to start this init container
+        info!(
+            "Starting init container {} (index {}) for pod {}/{}",
+            ic.name, idx, namespace, pod_name
+        );
+        // Ensure image is available before starting
+        let sandbox_cfg = self.runtime.pod_sandbox_config(pod).await.ok();
+        if let Err(e) = self
+            .runtime
+            .ensure_image(
+                &ic.image,
+                ic.image_pull_policy.as_deref(),
+                Some((pod, ic.name.as_str())),
+                sandbox_cfg.as_ref(),
+            )
+            .await
+        {
+            warn!("Failed to pull image for init container {}: {}", ic.name, e);
+            return Ok(());
+        }
+        // Reuse what the volume manager provisions rather
+        // than re-deriving a path per plugin: a hostPath
+        // volume's path is the host path itself, not a
+        // dir under the pod dir (#1983). Upstream records
+        // the mounted path per volume and the runtime
+        // reads that record
+        // (`GetMountedVolumesForPod`,
+        // `pkg/kubelet/volumemanager/volume_manager.go:320`,
+        // consumed at `pkg/kubelet/kubelet_pods.go:643`).
+        // `create_pod_volumes` is idempotent, as in
+        // `reconcile_container_restarts`.
+        let volume_paths = self
+            .runtime
+            .create_pod_volumes(pod)
+            .await
+            .unwrap_or_default();
+        let pod_ip = pod.status.as_ref().and_then(|s| s.pod_ip.as_deref());
+        if let Err(e) = self
+            .start_resizable_container(pod, ic, &volume_paths, pod_ip)
+            .await
+        {
+            warn!(
+                "Failed to start init container {} for {}/{}: {}",
+                ic.name, namespace, pod_name, e
+            );
+        }
+        // Update status through the single generator
+        // (kubelet_pods.go:1889, host-IP block at
+        // :2005-2040): fresh init-container statuses +
+        // the PodInitializing reason, keeping the
+        // re-read pod's prior conditions/host-IP fields.
+        let init_statuses = self.get_init_container_statuses(pod).await;
+        let key = build_key("pods", Some(namespace), pod_name);
+        if let Ok(mut p) = self.storage.get::<Pod>(&key).await {
+            self.init_start_pending_status(&mut p, init_statuses).await;
+            let _ = self.storage.update_status(&key, &p).await;
+        }
+        Ok(())
+    }
 
-                    // Terminal phases are sticky — if a concurrent reconcile
-                    // already set Succeeded/Failed in storage, don't regress to
-                    // Running. Upstream parity: kubelet_pods.go:1934-1942
-                    // generateAPIPodStatus ("pods are not allowed to
-                    // transition out of terminal phases").
+    /// Init container progress of a pod whose sandbox exists; true when this
+    /// sync is done with the pod.
+    async fn sync_pending_init_containers(&self, pod: &Pod) -> Result<bool> {
+        let pod_name = &pod.metadata.name;
+        let namespace = pod.metadata.namespace.as_deref().unwrap_or("default");
+        // Pod sandbox exists — check init container progress
+        let (all_done, next_idx, should_retry) =
+            self.runtime.compute_init_container_actions(pod).await;
+
+        if all_done {
+            // All init containers done — start_pod will skip init and start app containers
+            info!(
+                "All init containers completed for pod {}/{}, starting app containers",
+                namespace, pod_name
+            );
+        } else if let Some(idx) = next_idx {
+            let init_containers = pod.spec.as_ref().unwrap().init_containers.as_ref().unwrap();
+            let ic = &init_containers[idx];
+
+            return if should_retry {
+                Box::pin(self.retry_init_container(pod, ic))
+                    .await
+                    .map(|()| true)
+            } else {
+                Box::pin(self.start_next_init_container(pod, ic, idx))
+                    .await
+                    .map(|()| true)
+            };
+        } else {
+            // No next init container and not all done. When a
+            // RestartNever init container failed, publish the
+            // terminal Failed status instead of silently
+            // returning with no conditions. Otherwise this is
+            // just the "wait for a running init" case.
+            let key = build_key("pods", Some(namespace), pod_name);
+            if let Ok(mut p) = self.storage.get::<Pod>(&key).await {
+                let init_statuses = self.get_init_container_statuses(&p).await;
+                if init_container_failed_terminally(&p, init_statuses.as_deref()) {
+                    let qos = Self::compute_qos_class(&p);
+                    p.status = Some(
+                        self.init_failure_status(
+                            &p,
+                            init_statuses,
+                            Phase::Failed,
+                            "FailedToStart",
+                            Some(qos),
+                        )
+                        .await,
+                    );
+                    let _ = self.storage.update_status(&key, &p).await;
+                } else if has_startup_gated_sidecar(&p) {
+                    self.sync_starting_sidecar(&key, p).await;
+                }
+            }
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    /// The status of a pod that `start_pod` failed to start.
+    async fn publish_start_failure(&self, pod: &Pod, e: anyhow::Error) -> Result<()> {
+        let pod_name = &pod.metadata.name;
+        let namespace = pod.metadata.namespace.as_deref().unwrap_or("default");
+        let err_msg = e.to_string();
+
+        // `kubelet.go:2126-2131`: the node has no room to attach the
+        // pod's volumes, so the pod is rejected (`rejectPod`: a
+        // warning event, then Failed with "Pod was rejected: ...").
+        if let Some(limit) = crate::lifecycle::volume_attach_limit_error(&e) {
+            let reason = crate::volume_manager::VOLUME_ATTACHMENT_LIMIT_EXCEEDED_REASON;
+            let message = limit.to_string();
+            warn!("Pod {}/{} rejected: {}", namespace, pod_name, message);
+            self.reject_pod(pod, reason, &message).await;
+            return Ok(());
+        }
+
+        // K8s retries volume mounting when a volume source
+        // isn't ready yet (Secret/ConfigMap not created, or a
+        // PersistentVolumeClaim that doesn't exist / isn't
+        // bound — #1096). The pod stays Pending with containers
+        // in Waiting{ContainerCreating}; syncPod returns early
+        // without creating any containers and the pod worker
+        // retries on the next sync cycle.
+        // K8s ref: pkg/kubelet/kubelet.go:2204 — WaitForAttachAndMount
+        //          pkg/kubelet/kubelet_pods.go:2496 — defaultWaitingState
+        if crate::lifecycle::is_volume_wait_error(&e) {
+            warn!(
+                "Pod {}/{} waiting for volume (will retry): {}",
+                namespace, pod_name, err_msg
+            );
+            let key = build_key("pods", Some(namespace), pod_name);
+            if let Some(mut p) = stored_pod_of(self.storage.as_ref(), &key, &pod.metadata.uid).await
+            {
+                // Set container statuses to Waiting{ContainerCreating}
+                let container_statuses: Vec<ContainerStatus> = p
+                    .spec
+                    .as_ref()
+                    .map(|s| {
+                        s.containers
+                            .iter()
+                            .map(|c| ContainerStatus {
+                                name: c.name.clone(),
+                                ready: false,
+                                restart_count: 0,
+                                state: Some(ContainerState {
+                                    waiting: Some(ContainerStateWaiting {
+                                        reason: Some("ContainerCreating".to_string()),
+                                        message: None,
+                                    }),
+                                    ..Default::default()
+                                }),
+                                last_state: None,
+                                image: Some(c.image.clone()),
+                                image_id: None,
+                                container_id: None,
+                                started: Some(false),
+                                allocated_resources: None,
+                                allocated_resources_status: None,
+                                resources: None,
+                                user: None,
+                                volume_mounts: None,
+                                stop_signal: None,
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let original = p.clone();
+                p.status = Some(self.volume_wait_pod_status(&p, container_statuses));
+                self.apply_host_ips_to_pod(&mut p).await;
+                if !pod_status_equal(&original, &p) {
+                    let _ = self.storage.update_status(&key, &p).await;
+                }
+            }
+            return Ok(());
+        }
+
+        error!(
+            "Failed to start pod {}/{}: {}",
+            namespace, pod_name, err_msg
+        );
+
+        // Determine the error reason matching K8s container status reasons.
+        // Prefers typed downcast over substring sniffing — see upstream
+        // `pkg/kubelet/images/types.go` (sentinel errors) and
+        // `pkg/kubelet/kuberuntime/kuberuntime_container.go`.
+        let create_error_reason = crate::lifecycle::reason_from_anyhow(&e).map(str::to_string);
+
+        if let Some(reason) = create_error_reason {
+            // Container creation/config error — pod stays Pending with
+            // container in Waiting state with appropriate reason.
+            let key = build_key("pods", Some(namespace), pod_name);
+            let fresh_pod: Pod = match self.storage.get(&key).await {
+                Ok(p) => p,
+                _ => pod.clone(),
+            };
+            let mut new_pod = fresh_pod;
+
+            // Build container statuses with the failed container
+            let container_statuses: Option<Vec<ContainerStatus>> =
+                new_pod.spec.as_ref().map(|spec| {
+                    spec.containers
+                        .iter()
+                        .map(|c| ContainerStatus {
+                            name: c.name.clone(),
+                            ready: false,
+                            restart_count: 0,
+                            state: Some(ContainerState {
+                                waiting: Some(ContainerStateWaiting {
+                                    reason: Some(reason.clone()),
+                                    message: Some(err_msg.clone()),
+                                }),
+                                ..Default::default()
+                            }),
+                            last_state: None,
+                            image: Some(c.image.clone()),
+                            image_id: None,
+                            container_id: None,
+                            started: Some(false),
+                            allocated_resources: c
+                                .resources
+                                .as_ref()
+                                .and_then(|r| r.requests.clone()),
+                            allocated_resources_status: None,
+                            resources: c.resources.clone(),
+                            user: None,
+                            volume_mounts: None,
+                            stop_signal: None,
+                        })
+                        .collect()
+                });
+
+            // Get init container statuses — they may have run before the error
+            let init_container_statuses = self.get_init_container_statuses(&new_pod).await;
+
+            let qos = Self::compute_qos_class(&new_pod);
+            new_pod.status = Some(self.create_error_pod_status(
+                &new_pod,
+                reason,
+                err_msg,
+                container_statuses,
+                init_container_statuses,
+                qos,
+            ));
+            self.apply_host_ips_to_pod(&mut new_pod).await;
+
+            if let Err(e) = self.storage.update_status(&key, &new_pod).await {
+                warn!(
+                    "Failed to update pod {}/{} status to container error: {}, retrying",
+                    namespace, pod_name, e
+                );
+                // CAS retry — re-read and apply status
+                if let Ok(mut retry_pod) = self.storage.get::<Pod>(&key).await {
+                    retry_pod.status = new_pod.status.clone();
+                    let _ = self.storage.update_status(&key, &retry_pod).await;
+                }
+            }
+        } else {
+            // Get init container statuses from Docker to capture
+            // actual exit codes for failed init containers
+            let key = build_key("pods", Some(namespace), pod_name);
+            let fresh_pod: Pod = match self.storage.get(&key).await {
+                Ok(p) => p,
+                _ => pod.clone(),
+            };
+            let init_container_statuses = self.get_init_container_statuses(&fresh_pod).await;
+            let qos = Self::compute_qos_class(&fresh_pod);
+            let mut new_pod = fresh_pod;
+
+            // We only reach start_pod (and thus this error handler)
+            // once every init container has completed — the init
+            // state machine above returns before start_pod is ever
+            // called while inits are pending/failing. So an
+            // unclassified error here is almost always an
+            // app-container / sandbox *creation* hiccup, NOT an init
+            // failure, and MUST NOT be reported as "Init container
+            // failed".
+            //
+            // Classify the error to decide the phase:
+            // - A genuinely terminal init failure (Never-policy init
+            //   container that exited non-zero) → Failed. Normally
+            //   surfaced by the state machine, kept here defensively.
+            // - A permanent host-port conflict → Failed: retrying
+            //   can never bind the port, so the pod is stuck.
+            //   K8s ref: pkg/kubelet/status/status_manager.go:629
+            // - Everything else (transient create/sandbox errors,
+            //   e.g. CRI contention) → stay Pending with containers
+            //   Waiting{ContainerCreating} and retry on the next sync
+            //   cycle. Upstream kubelet retries create errors in
+            //   syncPod regardless of restartPolicy; restartPolicy
+            //   Never only prevents restarting a container that has
+            //   already RUN and exited, not a creation hiccup.
+            //   K8s ref: pkg/kubelet/kubelet.go — syncPod retry;
+            //            pkg/kubelet/pod_workers.go — podWorkerLoop
+            let init_failed =
+                init_container_failed_terminally(&new_pod, init_container_statuses.as_deref());
+            let is_port_conflict = err_msg.contains("port is already allocated")
+                || err_msg.contains("bind: address already in use");
+
+            if init_failed {
+                new_pod.status = Some(
+                    self.init_failure_status(
+                        &new_pod,
+                        init_container_statuses,
+                        Phase::Failed,
+                        "FailedToStart",
+                        Some(qos),
+                    )
+                    .await,
+                );
+            } else {
+                self.apply_app_start_error_status(
+                    &mut new_pod,
+                    init_container_statuses,
+                    &err_msg,
+                    is_port_conflict,
+                    qos,
+                )
+                .await;
+            }
+
+            if let Err(e) = self.storage.update_status(&key, &new_pod).await {
+                warn!(
+                    "Failed to update pod {}/{} status after start error: {}",
+                    namespace, pod_name, e
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// The status of a pod that `start_pod` started.
+    async fn publish_started_pod(&self, pod: &Pod) -> Result<()> {
+        let pod_name = &pod.metadata.name;
+        let namespace = pod.metadata.namespace.as_deref().unwrap_or("default");
+        info!("Pod {}/{} started successfully", namespace, pod_name);
+
+        // Re-fetch the pod from etcd to get the latest resourceVersion.
+        // Between start_pod being called and now, the admission controller or
+        // another writer may have incremented the resourceVersion (e.g. injecting
+        // service account tokens). Using a stale resourceVersion causes an
+        // optimistic-concurrency conflict that silently leaves the pod in Pending,
+        // which causes sonobuoy-worker and similar clients to mis-detect that
+        // all containers have already finished.
+        let key = build_key("pods", Some(namespace), pod_name);
+        let fresh_pod: Pod = match self.storage.get(&key).await {
+            Ok(p) => p,
+            _ => pod.clone(),
+        };
+
+        // Terminal phases are sticky: if the pod already
+        // reached Succeeded/Failed in storage, don't write
+        // the Running status below. This subsumes the older
+        // SysctlForbidden-specific guard (start_pod may have
+        // rejected the pod during admission, e.g. an unsafe
+        // sysctl -> phase=Failed, reason=SysctlForbidden,
+        // without creating any containers) and also blocks a
+        // genuine Succeeded->Running flap that would let the
+        // job controller delete a completed pod (#1048).
+        // Upstream parity: kubelet_pods.go:1934-1942
+        // generateAPIPodStatus ("pods are not allowed to
+        // transition out of terminal phases").
+        if should_skip_phase_write_for(
+            &fresh_pod,
+            fresh_pod.status.as_ref().and_then(|s| s.phase.as_ref()),
+            &Phase::Running,
+        ) {
+            debug!(
+                "Pod {}/{} already terminal in storage ({:?}); not overwriting with Running",
+                namespace,
+                pod_name,
+                fresh_pod.status.as_ref().and_then(|s| s.phase.as_ref()),
+            );
+            return Ok(());
+        }
+
+        // `start_pod` stopped at a sidecar's startup probe:
+        // the pod stays Pending (`getPhase`).
+        if has_startup_gated_sidecar(&fresh_pod)
+            && !self.runtime.has_app_container(&fresh_pod).await
+        {
+            self.sync_starting_sidecar(&key, fresh_pod).await;
+            return Ok(());
+        }
+
+        // Get container statuses and pod IP
+        // Statuses are read AFTER the bounded IP wait (#2771):
+        // upstream generates the whole status at write time.
+        let (container_statuses, pod_ip) = crate::poll::observe_running_status(
+            || async { self.get_container_statuses(&fresh_pod).await.ok() },
+            || async { self.pod_ips(&fresh_pod).await },
+            std::time::Duration::from_secs(10),
+            std::time::Duration::from_millis(150),
+        )
+        .await;
+        let (pod_ip, pod_i_ps) = Self::pod_ip_fields(pod_ip);
+
+        // Write Running status using the fresh resourceVersion
+        let mut new_pod = fresh_pod;
+        let qos = Self::compute_qos_class(&new_pod);
+        let init_container_statuses = self.get_init_container_statuses(&new_pod).await;
+
+        let ephemeral_container_statuses = self
+            .runtime
+            .get_ephemeral_container_statuses(&new_pod)
+            .await;
+
+        // generateAPIPodStatus (kubelet_pods.go:1889), see pod_status.rs.
+        let start_time = preserved_start_time(
+            new_pod.status.as_ref().and_then(|s| s.start_time),
+            chrono::Utc::now(),
+        );
+        let (host_ip, host_ips) = self.host_ip_fields();
+        new_pod.status = Some(self.generate_api_pod_status(
+            &new_pod,
+            crate::pod_status::ApiPodStatusInput {
+                resize_conditions: Vec::new(),
+                phase: Phase::Running,
+                message: Some("All containers started".to_string()),
+                reason: None,
+                host_ip,
+                host_ips,
+                pod_ip,
+                pod_ips: pod_i_ps,
+                conditions: Vec::new(),
+                container_statuses,
+                init_container_statuses,
+                ephemeral_container_statuses,
+                qos_class: Some(qos),
+                start_time,
+                should_evict: None,
+            },
+        ));
+        self.apply_host_ips_to_pod(&mut new_pod).await;
+
+        if let Err(e) = self.storage.update_status(&key, &new_pod).await {
+            // Retry with fresh read on conflict (K8s pattern)
+            if crate::lifecycle::is_status_write_conflict(&e) {
+                if let Some(fresh_pod) =
+                    stored_pod_of(self.storage.as_ref(), &key, &pod.metadata.uid).await
+                {
+                    // Terminal phases are sticky — don't
+                    // regress a Succeeded/Failed pod to
+                    // Running on the conflict retry.
                     if should_skip_phase_write_for(
                         &fresh_pod,
                         fresh_pod.status.as_ref().and_then(|s| s.phase.as_ref()),
                         &Phase::Running,
                     ) {
-                        debug!(
-                            "Pod {}/{} already terminal in storage ({:?}); not overwriting with Running",
-                            namespace,
-                            pod_name,
-                            fresh_pod.status.as_ref().and_then(|s| s.phase.as_ref()),
-                        );
                         return Ok(());
                     }
-
-                    // Statuses are read AFTER the bounded IP wait (#2771).
-                    let (container_statuses, pod_ip) = crate::poll::observe_running_status(
-                        || async { self.get_container_statuses(&fresh_pod).await.ok() },
-                        || async { self.pod_ips(&fresh_pod).await },
-                        std::time::Duration::from_secs(10),
-                        std::time::Duration::from_millis(150),
-                    )
-                    .await;
-                    let (pod_ip, pod_i_ps) = Self::pod_ip_fields(pod_ip);
-
-                    // Update status to Running
-                    let mut new_pod = fresh_pod;
-                    let qos = Self::compute_qos_class(&new_pod);
-                    let init_container_statuses = self.get_init_container_statuses(&new_pod).await;
-
-                    let ephemeral_container_statuses = self
-                        .runtime
-                        .get_ephemeral_container_statuses(&new_pod)
-                        .await;
-
-                    // generateAPIPodStatus (kubelet_pods.go:1889), see pod_status.rs.
-                    let start_time = preserved_start_time(
-                        new_pod.status.as_ref().and_then(|s| s.start_time),
+                    let mut retry_pod = fresh_pod;
+                    // Re-fetch ALL statuses for the retry — stale
+                    // init_container_statuses from an intermediate
+                    // write may have ready=false for completed inits.
+                    // K8s prober_manager.UpdatePodStatus always sets
+                    // ready=true for terminated init containers.
+                    let fresh_init_statuses = self.get_init_container_statuses(pod).await;
+                    let fresh_container_statuses = self.get_container_statuses(pod).await.ok();
+                    // Regenerate against the re-read object
+                    // (generateAPIPodStatus, kubelet_pods.go:1889), so
+                    // observedGeneration tracks the re-read generation —
+                    // a concurrent spec update is what bumped it and
+                    // caused this conflict (#1170).
+                    let mut input = crate::pod_status::ApiPodStatusInput::from_prior(
+                        &retry_pod,
+                        Phase::Running,
+                        None,
+                        Some("All containers ready".to_string()),
+                        self.host_ip_fields(),
                         chrono::Utc::now(),
                     );
-                    let (host_ip, host_ips) = self.host_ip_fields();
-                    new_pod.status = Some(self.generate_api_pod_status(
-                        &new_pod,
-                        crate::pod_status::ApiPodStatusInput {
-                            resize_conditions: Vec::new(),
-                            phase: Phase::Running,
-                            message: Some("All containers started".to_string()),
-                            reason: None,
-                            host_ip,
-                            host_ips,
-                            pod_ip,
-                            pod_ips: pod_i_ps,
-                            conditions: Vec::new(),
-                            container_statuses,
-                            init_container_statuses,
-                            ephemeral_container_statuses,
-                            qos_class: Some(qos),
-                            start_time,
-                            should_evict: None,
-                        },
-                    ));
-                    self.apply_host_ips_to_pod(&mut new_pod).await;
-
-                    // Use non-fatal update: if the write fails (e.g., concurrency conflict),
-                    // the next sync will retry via the Pending+is_running path.
-                    // Do NOT propagate the error — that causes update_pod_status_error to
-                    // set the pod to Failed, which is unrecoverable.
-                    if let Err(e) = self.storage.update_status(&key, &new_pod).await {
+                    input.init_container_statuses = fresh_init_statuses;
+                    if fresh_container_statuses.is_some() {
+                        input.container_statuses = fresh_container_statuses;
+                    }
+                    retry_pod.status = Some(self.generate_api_pod_status(&retry_pod, input));
+                    self.apply_host_ips_to_pod(&mut retry_pod).await;
+                    if let Err(e2) = self.storage.update_status(&key, &retry_pod).await {
                         warn!(
-                            "Failed to update pod {}/{} to Running (will retry): {}",
-                            namespace, pod_name, e
+                            "Failed to update pod {}/{} status to Running after retry: {}",
+                            namespace, pod_name, e2
                         );
                     }
-                } // end if should_update_running
+                }
+            } else {
+                warn!(
+                    "Failed to update pod {}/{} status to Running: {}",
+                    namespace, pod_name, e
+                );
             }
-            Phase::Running if is_running => {
-                debug!("Pod {}/{} is running, checking health", namespace, pod_name);
+        }
+        Ok(())
+    }
 
-                // In-place resize: the pod handed to `sync_pod` carries its
-                // allocated resources; apply them to the running containers
-                // and detect completion (kubelet.go:1987-1996, :2160-2172).
-                // `SyncPod` returns when a kill fails
-                // (kuberuntime_manager.go:1466-1475): nothing is killed or
-                // started in this sync, only the status is published.
-                let kill_failed = !self.sync_pod_resize(pod).await;
+    /// `sync_pod` for a `Pending` pod whose containers already run.
+    async fn sync_started_pod(&self, pod: &Pod) -> Result<()> {
+        let pod_name = &pod.metadata.name;
+        let namespace = pod.metadata.namespace.as_deref().unwrap_or("default");
+        // Check if any container is in CreateContainerError or CreateContainerConfigError
+        let has_create_error = pod.status.as_ref()
+            .and_then(|s| s.container_statuses.as_ref())
+            .is_some_and(|statuses| {
+                statuses.iter().any(|cs| {
+                    matches!(&cs.state, Some(ContainerState { waiting: Some(ContainerStateWaiting { reason: Some(r), .. }), .. }) if r == "CreateContainerError" || r == "CreateContainerConfigError")
+                })
+            });
 
-                // Refresh Secret/ConfigMap volumes so updates are reflected in running
-                // pods: `ReprocessPod`, then the reconciler remounts (see below).
-                self.volume_manager
-                    .desired_state_of_world_populator
-                    .reprocess_pod(&crate::volume_plugins::util::get_unique_pod_name(pod));
-
-                // K8s computePodActions: check if any spec containers are MISSING from the
-                // runtime and need to be (re)created. This happens when a container was never
-                // started (e.g., after a StatefulSet PATCH recreates the pod) or was removed.
-                if let Some(spec) = pod.spec.as_ref().filter(|_| !kill_failed) {
-                    for container in &spec.containers {
-                        if !self
-                            .runtime
-                            .container_exists(&pod.metadata.uid, &container.name)
-                            .await
-                        {
-                            info!(
-                                "Container {} missing for running pod {}/{}, creating",
-                                container.name, namespace, pod_name
-                            );
-                            let empty_binds = std::collections::HashMap::new();
-                            if let Err(e) = self
-                                .start_resizable_container(
-                                    pod,
-                                    container,
-                                    &empty_binds,
-                                    pod.status.as_ref().and_then(|s| s.pod_ip.as_deref()),
-                                )
-                                .await
-                            {
-                                warn!(
-                                    "Failed to create missing container {} for pod {}/{}: {}",
-                                    container.name, namespace, pod_name, e
-                                );
-                            }
-                        }
-                    }
+        let should_update_running = if has_create_error {
+            // Retry starting — spec/annotations may have changed
+            debug!(
+                "Pod {}/{} has container creation error, retrying start",
+                namespace, pod_name
+            );
+            match self.start_pod_observed(pod).await {
+                Ok(_) => {
+                    info!("Pod {}/{} retry succeeded", namespace, pod_name);
+                    true // Now update to Running
                 }
-
-                // Check if all spec containers have terminated (pause container may still be running).
-                // This must happen before liveness probes, which may error on exited containers.
-                {
-                    let restart_policy = pod
-                        .spec
-                        .as_ref()
-                        .and_then(|s| s.restart_policy.as_deref())
-                        .unwrap_or("Always");
-
-                    if restart_policy == "Never" || restart_policy == "OnFailure" {
-                        if let Ok(container_statuses) = self.get_container_statuses(pod).await {
-                            let all_terminated = !container_statuses.is_empty()
-                                && container_statuses.iter().all(|cs| {
-                                    matches!(
-                                        cs.state,
-                                        Some(ContainerState {
-                                            terminated: Some(ContainerStateTerminated { .. }),
-                                            ..
-                                        })
-                                    )
-                                });
-
-                            if all_terminated && restart_policy == "Never" {
-                                let any_failed = container_statuses.iter().any(|cs| {
-                                    matches!(cs.state, Some(ContainerState { terminated: Some(ContainerStateTerminated { exit_code, .. }), .. }) if exit_code != 0)
-                                });
-                                let terminal_phase = if any_failed {
-                                    Phase::Failed
-                                } else {
-                                    Phase::Succeeded
-                                };
-                                let message = if any_failed {
-                                    "Pod failed".to_string()
-                                } else {
-                                    "Pod completed successfully".to_string()
-                                };
-
-                                // Refresh init container statuses so completed init containers
-                                // have ready=true in the final pod status.
-                                // K8s ref: pkg/kubelet/prober/prober_manager.go — UpdatePodStatus
-                                self.publish_terminal_status(
-                                    pod,
-                                    TerminalStatus {
-                                        phase: terminal_phase,
-                                        message: Some(message),
-                                        container_statuses: Some(container_statuses),
-                                        refresh_init_containers: true,
-                                        ..Default::default()
-                                    },
-                                    |status| {
-                                        // Update conditions — terminated pod is not Ready
-                                        if let Some(ref mut conditions) = status.conditions {
-                                            for c in conditions.iter_mut() {
-                                                if c.condition_type == "Ready"
-                                                    || c.condition_type == "ContainersReady"
-                                                {
-                                                    c.status = "False".to_string();
-                                                    c.reason = Some("PodCompleted".to_string());
-                                                }
-                                            }
-                                        }
-                                    },
-                                )
-                                .await;
-                                return Ok(());
-                            }
-
-                            if all_terminated && restart_policy == "OnFailure" {
-                                let any_failed = container_statuses.iter().any(|cs| {
-                                    matches!(cs.state, Some(ContainerState { terminated: Some(ContainerStateTerminated { exit_code, .. }), .. }) if exit_code != 0)
-                                });
-
-                                if !any_failed {
-                                    // All containers exited successfully.
-                                    self.publish_terminal_status(
-                                        pod,
-                                        TerminalStatus {
-                                            message: Some("Pod completed successfully".to_string()),
-                                            container_statuses: Some(container_statuses),
-                                            refresh_init_containers: true,
-                                            ..Default::default()
-                                        },
-                                        |_| {},
-                                    )
-                                    .await;
-                                    return Ok(());
-                                }
-                            }
-                        }
-                    }
+                Err(e) => {
+                    debug!("Pod {}/{} retry still failing: {}", namespace, pod_name, e);
+                    false // Stay in error state
                 }
+            }
+        } else {
+            true // No error, proceed to Running
+        };
 
-                // For restartPolicy=Always, detect exited containers and restart them.
-                // Track restart counts and set CrashLoopBackOff when appropriate.
-                // Detect exited containers and restart them per restartPolicy,
-                // paced by CrashLoopBackOff. restartCount is owned by the
-                // per-container backoff map (incremented only on an actual
-                // restart), NOT recomputed per sync observation.
-                if !kill_failed {
-                    self.reconcile_container_restarts(namespace, pod_name, pod, &HashSet::new())
-                        .await;
-                }
+        if should_update_running {
+            debug!(
+                "Pod {}/{} containers are running, updating status to Running",
+                namespace, pod_name
+            );
 
-                // Start any ephemeral containers that aren't running yet.
-                // Re-read the pod from storage to pick up ephemeral containers added
-                // via PATCH since the last list() call.
-                {
-                    let key = build_key("pods", Some(namespace), pod_name);
-                    let ec_pod: Pod = match self.storage.get(&key).await {
-                        Ok(p) => p,
-                        _ => pod.clone(),
-                    };
-                    if let Some(spec) = ec_pod.spec.as_ref().filter(|_| !kill_failed) {
-                        if let Some(ecs) = &spec.ephemeral_containers {
-                            let mut started_any = false;
-                            for ec in ecs {
-                                // Ephemeral containers are one-shot — never restart them.
-                                // Skip if the container already exists in any state (running,
-                                // exited, created). Only start truly new ephemeral containers.
-                                if self
-                                    .runtime
-                                    .container_exists(&ec_pod.metadata.uid, &ec.name)
-                                    .await
-                                {
-                                    continue;
-                                }
-                                info!(
-                                    "Starting ephemeral container {} for pod {}/{}",
-                                    ec.name, namespace, pod_name
-                                );
-                                // Convert EphemeralContainer to Container for start_container
-                                let container = kubernetes_rs_common::resources::Container {
-                                    name: ec.name.clone(),
-                                    image: ec.image.clone(),
-                                    command: ec.command.clone(),
-                                    args: ec.args.clone(),
-                                    env: ec.env.clone(),
-                                    volume_mounts: ec.volume_mounts.clone(),
-                                    resources: ec.resources.clone(),
-                                    image_pull_policy: ec.image_pull_policy.clone(),
-                                    security_context: ec.security_context.clone(),
-                                    stdin: ec.stdin,
-                                    tty: ec.tty,
-                                    working_dir: ec.working_dir.clone(),
-                                    ports: None,
-                                    env_from: None,
-                                    liveness_probe: None,
-                                    readiness_probe: None,
-                                    startup_probe: None,
-                                    lifecycle: None,
-                                    termination_message_path: ec.termination_message_path.clone(),
-                                    termination_message_policy: ec
-                                        .termination_message_policy
-                                        .clone(),
-                                    stdin_once: ec.stdin_once,
-                                    restart_policy: None,
-                                    resize_policy: None,
-                                    volume_devices: None,
-                                    ..Default::default()
-                                };
-                                let volume_paths = self
-                                    .runtime
-                                    .create_pod_volumes(&ec_pod)
-                                    .await
-                                    .unwrap_or_default();
-                                if let Err(e) = self
-                                    .runtime
-                                    .start_container(
-                                        &ec_pod,
-                                        &container,
-                                        &volume_paths,
-                                        None,
-                                        None,
-                                        None,
-                                    )
-                                    .await
-                                {
-                                    warn!("Failed to start ephemeral container {}: {}", ec.name, e);
-                                } else {
-                                    started_any = true;
-                                }
-                            }
-                            // Update ephemeral container statuses after starting new ones
-                            if started_any {
-                                if let Ok(mut p) = self.storage.get::<Pod>(&key).await {
-                                    let ec_statuses =
-                                        self.runtime.get_ephemeral_container_statuses(&p).await;
-                                    if let Some(ref mut status) = p.status {
-                                        status.ephemeral_container_statuses = ec_statuses;
-                                    }
-                                    let _ = self.storage.update_status(&key, &p).await;
-                                }
-                            }
-                        }
-                    }
-                }
+            let key = build_key("pods", Some(namespace), pod_name);
+            let fresh_pod: Pod = match self.storage.get(&key).await {
+                Ok(p) => p,
+                _ => pod.clone(),
+            };
 
-                // Check liveness probes
-                // check_liveness errors when the runtime cannot be queried: no
-                // restart this sync, and the status update branch still runs.
-                // The probers read the published status (`statusManager`); a
-                // static pod's own object carries none.
-                let mut probed = pod.clone();
-                probed.status = load_readiness_pod(&*self.storage, namespace, pod_name, pod)
+            // Terminal phases are sticky — if a concurrent reconcile
+            // already set Succeeded/Failed in storage, don't regress to
+            // Running. Upstream parity: kubelet_pods.go:1934-1942
+            // generateAPIPodStatus ("pods are not allowed to
+            // transition out of terminal phases").
+            if should_skip_phase_write_for(
+                &fresh_pod,
+                fresh_pod.status.as_ref().and_then(|s| s.phase.as_ref()),
+                &Phase::Running,
+            ) {
+                debug!(
+                    "Pod {}/{} already terminal in storage ({:?}); not overwriting with Running",
+                    namespace,
+                    pod_name,
+                    fresh_pod.status.as_ref().and_then(|s| s.phase.as_ref()),
+                );
+                return Ok(());
+            }
+
+            // Statuses are read AFTER the bounded IP wait (#2771).
+            let (container_statuses, pod_ip) = crate::poll::observe_running_status(
+                || async { self.get_container_statuses(&fresh_pod).await.ok() },
+                || async { self.pod_ips(&fresh_pod).await },
+                std::time::Duration::from_secs(10),
+                std::time::Duration::from_millis(150),
+            )
+            .await;
+            let (pod_ip, pod_i_ps) = Self::pod_ip_fields(pod_ip);
+
+            // Update status to Running
+            let mut new_pod = fresh_pod;
+            let qos = Self::compute_qos_class(&new_pod);
+            let init_container_statuses = self.get_init_container_statuses(&new_pod).await;
+
+            let ephemeral_container_statuses = self
+                .runtime
+                .get_ephemeral_container_statuses(&new_pod)
+                .await;
+
+            // generateAPIPodStatus (kubelet_pods.go:1889), see pod_status.rs.
+            let start_time = preserved_start_time(
+                new_pod.status.as_ref().and_then(|s| s.start_time),
+                chrono::Utc::now(),
+            );
+            let (host_ip, host_ips) = self.host_ip_fields();
+            new_pod.status = Some(self.generate_api_pod_status(
+                &new_pod,
+                crate::pod_status::ApiPodStatusInput {
+                    resize_conditions: Vec::new(),
+                    phase: Phase::Running,
+                    message: Some("All containers started".to_string()),
+                    reason: None,
+                    host_ip,
+                    host_ips,
+                    pod_ip,
+                    pod_ips: pod_i_ps,
+                    conditions: Vec::new(),
+                    container_statuses,
+                    init_container_statuses,
+                    ephemeral_container_statuses,
+                    qos_class: Some(qos),
+                    start_time,
+                    should_evict: None,
+                },
+            ));
+            self.apply_host_ips_to_pod(&mut new_pod).await;
+
+            // Use non-fatal update: if the write fails (e.g., concurrency conflict),
+            // the next sync will retry via the Pending+is_running path.
+            // Do NOT propagate the error — that causes update_pod_status_error to
+            // set the pod to Failed, which is unrecoverable.
+            if let Err(e) = self.storage.update_status(&key, &new_pod).await {
+                warn!(
+                    "Failed to update pod {}/{} to Running (will retry): {}",
+                    namespace, pod_name, e
+                );
+            }
+        } // end if should_update_running
+        Ok(())
+    }
+
+    /// `sync_pod` for a running pod.
+    async fn sync_running_pod(&self, pod: &Pod) -> Result<()> {
+        let pod_name = &pod.metadata.name;
+        let namespace = pod.metadata.namespace.as_deref().unwrap_or("default");
+        debug!("Pod {}/{} is running, checking health", namespace, pod_name);
+
+        // In-place resize: the pod handed to `sync_pod` carries its
+        // allocated resources; apply them to the running containers
+        // and detect completion (kubelet.go:1987-1996, :2160-2172).
+        // `SyncPod` returns when a kill fails
+        // (kuberuntime_manager.go:1466-1475): nothing is killed or
+        // started in this sync, only the status is published.
+        let kill_failed = !self.sync_pod_resize(pod).await;
+
+        // Refresh Secret/ConfigMap volumes so updates are reflected in running
+        // pods: `ReprocessPod`, then the reconciler remounts (see below).
+        self.volume_manager
+            .desired_state_of_world_populator
+            .reprocess_pod(&crate::volume_plugins::util::get_unique_pod_name(pod));
+
+        // K8s computePodActions: check if any spec containers are MISSING from the
+        // runtime and need to be (re)created. This happens when a container was never
+        // started (e.g., after a StatefulSet PATCH recreates the pod) or was removed.
+        if let Some(spec) = pod.spec.as_ref().filter(|_| !kill_failed) {
+            for container in &spec.containers {
+                if !self
+                    .runtime
+                    .container_exists(&pod.metadata.uid, &container.name)
                     .await
-                    .status;
-                let liveness = match kill_failed {
-                    true => Ok(Vec::new()),
-                    false => self.runtime.check_liveness(&probed).await,
-                };
-                let failures = liveness.unwrap_or_else(|e| {
-                    warn!(
-                        "Liveness check of pod {}/{} failed: {}",
-                        namespace, pod_name, e
-                    );
-                    Vec::new()
-                });
-                if !failures.is_empty() {
-                    self.restart_probe_failed_containers(namespace, pod_name, pod, &failures)
-                        .await;
-                }
-                // Resync projected/secret/configmap volumes (data may have changed).
-                // Upstream's SyncPod calls `volumeManager.ReprocessPod`
-                // (`volume_manager.go` `WaitForAttachAndMount`): the populator marks
-                // the pod's volumes `RemountRequired` and the reconciler sets them up
-                // again through the plugin.
-                self.volume_manager
-                    .desired_state_of_world_populator
-                    .reprocess_pod(&crate::volume_plugins::util::get_unique_pod_name(pod));
-
-                // Update container statuses with readiness info.
-                // IMPORTANT: Read the fresh pod from storage so that
-                // restart_count/last_state set during the restart path
-                // above are preserved (the original `pod` variable is stale).
-                let readiness_pod =
-                    load_readiness_pod(&*self.storage, namespace, pod_name, pod).await;
-                if let Ok(mut container_statuses) =
-                    self.get_container_statuses(&readiness_pod).await
                 {
-                    let mut init_container_statuses =
-                        self.get_init_container_statuses(&readiness_pod).await;
-                    // Gates/sidecars evaluated on `readiness_pod` (re-read
-                    // above), NOT the cycle-start `pod`; see
-                    // evaluate_pod_readiness (#2384, #2387).
-                    let (containers_ready, all_ready) = evaluate_pod_readiness(
-                        &readiness_pod,
-                        &container_statuses,
-                        init_container_statuses.as_deref(),
+                    info!(
+                        "Container {} missing for running pod {}/{}, creating",
+                        container.name, namespace, pod_name
                     );
+                    let empty_binds = std::collections::HashMap::new();
+                    if let Err(e) = self
+                        .start_resizable_container(
+                            pod,
+                            container,
+                            &empty_binds,
+                            pod.status.as_ref().and_then(|s| s.pod_ip.as_deref()),
+                        )
+                        .await
+                    {
+                        warn!(
+                            "Failed to create missing container {} for pod {}/{}: {}",
+                            container.name, namespace, pod_name, e
+                        );
+                    }
+                }
+            }
+        }
 
-                    // Check if all containers have terminated (for Never/OnFailure restart policies)
-                    let restart_policy = pod
-                        .spec
-                        .as_ref()
-                        .and_then(|s| s.restart_policy.as_deref())
-                        .unwrap_or("Always");
+        // Check if all spec containers have terminated (pause container may still be running).
+        // This must happen before liveness probes, which may error on exited containers.
+        {
+            let restart_policy = pod
+                .spec
+                .as_ref()
+                .and_then(|s| s.restart_policy.as_deref())
+                .unwrap_or("Always");
 
+            if restart_policy == "Never" || restart_policy == "OnFailure" {
+                if let Ok(container_statuses) = self.get_container_statuses(pod).await {
                     let all_terminated = !container_statuses.is_empty()
                         && container_statuses.iter().all(|cs| {
                             matches!(
@@ -6662,8 +6481,8 @@ impl Kubelet {
 
                     if all_terminated && restart_policy == "Never" {
                         let any_failed = container_statuses.iter().any(|cs| {
-                                    matches!(cs.state, Some(ContainerState { terminated: Some(ContainerStateTerminated { exit_code, .. }), .. }) if exit_code != 0)
-                                });
+                            matches!(cs.state, Some(ContainerState { terminated: Some(ContainerStateTerminated { exit_code, .. }), .. }) if exit_code != 0)
+                        });
                         let terminal_phase = if any_failed {
                             Phase::Failed
                         } else {
@@ -6678,9 +6497,6 @@ impl Kubelet {
                         // Refresh init container statuses so completed init containers
                         // have ready=true in the final pod status.
                         // K8s ref: pkg/kubelet/prober/prober_manager.go — UpdatePodStatus
-                        // Phase/message/statuses go through generateAPIPodStatus
-                        // (kubelet_pods.go:1889-2020) and only the incarnation with
-                        // the worker's UID is written (status_manager.go:1051-1060).
                         self.publish_terminal_status(
                             pod,
                             TerminalStatus {
@@ -6710,14 +6526,11 @@ impl Kubelet {
 
                     if all_terminated && restart_policy == "OnFailure" {
                         let any_failed = container_statuses.iter().any(|cs| {
-                                    matches!(cs.state, Some(ContainerState { terminated: Some(ContainerStateTerminated { exit_code, .. }), .. }) if exit_code != 0)
-                                });
+                            matches!(cs.state, Some(ContainerState { terminated: Some(ContainerStateTerminated { exit_code, .. }), .. }) if exit_code != 0)
+                        });
 
-                        // A failed container is restarted on its own by
-                        // `reconcile_container_restarts`; tearing the
-                        // sandbox down would lose the dead containers.
                         if !any_failed {
-                            // All containers exited 0 — transition to Succeeded
+                            // All containers exited successfully.
                             self.publish_terminal_status(
                                 pod,
                                 TerminalStatus {
@@ -6732,232 +6545,454 @@ impl Kubelet {
                             return Ok(());
                         }
                     }
-
-                    self.surface_crash_loop_back_off(&mut container_statuses, &readiness_pod);
-                    if let Some(statuses) = init_container_statuses.as_mut() {
-                        self.surface_crash_loop_back_off(statuses, &readiness_pod);
-                    }
-
-                    // Get pod IP (important for pods started by docker-compose)
-                    let (pod_ip, pod_i_ps) = Self::pod_ip_fields(self.pod_ips(pod).await);
-
-                    // Re-read pod from storage to get latest resourceVersion
-                    // to avoid CAS conflicts when other controllers have
-                    // updated the pod since we last read it.
-                    let key = build_key("pods", Some(namespace), pod_name);
-                    let mut new_pod: Pod = match self.storage.get::<Pod>(&key).await {
-                        Ok(p) => p,
-                        Err(_) => pod.clone(),
-                    };
-                    // Update ephemeral container statuses from Docker
-                    let ephemeral_container_statuses = self
-                        .runtime
-                        .get_ephemeral_container_statuses(&new_pod)
-                        .await;
-
-                    // generateAPIPodStatus (kubelet_pods.go:1889): build
-                    // the per-sync readiness status through the generator
-                    // over the re-read pod.
-                    if new_pod.status.is_some() {
-                        // `determinePodResizeStatus(pod, podIsTerminal)`
-                        // (kubelet_pods.go:1875, :1965): a Running pod
-                        // is not terminal.
-                        let resize_conditions = self
-                            .resize
-                            .resize_conditions_for_status(&new_pod.metadata.uid, false);
-                        new_pod.status = Some(Self::running_branch_api_status(
-                            &new_pod,
-                            RunningBranchInput {
-                                container_statuses,
-                                init_container_statuses,
-                                ephemeral_container_statuses,
-                                containers_ready,
-                                all_ready,
-                                pod_ip,
-                                pod_ips: pod_i_ps,
-                                resize_conditions,
-                                now: chrono::Utc::now(),
-                            },
-                        ));
-                    }
-
-                    // Skip update if status hasn't changed — avoids unnecessary
-                    // resourceVersion bumps that cause CAS conflicts for kubectl replace.
-                    // K8s kubelet uses status manager to diff before writing.
-                    let old_status_json = serde_json::to_value(pod.status.as_ref()).ok();
-                    let new_status_json = serde_json::to_value(new_pod.status.as_ref()).ok();
-                    if old_status_json == new_status_json {
-                        debug!(
-                            "Pod {}/{} status unchanged, skipping update",
-                            namespace, pod_name
-                        );
-                        return Ok(());
-                    }
-
-                    if let Err(e) = self.storage.update_status(&key, &new_pod).await {
-                        // CAS conflict — re-read and retry once
-                        debug!("Pod status update CAS conflict, retrying: {}", e);
-                        if let Ok(mut fresh_pod) = self.storage.get::<Pod>(&key).await {
-                            // observedGeneration MUST track the generation
-                            // of the object we just re-read, not the stale
-                            // value carried in new_pod / persisted earlier.
-                            // A spec update that bumped generation is what
-                            // caused this conflict; stamping the fresh
-                            // generation here is how the kubelet converges
-                            // observedGeneration under rapid parallel
-                            // updates (#1170). Capture before the mut borrow.
-                            let fresh_gen = fresh_pod.metadata.generation;
-                            if let Some(ref mut status) = fresh_pod.status {
-                                status.container_statuses = new_pod
-                                    .status
-                                    .as_ref()
-                                    .and_then(|s| s.container_statuses.clone());
-                                status.conditions =
-                                    new_pod.status.as_ref().and_then(|s| s.conditions.clone());
-                                status.message =
-                                    new_pod.status.as_ref().and_then(|s| s.message.clone());
-                                status.observed_generation = fresh_gen;
-                                if let Some(ref new_status) = new_pod.status {
-                                    if new_status.pod_ip.is_some() {
-                                        status.pod_ip = new_status.pod_ip.clone();
-                                        status.pod_i_ps = new_status.pod_i_ps.clone();
-                                    }
-                                }
-                            }
-                            if let Err(e2) = self.storage.update_status(&key, &fresh_pod).await {
-                                warn!("Failed to update pod status after retry: {}", e2);
-                            }
-                        }
-                    }
                 }
-            }
-            Phase::Running if !is_running => {
-                // Containers have stopped — decide based on restart policy
-                let restart_policy = pod
-                    .spec
-                    .as_ref()
-                    .and_then(|s| s.restart_policy.as_deref())
-                    .unwrap_or("Always");
-
-                let container_statuses = self.get_container_statuses(pod).await.ok();
-                let any_failed = container_statuses
-                    .as_ref()
-                    .map(|statuses| {
-                        statuses.iter().any(|cs| {
-                            matches!(cs.state, Some(ContainerState { terminated: Some(ContainerStateTerminated { exit_code, .. }), .. }) if exit_code != 0)
-                        })
-                    })
-                    .unwrap_or(false);
-
-                // Container-level restartPolicy / restartPolicyRules can restart
-                // a container of an OnFailure or Never pod (`computePodActions`
-                // via `ShouldContainerBeRestarted`), and keep an OnFailure pod
-                // from restarting a container the rules say to leave.
-                let restart_due =
-                    restart_policy != "Always" && self.any_container_should_restart(pod).await;
-                match restart_policy {
-                    _ if restart_due => {
-                        self.reconcile_container_restarts(
-                            namespace,
-                            pod_name,
-                            pod,
-                            &HashSet::new(),
-                        )
-                        .await;
-                    }
-                    "Always" => {
-                        // Restart stopped containers individually, paced by
-                        // per-container CrashLoopBackOff. restartCount is owned
-                        // by the backoff map and advances ONLY on a real restart
-                        // — never per sync observation (which previously inflated
-                        // it to tens of thousands under the sync hot loop).
-                        self.reconcile_container_restarts(
-                            namespace,
-                            pod_name,
-                            pod,
-                            &HashSet::new(),
-                        )
-                        .await;
-                    }
-                    "OnFailure" => {
-                        if any_failed {
-                            // Restart failed containers individually, paced by
-                            // per-container CrashLoopBackOff (restartCount owned
-                            // by the backoff map, advanced only on real restart).
-                            self.reconcile_container_restarts(
-                                namespace,
-                                pod_name,
-                                pod,
-                                &HashSet::new(),
-                            )
-                            .await;
-                        } else {
-                            info!(
-                                "Pod {}/{} completed successfully (restartPolicy=OnFailure)",
-                                namespace, pod_name
-                            );
-                            self.publish_terminal_status(
-                                pod,
-                                TerminalStatus {
-                                    message: Some("Pod completed successfully".to_string()),
-                                    container_statuses: container_statuses.clone(),
-                                    refresh_init_containers: true,
-                                    ..Default::default()
-                                },
-                                Self::fixup_init_container_ready,
-                            )
-                            .await;
-                        }
-                    }
-                    "Never" => {
-                        let terminal_phase = if any_failed {
-                            Phase::Failed
-                        } else {
-                            Phase::Succeeded
-                        };
-                        let message = if any_failed {
-                            "Pod failed".to_string()
-                        } else {
-                            "Pod completed successfully".to_string()
-                        };
-                        info!(
-                            "Pod {}/{} terminated (restartPolicy=Never, phase={:?})",
-                            namespace, pod_name, terminal_phase
-                        );
-                        self.publish_terminal_status(
-                            pod,
-                            TerminalStatus {
-                                phase: terminal_phase,
-                                message: Some(message),
-                                container_statuses: container_statuses.clone(),
-                                refresh_init_containers: true,
-                                ..Default::default()
-                            },
-                            Self::fixup_init_container_ready,
-                        )
-                        .await;
-                    }
-                    _ => {}
-                }
-            }
-            Phase::Succeeded | Phase::Failed => {
-                // Terminal phase is handled by the state machine above
-                // (SyncPod → TerminatingPod → TerminatedPod).
-                // This branch should not be reached for pods in SyncPod state
-                // because needs_terminating transitions them first.
-                debug!(
-                    "Pod {}/{} reached terminal phase handler in SyncPod (should not happen)",
-                    namespace, pod_name
-                );
-            }
-            _ => {
-                debug!(
-                    "Pod {}/{} is in sync (phase: {:?}, running: {})",
-                    namespace, pod_name, current_phase, is_running
-                );
             }
         }
 
+        // For restartPolicy=Always, detect exited containers and restart them.
+        // Track restart counts and set CrashLoopBackOff when appropriate.
+        // Detect exited containers and restart them per restartPolicy,
+        // paced by CrashLoopBackOff. restartCount is owned by the
+        // per-container backoff map (incremented only on an actual
+        // restart), NOT recomputed per sync observation.
+        if !kill_failed {
+            self.reconcile_container_restarts(namespace, pod_name, pod, &HashSet::new())
+                .await;
+        }
+
+        // Start any ephemeral containers that aren't running yet.
+        // Re-read the pod from storage to pick up ephemeral containers added
+        // via PATCH since the last list() call.
+        Box::pin(self.start_ephemeral_containers(pod, kill_failed)).await;
+
+        // Check liveness probes
+        // check_liveness errors when the runtime cannot be queried: no
+        // restart this sync, and the status update branch still runs.
+        // The probers read the published status (`statusManager`); a
+        // static pod's own object carries none.
+        let mut probed = pod.clone();
+        probed.status = load_readiness_pod(&*self.storage, namespace, pod_name, pod)
+            .await
+            .status;
+        let liveness = match kill_failed {
+            true => Ok(Vec::new()),
+            false => self.runtime.check_liveness(&probed).await,
+        };
+        let failures = liveness.unwrap_or_else(|e| {
+            warn!(
+                "Liveness check of pod {}/{} failed: {}",
+                namespace, pod_name, e
+            );
+            Vec::new()
+        });
+        if !failures.is_empty() {
+            self.restart_probe_failed_containers(namespace, pod_name, pod, &failures)
+                .await;
+        }
+        // Resync projected/secret/configmap volumes (data may have changed).
+        // Upstream's SyncPod calls `volumeManager.ReprocessPod`
+        // (`volume_manager.go` `WaitForAttachAndMount`): the populator marks
+        // the pod's volumes `RemountRequired` and the reconciler sets them up
+        // again through the plugin.
+        self.volume_manager
+            .desired_state_of_world_populator
+            .reprocess_pod(&crate::volume_plugins::util::get_unique_pod_name(pod));
+
+        Box::pin(self.publish_running_status(pod)).await?;
+        Ok(())
+    }
+
+    /// Publishes the statuses and readiness of a running pod.
+    async fn publish_running_status(&self, pod: &Pod) -> Result<()> {
+        let pod_name = &pod.metadata.name;
+        let namespace = pod.metadata.namespace.as_deref().unwrap_or("default");
+        // Update container statuses with readiness info.
+        // IMPORTANT: Read the fresh pod from storage so that
+        // restart_count/last_state set during the restart path
+        // above are preserved (the original `pod` variable is stale).
+        let readiness_pod = load_readiness_pod(&*self.storage, namespace, pod_name, pod).await;
+        if let Ok(mut container_statuses) = self.get_container_statuses(&readiness_pod).await {
+            let mut init_container_statuses =
+                self.get_init_container_statuses(&readiness_pod).await;
+            // Gates/sidecars evaluated on `readiness_pod` (re-read
+            // above), NOT the cycle-start `pod`; see
+            // evaluate_pod_readiness (#2384, #2387).
+            let (containers_ready, all_ready) = evaluate_pod_readiness(
+                &readiness_pod,
+                &container_statuses,
+                init_container_statuses.as_deref(),
+            );
+
+            // Check if all containers have terminated (for Never/OnFailure restart policies)
+            let restart_policy = pod
+                .spec
+                .as_ref()
+                .and_then(|s| s.restart_policy.as_deref())
+                .unwrap_or("Always");
+
+            let all_terminated = !container_statuses.is_empty()
+                && container_statuses.iter().all(|cs| {
+                    matches!(
+                        cs.state,
+                        Some(ContainerState {
+                            terminated: Some(ContainerStateTerminated { .. }),
+                            ..
+                        })
+                    )
+                });
+
+            if all_terminated && restart_policy == "Never" {
+                let any_failed = container_statuses.iter().any(|cs| {
+                            matches!(cs.state, Some(ContainerState { terminated: Some(ContainerStateTerminated { exit_code, .. }), .. }) if exit_code != 0)
+                        });
+                let terminal_phase = if any_failed {
+                    Phase::Failed
+                } else {
+                    Phase::Succeeded
+                };
+                let message = if any_failed {
+                    "Pod failed".to_string()
+                } else {
+                    "Pod completed successfully".to_string()
+                };
+
+                // Refresh init container statuses so completed init containers
+                // have ready=true in the final pod status.
+                // K8s ref: pkg/kubelet/prober/prober_manager.go — UpdatePodStatus
+                // Phase/message/statuses go through generateAPIPodStatus
+                // (kubelet_pods.go:1889-2020) and only the incarnation with
+                // the worker's UID is written (status_manager.go:1051-1060).
+                self.publish_terminal_status(
+                    pod,
+                    TerminalStatus {
+                        phase: terminal_phase,
+                        message: Some(message),
+                        container_statuses: Some(container_statuses),
+                        refresh_init_containers: true,
+                        ..Default::default()
+                    },
+                    |status| {
+                        // Update conditions — terminated pod is not Ready
+                        if let Some(ref mut conditions) = status.conditions {
+                            for c in conditions.iter_mut() {
+                                if c.condition_type == "Ready"
+                                    || c.condition_type == "ContainersReady"
+                                {
+                                    c.status = "False".to_string();
+                                    c.reason = Some("PodCompleted".to_string());
+                                }
+                            }
+                        }
+                    },
+                )
+                .await;
+                return Ok(());
+            }
+
+            if all_terminated && restart_policy == "OnFailure" {
+                let any_failed = container_statuses.iter().any(|cs| {
+                            matches!(cs.state, Some(ContainerState { terminated: Some(ContainerStateTerminated { exit_code, .. }), .. }) if exit_code != 0)
+                        });
+
+                // A failed container is restarted on its own by
+                // `reconcile_container_restarts`; tearing the
+                // sandbox down would lose the dead containers.
+                if !any_failed {
+                    // All containers exited 0 — transition to Succeeded
+                    self.publish_terminal_status(
+                        pod,
+                        TerminalStatus {
+                            message: Some("Pod completed successfully".to_string()),
+                            container_statuses: Some(container_statuses),
+                            refresh_init_containers: true,
+                            ..Default::default()
+                        },
+                        |_| {},
+                    )
+                    .await;
+                    return Ok(());
+                }
+            }
+
+            self.surface_crash_loop_back_off(&mut container_statuses, &readiness_pod);
+            if let Some(statuses) = init_container_statuses.as_mut() {
+                self.surface_crash_loop_back_off(statuses, &readiness_pod);
+            }
+
+            // Get pod IP (important for pods started by docker-compose)
+            let (pod_ip, pod_i_ps) = Self::pod_ip_fields(self.pod_ips(pod).await);
+
+            // Re-read pod from storage to get latest resourceVersion
+            // to avoid CAS conflicts when other controllers have
+            // updated the pod since we last read it.
+            let key = build_key("pods", Some(namespace), pod_name);
+            let mut new_pod: Pod = match self.storage.get::<Pod>(&key).await {
+                Ok(p) => p,
+                Err(_) => pod.clone(),
+            };
+            // Update ephemeral container statuses from Docker
+            let ephemeral_container_statuses = self
+                .runtime
+                .get_ephemeral_container_statuses(&new_pod)
+                .await;
+
+            // generateAPIPodStatus (kubelet_pods.go:1889): build
+            // the per-sync readiness status through the generator
+            // over the re-read pod.
+            if new_pod.status.is_some() {
+                // `determinePodResizeStatus(pod, podIsTerminal)`
+                // (kubelet_pods.go:1875, :1965): a Running pod
+                // is not terminal.
+                let resize_conditions = self
+                    .resize
+                    .resize_conditions_for_status(&new_pod.metadata.uid, false);
+                new_pod.status = Some(Self::running_branch_api_status(
+                    &new_pod,
+                    RunningBranchInput {
+                        container_statuses,
+                        init_container_statuses,
+                        ephemeral_container_statuses,
+                        containers_ready,
+                        all_ready,
+                        pod_ip,
+                        pod_ips: pod_i_ps,
+                        resize_conditions,
+                        now: chrono::Utc::now(),
+                    },
+                ));
+            }
+
+            // Skip update if status hasn't changed — avoids unnecessary
+            // resourceVersion bumps that cause CAS conflicts for kubectl replace.
+            // K8s kubelet uses status manager to diff before writing.
+            let old_status_json = serde_json::to_value(pod.status.as_ref()).ok();
+            let new_status_json = serde_json::to_value(new_pod.status.as_ref()).ok();
+            if old_status_json == new_status_json {
+                debug!(
+                    "Pod {}/{} status unchanged, skipping update",
+                    namespace, pod_name
+                );
+                return Ok(());
+            }
+
+            if let Err(e) = self.storage.update_status(&key, &new_pod).await {
+                // CAS conflict — re-read and retry once
+                debug!("Pod status update CAS conflict, retrying: {}", e);
+                if let Ok(mut fresh_pod) = self.storage.get::<Pod>(&key).await {
+                    // observedGeneration MUST track the generation
+                    // of the object we just re-read, not the stale
+                    // value carried in new_pod / persisted earlier.
+                    // A spec update that bumped generation is what
+                    // caused this conflict; stamping the fresh
+                    // generation here is how the kubelet converges
+                    // observedGeneration under rapid parallel
+                    // updates (#1170). Capture before the mut borrow.
+                    let fresh_gen = fresh_pod.metadata.generation;
+                    if let Some(ref mut status) = fresh_pod.status {
+                        status.container_statuses = new_pod
+                            .status
+                            .as_ref()
+                            .and_then(|s| s.container_statuses.clone());
+                        status.conditions =
+                            new_pod.status.as_ref().and_then(|s| s.conditions.clone());
+                        status.message = new_pod.status.as_ref().and_then(|s| s.message.clone());
+                        status.observed_generation = fresh_gen;
+                        if let Some(ref new_status) = new_pod.status {
+                            if new_status.pod_ip.is_some() {
+                                status.pod_ip = new_status.pod_ip.clone();
+                                status.pod_i_ps = new_status.pod_i_ps.clone();
+                            }
+                        }
+                    }
+                    if let Err(e2) = self.storage.update_status(&key, &fresh_pod).await {
+                        warn!("Failed to update pod status after retry: {}", e2);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Starts the ephemeral containers that do not exist yet.
+    async fn start_ephemeral_containers(&self, pod: &Pod, kill_failed: bool) {
+        let pod_name = &pod.metadata.name;
+        let namespace = pod.metadata.namespace.as_deref().unwrap_or("default");
+        let key = build_key("pods", Some(namespace), pod_name);
+        let ec_pod: Pod = match self.storage.get(&key).await {
+            Ok(p) => p,
+            _ => pod.clone(),
+        };
+        if let Some(spec) = ec_pod.spec.as_ref().filter(|_| !kill_failed) {
+            if let Some(ecs) = &spec.ephemeral_containers {
+                let mut started_any = false;
+                for ec in ecs {
+                    // Ephemeral containers are one-shot — never restart them.
+                    // Skip if the container already exists in any state (running,
+                    // exited, created). Only start truly new ephemeral containers.
+                    if self
+                        .runtime
+                        .container_exists(&ec_pod.metadata.uid, &ec.name)
+                        .await
+                    {
+                        continue;
+                    }
+                    info!(
+                        "Starting ephemeral container {} for pod {}/{}",
+                        ec.name, namespace, pod_name
+                    );
+                    // Convert EphemeralContainer to Container for start_container
+                    let container = kubernetes_rs_common::resources::Container {
+                        name: ec.name.clone(),
+                        image: ec.image.clone(),
+                        command: ec.command.clone(),
+                        args: ec.args.clone(),
+                        env: ec.env.clone(),
+                        volume_mounts: ec.volume_mounts.clone(),
+                        resources: ec.resources.clone(),
+                        image_pull_policy: ec.image_pull_policy.clone(),
+                        security_context: ec.security_context.clone(),
+                        stdin: ec.stdin,
+                        tty: ec.tty,
+                        working_dir: ec.working_dir.clone(),
+                        ports: None,
+                        env_from: None,
+                        liveness_probe: None,
+                        readiness_probe: None,
+                        startup_probe: None,
+                        lifecycle: None,
+                        termination_message_path: ec.termination_message_path.clone(),
+                        termination_message_policy: ec.termination_message_policy.clone(),
+                        stdin_once: ec.stdin_once,
+                        restart_policy: None,
+                        resize_policy: None,
+                        volume_devices: None,
+                        ..Default::default()
+                    };
+                    let volume_paths = self
+                        .runtime
+                        .create_pod_volumes(&ec_pod)
+                        .await
+                        .unwrap_or_default();
+                    if let Err(e) = self
+                        .runtime
+                        .start_container(&ec_pod, &container, &volume_paths, None, None, None)
+                        .await
+                    {
+                        warn!("Failed to start ephemeral container {}: {}", ec.name, e);
+                    } else {
+                        started_any = true;
+                    }
+                }
+                // Update ephemeral container statuses after starting new ones
+                if started_any {
+                    if let Ok(mut p) = self.storage.get::<Pod>(&key).await {
+                        let ec_statuses = self.runtime.get_ephemeral_container_statuses(&p).await;
+                        if let Some(ref mut status) = p.status {
+                            status.ephemeral_container_statuses = ec_statuses;
+                        }
+                        let _ = self.storage.update_status(&key, &p).await;
+                    }
+                }
+            }
+        }
+    }
+
+    /// `sync_pod` for a `Running` pod whose containers have stopped.
+    async fn sync_stopped_pod(&self, pod: &Pod) -> Result<()> {
+        let pod_name = &pod.metadata.name;
+        let namespace = pod.metadata.namespace.as_deref().unwrap_or("default");
+        // Containers have stopped — decide based on restart policy
+        let restart_policy = pod
+            .spec
+            .as_ref()
+            .and_then(|s| s.restart_policy.as_deref())
+            .unwrap_or("Always");
+
+        let container_statuses = self.get_container_statuses(pod).await.ok();
+        let any_failed = container_statuses
+            .as_ref()
+            .map(|statuses| {
+                statuses.iter().any(|cs| {
+                    matches!(cs.state, Some(ContainerState { terminated: Some(ContainerStateTerminated { exit_code, .. }), .. }) if exit_code != 0)
+                })
+            })
+            .unwrap_or(false);
+
+        // Container-level restartPolicy / restartPolicyRules can restart
+        // a container of an OnFailure or Never pod (`computePodActions`
+        // via `ShouldContainerBeRestarted`), and keep an OnFailure pod
+        // from restarting a container the rules say to leave.
+        let restart_due =
+            restart_policy != "Always" && self.any_container_should_restart(pod).await;
+        match restart_policy {
+            _ if restart_due => {
+                self.reconcile_container_restarts(namespace, pod_name, pod, &HashSet::new())
+                    .await;
+            }
+            "Always" => {
+                // Restart stopped containers individually, paced by
+                // per-container CrashLoopBackOff. restartCount is owned
+                // by the backoff map and advances ONLY on a real restart
+                // — never per sync observation (which previously inflated
+                // it to tens of thousands under the sync hot loop).
+                self.reconcile_container_restarts(namespace, pod_name, pod, &HashSet::new())
+                    .await;
+            }
+            "OnFailure" => {
+                if any_failed {
+                    // Restart failed containers individually, paced by
+                    // per-container CrashLoopBackOff (restartCount owned
+                    // by the backoff map, advanced only on real restart).
+                    self.reconcile_container_restarts(namespace, pod_name, pod, &HashSet::new())
+                        .await;
+                } else {
+                    info!(
+                        "Pod {}/{} completed successfully (restartPolicy=OnFailure)",
+                        namespace, pod_name
+                    );
+                    self.publish_terminal_status(
+                        pod,
+                        TerminalStatus {
+                            message: Some("Pod completed successfully".to_string()),
+                            container_statuses: container_statuses.clone(),
+                            refresh_init_containers: true,
+                            ..Default::default()
+                        },
+                        Self::fixup_init_container_ready,
+                    )
+                    .await;
+                }
+            }
+            "Never" => {
+                let terminal_phase = if any_failed {
+                    Phase::Failed
+                } else {
+                    Phase::Succeeded
+                };
+                let message = if any_failed {
+                    "Pod failed".to_string()
+                } else {
+                    "Pod completed successfully".to_string()
+                };
+                info!(
+                    "Pod {}/{} terminated (restartPolicy=Never, phase={:?})",
+                    namespace, pod_name, terminal_phase
+                );
+                self.publish_terminal_status(
+                    pod,
+                    TerminalStatus {
+                        phase: terminal_phase,
+                        message: Some(message),
+                        container_statuses: container_statuses.clone(),
+                        refresh_init_containers: true,
+                        ..Default::default()
+                    },
+                    Self::fixup_init_container_ready,
+                )
+                .await;
+            }
+            _ => {}
+        }
         Ok(())
     }
 

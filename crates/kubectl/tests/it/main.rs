@@ -60,6 +60,7 @@ mod config_set;
 mod config_set_credentials;
 mod config_set_properties;
 mod config_view;
+mod convert_kustomize;
 mod cp_file_spec;
 mod create_edit;
 mod create_filename;

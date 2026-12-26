@@ -1,16 +1,18 @@
 //! Port of `pkg/kubelet/cm/devicemanager/pod_devices.go`: the table of devices
 //! allocated per pod UID -> container name -> resource name, plus its
 //! conversion to and from checkpoint entries.
-//!
-//! Not ported yet: `getContainerDevices` and `ResourceDeviceInstances`.
 
 use super::checkpoint::{DevicesPerNuma, PodDevicesEntry};
-use super::pluginapi::ContainerAllocateResponse;
+use super::pluginapi::{ContainerAllocateResponse, Device, NumaNode, TopologyInfo};
 use crate::cri_runtime::container_resources::DeviceRunContainerOptions;
 use kubernetes_rs_cri::v1;
 use prost::Message;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::RwLock;
+
+/// `nodeWithoutTopology` (`manager.go`): the NUMA key of a device whose
+/// plugin reports no topology.
+const NODE_WITHOUT_TOPOLOGY: i64 = -1;
 
 /// `deviceAllocateInfo`.
 #[derive(Debug, Clone)]
@@ -25,6 +27,10 @@ struct DeviceAllocateInfo {
 type ResourceAllocateInfo = HashMap<String, DeviceAllocateInfo>;
 /// `containerDevices`, keyed by container name.
 type ContainerDevices = HashMap<String, ResourceAllocateInfo>;
+
+/// `ResourceDeviceInstances` (`types.go`): resource name -> device ID ->
+/// plugin device data.
+pub type ResourceDeviceInstances = BTreeMap<String, BTreeMap<String, Device>>;
 
 /// `podDevices`: guarded by its own `RwLock`; keyed by pod UID.
 #[derive(Debug, Default)]
@@ -113,6 +119,43 @@ impl PodDevices {
             .get(cont_name)?
             .get(resource)
             .map(|d| d.device_ids.devices())
+    }
+
+    /// `getContainerDevices`: the container's devices with the NUMA nodes
+    /// they were allocated on. Only the ID's topology is meaningful.
+    pub fn get_container_devices(&self, pod_uid: &str, cont_name: &str) -> ResourceDeviceInstances {
+        let devs = self.devs.read().unwrap();
+        let mut ret = ResourceDeviceInstances::new();
+        let Some(resources) = devs.get(pod_uid).and_then(|c| c.get(cont_name)) else {
+            return ret;
+        };
+        for (resource, info) in resources {
+            let Some(numa_nodes) = info.device_ids.0.as_ref().filter(|m| !m.is_empty()) else {
+                continue;
+            };
+            let mut instances: BTreeMap<String, Device> = BTreeMap::new();
+            for (&numa, ids) in numa_nodes {
+                for id in ids.iter().flatten() {
+                    let topology = (numa != NODE_WITHOUT_TOPOLOGY).then(|| {
+                        let mut nodes = vec![NumaNode { id: numa }];
+                        if let Some(seen) = instances.get(id).and_then(|d| d.topology.as_ref()) {
+                            nodes.extend(seen.nodes.iter().cloned());
+                        }
+                        TopologyInfo { nodes }
+                    });
+                    // ID and Health are not relevant here.
+                    instances.insert(
+                        id.clone(),
+                        Device {
+                            topology,
+                            ..Default::default()
+                        },
+                    );
+                }
+            }
+            ret.insert(resource.clone(), instances);
+        }
+        ret
     }
 
     /// `addContainerAllocatedResources`: unions the container's devices into
@@ -340,6 +383,43 @@ mod tests {
 
     fn numa() -> DevicesPerNuma {
         DevicesPerNuma::from([(0, vec!["dev1".into()]), (1, vec!["dev1".into()])])
+    }
+
+    // TestGetContainerDevices
+    #[test]
+    fn get_container_devices() {
+        let pd = PodDevices::new();
+        pd.insert(
+            "pod1",
+            "con1",
+            "domain1.com/resource1",
+            numa(),
+            Some(resp()),
+        );
+        pd.insert(
+            "pod1",
+            "con1",
+            "domain1.com/resource2",
+            DevicesPerNuma::from([(-1, vec!["dev2".into()])]),
+            Some(resp()),
+        );
+
+        let got = pd.get_container_devices("pod1", "con1");
+        let nodes: Vec<i64> = got["domain1.com/resource1"]["dev1"]
+            .topology
+            .as_ref()
+            .unwrap()
+            .nodes
+            .iter()
+            .map(|n| n.id)
+            .collect();
+        // One entry per NUMA node the device was allocated on.
+        assert_eq!(nodes.len(), 2);
+        assert!(nodes.contains(&0) && nodes.contains(&1));
+        // `nodeWithoutTopology`.
+        assert!(got["domain1.com/resource2"]["dev2"].topology.is_none());
+        assert!(pd.get_container_devices("pod1", "other").is_empty());
+        assert!(pd.get_container_devices("other", "con1").is_empty());
     }
 
     // TestGetPodAndContainerForDevice

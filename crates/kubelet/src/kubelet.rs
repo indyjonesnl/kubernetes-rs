@@ -945,7 +945,7 @@ pub struct Kubelet {
     /// command gave the kubelet one.
     devices: std::sync::OnceLock<devices::Devices>,
     /// UIDs `rejectPod` turned down: a rejected pod is not admitted again.
-    rejected_pods: std::sync::Mutex<std::collections::HashSet<String>>,
+    rejected_pods: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
     /// One admission at a time (`HandlePodAdditions`).
     admission_lock: tokio::sync::Mutex<()>,
     admission_metrics: crate::admission_metrics::AdmissionMetrics,
@@ -4156,6 +4156,7 @@ impl Kubelet {
         // for every change the list above and the pod watch fed the cache.
         let delta = self.pod_cache.take_delta();
         for removed in &delta.removed {
+            self.forget_device_pod(&removed.metadata.uid);
             // A removal the watch missed.
             self.grace_periods
                 .request_termination(&removed.metadata.uid);

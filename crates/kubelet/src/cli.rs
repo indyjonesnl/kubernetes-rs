@@ -1729,6 +1729,7 @@ pub async fn run_cli() -> Result<()> {
 
     // `Kubelet::run` starts it.
     let device_manager = kubelet.create_device_manager()?;
+    let pod_resources_devices = device_manager.clone();
 
     // Plugin manager (`pkg/kubelet/pluginmanager`): watch
     // `<root>/plugins_registry` for CSI node-driver-registrar sockets and run
@@ -1912,9 +1913,9 @@ pub async fn run_cli() -> Result<()> {
 
     // `go k.ListenAndServePodResources(ctx)` (`cmd/kubelet/app/server.go:1273`,
     // `Kubelet.ListenAndServePodResources`, `kubelet.go:3206`). The pods come
-    // from the kubelet's pod manager; the device, CPU, memory and DRA
-    // providers (upstream: the container manager) are the empty ones until
-    // that manager is ported. As upstream (`os.Exit(1)`), failing to create the
+    // from the kubelet's pod manager and the devices from the device manager;
+    // the CPU, memory and DRA providers (upstream: the container manager) are
+    // the empty ones until those managers are ported. As upstream (`os.Exit(1)`), failing to create the
     // listener or to serve exits the kubelet.
     {
         use crate::podresources::{
@@ -1933,7 +1934,7 @@ pub async fn run_cli() -> Result<()> {
                 node_name: kubelet.node_name.clone(),
                 pod_states: kubelet.pod_states.clone(),
             }),
-            devices: empty.clone(),
+            devices: pod_resources_devices,
             cpus: empty.clone(),
             memory: empty.clone(),
             dynamic_resources: empty,

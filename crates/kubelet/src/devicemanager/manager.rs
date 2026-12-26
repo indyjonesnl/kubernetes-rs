@@ -19,7 +19,7 @@ use tokio::sync::mpsc;
 use super::endpoint::{Endpoint, EndpointImpl};
 use super::plugin::{ClientHandler, DevicePlugin, PluginError};
 use super::pluginapi::{Device, DevicePluginOptions, Empty, ListAndWatchResponse, HEALTHY};
-use super::pod_devices::PodDevices;
+use super::pod_devices::{PodDevices, ResourceDeviceInstances};
 use super::server::{RegistrationHandler, Server, ServerError};
 
 mod allocate;
@@ -289,6 +289,13 @@ impl Manager {
         result.removed = removed.into_iter().collect();
         result.removed.sort();
         result
+    }
+
+    /// `GetDevices`: the devices used by the container.
+    pub fn get_devices(&self, pod_uid: &str, container_name: &str) -> ResourceDeviceInstances {
+        self.state
+            .pod_devices
+            .get_container_devices(pod_uid, container_name)
     }
 
     /// `GetAllocatableDevices`: the healthy devices by resource and ID.

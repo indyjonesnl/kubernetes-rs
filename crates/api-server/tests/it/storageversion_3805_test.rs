@@ -9,6 +9,7 @@
 //! by default).
 
 use axum::http::StatusCode;
+use kubernetes_rs_api_server::upstream_flags::apply_runtime_config;
 use kubernetes_rs_common::feature_gates::{with_feature, Feature};
 use kubernetes_rs_test_support::harness::TestApiServer;
 use serde_json::{json, Value};
@@ -172,4 +173,148 @@ async fn status_apply_does_not_own_spec_or_metadata() {
     assert!(o.get("f:status").is_some(), "{out}");
     assert!(o.get("f:spec").is_none(), "{out}");
     assert!(o.get("f:metadata").is_none(), "{out}");
+}
+
+const GROUP: &str = "/apis/internal.apiserver.k8s.io";
+
+fn named<'a>(list: &'a Value, name: &str) -> Option<&'a Value> {
+    list.as_array()?.iter().find(|e| e["name"] == name)
+}
+
+/// `GET /apis` as the aggregated discovery document.
+async fn aggregated(api: &TestApiServer) -> Value {
+    let accept = "application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList";
+    let (code, _, _, out) = api
+        .send_with_headers("GET", "/apis", &[("accept", accept)], None)
+        .await;
+    assert_eq!(code, StatusCode::OK, "{out}");
+    out
+}
+
+fn aggregated_group(list: &Value) -> Option<&Value> {
+    list["items"]
+        .as_array()?
+        .iter()
+        .find(|g| g["metadata"]["name"] == "internal.apiserver.k8s.io")
+}
+
+/// A group whose storage map is empty is not installed
+/// (rest/storage_apiserver.go), so it is in no discovery document.
+#[tokio::test]
+#[serial_test::serial]
+async fn not_discoverable_while_the_gate_is_off() {
+    let _g = with_feature(Feature::StorageVersionAPI, false);
+    let api = TestApiServer::new();
+    let (_, groups) = api.get("/apis").await;
+    assert!(named(&groups["groups"], "internal.apiserver.k8s.io").is_none());
+    let (code, _) = api.get(GROUP).await;
+    assert_eq!(code, StatusCode::NOT_FOUND);
+    let (code, _) = api.get(&format!("{GROUP}/v1alpha1")).await;
+    assert_eq!(code, StatusCode::NOT_FOUND);
+    assert!(aggregated_group(&aggregated(&api).await).is_none());
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn discoverable_while_the_gate_is_on() {
+    let _g = with_feature(Feature::StorageVersionAPI, true);
+    let api = TestApiServer::new();
+    let version = json!({"groupVersion": "internal.apiserver.k8s.io/v1alpha1",
+                         "version": "v1alpha1"});
+
+    let (_, groups) = api.get("/apis").await;
+    let group = named(&groups["groups"], "internal.apiserver.k8s.io").expect("group in /apis");
+    assert_eq!(group["preferredVersion"], version);
+    let (code, group) = api.get(GROUP).await;
+    assert_eq!(code, StatusCode::OK, "{group}");
+    assert_eq!(group["versions"], json!([version]));
+
+    let (code, list) = api.get(&format!("{GROUP}/v1alpha1")).await;
+    assert_eq!(code, StatusCode::OK, "{list}");
+    let main = named(&list["resources"], "storageversions").expect("storageversions");
+    assert_eq!(main["kind"], "StorageVersion");
+    assert_eq!(main["singularName"], "storageversion");
+    assert_eq!(main["namespaced"], false);
+    assert_eq!(
+        main["verbs"],
+        json!([
+            "create",
+            "delete",
+            "deletecollection",
+            "get",
+            "list",
+            "patch",
+            "update",
+            "watch"
+        ])
+    );
+    let status = named(&list["resources"], "storageversions/status").expect("status");
+    assert_eq!(status["verbs"], json!(["get", "patch", "update"]));
+
+    let aggregated = aggregated(&api).await;
+    let group = aggregated_group(&aggregated).expect("group in aggregated discovery");
+    assert_eq!(group["versions"][0]["version"], "v1alpha1", "{group}");
+    let resource = &group["versions"][0]["resources"][0];
+    assert_eq!(resource["resource"], "storageversions", "{group}");
+    assert_eq!(resource["scope"], "Cluster", "{group}");
+}
+
+/// With `DefaultAPIResourceConfigSource` installed, as at server start, the
+/// gate alone is not enough: the alpha version also needs `--runtime-config`.
+/// No discovery document may advertise a version whose paths are 404.
+#[tokio::test]
+#[serial_test::serial]
+async fn discovery_follows_runtime_config() {
+    let _g = with_feature(Feature::StorageVersionAPI, true);
+    let api = TestApiServer::new();
+    for (flags, served) in [
+        (vec![], false),
+        (vec!["internal.apiserver.k8s.io/v1alpha1=true"], true),
+        (
+            vec!["internal.apiserver.k8s.io/v1alpha1/storageversions=true"],
+            true,
+        ),
+        (vec!["api/alpha=true"], true),
+        (vec!["internal.apiserver.k8s.io/v1alpha1=false"], false),
+        // Its only resource disabled: upstream's storage map is empty, so the
+        // version is not installed.
+        (
+            vec![
+                "internal.apiserver.k8s.io/v1alpha1=true",
+                "internal.apiserver.k8s.io/v1alpha1/storageversions=false",
+            ],
+            false,
+        ),
+    ] {
+        let flags: Vec<String> = flags.into_iter().map(String::from).collect();
+        apply_runtime_config(&flags).unwrap();
+        let expected = if served {
+            StatusCode::OK
+        } else {
+            StatusCode::NOT_FOUND
+        };
+
+        let (_, groups) = api.get("/apis").await;
+        let listed = named(&groups["groups"], "internal.apiserver.k8s.io").is_some();
+        assert_eq!(listed, served, "/apis with {flags:?}");
+        for path in [
+            GROUP.to_string(),
+            // The per-version resource list, which `router::runtime_config_gate`
+            // answers before its handler.
+            format!("{GROUP}/v1alpha1"),
+            format!("{GROUP}/v1alpha1/"),
+            SV.to_string(),
+        ] {
+            let (code, out) = api.get(&path).await;
+            assert_eq!(code, expected, "{path} with {flags:?}: {out}");
+        }
+        let aggregated = aggregated(&api).await;
+        assert_eq!(
+            aggregated_group(&aggregated).is_some(),
+            served,
+            "aggregated discovery with {flags:?}"
+        );
+    }
+    // The runtime config is process-wide.
+    kubernetes_rs_discovery::set_runtime_config(None);
 }

@@ -9,11 +9,10 @@
 //! is enabled (`pkg/registry/apiserverinternal/rest/storage.go`
 //! `v1alpha1Storage`), a group-version that is in
 //! `alphaAPIGroupVersionsDisabledByDefault`
-//! (`pkg/controlplane/instance.go:487-497`). kubernetes-rs has no
-//! `--runtime-config`, so the `StorageVersionAPI` gate (alpha, off in v1.35,
-//! `pkg/features/kube_features.go:2084`) stands in for it, as
-//! `DRADeviceTaintRules` does for `resource.k8s.io/v1alpha3`; with it off every
-//! verb is a 404.
+//! (`pkg/controlplane/instance.go:487-497`), so it needs `--runtime-config`
+//! (the api-server's runtime-config gate). kubernetes-rs also requires the
+//! `StorageVersionAPI` gate (alpha, off in v1.35,
+//! `pkg/features/kube_features.go:2084`); with either off every verb is a 404.
 
 use crate::registry::apiserverinternal::storageversion;
 use axum::{

@@ -826,6 +826,20 @@ pub async fn get_api_groups(
         });
     }
 
+    // The alpha version also needs `--runtime-config`, which
+    // `get_api_group_names` applies along with the gate.
+    if get_api_group_names().contains(&("internal.apiserver.k8s.io", "v1alpha1")) {
+        let version = GroupVersionForDiscovery {
+            group_version: "internal.apiserver.k8s.io/v1alpha1".to_string(),
+            version: "v1alpha1".to_string(),
+        };
+        groups.push(APIGroup {
+            name: "internal.apiserver.k8s.io".to_string(),
+            versions: vec![version.clone()],
+            preferred_version: version,
+        });
+    }
+
     // certificates.k8s.io/v1beta1 is served under the ClusterTrustBundle gate.
     if group_v1beta1_served("certificates.k8s.io") {
         if let Some(group) = groups.iter_mut().find(|g| g.name == "certificates.k8s.io") {
@@ -1204,6 +1218,19 @@ fn group_v1alpha3_served(group: &str) -> bool {
         "resource.k8s.io" => resource_v1alpha3_served(),
         _ => false,
     }
+}
+
+/// The gate half of serving `internal.apiserver.k8s.io/v1alpha1`: its only
+/// resource, `storageversions` (+ `/status`), is installed under the
+/// `StorageVersionAPI` gate. Upstream also needs the alpha version enabled
+/// through `--runtime-config` (`v1alpha1Storage`, `ResourceEnabled`,
+/// pkg/registry/apiserverinternal/rest/storage.go), which
+/// [`get_api_group_names`] applies; it cannot be checked here, as
+/// [`config_serves_version`] reads the resource list this guards.
+fn internal_apiserver_v1alpha1_gate() -> bool {
+    kubernetes_rs_common::feature_gates::enabled(
+        kubernetes_rs_common::feature_gates::Feature::StorageVersionAPI,
+    )
 }
 
 /// Whether `storagemigration.k8s.io/v1beta1` is served: its only resource,
@@ -1760,6 +1787,9 @@ fn raw_api_group_names() -> Vec<(&'static str, &'static str)> {
     // storage and upstream drops the whole group.
     if storagemigration_v1beta1_served() {
         groups.push(("storagemigration.k8s.io", "v1beta1"));
+    }
+    if internal_apiserver_v1alpha1_gate() {
+        groups.push(("internal.apiserver.k8s.io", "v1alpha1"));
     }
     groups
 }
@@ -2763,6 +2793,20 @@ fn get_aggregated_resources_for_group_unfiltered(
                 vec![sub("status", "StorageVersionMigration", status_verbs)],
             )]
         }
+        // pkg/registry/apiserverinternal/rest/storage.go `v1alpha1Storage`.
+        "internal.apiserver.k8s.io" => {
+            if !internal_apiserver_v1alpha1_gate() {
+                return Vec::new();
+            }
+            vec![res(
+                "storageversions",
+                "storageversion",
+                "StorageVersion",
+                false,
+                all_verbs,
+                vec![sub("status", "StorageVersion", status_verbs)],
+            )]
+        }
         "events.k8s.io" => vec![res_with_short(
             "events",
             "event",
@@ -3446,6 +3490,67 @@ pub async fn get_storagemigration_v1beta1_resources() -> Response {
         api_version: "v1".to_string(),
         group_version: "storagemigration.k8s.io/v1beta1".to_string(),
         resources,
+    };
+    (
+        StatusCode::OK,
+        Json(resource_list.with_storage_version_hashes()),
+    )
+        .into_response()
+}
+
+/// GET /apis/internal.apiserver.k8s.io/v1alpha1
+/// Returns `storageversions` and `storageversions/status` (404 while the
+/// `StorageVersionAPI` gate is off). While `--runtime-config` disables the
+/// version, the api-server's `runtime_config_gate` answers 404 before this
+/// handler, as for every other version's resource list.
+pub async fn get_internal_apiserver_v1alpha1_resources() -> Response {
+    if !internal_apiserver_v1alpha1_gate() {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({
+                "kind": "Status",
+                "apiVersion": "v1",
+                "status": "Failure",
+                "message": "the server could not find the requested resource",
+                "reason": "NotFound",
+                "code": 404
+            })),
+        )
+            .into_response();
+    }
+    let resource = |name: &str, singular: &str, verbs: &[&str]| APIResource {
+        name: name.to_string(),
+        singular_name: singular.to_string(),
+        namespaced: false,
+        kind: "StorageVersion".to_string(),
+        verbs: verbs.iter().map(|v| v.to_string()).collect(),
+        short_names: None,
+        categories: None,
+        storage_version_hash: None,
+        group: None,
+        version: None,
+    };
+    let resource_list = APIResourceList {
+        kind: "APIResourceList".to_string(),
+        api_version: "v1".to_string(),
+        group_version: "internal.apiserver.k8s.io/v1alpha1".to_string(),
+        resources: vec![
+            resource(
+                "storageversions",
+                "storageversion",
+                &[
+                    "create",
+                    "delete",
+                    "deletecollection",
+                    "get",
+                    "list",
+                    "patch",
+                    "update",
+                    "watch",
+                ],
+            ),
+            resource("storageversions/status", "", &["get", "patch", "update"]),
+        ],
     };
     (
         StatusCode::OK,

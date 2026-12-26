@@ -485,7 +485,7 @@ mod tests {
 
     #[test]
     fn test_build_deployment_basic() {
-        let result = build_deployment("nginx", "default", "nginx:1.25", 3, None);
+        let result = build_deployment("nginx", "default", &["nginx:1.25".into()], &[], 3, None);
         assert_eq!(result["apiVersion"], "apps/v1");
         assert_eq!(result["kind"], "Deployment");
         assert_eq!(result["metadata"]["name"], "nginx");
@@ -499,7 +499,7 @@ mod tests {
 
     #[test]
     fn test_build_deployment_with_port() {
-        let result = build_deployment("web", "prod", "nginx:latest", 2, Some(80));
+        let result = build_deployment("web", "prod", &["nginx:latest".into()], &[], 2, Some(80));
         let container = &result["spec"]["template"]["spec"]["containers"][0];
         assert_eq!(container["ports"][0]["containerPort"], 80);
         assert_eq!(result["spec"]["selector"]["matchLabels"]["app"], "web");

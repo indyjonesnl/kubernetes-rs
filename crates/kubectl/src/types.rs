@@ -276,15 +276,18 @@ pub enum CreateCommands {
     Deployment {
         /// Name of the Deployment
         name: String,
-        /// Container image
-        #[arg(long)]
-        image: String,
+        /// Image names to run, one container each
+        #[arg(long, required = true, value_delimiter = ',')]
+        image: Vec<String>,
         /// Number of replicas
         #[arg(long, short = 'r', default_value = "1")]
         replicas: i32,
         /// Container port to expose
-        #[arg(long)]
+        #[arg(long, allow_negative_numbers = true)]
         port: Option<i32>,
+        /// Command to run
+        #[arg(last = true)]
+        command: Vec<String>,
         /// Namespace
         #[arg(short = 'n', long)]
         namespace: Option<String>,

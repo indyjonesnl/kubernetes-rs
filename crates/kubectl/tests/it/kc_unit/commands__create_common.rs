@@ -62,7 +62,7 @@ mod tests {
 
     #[test]
     fn create_common_save_config_annotation() {
-        let mut o = build_deployment("web", "default", "nginx", 1, None);
+        let mut o = build_deployment("web", "default", &["nginx".into()], &[], 1, None);
         create_or_update_annotation(false, &mut o);
         assert!(o.pointer("/metadata/annotations").is_none());
 
@@ -87,7 +87,7 @@ mod tests {
 
     #[test]
     fn create_common_print_name_and_default() {
-        let dep = build_deployment("web", "default", "nginx", 1, None);
+        let dep = build_deployment("web", "default", &["nginx".into()], &[], 1, None);
         assert_eq!(
             print_obj(&dep, "", DryRunStrategy::None).unwrap(),
             "deployment.apps/web created\n"
@@ -115,7 +115,7 @@ mod tests {
 
     #[test]
     fn create_common_print_json_yaml_omits_managed_fields() {
-        let mut dep = build_deployment("web", "default", "nginx", 2, Some(80));
+        let mut dep = build_deployment("web", "default", &["nginx".into()], &[], 2, Some(80));
         dep["metadata"]["managedFields"] = json!([{"manager": "x"}]);
         let y = print_obj(&dep, "yaml", DryRunStrategy::Client).unwrap();
         assert!(
@@ -132,7 +132,7 @@ mod tests {
 
     #[test]
     fn create_common_print_rejects_bad_input() {
-        let dep = build_deployment("web", "default", "nginx", 1, None);
+        let dep = build_deployment("web", "default", &["nginx".into()], &[], 1, None);
         assert!(print_obj(&dep, "jsonpath", DryRunStrategy::None).is_err());
         let e = print_obj(
             &json!({"metadata": {"name": "x"}}),

@@ -130,11 +130,14 @@ pub struct AuthInfo {
     pub password: String,
     /// `AuthInfo.Exec`: the client.authentication.k8s.io credential plugin.
     pub exec: Option<kubernetes_rs_client::exec_auth::ExecConfig>,
-    /// `AuthInfo.AuthProvider`: the legacy provider block. Not supported, but
-    /// `validateAuthInfo` rejects it together with `exec`, so it is kept to
-    /// detect that (clientcmd/validation.go:309-311).
+    /// `AuthInfo.AuthProvider`: the legacy provider block.
     #[serde(rename = "auth-provider")]
     pub auth_provider: Option<serde_yaml::Value>,
+    /// `AuthInfo.LocationOfOrigin` and the entry's name, for
+    /// `PersisterForUser` (clientcmd/config.go:355). Empty when not loaded
+    /// from a file.
+    #[serde(skip)]
+    pub origin: Option<(PathBuf, String)>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, PartialEq)]
@@ -231,6 +234,7 @@ pub fn load_from_file(path: &Path) -> std::io::Result<Config> {
                 e.interactive_mode = "IfAvailable".into();
             }
         }
+        n.user.origin = Some((path.to_path_buf(), n.name.clone()));
         c.auth_infos.insert(n.name, n.user);
     }
     for n in raw.contexts {
@@ -669,12 +673,15 @@ pub fn build_api_client(
     }
     // clientcmd validation (validation.go:308-335, run by ClientConfig) precedes
     // transport construction, where `rest.GetAuthProvider` (rest/plugin.go:79)
-    // fails: client-go 1.35 registers no in-tree providers (gcp/azure/oidc
-    // were removed), so any `auth-provider` ends in this error.
-    if let Some(p) = &a.auth_provider {
-        let name = p.get("name").and_then(|n| n.as_str()).unwrap_or_default();
-        return Err(format!("no Auth Provider found for name {name:?}"));
-    }
+    // builds the provider. Its wrapper is inside the bearer and basic ones and
+    // leaves a request that has an `Authorization` header alone
+    // (oidc.go:197-199), so explicit credentials win.
+    let provider = a
+        .auth_provider
+        .as_ref()
+        .map(|p| auth_provider(&server, p, a.origin.clone()))
+        .transpose()?
+        .filter(|_| token.is_none() && a.token_file.is_empty() && a.username.is_empty());
     let mut client = kubernetes_rs_client::http::ApiClient::with_transport_options(
         &server,
         c.insecure_skip_tls_verify,
@@ -711,6 +718,9 @@ pub fn build_api_client(
     client = client
         .with_request_timeout(r.timeout.unwrap_or_default())
         .map_err(|e| format!("{e:#}"))?;
+    if let Some(provider) = provider {
+        client = client.with_async_token_source(provider);
+    }
     if let Some(exec) = &a.exec {
         // rest/transport.go:122-137: `ConfigToExecCluster` only when
         // provideClusterInfo, then `exec.GetAuthenticator` +
@@ -723,6 +733,66 @@ pub fn build_api_client(
         client = client.with_exec_authenticator(std::sync::Arc::new(auth));
     }
     Ok(client)
+}
+
+/// `GetAuthProvider` (rest/plugin.go:79-86) over the providers kubectl links
+/// (`client-go/plugin/pkg/client/auth`): `oidc`, and the `azure` and `gcp`
+/// stubs.
+fn auth_provider(
+    cluster_address: &str,
+    block: &serde_yaml::Value,
+    origin: Option<(PathBuf, String)>,
+) -> Result<std::sync::Arc<kubernetes_rs_client::oidc::OidcAuthProvider>, String> {
+    let name = block
+        .get("name")
+        .and_then(|n| n.as_str())
+        .unwrap_or_default();
+    match name {
+        "oidc" => {
+            let config = block
+                .get("config")
+                .filter(|c| !c.is_null())
+                .map(|c| serde_yaml::from_value(c.clone()))
+                .transpose()
+                .map_err(|e| format!("auth-provider config: {e}"))?
+                .unwrap_or_default();
+            kubernetes_rs_client::oidc::new_oidc_auth_provider(
+                cluster_address,
+                config,
+                Box::new(KubeconfigPersister(origin)),
+            )
+        }
+        "azure" => Err("The azure auth plugin has been removed.\nPlease use the https://github.com/Azure/kubelogin kubectl/client-go credential plugin instead.\nSee https://kubernetes.io/docs/reference/access-authn-authz/authentication/#client-go-credential-plugins for further details".to_string()),
+        "gcp" => Err("The gcp auth plugin has been removed.\nPlease use the \"gke-gcloud-auth-plugin\" kubectl/client-go credential plugin instead.\nSee https://cloud.google.com/blog/products/containers-kubernetes/kubectl-auth-changes-in-gke for further details".to_string()),
+        _ => Err(format!("no Auth Provider found for name {name:?}")),
+    }
+}
+
+/// `persister.Persist` (clientcmd/config.go:364-375): replace the user's
+/// provider config in the file it came from.
+struct KubeconfigPersister(Option<(PathBuf, String)>);
+
+impl kubernetes_rs_client::oidc::ConfigPersister for KubeconfigPersister {
+    fn persist(&self, config: &std::collections::HashMap<String, String>) -> Result<(), String> {
+        let Some((file, user)) = &self.0 else {
+            return Ok(());
+        };
+        let access = crate::commands::config_modify::ConfigAccess::new(file.to_str())
+            .map_err(|e| format!("{e:#}"))?;
+        access
+            .modify(false, |kubeconfig, _| {
+                if let Some(provider) = kubeconfig
+                    .users
+                    .iter_mut()
+                    .find(|u| &u.name == user)
+                    .and_then(|u| u.user.auth_provider.as_mut())
+                {
+                    provider.config = Some(config.clone());
+                }
+                Ok(())
+            })
+            .map_err(|e| format!("{e:#}"))
+    }
 }
 
 /// `ConfigToExecCluster` (rest/exec.go:31-61): the cluster the plugin is told
@@ -909,19 +979,69 @@ mod exec_defaults_tests {
 mod auth_provider_tests {
     use super::*;
 
-    #[test]
-    fn auth_provider_yields_no_auth_provider_found() {
-        let a: AuthInfo = serde_yaml::from_str("auth-provider:\n  name: gcp\n").unwrap();
-        let r = ResolvedConfig {
+    fn client_for(user: &str) -> Result<(), String> {
+        let auth_info: AuthInfo = serde_yaml::from_str(user).unwrap();
+        build_api_client(&ResolvedConfig {
             cluster: Cluster::default(),
-            auth_info: a,
+            auth_info,
             namespace: String::new(),
             timeout: None,
-        };
-        let Err(e) = build_api_client(&r) else {
-            panic!("expected error");
-        };
-        assert_eq!(e, "no Auth Provider found for name \"gcp\"");
+        })
+        .map(|_| ())
+    }
+
+    #[test]
+    fn an_unknown_auth_provider_is_refused() {
+        assert_eq!(
+            client_for("auth-provider:\n  name: nope\n").unwrap_err(),
+            "no Auth Provider found for name \"nope\""
+        );
+    }
+
+    /// The `azure` and `gcp` stubs.
+    #[test]
+    fn removed_auth_providers_say_so() {
+        for name in ["azure", "gcp"] {
+            let e = client_for(&format!("auth-provider:\n  name: {name}\n")).unwrap_err();
+            assert!(
+                e.starts_with(&format!("The {name} auth plugin has been removed.")),
+                "{e}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_oidc_auth_provider_is_registered() {
+        client_for(
+            "auth-provider:\n  name: oidc\n  config:\n    idp-issuer-url: https://issuer.invalid\n    client-id: kubectl\n",
+        )
+        .unwrap();
+        assert_eq!(
+            client_for("auth-provider:\n  name: oidc\n").unwrap_err(),
+            "Must provide idp-issuer-url"
+        );
+    }
+
+    /// `PersisterForUser`: the refreshed tokens go back to the file the user
+    /// entry came from.
+    #[test]
+    fn refreshed_tokens_are_written_to_the_users_kubeconfig() {
+        use kubernetes_rs_client::oidc::ConfigPersister;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("config");
+        std::fs::write(
+            &file,
+            "apiVersion: v1\nkind: Config\nusers:\n- name: u\n  user:\n    auth-provider:\n      name: oidc\n      config:\n        id-token: old\n",
+        )
+        .unwrap();
+        let origin = load_from_file(&file).unwrap().auth_infos["u"]
+            .origin
+            .clone();
+        let config = [("id-token".to_string(), "new".to_string())].into();
+        KubeconfigPersister(origin).persist(&config).unwrap();
+        let written = load_from_file(&file).unwrap();
+        let provider = written.auth_infos["u"].auth_provider.as_ref().unwrap();
+        assert_eq!(provider["config"]["id-token"].as_str(), Some("new"));
     }
 
     /// exec + auth-provider reports the validation error, not the provider one

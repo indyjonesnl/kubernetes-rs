@@ -2,14 +2,14 @@
 //! allocated per pod UID -> container name -> resource name, plus its
 //! conversion to and from checkpoint entries.
 //!
-//! Not ported yet (later slices): `deviceRunContainerOptions`,
-//! `getCDIDeviceInfo`, `getContainerDevices` and `ResourceDeviceInstances`,
-//! which need the full device-plugin API and the kubecontainer run options.
+//! Not ported yet: `getContainerDevices` and `ResourceDeviceInstances`.
 
 use super::checkpoint::{DevicesPerNuma, PodDevicesEntry};
 use super::pluginapi::ContainerAllocateResponse;
+use crate::cri_runtime::container_resources::DeviceRunContainerOptions;
+use kubernetes_rs_cri::v1;
 use prost::Message;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::RwLock;
 
 /// `deviceAllocateInfo`.
@@ -154,6 +154,70 @@ impl PodDevices {
                 set.remove(&d);
             }
         }
+    }
+
+    /// `deviceRunContainerOptions`: what the cached `Allocate` responses add
+    /// to the container, the first resource winning a conflict. Resources are
+    /// taken by name (upstream ranges over a map).
+    pub fn device_run_container_options(
+        &self,
+        pod_uid: &str,
+        cont_name: &str,
+    ) -> Option<DeviceRunContainerOptions> {
+        let devs = self.devs.read().unwrap();
+        let resources: BTreeMap<_, _> = devs.get(pod_uid)?.get(cont_name)?.iter().collect();
+        let mut opts = DeviceRunContainerOptions::default();
+        let mut devices = BTreeSet::new();
+        let mut mounts = BTreeSet::new();
+        let mut envs = BTreeSet::new();
+        let mut annotations = BTreeSet::new();
+        let mut cdi_devices = BTreeSet::new();
+        for info in resources.values() {
+            let Some(resp) = &info.alloc_resp else {
+                continue;
+            };
+            for (key, value) in resp.envs.iter().collect::<BTreeMap<_, _>>() {
+                if envs.insert(key.clone()) {
+                    opts.envs.push(v1::KeyValue {
+                        key: key.clone(),
+                        value: value.clone().into_bytes(),
+                    });
+                }
+            }
+            for dev in &resp.devices {
+                if devices.insert(dev.container_path.clone()) {
+                    opts.devices.push(v1::Device {
+                        container_path: dev.container_path.clone(),
+                        host_path: dev.host_path.clone(),
+                        permissions: dev.permissions.clone(),
+                    });
+                }
+            }
+            for mount in &resp.mounts {
+                if mounts.insert(mount.container_path.clone()) {
+                    opts.mounts.push(v1::Mount {
+                        container_path: mount.container_path.clone(),
+                        host_path: mount.host_path.clone(),
+                        readonly: mount.read_only,
+                        ..Default::default()
+                    });
+                }
+            }
+            for (key, value) in resp.annotations.iter().collect::<BTreeMap<_, _>>() {
+                if annotations.insert(key.clone()) {
+                    opts.annotations.push((key.clone(), value.clone()));
+                }
+            }
+            // `getCDIDeviceInfo`.
+            for dev in &resp.cdi_devices {
+                if cdi_devices.insert(dev.name.clone()) {
+                    opts.cdi_devices.push(v1::CdiDevice {
+                        name: dev.name.clone(),
+                    });
+                }
+            }
+        }
+        Some(opts)
     }
 
     /// `devices`: all devices allocated to tracked pods, keyed by resource

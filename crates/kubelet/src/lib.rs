@@ -247,6 +247,8 @@ pub async fn run(storage: Arc<StorageBackend>, config: KubeletConfig) -> anyhow:
 
     k.register_pod_certificate_metrics(&metrics.registry);
     k.register_admission_metrics(&metrics.registry);
+    // Plugins register over `kubelet.sock`; this binary has no plugin watcher.
+    k.create_device_manager()?;
 
     let server_state = server::ServerState {
         node_name: config.node_name.clone(),

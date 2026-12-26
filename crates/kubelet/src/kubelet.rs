@@ -564,6 +564,9 @@ pub fn terminal_phase_requires_termination(pod: &Pod) -> bool {
     restart_policy != "Always" || deadline_exceeded_terminal(pod.status.as_ref())
 }
 
+#[path = "kubelet_devices.rs"]
+mod devices;
+
 /// Set `status.allocatable` from `status.capacity`, the `Set Allocatable`
 /// step of `MachineInfo` (pkg/kubelet/nodestatus/setters.go:292-316): drop an
 /// extended resource capacity no longer lists, then copy every capacity entry
@@ -910,6 +913,9 @@ pub struct Kubelet {
     /// handlers when a pod is added (`HandlePodAdditions`), never on a later
     /// sync, so node pressure must not reject a pod that is already in.
     admitted_pods: std::sync::Mutex<std::collections::HashSet<String>>,
+    /// The device manager (`containerManager.deviceManager`), when the
+    /// command gave the kubelet one.
+    devices: std::sync::OnceLock<devices::Devices>,
     /// UIDs `rejectPod` turned down: a rejected pod is not admitted again.
     rejected_pods: std::sync::Mutex<std::collections::HashSet<String>>,
     /// One admission at a time (`HandlePodAdditions`).
@@ -1201,8 +1207,8 @@ pub async fn finalize_terminated_pod_storage<S: Storage + ?Sized>(
 /// page sizes, drop the unsupported ones) apply. Everything else, including
 /// `nodeInfo` and its `bootID`, is left for the regular status sync, whose
 /// `MachineInfo` setter compares against the previous value to detect a
-/// reboot (setters.go:243-253). Zeroing extended resources needs the device
-/// manager (`ShouldResetExtendedResourceCapacity`), which this kubelet lacks.
+/// reboot (setters.go:243-253). `Kubelet::reconcile_extended_resources` does
+/// the zeroing of extended resources.
 /// Returns whether `existing.status` changed.
 pub fn reconcile_existing_node_status(existing: &mut Node, initial: &Node) -> bool {
     let canon = |v: &str| {
@@ -1689,6 +1695,7 @@ impl Kubelet {
                 )
             }),
             admitted_pods: Default::default(),
+            devices: Default::default(),
             rejected_pods: Default::default(),
             admission_lock: Default::default(),
             admission_metrics: Default::default(),
@@ -2680,6 +2687,9 @@ impl Kubelet {
         // Failures are logged, not fatal.
         self.start_shutdown_manager();
 
+        // `containerManager.Start` (kubelet.go:1748), fatal as there.
+        self.start_device_manager().await?;
+
         // Register the node
         self.register_node().await?;
 
@@ -3630,7 +3640,8 @@ impl Kubelet {
                 // :121-137); the next status sync refreshes it against the
                 // previous values, which is what detects a reboot.
                 let mut existing: Node = self.storage.get(&key).await?;
-                if reconcile_existing_node_status(&mut existing, &node) {
+                let changed = reconcile_existing_node_status(&mut existing, &node);
+                if self.reconcile_extended_resources(&mut existing) || changed {
                     self.storage.update_status(&key, &existing).await?;
                 }
                 return Ok(());
@@ -3885,8 +3896,10 @@ impl Kubelet {
         // extended resource to `status.capacity` relies on this to see it
         // become schedulable.
         if let Some(status) = node.status.as_mut() {
+            let devices = self.set_device_capacity(status);
             let reservation = self.node_allocatable_reservation(status);
             sync_allocatable_with_capacity(status, &reservation);
+            Self::set_device_allocatable(status, &devices);
             if let Some(a) = &status.allocatable {
                 *self
                     .node_allocatable
@@ -8400,6 +8413,16 @@ impl Kubelet {
                 };
             }
         }
+        // `GetAllocateResourcesPodAdmitHandler` (kubelet.go:1057).
+        if result.admit {
+            if let Err(message) = self.allocate_devices(pod).await {
+                result = crate::lifecycle_predicate::PodAdmitResult {
+                    admit: false,
+                    reason: devices::UNEXPECTED_ADMISSION_ERROR.to_string(),
+                    message,
+                };
+            }
+        }
         // The predicate admit handler, `allocationManager.AddPod` ->
         // `canAdmitPod` (allocation_manager.go:668, predicate.go:118).
         if result.admit {
@@ -8509,10 +8532,12 @@ impl Kubelet {
         let node_key = build_key("nodes", None, &self.node_name);
         let storage = self.storage.clone();
         // `getNodeAnyWay` (kubelet_getters.go:301): `GetNode`, else `initialNode`.
-        let node: Result<Node, String> = Ok(match storage.get::<Node>(&node_key).await {
+        let mut node = match storage.get::<Node>(&node_key).await {
             Ok(n) => n,
             Err(_) => self.initial_node(),
-        });
+        };
+        self.update_plugin_resources(&mut node, &pod.metadata.uid);
+        let node: Result<Node, String> = Ok(node);
         // The `admissionFailureHandler` is the critical-pod preemption handler
         // (predicate.go:97); the pods it selects are killed below. Its
         // `getPodsFunc` is `Kubelet.GetActivePods` (`shutdown_callbacks`),

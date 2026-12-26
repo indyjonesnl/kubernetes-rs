@@ -1,12 +1,11 @@
 //! The device registry half of `ManagerImpl`
 //! (`pkg/kubelet/cm/devicemanager/manager.go`): plugin registration and
 //! disconnection, the `ListAndWatch` device state and `GetCapacity`.
-//! `Allocate` and the checkpoint file are in `allocate`.
+//! `Allocate` and the checkpoint file are in `allocate`, what the kubelet asks
+//! about an admitted pod in `run_options`.
 //!
-//! Not ported yet (#4871): `UpdatePluginResources`,
-//! `GetDeviceRunContainerOptions` and the kubelet wiring. Nothing calls this
-//! module yet: advertising extended resources before the devices reach the
-//! container would run pods without them.
+//! Not ported yet (#4871): the topology manager, `GetDevices` for the
+//! PodResources API and `UpdateAllocatedResourcesStatus`.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::os::unix::fs::FileTypeExt;
@@ -24,6 +23,7 @@ use super::pod_devices::PodDevices;
 use super::server::{RegistrationHandler, Server, ServerError};
 
 mod allocate;
+mod run_options;
 pub use allocate::{InitialContainer, KubeletView};
 
 /// `kubeletDeviceManagerCheckpoint` (`types.go`).

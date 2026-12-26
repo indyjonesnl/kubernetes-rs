@@ -257,6 +257,8 @@ pub struct Scheduler<S: Storage + Send + Sync + 'static = StorageBackend> {
     pub volume_binder: Arc<std::sync::Mutex<crate::volume_assume::VolumeBinder>>,
     /// DynamicResources' `inFlightAllocations`.
     pub claim_tracker: Arc<crate::dra_allocated::ClaimTracker>,
+    /// The ResourceSlice informer store.
+    pub resource_slice_cache: Arc<crate::resource_slice_cache::ResourceSliceCache>,
     /// Poll interval of `BindPodVolumes` (1s upstream).
     pub volume_bind_poll: Duration,
     /// `Scheduler.nextStartNodeIndex` (scheduler.go): where the next cycle
@@ -340,6 +342,7 @@ impl Scheduler<StorageBackend> {
             profiles,
             volume_binder: Arc::default(),
             claim_tracker: Arc::default(),
+            resource_slice_cache: Arc::default(),
             volume_bind_poll: crate::volume_bind::BIND_POLL_INTERVAL,
             next_start_node_index: AtomicUsize::new(0),
             preemption_offset_override: AtomicUsize::new(usize::MAX),
@@ -396,6 +399,7 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
             profiles,
             volume_binder: Arc::default(),
             claim_tracker: Arc::default(),
+            resource_slice_cache: Arc::default(),
             volume_bind_poll: crate::volume_bind::BIND_POLL_INTERVAL,
             next_start_node_index: AtomicUsize::new(0),
             preemption_offset_override: AtomicUsize::new(usize::MAX),
@@ -907,6 +911,7 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
                     &gvk_map,
                     self.interval,
                     &claim_cache,
+                    &self.resource_slice_cache,
                     &self.informer_stop,
                 );
                 // `cc.InformerFactory.Start` + `WaitForCacheSync`
@@ -969,6 +974,9 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
                 crate::resource_events::wait_for_handlers_sync(&handlers).await;
                 if gvk_map.contains_key(&crate::queue::EventResource::ResourceClaim) {
                     self.claim_tracker.mark_synced();
+                }
+                if gvk_map.contains_key(&crate::queue::EventResource::ResourceSlice) {
+                    self.resource_slice_cache.mark_synced();
                 }
                 self.handlers_synced
                     .store(true, std::sync::atomic::Ordering::SeqCst);
@@ -2334,6 +2342,7 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
             data: &self.data,
             binder: &self.volume_binder,
             claims: &self.claim_tracker,
+            slices: &self.resource_slice_cache,
             bind_timeout: profile.volume_bind_timeout,
             bind_poll: self.volume_bind_poll,
             volumes: self.storage_volumes.get().map(|v| v.as_ref()),
@@ -2439,6 +2448,7 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
             data: &self.data,
             binder: &self.volume_binder,
             claims: &self.claim_tracker,
+            slices: &self.resource_slice_cache,
             bind_timeout: profile.volume_bind_timeout,
             bind_poll: self.volume_bind_poll,
             volumes: self.storage_volumes.get().map(|v| v.as_ref()),
@@ -2546,6 +2556,7 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
                 data: &self.data,
                 binder: &self.volume_binder,
                 claims: &self.claim_tracker,
+                slices: &self.resource_slice_cache,
                 bind_timeout: profile.volume_bind_timeout,
                 bind_poll: self.volume_bind_poll,
                 volumes: self.storage_volumes.get().map(|v| v.as_ref()),
@@ -2760,6 +2771,7 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
             data: &self.data,
             binder: &self.volume_binder,
             claims: &self.claim_tracker,
+            slices: &self.resource_slice_cache,
             bind_timeout: profile.volume_bind_timeout,
             bind_poll: self.volume_bind_poll,
             volumes: self.storage_volumes.get().map(|v| v.as_ref()),
@@ -3400,6 +3412,7 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
             data: &self.data,
             binder: &self.volume_binder,
             claims: &self.claim_tracker,
+            slices: &self.resource_slice_cache,
             bind_timeout: profile.volume_bind_timeout,
             bind_poll: self.volume_bind_poll,
             volumes: self.storage_volumes.get().map(|v| v.as_ref()),
@@ -4445,6 +4458,7 @@ struct CycleHandle<'a, S: Storage + Send + Sync + 'static> {
     data: &'a DataPlane<S>,
     binder: &'a std::sync::Mutex<crate::volume_assume::VolumeBinder>,
     claims: &'a crate::dra_allocated::ClaimTracker,
+    slices: &'a crate::resource_slice_cache::ResourceSliceCache,
     /// `VolumeBindingArgs.BindTimeoutSeconds` and the poll interval of
     /// `BindPodVolumes`.
     bind_timeout: Duration,
@@ -4707,6 +4721,11 @@ impl<S: Storage + Send + Sync + 'static> crate::fwk::Handle for CycleHandle<'_, 
     async fn resource_slices(
         &self,
     ) -> Result<Vec<kubernetes_rs_common::resources::ResourceSlice>, String> {
+        // `ListPatchedResourceSlices` reads the informer store; only a
+        // scheduler whose informers were not started lists.
+        if let Some(slices) = self.slices.list() {
+            return Ok(slices);
+        }
         self.data
             .list_resource_slices()
             .await

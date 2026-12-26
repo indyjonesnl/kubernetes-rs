@@ -49,6 +49,7 @@ pub mod pod_topology_spread_score;
 pub mod profile;
 pub mod queue;
 pub mod resource_events;
+pub mod resource_slice_cache;
 pub mod scheduler;
 pub mod scheduler_config;
 pub mod score;

@@ -750,7 +750,8 @@ async fn statefulset_available_replicas_should_track_min_ready_seconds() {
     );
 }
 
-/// [sig-apps] StatefulSet PVC retention policy — whenScaled=Delete reclaims PVCs on scale-down
+/// [sig-apps] StatefulSet PVC retention policy — whenScaled=Delete gives the
+/// condemned pod the claim, so the garbage collector reclaims it
 ///
 /// Upstream: k8s.io/kubernetes/test/e2e/apps/statefulset.go (PVC retention suite)
 /// Sonobuoy (Round 160, "Other" bucket): PASS — controller GCs PVCs for
@@ -807,12 +808,28 @@ async fn statefulset_pvc_retention_policy_should_delete_pvcs_on_scale_down() {
         simulate_kubelet_cleanup(&storage, ns).await;
     }
 
-    // With whenScaled=Delete, the 2 PVCs for ordinals 1 and 2 should be GC'd.
+    // The claims of the removed ordinals are owned by their (gone) pods, which
+    // the garbage collector acts on; the controller deletes none itself.
     let pvcs: Vec<PersistentVolumeClaim> = storage
         .list("/registry/persistentvolumeclaims/default/")
         .await
         .unwrap();
-    assert_eq!(pvcs.len(), 1, "PVCs for removed ordinals must be deleted");
+    assert_eq!(pvcs.len(), 3);
+    for pvc in &pvcs {
+        let owners: Vec<&str> = pvc
+            .metadata
+            .owner_references
+            .iter()
+            .flatten()
+            .map(|r| r.kind.as_str())
+            .collect();
+        let want: &[&str] = if pvc.metadata.name.ends_with("-0") {
+            &[]
+        } else {
+            &["Pod"]
+        };
+        assert_eq!(owners, want, "{}", pvc.metadata.name);
+    }
 }
 
 /// [sig-apps] StatefulSet PVC retention — whenScaled=Retain keeps PVCs

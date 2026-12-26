@@ -5000,6 +5000,51 @@ mod sync_pod_fake_cri_tests {
         });
     }
 
+    /// The status of a new sandbox is read before anything starts in it; a
+    /// failure is `FailedPodSandBoxStatus` and ends the sync
+    /// (kuberuntime_manager.go:1604-1619).
+    #[test]
+    #[serial_test::serial]
+    fn a_new_sandbox_without_a_status_starts_no_container() {
+        on_big_stack(|| async {
+            let t = new_test_kubelet().await;
+            t.fake.add_image("busybox:latest");
+            let p = restart_pod(
+                serde_json::json!({
+                    "nodeName": "node-test",
+                    "containers": [{"name": "app", "image": "busybox", "imagePullPolicy": "Never"}]
+                }),
+                "Pending",
+            );
+            store(&t, &p).await;
+            t.fake
+                .inject_error("PodSandboxStatus", tonic::Status::unknown("boom"));
+
+            let _ = Box::pin(t.kubelet.sync_pod(&p)).await;
+
+            assert_eq!(count(&t.fake, "RunPodSandbox"), 1);
+            assert_eq!(count(&t.fake, "CreateContainer"), 0);
+            let events: Vec<kubernetes_rs_common::resources::Event> = t
+                .kubelet
+                .storage
+                .list(&kubernetes_rs_storage::build_prefix("events", Some("ns")))
+                .await
+                .unwrap();
+            let event = events
+                .iter()
+                .find(|e| e.reason == "FailedPodSandBoxStatus")
+                .unwrap_or_else(|| panic!("no FailedPodSandBoxStatus event: {events:?}"));
+            assert!(
+                event
+                    .message
+                    .starts_with("Unable to get pod sandbox status: ")
+                    && event.message.contains("boom"),
+                "{}",
+                event.message
+            );
+        });
+    }
+
     fn restart_pod(spec: serde_json::Value, phase: &str) -> Pod {
         serde_json::from_value(serde_json::json!({
             "apiVersion": "v1",

@@ -57,12 +57,83 @@ const KNOWN_KUSTOMIZATION_FIELDS: [&str; 33] = [
 /// applying a half-transformed result would be wrong; use an external
 /// `kustomize` for those.
 pub fn build(dir: &Path) -> Result<Vec<Value>> {
+    build_with(dir, &BuildOptions::default())
+}
+
+/// The flags of `kustomize build` the native build has
+/// (vendor/sigs.k8s.io/kustomize/kustomize/v5/commands/build/build.go).
+#[derive(Debug, Default, clap::Args)]
+pub struct BuildOptions {
+    /// If specified, write output to this path.
+    #[arg(short = 'o', long)]
+    pub output: Option<String>,
+
+    /// If set to 'LoadRestrictionsNone', local kustomizations may load files
+    /// from outside their root. This does, however, break the relocatability
+    /// of the kustomization.
+    #[arg(long)]
+    pub load_restrictor: Option<String>,
+
+    /// Reorder the resources just before output. Use 'legacy' to apply a
+    /// legacy reordering (Namespaces first, Webhooks last, etc). Use 'none' to
+    /// suppress a final reordering. Deprecated: use the 'sortOptions' field in
+    /// kustomization.yaml instead.
+    #[arg(long)]
+    pub reorder: Option<String>,
+}
+
+impl BuildOptions {
+    /// `Validate`: `validateFlagLoadRestrictor`, then `validateFlagReorderOutput`.
+    fn validate(&self) -> Result<()> {
+        if let Some(value) = self.load_restrictor.as_deref() {
+            if !matches!(
+                value,
+                "LoadRestrictionsRootOnly" | "LoadRestrictionsNone" | ""
+            ) {
+                anyhow::bail!(
+                    "illegal flag value --load-restrictor {value}; legal values: \
+                     [LoadRestrictionsRootOnly LoadRestrictionsNone]"
+                );
+            }
+        }
+        if let Some(value) = self.reorder.as_deref() {
+            if !matches!(value, "legacy" | "none") {
+                anyhow::bail!("illegal flag value --reorder {value}; legal values: [legacy none]");
+            }
+        }
+        Ok(())
+    }
+
+    /// The flags as given, for an external `kustomize`.
+    fn args(&self) -> impl Iterator<Item = String> + '_ {
+        [
+            ("--output", &self.output),
+            ("--load-restrictor", &self.load_restrictor),
+            ("--reorder", &self.reorder),
+        ]
+        .into_iter()
+        .filter_map(|(flag, value)| value.as_ref().map(|v| format!("{flag}={v}")))
+    }
+}
+
+fn build_with(dir: &Path, options: &BuildOptions) -> Result<Vec<Value>> {
     let root = std::fs::canonicalize(dir)
         .with_context(|| format!("accumulating resources: '{}'", dir.display()))?;
-    let (mut docs, sort_options) = build_at(&root, &mut vec![root.clone()])?;
+    let root_only = options.load_restrictor.as_deref() != Some("LoadRestrictionsNone");
+    let (mut docs, sort_options) = build_at(&root, &mut vec![root.clone()], root_only)?;
     // `Kustomizer.Run`: only the root's `sortOptions` count.
     output::drop_local(&mut docs);
-    output::sort(&mut docs, sort_options.as_ref())?;
+    // `applySortOrder` (api/krusty/kustomizer.go): the kustomization file
+    // takes precedence over `--reorder`.
+    if sort_options.is_some() && options.reorder.is_some() {
+        eprintln!(
+            "Warning: Sorting order is set both in 'kustomization.yaml' ('sortOptions') and in \
+             a CLI flag ('--reorder'). Using the kustomization file over the CLI flag."
+        );
+    }
+    if sort_options.is_some() || options.reorder.as_deref() != Some("none") {
+        output::sort(&mut docs, sort_options.as_ref())?;
+    }
     docs.iter_mut().try_for_each(output::sort_keys)?;
     Ok(docs)
 }
@@ -73,6 +144,7 @@ pub fn build(dir: &Path) -> Result<Vec<Value>> {
 fn build_at(
     root: &Path,
     visited: &mut Vec<PathBuf>,
+    root_only: bool,
 ) -> Result<(Vec<Value>, Option<output::SortOptions>)> {
     let dir = root;
     // `LoadKustFile` (internal/target/kusttarget.go:100): exactly one.
@@ -242,7 +314,7 @@ fn build_at(
                 );
             }
             visited.push(p.clone());
-            let r = build_at(p, visited);
+            let r = build_at(p, visited, root_only);
             visited.pop();
             out.extend(r?.0);
             continue;
@@ -252,8 +324,9 @@ fn build_at(
         })?;
         // RestrictionRootOnly (api/internal/loader/loadrestrictions.go:15):
         // the default; files must be in or below the loader root, after
-        // symlink resolution.
-        if !p.starts_with(root) {
+        // symlink resolution. `--load-restrictor LoadRestrictionsNone` is
+        // `RestrictionNone`.
+        if root_only && !p.starts_with(root) {
             anyhow::bail!(
                 "accumulating resources: accumulateFile {rel:?}: security; file '{}' is not in or below '{}'",
                 joined.display(),
@@ -304,8 +377,13 @@ fn inline_lists(docs: Vec<Value>) -> Result<Vec<Value>> {
 
 /// `build` serialised as one multi-document YAML stream.
 pub fn build_yaml(dir: &Path) -> Result<String> {
+    as_yaml(&build(dir)?)
+}
+
+/// `ResMap.AsYaml`.
+fn as_yaml(docs: &[Value]) -> Result<String> {
     let mut s = String::new();
-    for (i, d) in build(dir)?.iter().enumerate() {
+    for (i, d) in docs.iter().enumerate() {
         if i > 0 {
             s.push_str("---\n");
         }
@@ -326,14 +404,52 @@ pub fn build_yaml_preferring_external(dir: &Path) -> Result<String> {
     }
 }
 
+/// `NewCmdBuild`'s `RunE`: to stdout, to the file `--output` names, or one
+/// file per object if that is a directory.
+fn write_build(dir: &Path, options: &BuildOptions) -> Result<()> {
+    let docs = build_with(dir, options)?;
+    match options.output.as_deref().filter(|p| !p.is_empty()) {
+        None => print!("{}", as_yaml(&docs)?),
+        Some(path) if Path::new(path).is_dir() => {
+            for (name, doc) in output::individual_files(&docs) {
+                write_file(
+                    &Path::new(path).join(name),
+                    &as_yaml(std::slice::from_ref(doc))?,
+                )?;
+            }
+        }
+        Some(path) => write_file(Path::new(path), &as_yaml(&docs)?)?,
+    }
+    Ok(())
+}
+
+fn write_file(path: &Path, yaml: &str) -> Result<()> {
+    std::fs::write(path, yaml).with_context(|| format!("failed to write {}", path.display()))
+}
+
 /// Build a set of KRM resources using a kustomization.yaml file.
 ///
 /// Equivalent to:
 ///   kubectl kustomize <dir>
 ///   kubectl kustomize <url>
-pub fn execute(dir: &str) -> Result<()> {
+pub fn execute(dir: &str, options: &BuildOptions) -> Result<()> {
+    if let Err(e) = options.validate() {
+        eprintln!("error: {e}");
+        std::process::exit(1);
+    }
+    // `MarkDeprecated`.
+    if options.reorder.is_some() {
+        eprintln!(
+            "Flag --reorder has been deprecated, use the new 'sortOptions' field in \
+             kustomization.yaml instead."
+        );
+    }
     // Check if the kustomize binary is available
-    let kustomize_result = Command::new("kustomize").arg("build").arg(dir).output();
+    let kustomize_result = Command::new("kustomize")
+        .arg("build")
+        .arg(dir)
+        .args(options.args())
+        .output();
 
     match kustomize_result {
         Ok(output) => {
@@ -347,8 +463,8 @@ pub fn execute(dir: &str) -> Result<()> {
         }
         Err(_) => {
             // No external kustomize: use the native resources-only builder.
-            match build_yaml(Path::new(dir)) {
-                Ok(y) => print!("{y}"),
+            match write_build(Path::new(dir), options) {
+                Ok(()) => {}
                 Err(e) => {
                     eprintln!("error: {e:#}");
                     eprintln!(

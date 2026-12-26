@@ -1756,6 +1756,9 @@ enum Commands {
         /// Path to a directory containing a kustomization.yaml file, or a URL
         #[arg(default_value = ".")]
         dir: String,
+
+        #[command(flatten)]
+        options: commands::kustomize::BuildOptions,
     },
 
     /// Provides utilities for interacting with plugins
@@ -3584,8 +3587,8 @@ async fn main() -> Result<()> {
         Commands::Options {} => {
             commands::options::execute()?;
         }
-        Commands::Kustomize { dir } => {
-            commands::kustomize::execute(&dir)?;
+        Commands::Kustomize { dir, options } => {
+            commands::kustomize::execute(&dir, &options)?;
         }
         Commands::Plugin { command } => match command {
             PluginCommands::List { name_only } => {

@@ -8,7 +8,6 @@ mod commands__apply;
 mod commands__attach;
 mod commands__auth;
 mod commands__autoscale;
-mod commands__certificate;
 mod commands__cluster_info;
 mod commands__complete;
 mod commands__completion;

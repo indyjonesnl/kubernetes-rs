@@ -3579,14 +3579,16 @@ async fn main() -> Result<()> {
             )
             .await?;
         }
-        Commands::Certificate { command } => match command {
-            CertificateCommands::Approve { csr_names, force } => {
-                commands::certificate::execute(&client, "approve", &csr_names, force).await?;
-            }
-            CertificateCommands::Deny { csr_names, force } => {
-                commands::certificate::execute(&client, "deny", &csr_names, force).await?;
-            }
-        },
+        Commands::Certificate { command } => {
+            let (decision, args) = match command {
+                CertificateCommands::Approve(args) => {
+                    (commands::certificate::Decision::Approve, args)
+                }
+                CertificateCommands::Deny(args) => (commands::certificate::Decision::Deny, args),
+            };
+            let mut out = std::io::stdout();
+            commands::certificate::execute(&client, decision, &args, &mut out).await?;
+        }
         Commands::Completion { shell } => {
             commands::completion::execute(&shell)?;
         }

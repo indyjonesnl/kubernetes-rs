@@ -45,6 +45,9 @@ pub mod validating_admission_policy;
 pub mod volume;
 pub mod workloads;
 
+#[cfg(test)]
+mod status_wire_tests;
+
 pub use admission_webhook::{
     FailurePolicy, LabelSelector, LabelSelectorOperator, LabelSelectorRequirement, MatchCondition,
     MatchPolicy, MutatingWebhook, MutatingWebhookConfiguration, OperationType, ReinvocationPolicy,

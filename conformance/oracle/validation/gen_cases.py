@@ -1363,8 +1363,7 @@ SPEC_CHANGE = {
 
 
 # A status the reset probes carry, as a real status update does. An object
-# without one is not compared here: upstream writes the zero-valued status
-# fields (`replicas: 0`) and this API server omits them.
+# without one is the `no-status` case below.
 BASE_STATUS = {
     "Pod": {"phase": "Running"},
     "Node": {"daemonEndpoints": {"kubeletEndpoint": {"Port": 10250}}, "capacity": {"cpu": "1"}},
@@ -1450,6 +1449,13 @@ with_eph = apply(eph_old, [S("spec.ephemeralContainers", [EPH])])
 add_sub("ephemeralcontainers", "removed", "Pod", with_eph, [D("spec.ephemeralContainers")])
 add_sub("ephemeralcontainers", "changed", "Pod", with_eph, [S("spec.ephemeralContainers.0.image", "other")])
 add_sub("ephemeralcontainers", "spec-change", "Pod", eph_old, [S("spec.activeDeadlineSeconds", 5)])
+
+# `status` is a struct upstream: an object that never had one is still written
+# with the fields that have no `omitempty` (`replicas: 0`).
+for kind in STATUS:
+    old = mk(kind)
+    old["metadata"]["resourceVersion"] = "1"
+    add_sub("status", "no-status", kind, old, [S("metadata.labels", {"n": "v"})])
 
 json.dump(cases, open(sys.argv[1], "w"), indent=1, sort_keys=True)
 open(sys.argv[1], "a").write("\n")

@@ -5,6 +5,7 @@ use crate::commands::create_common::{
 };
 pub use crate::commands::create_sources::parse_file_source;
 use crate::commands::create_sources::{self, go_marshal, DataSources};
+use crate::commands::debug::random_suffix;
 use crate::commands::describe::typed::status_message;
 use crate::commands::patch::print_object;
 use crate::discovery::RestMapper;
@@ -305,10 +306,15 @@ pub async fn execute_subcommand(
             image,
             replicas,
             port,
+            command,
             namespace,
         } => {
             let ns = namespace.as_deref().unwrap_or(default_namespace);
-            let body = build_deployment(name, ns, image, *replicas, *port);
+            // `CreateDeploymentOptions.Validate` (create_deployment.go).
+            if image.len() > 1 && !command.is_empty() {
+                anyhow::bail!("cannot specify multiple --image options and command");
+            }
+            let body = build_deployment(name, ns, image, command, *replicas, *port);
             finish(client, flags, ns, enforced(namespace), &body).await?;
         }
         CreateCommands::Service { subcommand } => {
@@ -1163,19 +1169,40 @@ pub fn build_namespace(name: &str) -> Value {
     })
 }
 
+/// The container name `buildPodSpec` derives from an image: its last path
+/// segment without tag or digest, sanitized by `sanitizeAndUniquify`.
+fn container_name(image: &str) -> String {
+    let segment = image.rsplit('/').next().unwrap_or_default();
+    let segment = segment.split(':').next().unwrap_or_default();
+    let name = segment.split('@').next().unwrap_or_default();
+    if !name.contains(['_', '.']) {
+        return name.to_string();
+    }
+    format!("{}-{}", name.replace(['_', '.'], "-"), random_suffix())
+}
+
+/// `createDeployment` / `buildPodSpec` (create_deployment.go).
 pub fn build_deployment(
     name: &str,
     namespace: &str,
-    image: &str,
+    images: &[String],
+    command: &[String],
     replicas: i32,
     port: Option<i32>,
 ) -> Value {
-    let mut container = json!({
-        "name": name,
-        "image": image,
-    });
-    if let Some(p) = port {
-        container["ports"] = json!([{ "containerPort": p }]);
+    let mut containers: Vec<Value> = images
+        .iter()
+        .map(|image| {
+            let mut container = json!({"name": container_name(image), "image": image});
+            if !command.is_empty() {
+                container["command"] = json!(command);
+            }
+            container
+        })
+        .collect();
+    // `--port` defaults to -1.
+    if let (Some(port), Some(first)) = (port.filter(|p| *p >= 0), containers.first_mut()) {
+        first["ports"] = json!([{ "containerPort": port }]);
     }
 
     json!({
@@ -1196,7 +1223,7 @@ pub fn build_deployment(
                     "labels": { "app": name },
                 },
                 "spec": {
-                    "containers": [container],
+                    "containers": containers,
                 }
             }
         }

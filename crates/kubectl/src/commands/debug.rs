@@ -454,7 +454,7 @@ pub fn parse_target(target: &str) -> Result<(String, &str)> {
 }
 
 /// `utilrand.String(5)`: no vowels, no look-alikes.
-fn random_suffix() -> String {
+pub(crate) fn random_suffix() -> String {
     const ALPHABET: &[u8] = b"bcdfghjklmnpqrstvwxz2456789";
     uuid::Uuid::new_v4().as_bytes()[..5]
         .iter()

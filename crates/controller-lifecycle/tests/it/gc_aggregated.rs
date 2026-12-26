@@ -183,14 +183,51 @@ async fn a_group_that_fails_discovery_stays_monitored() {
 
     server.remove(FLUNDERS);
     put_orphan(&server, FLUNDERS, "flunders", "v1", "ConfigMap");
-    // Past the monitor resync period.
-    tokio::time::pause();
-    tokio::time::advance(Duration::from_secs(31)).await;
-    tokio::time::resume();
+    next_monitor_sync().await;
     gc.scan_and_collect().await.unwrap();
 
     assert_eq!(
         server.deleted(),
         [format!("{FLUNDERS}/namespaces/ns/flunders/dependent")]
     );
+}
+
+/// Past the monitor resync period.
+async fn next_monitor_sync() {
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(31)).await;
+    tokio::time::resume();
+}
+
+fn sync_errors() -> Option<f64> {
+    prometheus::default_registry()
+        .gather()
+        .iter()
+        .find(|f| f.name() == "garbagecollector_controller_resources_sync_error_total")
+        .map(|f| f.get_metric()[0].get_counter().value())
+}
+
+/// `GarbageCollectorResourcesSyncError` (`garbagecollector.go:198-202`): a
+/// discovery that reports no resources is counted, whatever a group that
+/// failed discovery was monitoring. `NewGarbageCollector` registers the
+/// counter (`:116`).
+#[tokio::test]
+async fn a_discovery_without_resources_counts_a_sync_error() {
+    let (server, storage) = spawn_server().await;
+    let gc = GarbageCollector::new(storage);
+    assert_eq!(sync_errors(), Some(0.0));
+    gc.scan_and_collect().await.unwrap();
+    assert_eq!(sync_errors(), Some(0.0));
+
+    // The only resources left to discover are those of a group that fails.
+    server.set("/api/v1", json!({"resources": []}));
+    server.remove(FLUNDERS);
+    next_monitor_sync().await;
+    gc.scan_and_collect().await.unwrap();
+    assert_eq!(sync_errors(), Some(1.0));
+
+    server.set("/apis", json!({"groups": []}));
+    next_monitor_sync().await;
+    gc.scan_and_collect().await.unwrap();
+    assert_eq!(sync_errors(), Some(2.0));
 }

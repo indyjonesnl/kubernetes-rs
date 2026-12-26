@@ -14,10 +14,11 @@ use kubernetes_rs_common::types::{DeletionPropagation, ObjectMeta};
 use kubernetes_rs_discovery::restmapper::deletable_resources;
 use kubernetes_rs_storage::preconditions::Preconditions as DeletePreconditions;
 use kubernetes_rs_storage::{ServerResources, Storage};
+use prometheus::IntCounter;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use tokio::time::{sleep, Duration};
 use tracing::{debug, error, info, warn};
 
@@ -236,6 +237,18 @@ async fn gc_delete<S: Storage>(
 /// discoveryClient, 30*time.Second)`).
 const MONITOR_SYNC_PERIOD: Duration = Duration::from_secs(30);
 
+/// `garbagecollector_controller_resources_sync_error_total`
+/// (`pkg/controller/garbagecollector/metrics/metrics.go:31-37`).
+static RESOURCES_SYNC_ERROR_TOTAL: LazyLock<IntCounter> = LazyLock::new(|| {
+    let counter = IntCounter::new(
+        "garbagecollector_controller_resources_sync_error_total",
+        "Number of garbage collector resources sync errors",
+    )
+    .expect("valid opts");
+    let _ = prometheus::default_registry().register(Box::new(counter.clone()));
+    counter
+});
+
 /// A resource the api-server's discovery reported, as monitored.
 #[derive(Clone)]
 struct DiscoveredMonitor {
@@ -254,10 +267,24 @@ struct DiscoveredMonitors {
 /// `GetDeletableResources` (`garbagecollector.go:786-817`) less the ignored
 /// resources, and the partial-failure half of `Sync` (`:203-211`): what is
 /// monitored in a group/version that could not be read stays monitored.
+/// `None` when discovery itself reports no deletable resource, which `Sync`
+/// decides before it carries anything over (`:198-202`).
 fn deletable_monitors(
     found: ServerResources,
     previous: &[DiscoveredMonitor],
-) -> Vec<DiscoveredMonitor> {
+) -> Option<Vec<DiscoveredMonitor>> {
+    let deletable: Vec<_> = found
+        .resources
+        .into_iter()
+        .filter(|r| {
+            ["delete", "list", "watch"]
+                .iter()
+                .all(|verb| r.verbs.iter().any(|v| v == verb))
+        })
+        .collect();
+    if deletable.is_empty() {
+        return None;
+    }
     let ignored = default_ignored_resources();
     let mut monitors: Vec<DiscoveredMonitor> = previous
         .iter()
@@ -270,11 +297,8 @@ fn deletable_monitors(
         .cloned()
         .collect();
     let mut seen: HashSet<String> = monitors.iter().map(|m| m.segment.clone()).collect();
-    for r in found.resources {
-        let deletable = ["delete", "list", "watch"]
-            .iter()
-            .all(|verb| r.verbs.iter().any(|v| v == verb));
-        if !deletable || ignored.contains(&GroupResource::new(&r.group, &r.name)) {
+    for r in deletable {
+        if ignored.contains(&GroupResource::new(&r.group, &r.name)) {
             continue;
         }
         let segment = storage_segment(&r.group, &r.name);
@@ -286,7 +310,7 @@ fn deletable_monitors(
             });
         }
     }
-    monitors
+    Some(monitors)
 }
 
 /// Garbage collector controller
@@ -333,6 +357,8 @@ impl<S: Storage> GarbageCollector<S> {
 
 impl<S: Storage + 'static> GarbageCollector<S> {
     pub fn new(storage: Arc<S>) -> Self {
+        // `metrics.Register()` (garbagecollector.go:116).
+        LazyLock::force(&RESOURCES_SYNC_ERROR_TOTAL);
         Self {
             workers: GC_CONCURRENT_SYNCS,
             storage,
@@ -698,17 +724,17 @@ impl<S: Storage + 'static> GarbageCollector<S> {
                 Ok(None) => return None,
                 Err(e) => {
                     warn!("GC: discovery failed: {}", e);
-                    Vec::new()
+                    None
                 }
             };
+            // "no resources reported by discovery, skipping garbage
+            // collector sync" (`Sync`, garbagecollector.go:198-202).
+            if monitors.is_none() {
+                RESOURCES_SYNC_ERROR_TOTAL.inc();
+            }
             *discovered = Some(DiscoveredMonitors {
                 at: tokio::time::Instant::now(),
-                // "no resources reported by discovery, skipping"
-                monitors: if monitors.is_empty() {
-                    previous
-                } else {
-                    monitors
-                },
+                monitors: monitors.unwrap_or(previous),
             });
         }
         let monitors = &discovered.as_ref()?.monitors;

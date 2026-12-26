@@ -1612,7 +1612,11 @@ enum Commands {
     },
 
     /// Print supported API versions
-    ApiVersions {},
+    ApiVersions {
+        /// None are accepted; taken so that `Complete` can name them.
+        #[arg(hide = true)]
+        args: Vec<String>,
+    },
 
     /// Manage kubeconfig files
     Config {
@@ -3644,8 +3648,13 @@ async fn main() -> Result<()> {
             };
             commands::api_resources::execute_with_options(&client, &options).await?;
         }
-        Commands::ApiVersions {} => {
-            commands::api_versions::execute(&client).await?;
+        Commands::ApiVersions { args } => {
+            // `CheckErr`
+            let out = &mut std::io::stdout();
+            if let Err(e) = commands::api_versions::execute(&client, &args, out).await {
+                eprintln!("error: {e}");
+                std::process::exit(1);
+            }
         }
         Commands::Config { .. } => unreachable!("handled before the client is built"),
         Commands::ClusterInfo { command: None } => {

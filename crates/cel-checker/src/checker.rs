@@ -85,6 +85,11 @@ pub fn check(expr: &IdedExpr, env: &mut Env, locator: &dyn Locator) -> (CheckedA
         if c.env.format_validators {
             crate::validator::validate_format_literals(expr, locator, &mut errors);
         }
+        if c.env.string_format_validator {
+            let type_of =
+                |e: &IdedExpr| checked.type_map.get(&e.id).cloned().unwrap_or(DType::Error);
+            crate::validator::validate_string_format(expr, &type_of, locator, &mut errors);
+        }
     }
     (checked, errors)
 }

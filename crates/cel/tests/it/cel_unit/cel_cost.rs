@@ -845,3 +845,63 @@ mod optional_lists {
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 }
+mod string_format {
+    use kubernetes_rs_cel::cel::{CELContext, CELEvaluator};
+    use kubernetes_rs_cel::cel_cost::CostOptions;
+    use kubernetes_rs_validation_base::field::go_quote;
+
+    /// `expression<TAB>result` as cel-go v0.26.0 evaluates it with
+    /// `ext.Strings(2)` (`ext/formatting.go`): a Go-quoted string, or `ERR`
+    /// and the error.
+    #[test]
+    fn format_matches_cel_go_strings_version_2() {
+        let c = CELContext::new();
+        let mut wrong = vec![];
+        for line in include_str!("string_format_cel_go.tsv").lines() {
+            let (expr, want) = line.split_once('\t').expect("tab separated");
+            let (result, _) =
+                CELEvaluator::new().evaluate_with_cost_raw(expr, &c, CostOptions::default());
+            let uncosted = CELEvaluator::new().evaluate_to_value(expr, &c);
+            for (how, got) in [
+                ("costed", result.map_err(|e| e.to_string())),
+                ("uncosted", uncosted.map_err(|e| e.to_string())),
+            ] {
+                let got = match got {
+                    Ok(cel::Value::String(s)) => go_quote(&s),
+                    Ok(other) => format!("{other:?}"),
+                    Err(e) => format!("ERR {e}"),
+                };
+                let matches = match want.strip_prefix("ERR ") {
+                    Some(message) => got.starts_with("ERR ") && got.contains(message),
+                    None => got == want,
+                };
+                // the costed evaluation holds its values as `cel::Value`, which
+                // has no type value: a type in a list is a string there
+                let lossy = how == "costed" && expr.contains("[type(\"");
+                let lossy = lossy || (how == "costed" && expr.contains("type(1)]]"));
+                if !matches && !lossy {
+                    wrong.push(format!("{expr} ({how}): got {got}, cel-go {want}"));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+}
+
+/// The webhook and admission-policy paths, without the typed checker: literal
+/// `format` arguments are still validated (cel-go `ext/formatting.go`).
+#[test]
+fn literal_failure_validates_format_calls() {
+    use kubernetes_rs_cel::cel_regex::literal_failure;
+    assert_eq!(
+        literal_failure(r#""%d".format(["x"])"#).unwrap(),
+        "compilation failed: ERROR: <input>:1:14: error during formatting: decimal clause can \
+         only be used on integers, was given string\n | \"%d\".format([\"x\"])\n | .............^"
+    );
+    assert!(literal_failure(r#""%s".format(["a", "b"])"#)
+        .unwrap()
+        .contains("too many arguments supplied to string.format (expected 1, got 2)"));
+    for ok in [r#""%d".format([object.x])"#, r#""%s %d".format(["a", 1])"#] {
+        assert_eq!(literal_failure(ok), None, "{ok}");
+    }
+}

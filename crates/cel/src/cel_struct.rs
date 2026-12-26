@@ -206,6 +206,7 @@ fn base_env() -> Env {
         .unwrap_or_else(|e| panic!("cannot register CEL ext.Lists: {e}"));
     crate::cel_lists::register(&mut env);
     crate::cel_optional_lists::register(&mut env);
+    crate::cel_string_format::register(&mut env);
     crate::cel_net::register(&mut env);
     crate::cel_two_var::register(&mut env);
     env
@@ -833,6 +834,10 @@ fn rewrite(
                 && c.args.len() == 2
             {
                 c.func_name = OPT_SELECT_FN.to_string();
+            }
+            // the `cel` crate's `format` is a later version's
+            if c.func_name == "format" && c.target.is_some() && c.args.len() == 1 {
+                c.func_name = crate::cel_string_format::STRING_FORMAT_FN.to_string();
             }
             if let Some(t) = c.target.as_mut() {
                 rewrite(t, None, types)?;

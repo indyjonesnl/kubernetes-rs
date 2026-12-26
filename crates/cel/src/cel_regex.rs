@@ -20,8 +20,8 @@
 //! the `cel` crate has no program-creation hook, so the compile paths call
 //! [`constant_pattern_error`]. Compiled patterns are cached.
 
-use kubernetes_rs_cel_checker::validator::validate_format_literals;
-use kubernetes_rs_cel_checker::{Errors, SourceLocator};
+use kubernetes_rs_cel_checker::validator::{validate_format_literals, validate_string_format};
+use kubernetes_rs_cel_checker::{DType, Errors, SourceLocator};
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, RwLock};
 
@@ -269,8 +269,9 @@ pub fn program_failure(expression: &str) -> Option<String> {
     constant_pattern_error(compiled.expression()).map(|e| format!("{PROGRAM_FAILED}{e}"))
 }
 
-/// `ValidateDurationLiterals`, `ValidateTimestampLiterals` and
-/// `ValidateRegexLiterals` (cel-go `cel/validator.go`) for the paths that do
+/// `ValidateDurationLiterals`, `ValidateTimestampLiterals`,
+/// `ValidateRegexLiterals` (cel-go `cel/validator.go`) and the `format`
+/// validator (`ext/formatting.go`, literal arguments only here) for the paths that do
 /// not run the typed checker: part of the check
 /// (`environment/base.go:105-112`, compatibility version 1.29 and later, so
 /// always on here), so reported before the output type and the program build.
@@ -281,13 +282,33 @@ pub fn literal_failure(expression: &str) -> Option<String> {
         std::panic::catch_unwind(|| parse_for_check(parser(true, true), expression).ok())
             .ok()??;
     let mut errors = Errors::default();
-    validate_format_literals(&expr, &SourceLocator::new(&info, expression), &mut errors);
+    let locator = SourceLocator::new(&info, expression);
+    validate_format_literals(&expr, &locator, &mut errors);
+    validate_string_format(&expr, &literal_type, &locator, &mut errors);
     (!errors.is_empty()).then(|| {
         format!(
             "compilation failed: {}",
             errors.to_display_string(Some(expression))
         )
     })
+}
+
+/// The type of a literal without the checker; `dyn` for anything else.
+fn literal_type(e: &IdedExpr) -> DType {
+    match &e.expr {
+        Expr::Literal(lit) => match lit {
+            LiteralValue::Boolean(_) => DType::Bool,
+            LiteralValue::Bytes(_) => DType::Bytes,
+            LiteralValue::Double(_) => DType::Double,
+            LiteralValue::Int(_) => DType::Int,
+            LiteralValue::String(_) => DType::Str,
+            LiteralValue::UInt(_) => DType::Uint,
+            LiteralValue::Null => DType::Null,
+        },
+        Expr::List(_) => DType::List(Box::new(DType::Dyn)),
+        Expr::Map(_) => DType::Map(Box::new(DType::Dyn), Box::new(DType::Dyn)),
+        _ => DType::Dyn,
+    }
 }
 
 /// `convertCELErrorToValidationError` (admissionregistration

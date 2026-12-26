@@ -32,6 +32,7 @@ pub mod env;
 pub mod environment;
 pub mod errors;
 pub mod ext_cost;
+pub mod format_string;
 pub mod library_cost;
 pub mod overload_ids;
 pub mod parser;

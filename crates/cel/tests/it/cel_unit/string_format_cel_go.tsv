@@ -1,0 +1,92 @@
+"%s".format(["a"])	"a"
+"%s".format([["a","b\"c\n"]])	"[\"a\", \"b\\\"c\\n\"]"
+"%s".format([{"b": "x", "a": 2}])	"{\"a\":2, \"b\":\"x\"}"
+"%s".format([{2: 1.5, true: b"x"}])	"{2:1.500000, true:b\"x\"}"
+"%s".format([[1, 2u, 1.5, b"x", null, true, duration("1.5s"), timestamp(0), type(1)]])	"[1, 2, 1.500000, b\"x\", null, true, duration(\"1.5s\"), timestamp(\"1970-01-01T00:00:00Z\"), int]"
+"%s".format([1.5])	"1.5"
+"%s".format([1e21])	"1e+21"
+"%s".format([100.0])	"100"
+"%s".format([1.0/0.0])	"+Inf"
+"%s".format([[1.0/0.0, 0.0/0.0, -1.0/0.0]])	"[\"+Inf\", \"NaN\", \"-Inf\"]"
+"%s".format([0.0/0.0])	"NaN"
+"%s".format([duration("90m")])	"5400s"
+"%s".format([timestamp("2020-01-01T02:00:00.50+02:00")])	"2020-01-01T02:00:00.5+02:00"
+"%s".format([b"a\xffb"])	ERR error during formatting: could not convert argument "invalid UTF-8 in bytes, cannot convert to string" to string
+"%s".format([[b"a\xffb"]])	ERR error during formatting: could not convert argument "invalid UTF-8 in bytes, cannot convert to string" to string
+"%s".format([null])	"null"
+"%s".format([type("a")])	"string"
+"%s".format([[type("a")]])	"[string]"
+"%s".format([optional.of(1)])	ERR error during formatting: string clause can only be used on strings, bools, bytes, ints, doubles, maps, lists, types, durations, and timestamps, was given optional_type
+"%s".format([["é\u200b\u0001"]])	"[\"é\\u200b\\x01\"]"
+"%d".format([-5])	"-5"
+"%d".format([5u])	"5"
+"%d".format([1.0])	ERR error during formatting: decimal clause can only be used on integers, was given double
+"%d".format(["1"])	ERR error during formatting: decimal clause can only be used on integers, was given string
+"%d".format([true])	ERR error during formatting: decimal clause can only be used on integers, was given bool
+"%f".format([1.5])	"1.500000"
+"%.3f".format([2.0005])	"2.001"
+"%.0f".format([2.5])	"2"
+"%f".format([1234567.891])	"1,234,567.891000"
+"%f".format([-1234.5])	"-1,234.500000"
+"%f".format([1])	ERR error during formatting: fixed-point clause can only be used on doubles, was given int
+"%f".format(["NaN"])	"NaN"
+"%f".format(["Infinity"])	"∞"
+"%f".format(["-Infinity"])	"-∞"
+"%f".format(["1.0"])	ERR error during formatting: fixed-point clause can only be used on doubles, was given string
+"%f".format([1.0/0.0])	"∞"
+"%f".format([-1.0/0.0])	"-∞"
+"%f".format([0.0/0.0])	"NaN"
+"%.2f".format([1e21])	"1,000,000,000,000,000,000,000.00"
+"%e".format([1234.5])	"1.234500\u202f×\u202f10⁰³"
+"%.2e".format([-0.000123])	"-1.230000\u202f×\u202f10⁻⁰⁴"
+"%e".format([0.0])	"0.000000\u202f×\u202f10⁰⁰"
+"%e".format([1.0/0.0])	"     ∞"
+"%e".format(["NaN"])	"   NaN"
+"%e".format([1])	ERR error during formatting: scientific clause can only be used on doubles, was given int
+"%b".format([-5])	"-101"
+"%b".format([5u])	"101"
+"%b".format([false])	"0"
+"%b".format(["a"])	ERR error during formatting: only integers and bools can be formatted as binary, was given string
+"%x".format([-255])	"-ff"
+"%X".format([255u])	"FF"
+"%x".format(["Ab"])	"4162"
+"%X".format([b"\x0a\xff"])	"0AFF"
+"%x".format([1.5])	ERR error during formatting: only integers, byte buffers, and strings can be formatted as hex, was given double
+"%o".format([-8])	"-10"
+"%o".format([8u])	"10"
+"%o".format([true])	ERR error during formatting: octal clause can only be used on integers, was given bool
+"100%% %s".format(["x"])	"100% x"
+"%s %s".format(["x"])	ERR index 1 out of range
+"%".format(["x"])	ERR unexpected end of string
+"%".format([])	ERR index 0 out of range
+"%.".format(["x"])	ERR could not parse formatting clause: error while parsing precision: could not find end of precision specifier
+"%.2".format(["x"])	ERR could not parse formatting clause: error while parsing precision: could not find end of precision specifier
+"%.s".format(["x"])	ERR could not parse formatting clause: error while parsing precision: error while converting precision to integer: strconv.Atoi: parsing "": invalid syntax
+"%z".format(["x"])	ERR could not parse formatting clause: unrecognized formatting clause "z"
+"%.101f".format([1.0])	"1.00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+"%.200s".format(["abc"])	"abc"
+"a".format(["x","y"])	"a"
+"é%sé".format(["ü"])	"éüé"
+"%.3f".format([2.0005])	"2.001"
+"%.3f".format([2.0015])	"2.002"
+"%.3f".format([1.0005])	"1.000"
+"%.2f".format([0.125])	"0.12"
+"%.2f".format([0.375])	"0.38"
+"%.0f".format([2.5])	"2"
+"%.0f".format([3.5])	"4"
+"%.0f".format([0.5])	"0"
+"%.2f".format([1.005])	"1.00"
+"%.2f".format([2.675])	"2.67"
+"%.1f".format([0.25])	"0.2"
+"%.1f".format([0.35])	"0.3"
+"%.1f".format([0.15])	"0.1"
+"%.3f".format([1.2345])	"1.234"
+"%.3f".format([-2.0005])	"-2.001"
+"%f".format([1.0000005])	"1.000001"
+"%e".format([1.2345675])	"1.234568\u202f×\u202f10⁰⁰"
+"%e".format([-1234567.5])	"-1.234568\u202f×\u202f10⁰⁶"
+"%.20e".format([1.5])	"     1.500000\u202f×\u202f10⁰⁰"
+"%.3f".format([0.0005])	"0.001"
+"%.3f".format([-0.0001])	"-0.000"
+"%f".format([1e300])	"1,000,000,000,000,000,052,504,760,255,204,420,248,704,468,581,108,159,154,915,854,115,511,802,457,988,908,195,786,371,375,080,447,864,043,704,443,832,883,878,176,942,523,235,360,430,575,644,792,184,786,706,982,848,387,200,926,575,803,737,830,233,794,788,090,059,368,953,234,970,799,945,081,119,038,967,640,880,074,652,742,780,142,494,579,258,788,820,056,842,838,115,669,472,196,386,865,459,400,540,160.000000"
+"%.101f".format([1.5])	"1.50000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"

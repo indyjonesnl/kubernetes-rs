@@ -175,3 +175,30 @@ fn cel_literal_validators_order_and_scope() {
     assert!(errors(28, "duration('1x')").is_empty());
     assert_eq!(errors(29, "duration('1x')"), ["invalid duration argument"]);
 }
+
+/// cel-go `ext/formatting.go` `stringFormatValidator`: the expected column is
+/// the output of cel-go v0.26.0 `Env.Compile` with `ext.Strings(2)`.
+#[test]
+fn string_format_calls_are_validated_like_cel_go() {
+    let set = EnvSet::must_base_env_set(Version::major_minor(1, 35), &Features::default());
+    let mut mismatches = Vec::new();
+    for row in include_str!("string_format_validator.tsv").lines() {
+        let (src, expected) = row.split_once('\t').unwrap();
+        let expected: String = serde_json::from_str(expected).unwrap();
+        let (expr, info) = set
+            .parser(EnvType::NewExpressions)
+            .parse_with_source_info(src)
+            .unwrap();
+        let mut env = set.env(
+            EnvType::NewExpressions,
+            Container::default(),
+            Arc::new(MapProvider::new()),
+        );
+        let (_, errs) = check(&expr, &mut env, &SourceLocator::new(&info, src));
+        let got = errs.to_display_string(Some(src));
+        if got != expected {
+            mismatches.push(format!("{src}: got {got:?}, cel-go {expected:?}"));
+        }
+    }
+    assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
+}

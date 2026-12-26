@@ -69,7 +69,7 @@ async fn create(argv: &[&str]) -> anyhow::Result<Vec<Value>> {
     });
     let cli = Cli::try_parse_from(["create"].iter().chain(argv))?;
     let client = ApiClient::new(&url, false, None).unwrap();
-    execute_subcommand(&client, &cli.command, "default").await?;
+    execute_subcommand(&client, &cli.command, "default", false).await?;
     let specs = seen.lock().unwrap().clone();
     Ok(specs)
 }

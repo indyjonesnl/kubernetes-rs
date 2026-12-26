@@ -26,12 +26,23 @@ use std::io::Write;
 /// `CreateSubcommandOptions.Complete` + `.Run` (create_subcommand.go /
 /// create.go:372-460) for a generated object: honour `--dry-run`, `-o`,
 /// `--save-config`, `--validate` and `--field-manager`, then print.
+///
+/// The generators put `namespace` on the object only under
+/// `if o.EnforceNamespace` (e.g. create_configmap.go:234-237); otherwise the
+/// request path alone names it.
 async fn finish(
     client: &ApiClient,
     flags: &CreateFlags,
     namespace: &str,
+    enforce_namespace: bool,
     obj: &Value,
 ) -> Result<()> {
+    let mut obj = obj.clone();
+    if !enforce_namespace {
+        if let Some(m) = obj.get_mut("metadata").and_then(Value::as_object_mut) {
+            m.remove("namespace");
+        }
+    }
     let opts = complete_options(flags, namespace)?;
     // Discovery is only needed to POST; a client dry run never leaves the process.
     let mut mapper = if opts.dry_run == DryRunStrategy::Client {
@@ -39,7 +50,7 @@ async fn finish(
     } else {
         RestMapper::from_server(client).await?
     };
-    print!("{}", opts.run(client, &mut mapper, obj.clone()).await?);
+    print!("{}", opts.run(client, &mut mapper, obj).await?);
     Ok(())
 }
 
@@ -57,11 +68,15 @@ pub fn complete_options(flags: &CreateFlags, namespace: &str) -> Result<CreateSu
     })
 }
 
+/// `enforce_namespace`: `--namespace` was given before the subcommand.
 pub async fn execute_subcommand(
     client: &ApiClient,
     cmd: &CreateCommands,
     default_namespace: &str,
+    enforce_namespace: bool,
 ) -> Result<()> {
+    // `ToRawKubeConfigLoader().Namespace()`'s second return.
+    let enforced = |flag: &Option<String>| enforce_namespace || flag.is_some();
     // `Token` is a subresource request, not an object create.
     match cmd {
         CreateCommands::ClusterRole {
@@ -81,7 +96,7 @@ pub async fn execute_subcommand(
                 non_resource_url,
                 aggregation_rule,
             )?;
-            finish(client, flags, default_namespace, &body).await?;
+            finish(client, flags, default_namespace, false, &body).await?;
         }
         CreateCommands::ClusterRoleBinding {
             flags,
@@ -92,7 +107,7 @@ pub async fn execute_subcommand(
             serviceaccount,
         } => {
             let body = build_cluster_role_binding(name, clusterrole, user, group, serviceaccount)?;
-            finish(client, flags, default_namespace, &body).await?;
+            finish(client, flags, default_namespace, false, &body).await?;
         }
         CreateCommands::ConfigMap {
             flags,
@@ -114,7 +129,7 @@ pub async fn execute_subcommand(
             if *append_hash {
                 create_sources::append_hash(&mut body, None);
             }
-            finish(client, flags, ns, &body).await?;
+            finish(client, flags, ns, enforced(namespace), &body).await?;
         }
         CreateCommands::CronJob {
             flags,
@@ -127,7 +142,7 @@ pub async fn execute_subcommand(
         } => {
             let ns = namespace.as_deref().unwrap_or(default_namespace);
             let body = build_cronjob(name, ns, image, schedule, restart, command);
-            finish(client, flags, ns, &body).await?;
+            finish(client, flags, ns, enforced(namespace), &body).await?;
         }
         CreateCommands::Ingress {
             flags,
@@ -147,7 +162,7 @@ pub async fn execute_subcommand(
                 default_backend.as_deref(),
                 annotation,
             )?;
-            finish(client, flags, ns, &body).await?;
+            finish(client, flags, ns, enforced(namespace), &body).await?;
         }
         CreateCommands::Job {
             flags,
@@ -159,7 +174,7 @@ pub async fn execute_subcommand(
         } => {
             let ns = namespace.as_deref().unwrap_or(default_namespace);
             let body = build_job(name, ns, image.as_deref(), from.as_deref(), command)?;
-            finish(client, flags, ns, &body).await?;
+            finish(client, flags, ns, enforced(namespace), &body).await?;
         }
         CreateCommands::Pdb {
             flags,
@@ -177,7 +192,7 @@ pub async fn execute_subcommand(
                 min_available.as_deref(),
                 max_unavailable.as_deref(),
             )?;
-            finish(client, flags, ns, &body).await?;
+            finish(client, flags, ns, enforced(namespace), &body).await?;
         }
         CreateCommands::Role {
             flags,
@@ -189,7 +204,7 @@ pub async fn execute_subcommand(
         } => {
             let ns = namespace.as_deref().unwrap_or(default_namespace);
             let body = build_role(name, ns, verb, resource, resource_name)?;
-            finish(client, flags, ns, &body).await?;
+            finish(client, flags, ns, enforced(namespace), &body).await?;
         }
         CreateCommands::RoleBinding {
             flags,
@@ -211,10 +226,11 @@ pub async fn execute_subcommand(
                 group,
                 serviceaccount,
             )?;
-            finish(client, flags, ns, &body).await?;
+            finish(client, flags, ns, enforced(namespace), &body).await?;
         }
         CreateCommands::Secret { subcommand } => {
-            execute_secret_subcommand(client, subcommand, default_namespace).await?;
+            execute_secret_subcommand(client, subcommand, default_namespace, enforce_namespace)
+                .await?;
         }
         CreateCommands::ServiceAccount {
             flags,
@@ -223,7 +239,7 @@ pub async fn execute_subcommand(
         } => {
             let ns = namespace.as_deref().unwrap_or(default_namespace);
             let body = build_service_account(name, ns);
-            finish(client, flags, ns, &body).await?;
+            finish(client, flags, ns, enforced(namespace), &body).await?;
         }
         CreateCommands::Token {
             name,
@@ -260,7 +276,7 @@ pub async fn execute_subcommand(
         }
         CreateCommands::Namespace { flags, name } => {
             let body = build_namespace(name);
-            finish(client, flags, default_namespace, &body).await?;
+            finish(client, flags, default_namespace, false, &body).await?;
         }
         CreateCommands::Deployment {
             flags,
@@ -272,10 +288,11 @@ pub async fn execute_subcommand(
         } => {
             let ns = namespace.as_deref().unwrap_or(default_namespace);
             let body = build_deployment(name, ns, image, *replicas, *port);
-            finish(client, flags, ns, &body).await?;
+            finish(client, flags, ns, enforced(namespace), &body).await?;
         }
         CreateCommands::Service { subcommand } => {
-            execute_service_subcommand(client, subcommand, default_namespace).await?;
+            execute_service_subcommand(client, subcommand, default_namespace, enforce_namespace)
+                .await?;
         }
         CreateCommands::PriorityClass {
             flags,
@@ -292,7 +309,7 @@ pub async fn execute_subcommand(
                 preemption_policy,
                 description.as_deref(),
             );
-            finish(client, flags, default_namespace, &body).await?;
+            finish(client, flags, default_namespace, false, &body).await?;
         }
         CreateCommands::Quota {
             flags,
@@ -306,7 +323,7 @@ pub async fn execute_subcommand(
             if let Some(scopes) = scopes.as_deref().filter(|s| !s.is_empty()) {
                 body["spec"]["scopes"] = json!(parse_scopes(scopes)?);
             }
-            finish(client, flags, ns, &body).await?;
+            finish(client, flags, ns, enforced(namespace), &body).await?;
         }
     }
     Ok(())
@@ -316,7 +333,9 @@ async fn execute_secret_subcommand(
     client: &ApiClient,
     cmd: &SecretCommands,
     default_namespace: &str,
+    enforce_namespace: bool,
 ) -> Result<()> {
+    let enforced = |flag: &Option<String>| enforce_namespace || flag.is_some();
     match cmd {
         SecretCommands::Generic {
             flags,
@@ -341,7 +360,7 @@ async fn execute_secret_subcommand(
                 let hashed_type = secret_type.as_deref().unwrap_or_default();
                 create_sources::append_hash(&mut body, Some(hashed_type));
             }
-            finish(client, flags, ns, &body).await?;
+            finish(client, flags, ns, enforced(namespace), &body).await?;
         }
         SecretCommands::DockerRegistry {
             flags,
@@ -370,7 +389,7 @@ async fn execute_secret_subcommand(
             if *append_hash {
                 create_sources::append_hash(&mut body, Some(DOCKER_CONFIG_JSON_TYPE));
             }
-            finish(client, flags, ns, &body).await?;
+            finish(client, flags, ns, enforced(namespace), &body).await?;
         }
         SecretCommands::Tls {
             flags,
@@ -385,7 +404,7 @@ async fn execute_secret_subcommand(
             if *append_hash {
                 create_sources::append_hash(&mut body, Some("kubernetes.io/tls"));
             }
-            finish(client, flags, ns, &body).await?;
+            finish(client, flags, ns, enforced(namespace), &body).await?;
         }
     }
     Ok(())
@@ -1039,7 +1058,9 @@ async fn execute_service_subcommand(
     client: &ApiClient,
     cmd: &ServiceCommands,
     default_namespace: &str,
+    enforce_namespace: bool,
 ) -> Result<()> {
+    let enforced = |flag: &Option<String>| enforce_namespace || flag.is_some();
     match cmd {
         ServiceCommands::ClusterIP {
             flags,
@@ -1055,7 +1076,7 @@ async fn execute_service_subcommand(
                 require_tcp(tcp)?;
             }
             let body = build_service(name, ns, "ClusterIP", tcp, cluster_ip)?;
-            finish(client, flags, ns, &body).await?;
+            finish(client, flags, ns, enforced(namespace), &body).await?;
         }
         ServiceCommands::NodePort {
             flags,
@@ -1072,7 +1093,7 @@ async fn execute_service_subcommand(
                     port["nodePort"] = json!(node_port);
                 }
             }
-            finish(client, flags, ns, &body).await?;
+            finish(client, flags, ns, enforced(namespace), &body).await?;
         }
         ServiceCommands::LoadBalancer {
             flags,
@@ -1083,7 +1104,7 @@ async fn execute_service_subcommand(
             let ns = namespace.as_deref().unwrap_or(default_namespace);
             require_tcp(tcp)?;
             let body = build_service(name, ns, "LoadBalancer", tcp, None)?;
-            finish(client, flags, ns, &body).await?;
+            finish(client, flags, ns, enforced(namespace), &body).await?;
         }
         ServiceCommands::ExternalName {
             flags,
@@ -1096,7 +1117,7 @@ async fn execute_service_subcommand(
                 anyhow::bail!("invalid service external name {external_name}");
             }
             let body = build_service_external_name(name, ns, external_name);
-            finish(client, flags, ns, &body).await?;
+            finish(client, flags, ns, enforced(namespace), &body).await?;
         }
     }
     Ok(())
@@ -1494,9 +1515,14 @@ pub fn inline_to_subcommand(args: &[String]) -> Result<CreateCommands> {
 }
 
 /// Execute inline resource creation (e.g., kubectl create namespace foo)
-pub async fn execute_inline(client: &ApiClient, args: &[String], namespace: &str) -> Result<()> {
+pub async fn execute_inline(
+    client: &ApiClient,
+    args: &[String],
+    namespace: &str,
+    enforce_namespace: bool,
+) -> Result<()> {
     let cmd = inline_to_subcommand(args)?;
-    execute_subcommand(client, &cmd, namespace).await
+    execute_subcommand(client, &cmd, namespace, enforce_namespace).await
 }
 
 /// `CreateOptions` (create.go) for `kubectl create -f/-k`.

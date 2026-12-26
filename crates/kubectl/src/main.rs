@@ -2445,6 +2445,8 @@ async fn main() -> Result<()> {
             subcommand,
             args,
         } => {
+            // `-n` after `create` is this command's own field.
+            let enforce_namespace = enforce_namespace || namespace.is_some();
             let namespace = namespace.unwrap_or_else(|| default_namespace.clone());
             // The subcommands have none of these flags (create.go), so cobra
             // reports them as unknown. The rest of `flags` are global, and
@@ -2516,9 +2518,16 @@ async fn main() -> Result<()> {
                     anyhow::bail!("flags must follow the arguments of `kubectl create`");
                 }
                 if let Some(ref sub) = subcommand {
-                    commands::create::execute_subcommand(&client, sub, &namespace).await?;
+                    commands::create::execute_subcommand(
+                        &client,
+                        sub,
+                        &namespace,
+                        enforce_namespace,
+                    )
+                    .await?;
                 } else if !args.is_empty() {
-                    commands::create::execute_inline(&client, &args, &namespace).await?;
+                    commands::create::execute_inline(&client, &args, &namespace, enforce_namespace)
+                        .await?;
                 } else {
                     // create.go Validate -> RequireFilenameOrKustomize
                     anyhow::bail!("must specify one of -f and -k");

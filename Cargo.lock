@@ -3654,6 +3654,7 @@ dependencies = [
  "kubernetes-rs-common",
  "kubernetes-rs-storage",
  "kubernetes-rs-validation-base",
+ "prometheus",
  "rand 0.9.4",
  "serde_json",
  "tokio",

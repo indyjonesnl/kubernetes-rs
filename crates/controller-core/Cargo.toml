@@ -11,6 +11,7 @@ kubernetes-rs-validation-base = { path = "../validation-base" }
 kubernetes-rs-common = { path = "../common" }
 kubernetes-rs-storage = { path = "../storage" }
 tokio.workspace = true
+prometheus.workspace = true
 serde_json.workspace = true
 anyhow.workspace = true
 tracing.workspace = true

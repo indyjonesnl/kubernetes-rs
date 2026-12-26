@@ -1,3 +1,4 @@
+use crate::apiservice_metrics;
 use crate::worker_pool::spawn_workers;
 /// APIService Availability Controller
 ///
@@ -238,22 +239,10 @@ impl<S: Storage + 'static> APIServiceAvailabilityController<S> {
     async fn worker(&self, queue: WorkQueue) {
         while let Some(key) = queue.get().await {
             let name = key.strip_prefix("apiservices/").unwrap_or(&key);
-            let storage_key = build_key("apiservices", None, name);
-
-            match self.storage.get::<serde_json::Value>(&storage_key).await {
-                Ok(apiservice) => match self.reconcile_one(&apiservice).await {
-                    Ok(()) => {
-                        queue.forget(&key).await;
-                    }
-                    Err(e) => {
-                        debug!("Failed to reconcile APIService {}: {}", name, e);
-                        queue.requeue_rate_limited(key.clone()).await;
-                    }
-                },
-                Err(_) => {
-                    // APIService was deleted — nothing to reconcile
-                    queue.forget(&key).await;
-                }
+            if self.sync(name).await {
+                queue.forget(&key).await;
+            } else {
+                queue.requeue_rate_limited(key.clone()).await;
             }
             queue.done(&key).await;
         }
@@ -262,6 +251,26 @@ impl<S: Storage + 'static> APIServiceAvailabilityController<S> {
     /// Reconcile a single APIService by name. Intended for integration tests
     /// and one-shot reconciliation; the production code path drives reconcile
     /// through the work-queue worker, which doesn't call this entry point.
+    /// One key off the queue (`sync`); `false` asks for a rate limited retry.
+    async fn sync(&self, name: &str) -> bool {
+        let storage_key = build_key("apiservices", None, name);
+        match self.storage.get::<serde_json::Value>(&storage_key).await {
+            Ok(apiservice) => match self.reconcile_one(&apiservice).await {
+                Ok(()) => true,
+                Err(e) => {
+                    debug!("Failed to reconcile APIService {}: {}", name, e);
+                    false
+                }
+            },
+            Err(e) => {
+                if matches!(e, kubernetes_rs_common::Error::NotFound(_)) {
+                    apiservice_metrics::forget_apiservice(name);
+                }
+                true
+            }
+        }
+    }
+
     pub async fn reconcile(&self, name: &str) -> Result<()> {
         let key = kubernetes_rs_storage::build_key("apiservices", None, name);
         let apiservice: serde_json::Value = self.storage.get(&key).await?;
@@ -487,6 +496,18 @@ impl<S: Storage + 'static> APIServiceAvailabilityController<S> {
             Err(_) => return Ok(()), // APIService was deleted
         };
 
+        // `updateAPIServiceStatus` sets the gauge on every sync, changed or not.
+        let available = status == "True";
+        apiservice_metrics::set_unavailable_gauge(apiservice_name, available);
+        let was_available = apiservice
+            .pointer("/status/conditions")
+            .and_then(|v| v.as_array())
+            .is_some_and(|conditions| {
+                conditions
+                    .iter()
+                    .any(|c| c["type"] == "Available" && c["status"] == "True")
+            });
+
         // Check if the condition already matches — skip update if unchanged.
         // Status, reason AND message must all match: conformance tooling reads
         // `message` directly to diagnose failures, so a stale message hiding
@@ -571,61 +592,117 @@ impl<S: Storage + 'static> APIServiceAvailabilityController<S> {
             "Updating APIService {} Available condition: {} ({})",
             apiservice_name, status, reason
         );
-        match self.storage.update(&key, &apiservice).await {
-            Ok(_) => {}
-            Err(kubernetes_rs_common::Error::Conflict(_)) => {
-                // Another writer raced — re-read and retry once in-place.
-                let mut fresh = self
-                    .storage
-                    .get::<serde_json::Value>(&key)
-                    .await
-                    .map_err(|e| {
-                        anyhow::anyhow!(
-                            "failed to re-read APIService {} after conflict: {}",
-                            apiservice_name,
-                            e
-                        )
-                    })?;
-                if let Some(status_obj) = fresh.get_mut("status") {
-                    if let Some(conditions) = status_obj
-                        .get_mut("conditions")
-                        .and_then(|v| v.as_array_mut())
-                    {
-                        let mut found = false;
-                        for c in conditions.iter_mut() {
-                            if c.get("type").and_then(|v| v.as_str()) == Some("Available") {
-                                *c = condition.clone();
-                                found = true;
-                                break;
-                            }
-                        }
-                        if !found {
-                            conditions.push(condition);
-                        }
-                    } else {
-                        status_obj["conditions"] = serde_json::json!([condition]);
-                    }
-                } else {
-                    fresh["status"] = serde_json::json!({ "conditions": [condition] });
-                }
-                // Propagate any further error so the work-queue requeues with
-                // backoff instead of getting stuck on stale state.
-                self.storage.update(&key, &fresh).await.map_err(|e| {
-                    anyhow::anyhow!(
-                        "failed to update APIService {} after conflict retry: {}",
-                        apiservice_name,
-                        e
-                    )
-                })?;
-            }
-            Err(e) => {
-                return Err(anyhow::anyhow!(
-                    "failed to update APIService {}: {}",
-                    apiservice_name,
-                    e
-                ));
-            }
-        }
+        // No in-place retry: a failed write, conflicts included, is returned
+        // and the key requeued (`updateAPIServiceStatus`, `processNextWorkItem`
+        // in local_available_controller.go). `SetUnavailableCounter` then only
+        // ever compares the object the successful write was based on.
+        self.storage
+            .update(&key, &apiservice)
+            .await
+            .map_err(|e| anyhow::anyhow!("failed to update APIService {apiservice_name}: {e}"))?;
+        apiservice_metrics::set_unavailable_counter(
+            apiservice_name,
+            was_available,
+            available,
+            reason,
+        );
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod metrics_tests {
+    use super::*;
+    use kubernetes_rs_storage::memory::MemoryStorage;
+    use serde_json::json;
+
+    fn sample(metric: &str, name: &str) -> Option<f64> {
+        prometheus::default_registry()
+            .gather()
+            .iter()
+            .filter(|f| f.name() == metric)
+            .flat_map(|f| f.get_metric())
+            .find(|m| {
+                m.get_label()
+                    .iter()
+                    .any(|l| l.name() == "name" && l.value() == name)
+            })
+            .map(|m| {
+                if metric.ends_with("_total") {
+                    m.get_counter().value()
+                } else {
+                    m.get_gauge().value()
+                }
+            })
+    }
+
+    /// The gauge follows every sync, the counter only a loss of availability,
+    /// and a deleted APIService is forgotten (local_available_controller.go
+    /// `sync`, `updateAPIServiceStatus`; metrics.go).
+    #[tokio::test]
+    async fn availability_is_reported() {
+        const NAME: &str = "v1.metrics.example.com";
+        const GAUGE: &str = "aggregator_unavailable_apiservice";
+        const TOTAL: &str = "aggregator_unavailable_apiservice_total";
+        let storage = Arc::new(MemoryStorage::new());
+        let controller = APIServiceAvailabilityController::new(storage.clone());
+        let key = build_key("apiservices", None, NAME);
+        let local = json!({"apiVersion": "apiregistration.k8s.io/v1", "kind": "APIService",
+            "metadata": {"name": NAME}, "spec": {"group": "metrics.example.com", "version": "v1"}});
+        storage
+            .create::<serde_json::Value>(&key, &local)
+            .await
+            .unwrap();
+
+        controller.reconcile(NAME).await.unwrap();
+        assert_eq!(sample(GAUGE, NAME), Some(0.0));
+        assert_eq!(sample(TOTAL, NAME), None);
+
+        // Its service is gone: available -> unavailable.
+        let mut remote: serde_json::Value = storage.get(&key).await.unwrap();
+        remote["spec"]["service"] = json!({"name": "gone", "namespace": "default"});
+        storage.update(&key, &remote).await.unwrap();
+        controller.reconcile(NAME).await.unwrap();
+        assert_eq!(sample(GAUGE, NAME), Some(1.0));
+        assert_eq!(sample(TOTAL, NAME), Some(1.0));
+
+        // Still unavailable: not another transition.
+        controller.reconcile(NAME).await.unwrap();
+        assert_eq!(sample(TOTAL, NAME), Some(1.0));
+
+        storage.delete(&key).await.unwrap();
+        controller.sync(NAME).await;
+        assert_eq!(sample(GAUGE, NAME), None);
+    }
+
+    /// A conflicting write counts nothing, and the resync judges the transition
+    /// from what the other writer left (`updateAPIServiceStatus`).
+    #[tokio::test]
+    async fn conflict_does_not_count_a_stale_transition() {
+        const NAME: &str = "v1.conflict.example.com";
+        const TOTAL: &str = "aggregator_unavailable_apiservice_total";
+        let storage = Arc::new(MemoryStorage::new());
+        let controller = APIServiceAvailabilityController::new(storage.clone());
+        let key = build_key("apiservices", None, NAME);
+        let remote = json!({"apiVersion": "apiregistration.k8s.io/v1", "kind": "APIService",
+            "metadata": {"name": NAME},
+            "spec": {"group": "conflict.example.com", "version": "v1",
+                "service": {"name": "gone", "namespace": "default"}},
+            "status": {"conditions": [{"type": "Available", "status": "True"}]}});
+        storage
+            .create::<serde_json::Value>(&key, &remote)
+            .await
+            .unwrap();
+
+        storage.inject_conflicts(1);
+        assert!(controller.reconcile(NAME).await.is_err());
+        assert_eq!(sample(TOTAL, NAME), None);
+
+        // The other writer had already made it unavailable.
+        let mut current: serde_json::Value = storage.get(&key).await.unwrap();
+        current["status"]["conditions"][0]["status"] = json!("False");
+        storage.update(&key, &current).await.unwrap();
+        controller.reconcile(NAME).await.unwrap();
+        assert_eq!(sample(TOTAL, NAME), None);
     }
 }

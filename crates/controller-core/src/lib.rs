@@ -8,6 +8,7 @@
 //! modules at their original `controllers::*` paths.
 
 pub mod apiservice;
+mod apiservice_metrics;
 pub mod clusterrole_aggregation;
 pub mod controller_selection;
 pub mod known_controllers;

@@ -356,8 +356,8 @@ pub enum CreateCommands {
         /// Audiences for the token
         #[arg(long)]
         audience: Vec<String>,
-        /// Token lifetime (e.g., 10m, 1h)
-        #[arg(long)]
+        /// Token lifetime (e.g., 10m, 1h30m)
+        #[arg(long, allow_hyphen_values = true)]
         duration: Option<String>,
         /// Kind of object to bind the token to (Pod, Secret, Node)
         #[arg(long)]
@@ -371,6 +371,9 @@ pub enum CreateCommands {
         /// Namespace
         #[arg(short = 'n', long)]
         namespace: Option<String>,
+        /// Print the TokenRequest in this format instead of the token
+        #[arg(short = 'o', long)]
+        output: Option<String>,
     },
 }
 

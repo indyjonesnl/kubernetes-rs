@@ -255,12 +255,11 @@ mod tests {
         let mut mgr = EvictionManager::with_config(vec![], Duration::from_secs(5));
         assert!(mgr.is_disabled());
         let stats = NodeStats {
-            memory_available_bytes: 1,
-            memory_total_bytes: 1_000_000_000,
-            nodefs_available_bytes: 1,
-            nodefs_total_bytes: 1_000_000_000,
-            nodefs_inodes_free: 1,
-            nodefs_inodes_total: 1_000_000,
+            memory: Some((1, 1_000_000_000)),
+            nodefs: Some(FsUsage {
+                bytes: Some((1, 1_000_000_000)),
+                inodes: Some((1, 1_000_000)),
+            }),
             pid: Some((1, 32768)),
             imagefs: None,
             allocatable_memory: None,
@@ -275,12 +274,11 @@ mod tests {
     fn pressure_stats() -> NodeStats {
         // Memory critically low (below 100Mi default).
         NodeStats {
-            memory_available_bytes: 10 * 1024 * 1024,
-            memory_total_bytes: 8 * 1024 * 1024 * 1024,
-            nodefs_available_bytes: 50 * 1024 * 1024 * 1024,
-            nodefs_total_bytes: 100 * 1024 * 1024 * 1024,
-            nodefs_inodes_free: 5_000_000,
-            nodefs_inodes_total: 10_000_000,
+            memory: Some((10 * 1024 * 1024, 8 * 1024 * 1024 * 1024)),
+            nodefs: Some(FsUsage {
+                bytes: Some((50 * 1024 * 1024 * 1024, 100 * 1024 * 1024 * 1024)),
+                inodes: Some((5_000_000, 10_000_000)),
+            }),
             pid: Some((30000, 32768)),
             imagefs: None,
             allocatable_memory: None,
@@ -289,12 +287,11 @@ mod tests {
 
     fn healthy_stats() -> NodeStats {
         NodeStats {
-            memory_available_bytes: 4 * 1024 * 1024 * 1024,
-            memory_total_bytes: 8 * 1024 * 1024 * 1024,
-            nodefs_available_bytes: 50 * 1024 * 1024 * 1024,
-            nodefs_total_bytes: 100 * 1024 * 1024 * 1024,
-            nodefs_inodes_free: 5_000_000,
-            nodefs_inodes_total: 10_000_000,
+            memory: Some((4 * 1024 * 1024 * 1024, 8 * 1024 * 1024 * 1024)),
+            nodefs: Some(FsUsage {
+                bytes: Some((50 * 1024 * 1024 * 1024, 100 * 1024 * 1024 * 1024)),
+                inodes: Some((5_000_000, 10_000_000)),
+            }),
             pid: Some((30000, 32768)),
             imagefs: None,
             allocatable_memory: None,
@@ -318,8 +315,7 @@ mod tests {
                 Duration::from_secs(5),
             );
             let stats = NodeStats {
-                memory_available_bytes: available,
-                memory_total_bytes: 10_000_000_000,
+                memory: Some((available, 10_000_000_000)),
                 ..healthy_stats()
             };
             let now = Instant::now();
@@ -343,7 +339,7 @@ mod tests {
             Duration::from_secs(5),
         );
         let stats = NodeStats {
-            memory_available_bytes: u64::MAX,
+            memory: Some((u64::MAX, 8 * 1024 * 1024 * 1024)),
             ..healthy_stats()
         };
         let now = Instant::now();
@@ -503,7 +499,7 @@ mod tests {
 
         // A hard threshold evicts on the first observation.
         let starved = NodeStats {
-            memory_available_bytes: 5 * mib,
+            memory: Some((5 * mib, 8 * 1024 * 1024 * 1024)),
             ..pressure_stats()
         };
         mgr.check_eviction_needed_at(&starved, t2);
@@ -608,7 +604,7 @@ mod tests {
             1
         );
         let mut soft_stats = pressure_stats();
-        soft_stats.memory_available_bytes = 500 * 1024 * 1024;
+        soft_stats.memory = Some((500 * 1024 * 1024, 8 * 1024 * 1024 * 1024));
         mgr.check_eviction_needed_at(&soft_stats, t0 + Duration::from_secs(12));
         let signals = mgr.check_eviction_needed_at(&soft_stats, t0 + Duration::from_secs(20));
         assert_eq!(signals, vec![EvictionSignal::MemoryAvailable]);
@@ -716,12 +712,11 @@ mod tests {
         let mut manager = EvictionManager::new();
 
         let low_memory_stats = NodeStats {
-            memory_available_bytes: 50 * 1024 * 1024,
-            memory_total_bytes: 8 * 1024 * 1024 * 1024,
-            nodefs_available_bytes: 50 * 1024 * 1024 * 1024,
-            nodefs_total_bytes: 100 * 1024 * 1024 * 1024,
-            nodefs_inodes_free: 1_000_000,
-            nodefs_inodes_total: 10_000_000,
+            memory: Some((50 * 1024 * 1024, 8 * 1024 * 1024 * 1024)),
+            nodefs: Some(FsUsage {
+                bytes: Some((50 * 1024 * 1024 * 1024, 100 * 1024 * 1024 * 1024)),
+                inodes: Some((1_000_000, 10_000_000)),
+            }),
             pid: Some((30000, 32768)),
             imagefs: None,
             allocatable_memory: None,
@@ -738,12 +733,11 @@ mod tests {
         let mut manager = EvictionManager::new();
 
         let low_disk_stats = NodeStats {
-            memory_available_bytes: 2 * 1024 * 1024 * 1024,
-            memory_total_bytes: 8 * 1024 * 1024 * 1024,
-            nodefs_available_bytes: 5 * 1024 * 1024 * 1024, // 5% of 100GiB
-            nodefs_total_bytes: 100 * 1024 * 1024 * 1024,
-            nodefs_inodes_free: 1_000_000,
-            nodefs_inodes_total: 10_000_000,
+            memory: Some((2 * 1024 * 1024 * 1024, 8 * 1024 * 1024 * 1024)),
+            nodefs: Some(FsUsage {
+                bytes: Some((5 * 1024 * 1024 * 1024, 100 * 1024 * 1024 * 1024)),
+                inodes: Some((1_000_000, 10_000_000)),
+            }),
             pid: Some((30000, 32768)),
             imagefs: None,
             allocatable_memory: None,
@@ -1009,12 +1003,11 @@ mod tests {
     fn eviction_message_names_the_threshold_and_the_containers_over_request() {
         let mut manager = EvictionManager::new();
         let node = NodeStats {
-            memory_available_bytes: 50 * MI,
-            memory_total_bytes: 1024 * MI,
-            nodefs_available_bytes: 1 << 40,
-            nodefs_total_bytes: 1 << 40,
-            nodefs_inodes_free: 1000,
-            nodefs_inodes_total: 1000,
+            memory: Some((50 * MI, 1024 * MI)),
+            nodefs: Some(FsUsage {
+                bytes: Some((1 << 40, 1 << 40)),
+                inodes: Some((1000, 1000)),
+            }),
             pid: Some((1000, 1000)),
             imagefs: None,
             allocatable_memory: None,
@@ -1171,10 +1164,8 @@ mod tests {
     fn imagefs_stats(available_gib: u64) -> NodeStats {
         NodeStats {
             imagefs: Some(FsUsage {
-                available_bytes: gib(available_gib),
-                total_bytes: gib(16),
-                inodes_free: 1_000_000,
-                inodes_total: 1_000_000,
+                bytes: Some((gib(available_gib), gib(16))),
+                inodes: Some((1_000_000, 1_000_000)),
             }),
             ..healthy_stats()
         }
@@ -1197,7 +1188,7 @@ mod tests {
         let mgr = imagefs_manager();
         // Healthy nodefs, starved imagefs: only the dedicated stats trip it.
         let mut starved = imagefs_stats(0);
-        starved.imagefs.as_mut().unwrap().available_bytes = 100 * 1024 * 1024;
+        starved.imagefs.as_mut().unwrap().bytes = Some((100 * 1024 * 1024, gib(16)));
         assert!(!mgr.no_thresholds_met(&starved));
         assert!(mgr.no_thresholds_met(&imagefs_stats(8)));
     }
@@ -1225,7 +1216,7 @@ mod tests {
     async fn reclaim_gc_insufficient_still_evicts() {
         let mgr = imagefs_manager();
         let mut still = imagefs_stats(0);
-        still.imagefs.as_mut().unwrap().available_bytes = 100 * 1024 * 1024;
+        still.imagefs.as_mut().unwrap().bytes = Some((100 * 1024 * 1024, gib(16)));
         let gc = MockDiskGc {
             container_calls: Default::default(),
             image_calls: Default::default(),
@@ -1490,12 +1481,11 @@ mod local_storage_candidate_tests {
 
     fn memory_stats(available_bytes: u64) -> NodeStats {
         NodeStats {
-            memory_available_bytes: available_bytes,
-            memory_total_bytes: 16 * GI,
-            nodefs_available_bytes: 100,
-            nodefs_total_bytes: 100,
-            nodefs_inodes_free: 100,
-            nodefs_inodes_total: 100,
+            memory: Some((available_bytes, 16 * GI)),
+            nodefs: Some(FsUsage {
+                bytes: Some((100, 100)),
+                inodes: Some((100, 100)),
+            }),
             pid: Some((100, 100)),
             imagefs: None,
             allocatable_memory: None,
@@ -1591,5 +1581,60 @@ mod local_storage_candidate_tests {
             assert!(parse("memory.available", bad).is_err(), "{bad}");
         }
         assert!(parse("memory.free", "1Mi").is_err());
+    }
+
+    /// `makeSignalObservations` (helpers.go): a filesystem or memory that was
+    /// not measured has no observation, so no threshold on it is met.
+    #[test]
+    fn a_failed_read_makes_no_observation() {
+        let failed = nodefs_observation(Err(anyhow!("statvfs failed")));
+        assert_eq!(failed, None);
+        assert_eq!(memory_observation(0, 0), None);
+        assert_eq!(memory_observation(0, 10), Some((0, 10)));
+    }
+
+    /// Each observation needs both of its values: a filesystem without inode
+    /// counts has no `inodesFree` signal, which is not the same as zero free.
+    #[test]
+    fn a_filesystem_signal_needs_both_values() {
+        let usage = imagefs_observation(&kubernetes_rs_kubelet_runtime::image_gc::FsStats {
+            available_bytes: Some(1),
+            capacity_bytes: Some(100),
+            inodes_free: Some(0),
+            ..Default::default()
+        });
+        assert_eq!(usage.bytes, Some((1, 100)));
+        assert_eq!(usage.inodes, None);
+        let usage = imagefs_observation(&kubernetes_rs_kubelet_runtime::image_gc::FsStats {
+            capacity_bytes: Some(100),
+            inodes_free: Some(1),
+            inodes: Some(2),
+            ..Default::default()
+        });
+        assert_eq!(usage.bytes, None);
+
+        // A dedicated imagefs without a value is not read from nodefs.
+        let stats = NodeStats {
+            memory: None,
+            nodefs: Some(FsUsage::new(Some(0), Some(100), Some(0), Some(100))),
+            imagefs: Some(FsUsage::default()),
+            ..memory_stats(1)
+        };
+        let signals = [
+            EvictionSignal::MemoryAvailable,
+            EvictionSignal::ImageFsAvailable,
+            EvictionSignal::ImageFsInodesFree,
+        ];
+        let thresholds = signals
+            .into_iter()
+            .map(|signal| EvictionThreshold {
+                signal,
+                hard: Some(EvictionValue::Percentage(50.0)),
+                soft: None,
+                grace_period: None,
+            })
+            .collect();
+        let mut mgr = EvictionManager::with_config(thresholds, Duration::from_secs(5));
+        assert!(mgr.check_eviction_needed(&stats).is_empty());
     }
 }

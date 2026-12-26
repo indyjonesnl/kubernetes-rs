@@ -4046,7 +4046,9 @@ impl Kubelet {
     pub async fn synchronize_eviction(&self) -> Vec<Pod> {
         // Get current node resource statistics via upstream-parity statvfs.
         let node_stats = self.observe_node_stats().await;
-        self.update_thresholds(node_stats.memory_total_bytes);
+        if let Some((_, capacity)) = node_stats.memory {
+            self.update_thresholds(capacity);
+        }
         self.eviction_manager
             .lock()
             .unwrap()
@@ -8617,15 +8619,8 @@ impl Kubelet {
                     .ok()
                     .map(|m| m.dev());
                 let dedicated = matches!((fs.device, root_dev), (Some(a), Some(b)) if a != b);
-                if let (true, Some(avail), Some(total)) =
-                    (dedicated, fs.available_bytes, fs.capacity_bytes)
-                {
-                    stats.imagefs = Some(crate::eviction::FsUsage {
-                        available_bytes: avail,
-                        total_bytes: total,
-                        inodes_free: fs.inodes_free.unwrap_or(0),
-                        inodes_total: fs.inodes.unwrap_or(0),
-                    });
+                if dedicated {
+                    stats.imagefs = Some(crate::eviction::imagefs_observation(&fs));
                 }
             }
             Err(err) => debug!(%err, "Eviction manager: failed to get image filesystem stats"),

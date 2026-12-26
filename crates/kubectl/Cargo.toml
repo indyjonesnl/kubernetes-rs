@@ -59,6 +59,10 @@ libc = "0.2"
 socket2 = "0.6"
 percent-encoding = "2"
 
+[target.'cfg(windows)'.dependencies]
+# `util/term`: the console window size.
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console"] }
+
 [dev-dependencies]
 serial_test = { workspace = true }
 # exec_websocket: a websocket server over plain TCP and over TLS.

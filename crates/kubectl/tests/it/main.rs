@@ -47,6 +47,7 @@ mod apply_tests;
 mod apply_validation;
 mod auth_tests;
 mod autoscale_builder;
+mod certificate;
 mod cluster_info_dump;
 mod cluster_info_services;
 mod command_headers;

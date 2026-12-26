@@ -569,21 +569,9 @@ pub struct KubercSetArgs {
 #[derive(Subcommand)]
 pub enum CertificateCommands {
     /// Approve a certificate signing request
-    Approve {
-        /// CSR names to approve
-        csr_names: Vec<String>,
-        /// Update the CSR even if it is already approved
-        #[arg(long)]
-        force: bool,
-    },
+    Approve(crate::commands::certificate::CertificateArgs),
     /// Deny a certificate signing request
-    Deny {
-        /// CSR names to deny
-        csr_names: Vec<String>,
-        /// Update the CSR even if it is already denied
-        #[arg(long)]
-        force: bool,
-    },
+    Deny(crate::commands::certificate::CertificateArgs),
 }
 
 #[derive(Subcommand)]

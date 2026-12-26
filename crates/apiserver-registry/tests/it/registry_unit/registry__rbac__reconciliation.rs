@@ -28,18 +28,19 @@ mod tests {
         let sel = |k: &str| json!({"matchLabels": {k: "true"}});
         let existing = role(json!([]), Some(json!([sel("a")])));
         let expected = role(json!([]), Some(json!([sel("a"), sel("b")])));
-        let r = compute_reconciled_role(&existing, &expected);
+        let r = compute_reconciled_role(&existing, &expected, false);
         assert_eq!(r.operation, ReconcileOperation::Update);
         assert_eq!(
             r.object["aggregationRule"]["clusterRoleSelectors"],
             json!([sel("a"), sel("b")])
         );
 
-        let r = compute_reconciled_role(&existing, &role(json!([]), None));
+        let r = compute_reconciled_role(&existing, &role(json!([]), None), false);
         assert_eq!(r.operation, ReconcileOperation::Update);
         assert!(r.object.get("aggregationRule").is_none());
 
-        let r = compute_reconciled_role(&existing, &role(json!([]), Some(json!([sel("a")]))));
+        let r =
+            compute_reconciled_role(&existing, &role(json!([]), Some(json!([sel("a")]))), false);
         assert_eq!(r.operation, ReconcileOperation::None);
     }
 
@@ -49,9 +50,17 @@ mod tests {
     fn rules_use_covers() {
         let get_pods = json!({"apiGroups": [""], "resources": ["pods"], "verbs": ["get", "list"]});
         let all = json!({"apiGroups": ["*"], "resources": ["*"], "verbs": ["*"]});
-        let r = compute_reconciled_role(&role(json!([all]), None), &role(json!([get_pods]), None));
+        let r = compute_reconciled_role(
+            &role(json!([all]), None),
+            &role(json!([get_pods]), None),
+            false,
+        );
         assert_eq!(r.operation, ReconcileOperation::None);
-        let r = compute_reconciled_role(&role(json!([]), None), &role(json!([get_pods]), None));
+        let r = compute_reconciled_role(
+            &role(json!([]), None),
+            &role(json!([get_pods]), None),
+            false,
+        );
         assert_eq!(r.operation, ReconcileOperation::Update);
         assert_eq!(r.object["rules"].as_array().unwrap().len(), 2);
     }
@@ -66,7 +75,7 @@ mod tests {
             json!({"apiGroup": "rbac.authorization.k8s.io", "kind": "ClusterRole", "name": "x"});
         let existing = json!({"metadata": {}, "roleRef": rref, "subjects": [s("extra")]});
         let expected = json!({"metadata": {}, "roleRef": rref, "subjects": [s("a"), s("a")]});
-        let r = compute_reconciled_role_binding(&existing, &expected);
+        let r = compute_reconciled_role_binding(&existing, &expected, false);
         assert_eq!(r.operation, ReconcileOperation::Update);
         assert_eq!(r.object["subjects"], json!([s("extra"), s("a")]));
     }

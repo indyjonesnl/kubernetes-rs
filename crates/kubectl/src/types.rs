@@ -774,20 +774,7 @@ pub enum AuthCommands {
         output: Option<String>,
     },
     /// Reconciles rules for RBAC Role, RoleBinding, ClusterRole, and ClusterRoleBinding objects
-    Reconcile {
-        /// Path to YAML file containing RBAC resources
-        #[arg(short = 'f', long)]
-        filename: String,
-        /// Namespace
-        #[arg(short = 'n', long)]
-        namespace: Option<String>,
-        /// Remove extra permissions added to the role
-        #[arg(long)]
-        remove_extra_permissions: bool,
-        /// Remove extra subjects added to the binding
-        #[arg(long)]
-        remove_extra_subjects: bool,
-    },
+    Reconcile(crate::commands::auth_reconcile::ReconcileArgs),
 }
 
 #[derive(Subcommand)]

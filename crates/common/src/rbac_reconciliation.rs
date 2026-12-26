@@ -2,22 +2,20 @@
 //! (`reconcile_role.go` `computeReconciledRole`, `aggregationRuleCovers`,
 //! `merge`; `reconcile_rolebindings.go` `computeReconciledRoleBinding`,
 //! `diffSubjectLists`), release-1.35. Used by the bootstrap policy
-//! (`EnsureRBACPolicy`, `pkg/registry/rbac/rest/storage_rbac.go`), which runs
-//! with `RemoveExtraPermissions`/`RemoveExtraSubjects` unset, so only the
-//! additive path is ported; the objects are handled as JSON so fields this
+//! (`EnsureRBACPolicy`, `pkg/registry/rbac/rest/storage_rbac.go`) and by
+//! `kubectl auth reconcile`; the objects are handled as JSON so fields this
 //! crate does not model survive the round trip.
 
-use kubernetes_rs_common::resources::rbac::{PolicyRule, Subject};
-use kubernetes_rs_common::types::LabelSelector;
+use crate::rbac_policy_comparator::covers;
+use crate::resources::rbac::{PolicyRule, Subject};
+use crate::types::LabelSelector;
 use serde_json::{Map, Value};
-
-use super::policy_comparator::covers;
 
 /// `rbacv1.AutoUpdateAnnotationKey`.
 pub const AUTOUPDATE_ANNOTATION: &str = "rbac.authorization.kubernetes.io/autoupdate";
 
 /// `ReconcileOperation` (reconcile_role.go:33-40). `Create` is the caller's
-/// not-found case and has no counterpart here.
+/// not-found case ([`ReconcileResult::create`]) and has no variant here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReconcileOperation {
     Update,
@@ -33,6 +31,42 @@ pub struct ReconcileResult {
     pub operation: ReconcileOperation,
     /// `autoupdate: "false"`: the caller must not write `object`.
     pub protected: bool,
+    pub missing_rules: Vec<PolicyRule>,
+    pub extra_rules: Vec<PolicyRule>,
+    pub missing_subjects: Vec<Subject>,
+    pub extra_subjects: Vec<Subject>,
+}
+
+impl ReconcileResult {
+    /// The not-found case of `run`: the expected object is created and all of
+    /// its rules or subjects are missing.
+    pub fn create(expected: &Value, binding: bool) -> Self {
+        Self {
+            missing_rules: if binding {
+                Vec::new()
+            } else {
+                rules_of(expected)
+            },
+            missing_subjects: if binding {
+                subjects_of(expected)
+            } else {
+                Vec::new()
+            },
+            ..Self::new(expected.clone(), ReconcileOperation::None, false)
+        }
+    }
+
+    fn new(object: Value, operation: ReconcileOperation, protected: bool) -> Self {
+        Self {
+            object,
+            operation,
+            protected,
+            missing_rules: Vec::new(),
+            extra_rules: Vec::new(),
+            missing_subjects: Vec::new(),
+            extra_subjects: Vec::new(),
+        }
+    }
 }
 
 fn autoupdate_false(existing: &Value) -> bool {
@@ -110,9 +144,13 @@ fn aggregation_rule_uncovered(
     }
 }
 
-/// `computeReconciledRole` (reconcile_role.go:178-248) with
-/// `removeExtraPermissions == false`, for a Role or ClusterRole.
-pub fn compute_reconciled_role(existing: &Value, expected: &Value) -> ReconcileResult {
+/// `computeReconciledRole` (reconcile_role.go:178-248), for a Role or
+/// ClusterRole.
+pub fn compute_reconciled_role(
+    existing: &Value,
+    expected: &Value,
+    remove_extra_permissions: bool,
+) -> ReconcileResult {
     let mut result = existing.clone();
     let mut operation = ReconcileOperation::None;
     let protected = autoupdate_false(existing);
@@ -121,62 +159,88 @@ pub fn compute_reconciled_role(existing: &Value, expected: &Value) -> ReconcileR
         operation = ReconcileOperation::Update;
     }
 
+    let expected_sel = selectors_of(expected);
+    let existing_sel = selectors_of(existing);
+
+    // Extra permissions are not computed when both roles are aggregated.
+    let extra_rules = if expected_sel.is_none() || existing_sel.is_none() {
+        covers(&rules_of(expected), &rules_of(existing)).1
+    } else {
+        Vec::new()
+    };
     // `Covers(existing, expected)`: the rules the existing role does not cover.
-    let missing = covers(&rules_of(existing), &rules_of(expected)).1;
-    if !missing.is_empty() {
+    let missing_rules = covers(&rules_of(existing), &rules_of(expected)).1;
+    if !remove_extra_permissions && !missing_rules.is_empty() {
         let mut rules = existing["rules"].as_array().cloned().unwrap_or_default();
         rules.extend(
-            missing
+            missing_rules
                 .iter()
                 .map(|r| serde_json::to_value(r).unwrap_or(Value::Null)),
         );
         result["rules"] = Value::Array(rules);
         operation = ReconcileOperation::Update;
+    } else if remove_extra_permissions && (!missing_rules.is_empty() || !extra_rules.is_empty()) {
+        result["rules"] = expected["rules"].as_array().cloned().into();
+        operation = ReconcileOperation::Update;
     }
 
-    let expected_sel = selectors_of(expected);
-    let existing_sel = selectors_of(existing);
     let missing_sel = aggregation_rule_uncovered(existing_sel.as_ref(), expected_sel.as_ref());
+    let extra_sel = aggregation_rule_uncovered(expected_sel.as_ref(), existing_sel.as_ref());
     if expected_sel.is_none() && existing_sel.is_some() {
         if let Some(m) = result.as_object_mut() {
             m.remove("aggregationRule");
         }
         operation = ReconcileOperation::Update;
-    } else if !missing_sel.is_empty() {
+    } else if !remove_extra_permissions && !missing_sel.is_empty() {
         let mut selectors = existing_sel.unwrap_or_default();
         selectors.extend(missing_sel);
         result["aggregationRule"] = serde_json::json!({
             "clusterRoleSelectors": serde_json::to_value(selectors).unwrap_or(Value::Null)
         });
         operation = ReconcileOperation::Update;
+    } else if remove_extra_permissions && (!missing_sel.is_empty() || !extra_sel.is_empty()) {
+        result["aggregationRule"] = expected["aggregationRule"].clone();
+        operation = ReconcileOperation::Update;
     }
 
     ReconcileResult {
-        object: result,
-        operation,
-        protected,
+        missing_rules,
+        extra_rules,
+        ..ReconcileResult::new(result, operation, protected)
     }
 }
 
+/// The subjects of a binding. Go compares the structs, where an absent
+/// string and an empty one are the same.
 fn subjects_of(obj: &Value) -> Vec<Subject> {
-    serde_json::from_value(obj["subjects"].clone()).unwrap_or_default()
+    let mut subjects: Vec<Subject> =
+        serde_json::from_value(obj["subjects"].clone()).unwrap_or_default();
+    for s in &mut subjects {
+        s.api_group = s.api_group.take().filter(|v| !v.is_empty());
+        s.namespace = s.namespace.take().filter(|v| !v.is_empty());
+    }
+    subjects
 }
 
-/// `diffSubjectLists(expected, existing)`, first return: subjects only in
-/// `expected`, de-duplicated (reconcile_rolebindings.go:182-201).
-fn missing_subjects(expected: &[Subject], existing: &[Subject]) -> Vec<Subject> {
+/// `diffSubjectLists`, one direction: subjects only in `list`, de-duplicated
+/// (reconcile_rolebindings.go:182-201).
+fn only_in(list: &[Subject], other: &[Subject]) -> Vec<Subject> {
     let mut only: Vec<Subject> = Vec::new();
-    for item in expected {
-        if !existing.contains(item) && !only.contains(item) {
+    for item in list {
+        if !other.contains(item) && !only.contains(item) {
             only.push(item.clone());
         }
     }
     only
 }
 
-/// `computeReconciledRoleBinding` (reconcile_rolebindings.go:140-180) with
-/// `removeExtraSubjects == false`, for a RoleBinding or ClusterRoleBinding.
-pub fn compute_reconciled_role_binding(existing: &Value, expected: &Value) -> ReconcileResult {
+/// `computeReconciledRoleBinding` (reconcile_rolebindings.go:140-180), for a
+/// RoleBinding or ClusterRoleBinding.
+pub fn compute_reconciled_role_binding(
+    existing: &Value,
+    expected: &Value,
+    remove_extra_subjects: bool,
+) -> ReconcileResult {
     let protected = autoupdate_false(existing);
 
     let role_ref = |v: &Value| {
@@ -184,11 +248,7 @@ pub fn compute_reconciled_role_binding(existing: &Value, expected: &Value) -> Re
     };
     // roleRef is immutable: recreate with the expected binding.
     if role_ref(expected) != role_ref(existing) {
-        return ReconcileResult {
-            object: expected.clone(),
-            operation: ReconcileOperation::Recreate,
-            protected,
-        };
+        return ReconcileResult::new(expected.clone(), ReconcileOperation::Recreate, protected);
     }
 
     let mut result = existing.clone();
@@ -197,21 +257,26 @@ pub fn compute_reconciled_role_binding(existing: &Value, expected: &Value) -> Re
         operation = ReconcileOperation::Update;
     }
 
-    let missing = missing_subjects(&subjects_of(expected), &subjects_of(existing));
-    if !missing.is_empty() {
+    let missing_subjects = only_in(&subjects_of(expected), &subjects_of(existing));
+    let extra_subjects = only_in(&subjects_of(existing), &subjects_of(expected));
+    if !remove_extra_subjects && !missing_subjects.is_empty() {
         let mut subjects = existing["subjects"].as_array().cloned().unwrap_or_default();
         subjects.extend(
-            missing
+            missing_subjects
                 .iter()
                 .map(|s| serde_json::to_value(s).unwrap_or(Value::Null)),
         );
         result["subjects"] = Value::Array(subjects);
         operation = ReconcileOperation::Update;
+    } else if remove_extra_subjects && (!missing_subjects.is_empty() || !extra_subjects.is_empty())
+    {
+        result["subjects"] = expected["subjects"].as_array().cloned().into();
+        operation = ReconcileOperation::Update;
     }
 
     ReconcileResult {
-        object: result,
-        operation,
-        protected,
+        missing_subjects,
+        extra_subjects,
+        ..ReconcileResult::new(result, operation, protected)
     }
 }

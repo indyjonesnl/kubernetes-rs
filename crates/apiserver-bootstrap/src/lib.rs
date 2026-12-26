@@ -445,9 +445,9 @@ pub async fn bootstrap_default_rbac(storage: Arc<StorageBackend>) -> Result<()> 
             match storage.get::<serde_json::Value>(&key).await {
                 Ok(existing) => {
                     let result = if kind.ends_with("Binding") {
-                        compute_reconciled_role_binding(&existing, &item)
+                        compute_reconciled_role_binding(&existing, &item, false)
                     } else {
-                        compute_reconciled_role(&existing, &item)
+                        compute_reconciled_role(&existing, &item, false)
                     };
                     if result.protected {
                         if result.operation != ReconcileOperation::None {

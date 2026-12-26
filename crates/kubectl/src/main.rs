@@ -3394,7 +3394,8 @@ async fn main() -> Result<()> {
             }
         }
         Commands::Auth { command } => {
-            commands::auth::execute(&client, command, &default_namespace).await?;
+            commands::auth::execute(&client, command, &default_namespace, enforce_namespace)
+                .await?;
         }
         Commands::ApiResources {
             namespaced,

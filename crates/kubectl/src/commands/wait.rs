@@ -1,9 +1,8 @@
-use crate::discovery::{ResourceMapping, RestMapper};
-use crate::ops::{
-    build_path, label_selector_query, list_value, resource_label, value_name, value_namespace,
-};
+use crate::discovery::RestMapper;
+use crate::ops::{build_path, resource_label};
 use crate::printers::custom_columns::relaxed_json_path_expression;
 use crate::printers::jsonpath::JsonPath;
+use crate::resource_builder::{aggregate, build_targets, Selection, Target};
 use anyhow::Result;
 use kubernetes_rs_client::http::{ApiClient, GetError};
 use serde_json::Value;
@@ -198,19 +197,20 @@ fn go_format_float(v: f64) -> String {
     format!("{m}e{sign}{digits:0>2}")
 }
 
-/// One resolved wait target (`resource.Info`).
-struct Target {
-    mapping: ResourceMapping,
-    namespace: String,
-    name: String,
-}
-
 /// Options for [`execute`] (`WaitFlags`, wait.go:84).
 pub struct WaitArgs<'a> {
     pub resources: &'a [String],
     /// `--for`
     pub for_condition: &'a str,
     pub namespace: &'a str,
+    /// `--namespace` was given: manifests must not name another one.
+    pub enforce_namespace: bool,
+    /// `-f/--filename`.
+    pub filenames: &'a [String],
+    /// `-R/--recursive` for directories in `-f`; `wait` defaults it to true.
+    pub recursive: bool,
+    /// `--field-selector`.
+    pub field_selector: Option<&'a str>,
     pub all_namespaces: bool,
     /// `--all`: select every object of the type.
     pub all: bool,
@@ -270,95 +270,42 @@ pub async fn execute(client: &ApiClient, args: &WaitArgs<'_>) -> Result<()> {
     let deadline = Instant::now() + timeout;
     let overall_deadline = deadline;
     let mut mapper = RestMapper::from_server(client).await?;
-    let (want_type, names) = split_args(args.resources)?;
     // `LabelSelectorParam` trims and ignores an empty selector (builder.go:494-497).
     let selector = args.selector.map(str::trim).filter(|s| !s.is_empty());
-    // ... and errors after `SelectAllParam` (builder.go:498-500).
-    if let (true, Some(sel)) = (args.all, selector) {
-        anyhow::bail!(
-            "found non-empty label selector \"{sel}\" with previously set 'all' parameter. "
-        );
-    }
 
     let is_delete = matches!(cond, WaitFor::Delete);
-    let mut targets: Vec<Target> = Vec::new();
-    // `create` polls the whole finder (every requested type) and proceeds as
-    // soon as it finds anything (wait.go RunWait, `foundResource`).
-    'discover: loop {
-        targets.clear();
-        let mut polled_collection = false;
-        for (rtype, name) in want_type_names(&want_type, &names) {
-            let m = mapper
-                .resolve_or_refresh(client, &rtype)
-                .await
-                .ok_or_else(|| {
-                    anyhow::anyhow!("the server doesn't have a resource type \"{rtype}\"")
-                })?;
-            let ns = if args.all_namespaces {
-                None
-            } else {
-                Some(args.namespace)
-            };
-            match name {
-                Some(n) => {
-                    // `visitBySelector` (builder.go:906-912): names and
-                    // selectors/--all are exclusive.
-                    if selector.is_some() {
-                        anyhow::bail!("name cannot be provided when a selector is specified");
-                    }
-                    if args.all {
-                        anyhow::bail!(
-                        "selectors and the all flag cannot be used when passing resource/name arguments"
-                    );
-                    }
-                    // `Builder.resourceTuples` (cli-runtime resource/builder.go
-                    // :1028-1038): a namespaced resource named under `-A` has no
-                    // namespace to be retrieved from.
-                    if m.namespaced && args.all_namespaces {
-                        anyhow::bail!(
-                            "a resource cannot be retrieved by name across all namespaces"
-                        );
-                    }
-                    targets.push(Target {
-                        mapping: m.clone(),
-                        namespace: args.namespace.to_string(),
-                        name: n,
-                    });
-                }
-                None => {
-                    if !args.all && selector.is_none() {
-                        anyhow::bail!("resource(s) were provided, but no name was specified");
-                    }
-                    polled_collection = true;
-                    let q = label_selector_query(selector);
-                    let items = list_value(client, m, ns, args.all_namespaces, &q).await?;
-                    for it in &items {
-                        if let Some(n) = value_name(it) {
-                            targets.push(Target {
-                                mapping: m.clone(),
-                                namespace: value_namespace(it)
-                                    .unwrap_or_else(|| args.namespace.to_string()),
-                                name: n,
-                            });
-                        }
-                    }
-                }
-            }
+    // `ResourceBuilderFlags.ToBuilder` (cli-runtime builder_flags.go) passes
+    // `--all` only as `allowEmptySelector` to `ResourceTypeOrNameArgs`, never
+    // to `SelectAllParam`: it applies to a lone type and nothing else, and
+    // either selector may accompany it (builder.go:628-637).
+    let lone_type = matches!(args.resources, [t] if !t.contains('/'));
+    let selection = Selection {
+        args: args.resources,
+        namespace: args.namespace,
+        enforce_namespace: args.enforce_namespace,
+        filenames: args.filenames,
+        recursive: args.recursive,
+        selector,
+        field_selector: args.field_selector,
+        all: args.all && lone_type,
+        all_namespaces: args.all_namespaces,
+        ..Selection::default()
+    };
+    // `create` polls the whole finder until it finds anything (wait.go
+    // RunWait, `foundResource`).
+    let (targets, errs) = loop {
+        let (targets, errs) = build_targets(client, &selection, &mut mapper).await?;
+        if !(matches!(cond, WaitFor::Create) && targets.is_empty() && errs.is_empty()) {
+            break (targets, errs);
         }
-        if matches!(cond, WaitFor::Create) && polled_collection && targets.is_empty() {
-            if Instant::now() >= deadline {
-                anyhow::bail!("timed out waiting for the condition");
-            }
-            // The context deadline bounds the poll; never sleep past it.
-            tokio::time::sleep(
-                POLL_INTERVAL.min(deadline.saturating_duration_since(Instant::now())),
-            )
+        if Instant::now() >= deadline {
+            anyhow::bail!("timed out waiting for the condition");
+        }
+        // The context deadline bounds the poll; never sleep past it.
+        tokio::time::sleep(POLL_INTERVAL.min(deadline.saturating_duration_since(Instant::now())))
             .await;
-            continue 'discover;
-        }
-        break;
-    }
-    if targets.is_empty() && !is_delete {
+    };
+    if targets.is_empty() && errs.is_empty() && !is_delete {
         anyhow::bail!("no matching resources found");
     }
 
@@ -446,83 +393,13 @@ pub async fn execute(client: &ApiClient, args: &WaitArgs<'_>) -> Result<()> {
             _ => println!("{label} condition met"),
         }
     }
-    Ok(())
+    // `ContinueOnError`.
+    aggregate(errs).map_or(Ok(()), Err)
 }
 
 async fn fetch(client: &ApiClient, t: &Target) -> Result<Value, GetError> {
     let path = build_path(&t.mapping, Some(&t.namespace), Some(&t.name));
     client.get::<Value>(&path).await
-}
-
-/// Split positional args into the `TYPE` and optional NAMEs
-/// (`ResourceTypeOrNameArgs`): `type/name type/name2` or `type name...`.
-fn split_args(args: &[String]) -> Result<(Vec<String>, Vec<String>)> {
-    if args.is_empty() {
-        anyhow::bail!("You must provide one or more resources by argument or filename.");
-    }
-    // `SplitResourceArgument` (builder.go:1203): comma-separated types,
-    // de-duplicated in order.
-    let split_types = |arg: &str| -> Vec<String> {
-        let mut types: Vec<String> = Vec::new();
-        for t in arg.split(',') {
-            if !types.iter().any(|x| x == t) {
-                types.push(t.to_string());
-            }
-        }
-        types
-    };
-    // `normalizeMultipleResourcesArgs` (builder.go:698): `a,b c d` -> `a/c a/d b/c b/d`.
-    let mut args = args.to_vec();
-    if args.len() >= 2 {
-        let types = split_types(&args[0]);
-        if types.len() > 1 {
-            let names = args[1..].to_vec();
-            args = types
-                .iter()
-                .flat_map(|t| names.iter().map(move |n| format!("{t}/{n}")))
-                .collect();
-        }
-    }
-    // `hasCombinedTypeArgs` (builder.go:674).
-    let slashes = args.iter().filter(|a| a.contains('/')).count();
-    if slashes > 0 && slashes != args.len() {
-        anyhow::bail!(
-            "there is no need to specify a resource type as a separate argument when passing arguments in resource/name form (e.g. 'kubectl get resource/<resource_name>' instead of 'kubectl get resource resource/<resource_name>'"
-        );
-    }
-    if slashes > 0 {
-        // `splitResourceTypeName` (builder.go:719).
-        for a in &args {
-            let seg: Vec<&str> = a.split('/').collect();
-            if seg.len() != 2 {
-                anyhow::bail!("arguments in resource/name form may not have more than one slash");
-            }
-            if seg[0].is_empty() || seg[1].is_empty() || split_types(seg[0]).len() != 1 {
-                anyhow::bail!(
-                    "arguments in resource/name form must have a single resource and name"
-                );
-            }
-        }
-        return Ok((args, Vec::new()));
-    }
-    Ok((split_types(&args[0]), args[1..].to_vec()))
-}
-
-fn want_type_names(types: &[String], names: &[String]) -> Vec<(String, Option<String>)> {
-    if names.is_empty() {
-        types
-            .iter()
-            .map(|t| match t.split_once('/') {
-                Some((r, n)) => (r.to_string(), Some(n.to_string())),
-                None => (t.clone(), None),
-            })
-            .collect()
-    } else {
-        names
-            .iter()
-            .map(|n| (types[0].clone(), Some(n.clone())))
-            .collect()
-    }
 }
 
 pub fn parse_resource_type(resource_type: &str) -> Result<(&str, &str)> {
@@ -623,26 +500,6 @@ mod timeout_fold_tests {
         assert_eq!(go_format_float(0.00001), "1e-05");
         assert_eq!(go_format_float(100000.0), "100000");
         assert_eq!(go_format_float(1000000.0), "1e+06");
-    }
-
-    #[test]
-    fn split_args_follows_resource_builder() {
-        let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        let (t, n) = split_args(&a(&["pods,services,pods"])).unwrap();
-        assert_eq!(t, a(&["pods", "services"]));
-        assert!(n.is_empty());
-        // normalizeMultipleResourcesArgs: cartesian product of types and names.
-        let (t, n) = split_args(&a(&["pods,services", "x", "y"])).unwrap();
-        assert_eq!(t, a(&["pods/x", "pods/y", "services/x", "services/y"]));
-        assert!(n.is_empty());
-        let (t, n) = split_args(&a(&["pods", "x", "y"])).unwrap();
-        assert_eq!((t, n), (a(&["pods"]), a(&["x", "y"])));
-        // hasCombinedTypeArgs / splitResourceTypeName errors.
-        assert!(split_args(&a(&["pods", "pods/x"])).is_err());
-        assert!(split_args(&a(&["pods/x/y"])).is_err());
-        assert!(split_args(&a(&["pods/"])).is_err());
-        assert!(split_args(&a(&["/x"])).is_err());
-        assert!(split_args(&a(&["pods,services/x"])).is_err());
     }
 
     #[test]

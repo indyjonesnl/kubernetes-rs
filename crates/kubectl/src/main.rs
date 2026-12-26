@@ -1443,6 +1443,19 @@ enum Commands {
         /// Resource type and name (e.g., pod/mypod)
         resource: Vec<String>,
 
+        /// Files that identify the resources to wait for
+        #[arg(short = 'f', long = "filename", value_delimiter = ',')]
+        filename: Vec<String>,
+
+        /// Process the directory used in -f, --filename recursively
+        #[arg(short = 'R', long, action = clap::ArgAction::Set, default_value_t = true,
+              num_args = 0..=1, require_equals = true, default_missing_value = "true")]
+        recursive: bool,
+
+        /// Selector (field query) to filter on
+        #[arg(long)]
+        field_selector: Option<String>,
+
         /// The condition to wait on: [create|delete|condition=condition-name[=condition-value]|jsonpath='{JSONPath expression}'=[JSONPath value]].
         /// The default condition-value is true.
         #[arg(long = "for")]
@@ -3414,6 +3427,9 @@ async fn main() -> Result<()> {
         }
         Commands::Wait {
             resource,
+            filename,
+            recursive,
+            field_selector,
             for_condition,
             all,
             all_namespaces,
@@ -3428,6 +3444,10 @@ async fn main() -> Result<()> {
                     resources: &resource,
                     for_condition: for_condition.as_deref().unwrap_or(""),
                     namespace: namespace.as_deref().unwrap_or(&default_namespace),
+                    enforce_namespace: cli.config_flags.namespace.is_some(),
+                    filenames: &filename,
+                    recursive,
+                    field_selector: field_selector.as_deref(),
                     all_namespaces,
                     all,
                     timeout: &timeout,

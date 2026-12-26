@@ -264,7 +264,10 @@ async fn recreates_mirror_that_has_a_terminal_phase() {
         .await
         .unwrap();
     let mirror: kubernetes_rs_common::resources::Pod = storage.get(&key).await.unwrap();
-    assert_eq!(mirror.status.as_ref().and_then(|s| s.phase.clone()), None);
+    assert_eq!(
+        mirror.status.as_ref().and_then(|s| s.phase.clone()),
+        Some(Phase::Pending)
+    );
 }
 
 #[tokio::test]
@@ -324,7 +327,7 @@ fn merge_prefers_file_version_and_drops_mirror_duplicates() {
     assert!(!is_mirror_pod(sch));
 }
 
-/// #5403: the file-sourced pod has no status, so it starts from its stored
+/// #5403: the file-sourced pod is only ever `Pending` (`applyDefaults`), so it starts from its stored
 /// mirror's (status manager `GetPodStatus` for the mirror UID,
 /// status_manager.go:418-423). Without it a restarted kubelet treats a
 /// Running static pod as Pending and never reports its containers.
@@ -332,7 +335,10 @@ fn merge_prefers_file_version_and_drops_mirror_duplicates() {
 fn merge_seeds_static_pod_status_from_its_mirror() {
     use kubernetes_rs_common::{resources::PodStatus, types::Phase};
     let file_pod = static_pod("sch", ":v1");
-    assert!(file_pod.status.is_none());
+    assert_eq!(
+        file_pod.status.as_ref().and_then(|s| s.phase.clone()),
+        Some(Phase::Pending)
+    );
     let mut mirror = make_mirror_pod(&file_pod);
     mirror.status = Some(PodStatus {
         phase: Some(Phase::Running),
@@ -389,7 +395,7 @@ fn merge_ignores_mirror_of_an_older_manifest() {
     );
     assert_eq!(
         merged_phase(mirror_with_phase(&old, Phase::Failed), new),
-        None
+        Some(Phase::Pending)
     );
 }
 
@@ -401,7 +407,7 @@ fn merge_ignores_mirror_with_deletion_timestamp() {
     let file_pod = static_pod("sch", ":v1");
     let mut mirror = mirror_with_phase(&file_pod, Phase::Running);
     mirror.metadata.deletion_timestamp = Some(chrono::Utc::now());
-    assert_eq!(merged_phase(mirror, file_pod), None);
+    assert_eq!(merged_phase(mirror, file_pod), Some(Phase::Pending));
 }
 
 /// A terminal phase is not inherited (upstream never assigns one to a static
@@ -413,8 +419,11 @@ fn merge_ignores_mirror_with_deletion_timestamp() {
 fn merge_does_not_inherit_a_terminal_phase_from_the_mirror() {
     use kubernetes_rs_common::types::Phase;
     let file_pod = static_pod("sch", ":v1");
-    // restartPolicy unset means Always.
-    assert_eq!(file_pod.spec.as_ref().unwrap().restart_policy, None);
+    // The manifest sets no restartPolicy: the decode defaults it.
+    assert_eq!(
+        file_pod.spec.as_ref().unwrap().restart_policy.as_deref(),
+        Some("Always")
+    );
     let mut mirror = mirror_with_phase(&file_pod, Phase::Failed);
     {
         let st = mirror.status.as_mut().unwrap();

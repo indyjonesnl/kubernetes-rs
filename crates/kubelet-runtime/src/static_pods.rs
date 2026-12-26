@@ -6,8 +6,16 @@
 //! pkg/kubelet/types/pod_update.go (config annotations).
 
 use anyhow::{bail, Context, Result};
+use kubernetes_rs_apiserver_defaults::defaults::{apply_pod_defaults, apply_pod_spec_defaults};
+use kubernetes_rs_common::authz::node_graph::{visit_pod_configmap_names, visit_pod_secret_names};
+use kubernetes_rs_common::feature_gates::{enabled, gate_enabled, Feature};
+use kubernetes_rs_common::resources::pod::{PodStatus, Toleration, Volume};
 use kubernetes_rs_common::resources::Pod;
 use kubernetes_rs_common::types::Phase;
+use kubernetes_rs_validation::objectmeta::{name_is_dns_subdomain, validate_object_meta};
+use kubernetes_rs_validation::pod::validate_pod_create;
+use kubernetes_rs_validation::pod_status::validate_pod_metadata_annotations;
+use kubernetes_rs_validation_base::field::Path as FieldPath;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::io::Read;
@@ -88,24 +96,14 @@ fn finish_decoded_pod(mut pod: Pod, file_name: &str) -> Result<Pod> {
         bail!("{file_name}: metadata.name is required");
     }
 
-    // Decoding a versioned object runs its defaulters. Upstream gets this for
-    // free — `tryDecodeSinglePod` reads the manifest through
-    // `runtime.Decode(legacyscheme.Codecs.UniversalDecoder(), json)`
-    // (`pkg/kubelet/config/common.go:122`), which applies `SetObjectDefaults_Pod`
-    // and therefore `SetDefaults_Pod`. Serde has no such hook, so the Pod-only
-    // resource defaulting is applied explicitly here.
-    //
-    // Without it a static pod is the one pod in the cluster that never passes
-    // through the api-server, so a limits-only container would reach the runtime
-    // declaring no requests at all while an identical manifest posted to the API
-    // would not. `pod_config_hash` deliberately runs *after* this, on the
-    // defaulted spec, exactly as upstream hashes the decoded-and-defaulted pod:
-    // the manifest's own bytes are not the identity, the effective spec is.
+    // Decoding a versioned object runs its defaulters: `tryDecodeSinglePod`
+    // reads the manifest through `runtime.Decode` (pkg/kubelet/config/common.go),
+    // which applies `SetObjectDefaults_Pod`. Serde has no such hook.
+    // `pod_config_hash` runs after this, on the defaulted spec, as upstream
+    // hashes the decoded pod.
     if let Some(spec) = pod.spec.as_mut() {
-        kubernetes_rs_common::defaults::default_pod_requests_from_limits(spec);
-        // `SetDefaults_*VolumeSource` defaultMode (the kubelet's downwardAPI
-        // `CollectData` errors on nil).
-        kubernetes_rs_common::defaults::default_volume_source_modes(spec);
+        apply_pod_defaults(spec);
+        apply_pod_spec_defaults(spec);
     }
 
     Ok(pod)
@@ -132,7 +130,8 @@ pub fn pod_config_hash(pod: &Pod) -> String {
 
 /// Apply static-pod defaults, mirroring upstream applyDefaults
 /// (pkg/kubelet/config/common.go): name suffix "-<node>", default namespace,
-/// pin spec.nodeName, stamp config.source/config.hash, deterministic UID.
+/// pin spec.nodeName, stamp config.source/config.hash, deterministic UID, the
+/// file source's toleration and a Pending status. The result is then validated.
 pub fn normalize_static_pod(pod: Pod, node_name: &str) -> Result<Pod> {
     normalize_static_pod_from(pod, node_name, SOURCE_FILE)
 }
@@ -141,7 +140,8 @@ pub fn normalize_static_pod(pod: Pod, node_name: &str) -> Result<Pod> {
 /// `kubetypes.HTTPSource`); the source is stamped into
 /// `kubernetes.io/config.source` and mixed into the derived UID.
 pub fn normalize_static_pod_from(mut pod: Pod, node_name: &str, source: &str) -> Result<Pod> {
-    pod.metadata.name = format!("{}-{}", pod.metadata.name, node_name);
+    // `generatePodName`.
+    pod.metadata.name = format!("{}-{}", pod.metadata.name, node_name.to_lowercase());
     if pod.metadata.namespace.as_deref().unwrap_or("").is_empty() {
         pod.metadata.namespace = Some("default".to_string());
     }
@@ -168,7 +168,166 @@ pub fn normalize_static_pod_from(mut pod: Pod, node_name: &str, source: &str) ->
     let ann = pod.metadata.annotations.get_or_insert_with(HashMap::new);
     ann.insert(CONFIG_SOURCE_ANNOTATION.to_string(), source.to_string());
     ann.insert(CONFIG_HASH_ANNOTATION.to_string(), hash);
+    if source == SOURCE_FILE {
+        tolerate_no_execute(&mut pod);
+    }
+    pod.status = Some(PodStatus {
+        phase: Some(Phase::Pending),
+        ..Default::default()
+    });
+    validate_static_pod(&pod)?;
     Ok(pod)
+}
+
+/// "Applying the default Taint tolerations to static pods, so they are not
+/// evicted when there are node problems" (`applyDefaults`): `Exists` for every
+/// `NoExecute` taint, added as `helper.AddOrUpdateTolerationInPod` does.
+fn tolerate_no_execute(pod: &mut Pod) {
+    let Some(spec) = pod.spec.as_mut() else {
+        return;
+    };
+    let tolerations = spec.tolerations.get_or_insert_with(Vec::new);
+    let toleration = Toleration {
+        key: None,
+        operator: Some("Exists".to_string()),
+        value: None,
+        effect: Some("NoExecute".to_string()),
+        toleration_seconds: None,
+    };
+    // `MatchToleration`: key, operator, value and effect identify one.
+    let existing = tolerations.iter_mut().find(|t| {
+        t.key.as_deref().unwrap_or("").is_empty()
+            && t.operator == toleration.operator
+            && t.value.as_deref().unwrap_or("").is_empty()
+            && t.effect == toleration.effect
+    });
+    match existing {
+        Some(t) => *t = toleration,
+        None => tolerations.push(toleration),
+    }
+}
+
+/// The checks `tryDecodeSinglePod` runs on the defaulted pod
+/// (pkg/kubelet/config/common.go): `ValidatePodCreate`, then, behind
+/// `PreventStaticPodAPIReferences`, `HasAPIObjectReference`.
+fn validate_static_pod(pod: &Pod) -> Result<()> {
+    let mut errs = validate_object_meta(
+        &pod.metadata,
+        true,
+        name_is_dns_subdomain,
+        &FieldPath::new("metadata"),
+    );
+    errs.extend(validate_pod_metadata_annotations(pod, None));
+    errs.extend(validate_pod_create(
+        pod,
+        enabled(Feature::RelaxedDNSSearchValidation),
+    ));
+    if !errs.is_empty() {
+        let errs: Vec<String> = errs.iter().map(ToString::to_string).collect();
+        bail!("invalid pod: [{}]", errs.join(" "));
+    }
+    if gate_enabled("PreventStaticPodAPIReferences") == Some(true) {
+        if let Some(resource) = api_object_reference(pod)? {
+            bail!("static pods may not reference {resource}");
+        }
+    }
+    Ok(())
+}
+
+/// `podutil.HasAPIObjectReference` (pkg/api/pod/util.go): the resource a pod
+/// refers to through the API, if any. A volume or projected source that is not
+/// known to be API-free is an error.
+fn api_object_reference(pod: &Pod) -> Result<Option<&'static str>> {
+    let Some(spec) = pod.spec.as_ref() else {
+        return Ok(None);
+    };
+    if spec
+        .service_account_name
+        .as_deref()
+        .is_some_and(|n| !n.is_empty())
+    {
+        return Ok(Some("serviceaccounts"));
+    }
+    if !visit_pod_secret_names(pod).is_empty() {
+        return Ok(Some("secrets"));
+    }
+    if !visit_pod_configmap_names(pod).is_empty() {
+        return Ok(Some("configmaps"));
+    }
+    if spec.resource_claims.iter().flatten().next().is_some() {
+        return Ok(Some("resourceclaims"));
+    }
+    for v in spec.volumes.iter().flatten() {
+        if is_local_volume(v) {
+            continue;
+        }
+        let resource = if v.config_map.is_some() {
+            "configmaps (via configmap volumes)"
+        } else if v.secret.is_some() {
+            "secrets (via secret volumes)"
+        } else if v.csi.is_some() {
+            "csidrivers (via CSI volumes)"
+        } else if v.legacy_sources.glusterfs.is_some() {
+            "endpoints (via glusterFS volumes)"
+        } else if v.persistent_volume_claim.is_some() {
+            "persistentvolumeclaims"
+        } else if v.ephemeral.is_some() {
+            "persistentvolumeclaims (via ephemeral volumes)"
+        } else if v.legacy_sources.azure_file.is_some() {
+            "secrets (via azureFile volumes)"
+        } else if let Some(projected) = v.projected.as_ref() {
+            for source in projected.sources.iter().flatten() {
+                let resource = if source.config_map.is_some() {
+                    "configmaps (via projected volumes)"
+                } else if source.secret.is_some() {
+                    "secrets (via projected volumes)"
+                } else if source.service_account_token.is_some() {
+                    "serviceaccounts (via projected volumes)"
+                } else if source.cluster_trust_bundle.is_some() {
+                    "clustertrustbundles"
+                } else if source.pod_certificate.is_some() {
+                    "podcertificates"
+                } else if source.downward_api.is_some() {
+                    continue;
+                } else {
+                    bail!("unknown source for projected volume {:?}", v.name);
+                };
+                return Ok(Some(resource));
+            }
+            continue;
+        } else {
+            bail!("unknown volume type for volume  {:?}", v.name);
+        };
+        return Ok(Some(resource));
+    }
+    Ok(None)
+}
+
+/// The volume sources `HasAPIObjectReference` knows to need no API object.
+fn is_local_volume(v: &Volume) -> bool {
+    let legacy = &v.legacy_sources;
+    v.downward_api.is_some()
+        || v.empty_dir.is_some()
+        || v.host_path.is_some()
+        || v.image.is_some()
+        || v.iscsi.is_some()
+        || v.nfs.is_some()
+        || legacy.aws_elastic_block_store.is_some()
+        || legacy.azure_disk.is_some()
+        || legacy.cephfs.is_some()
+        || legacy.cinder.is_some()
+        || legacy.fc.is_some()
+        || legacy.flex_volume.is_some()
+        || legacy.flocker.is_some()
+        || legacy.gce_persistent_disk.is_some()
+        || legacy.git_repo.is_some()
+        || legacy.photon_persistent_disk.is_some()
+        || legacy.portworx_volume.is_some()
+        || legacy.quobyte.is_some()
+        || legacy.rbd.is_some()
+        || legacy.scale_io.is_some()
+        || legacy.storageos.is_some()
+        || legacy.vsphere_volume.is_some()
 }
 
 /// The API-side projection of a static pod.
@@ -453,4 +612,25 @@ pub fn merge_node_pods(storage_pods: &[Pod], static_pods: Vec<Pod>, node_name: &
         merged.push(pod);
     }
     merged
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The `default` arm of `HasAPIObjectReference`'s volume switch. Decoding
+    /// cannot reach it: `SetDefaults_Volume` makes a sourceless volume an
+    /// emptyDir.
+    #[test]
+    fn a_volume_of_unknown_type_is_rejected() {
+        let pod: Pod = serde_json::from_value(serde_json::json!({
+            "apiVersion": "v1",
+            "kind": "Pod",
+            "metadata": {"name": "p"},
+            "spec": {"containers": [], "volumes": [{"name": "v"}]}
+        }))
+        .unwrap();
+        let err = api_object_reference(&pod).unwrap_err();
+        assert_eq!(err.to_string(), "unknown volume type for volume  \"v\"");
+    }
 }

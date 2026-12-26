@@ -28,6 +28,7 @@ hyper = { workspace = true, features = ["client", "http1"] }
 hyper-util = { version = "0.1", features = ["client", "tokio"] }
 http-body-util = "0.1"
 tokio-rustls = { workspace = true }
+kubernetes-rs-apiserver-defaults = { path = "../apiserver-defaults" }
 kubernetes-rs-client = { path = "../client" }
 kubernetes-rs-common = { path = "../common", features = ["axum-support", "clap-support"] }
 kubernetes-rs-cri = { path = "../cri" }
@@ -35,6 +36,7 @@ kubernetes-rs-csi = { path = "../csi" }
 kubernetes-rs-kubelet-core = { path = "../kubelet-core" }
 kubernetes-rs-kubelet-volume = { path = "../kubelet-volume" }
 kubernetes-rs-storage = { path = "../storage", features = ["api-client"] }
+kubernetes-rs-validation = { path = "../validation" }
 kubernetes-rs-validation-base = { path = "../validation-base" }
 libc = "0.2"
 p256 = "0.13"
@@ -69,7 +71,6 @@ uuid.workspace = true
 x509-parser = { workspace = true }
 
 [dev-dependencies]
-kubernetes-rs-validation = { path = "../validation" }
 kubernetes-rs-cri = { path = "../cri", features = ["fake-server"] }
 serial_test = { workspace = true }
 http-body-util = "0.1"

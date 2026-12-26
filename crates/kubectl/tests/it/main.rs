@@ -71,6 +71,7 @@ mod cp_retries;
 mod create_edit;
 mod create_filename;
 mod create_generator_flags;
+mod create_ingress;
 mod create_job_from;
 mod create_namespace_enforcement;
 mod create_service_clusterip;

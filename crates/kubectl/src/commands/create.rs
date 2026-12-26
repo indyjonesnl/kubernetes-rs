@@ -156,6 +156,7 @@ pub async fn execute_subcommand(
             namespace,
         } => {
             let ns = namespace.as_deref().unwrap_or(default_namespace);
+            validate_ingress(rule, default_backend.as_deref(), annotation)?;
             let body = build_ingress(
                 name,
                 ns,
@@ -542,6 +543,127 @@ pub fn build_cronjob(
     })
 }
 
+/// `ruleRegex` (pkg/cmd/create/create_ingress.go). It is not anchored at the
+/// end, and Go's `\w` is ASCII.
+const INGRESS_RULE_REGEX: &str =
+    r"^[0-9A-Za-z_*\-.]*/.*=[0-9A-Za-z_\-]+:[0-9A-Za-z_\-]+(,tls=?([0-9A-Za-z_\-]+)?)?";
+
+fn invalid_ingress_rule(rule: &str) -> anyhow::Error {
+    anyhow!(
+        "rule {rule} is invalid and should be in format host/path=svcname:svcport[,tls[=secret]]"
+    )
+}
+
+/// `CreateIngressOptions.Validate` (create_ingress.go).
+pub fn validate_ingress(
+    rules: &[String],
+    default_backend: Option<&str>,
+    annotations: &[String],
+) -> Result<()> {
+    let default_backend = default_backend.unwrap_or_default();
+    if default_backend.is_empty() && rules.is_empty() {
+        anyhow::bail!("not enough information provided: every ingress has to either specify a default-backend (which catches all traffic) or a list of rules (which catch specific paths)");
+    }
+    let rule_regex =
+        regex::Regex::new(INGRESS_RULE_REGEX).context("failed to compile the regex")?;
+    if let Some(rule) = rules.iter().find(|rule| !rule_regex.is_match(rule)) {
+        return Err(invalid_ingress_rule(rule));
+    }
+    if let Some(annotation) = annotations.iter().find(|a| !a.contains('=')) {
+        anyhow::bail!("annotation {annotation} is invalid and should be in format key=[value]");
+    }
+    if !default_backend.is_empty() && default_backend.split(':').count() != 2 {
+        anyhow::bail!("default-backend should be in format servicename:serviceport");
+    }
+    Ok(())
+}
+
+/// `buildIngressBackendSvc`: `service:port`, further `:` fields ignored.
+fn ingress_backend_from(service: &str) -> Option<Value> {
+    let mut fields = service.split(':');
+    Some(build_ingress_backend(fields.next()?, fields.next()?))
+}
+
+/// `buildTLSRules`: a host is listed once, and rules naming the same secret
+/// share an entry.
+fn build_ingress_tls(rules: &[String]) -> Vec<Value> {
+    let mut hosts_present = std::collections::HashSet::new();
+    let mut entries: Vec<(Vec<&str>, &str)> = Vec::new();
+    for rule in rules {
+        let fields: Vec<&str> = rule.split(',').collect();
+        let [host_path, tls] = fields[..] else {
+            continue;
+        };
+        let host = host_path.split('/').next().unwrap_or_default();
+        let secret = tls.split('=').nth(1).unwrap_or_default();
+        if !hosts_present.insert(host) {
+            continue;
+        }
+        if let Some((hosts, _)) = entries.iter_mut().find(|(_, s)| *s == secret) {
+            hosts.push(host);
+            continue;
+        }
+        let hosts: Vec<&str> = Some(host).filter(|h| !h.is_empty()).into_iter().collect();
+        if !secret.is_empty() || !hosts.is_empty() {
+            entries.push((hosts, secret));
+        }
+    }
+    entries
+        .into_iter()
+        .map(|(hosts, secret)| {
+            let mut tls = serde_json::Map::new();
+            if !hosts.is_empty() {
+                tls.insert("hosts".into(), json!(hosts));
+            }
+            if !secret.is_empty() {
+                tls.insert("secretName".into(), json!(secret));
+            }
+            Value::Object(tls)
+        })
+        .collect()
+}
+
+/// `buildIngressRules` / `buildHTTPIngressPath`: the paths of one host are
+/// gathered in one rule.
+fn build_ingress_rules(rules: &[String]) -> Result<Vec<Value>> {
+    let mut hosts: Vec<(&str, Vec<Value>)> = Vec::new();
+    for rule in rules {
+        let without_tls = rule.split(',').next().unwrap_or_default();
+        // Upstream indexes these splits unchecked and panics on a rule such
+        // as `a/b,c=svc:80`, which `ruleRegex` accepts.
+        let (host, path_service) = without_tls
+            .split_once('/')
+            .ok_or_else(|| invalid_ingress_rule(rule))?;
+        let mut fields = path_service.split('=');
+        let raw_path = fields.next().unwrap_or_default();
+        let backend = fields
+            .next()
+            .and_then(ingress_backend_from)
+            .ok_or_else(|| invalid_ingress_rule(rule))?;
+        let path = format!("/{raw_path}");
+        // A trailing `*` asks for pathType Prefix and is not part of the path.
+        let path = match path.strip_suffix('*') {
+            Some(prefix) => json!({"path": prefix, "pathType": "Prefix", "backend": backend}),
+            None => json!({"path": path, "pathType": "Exact", "backend": backend}),
+        };
+        match hosts.iter_mut().find(|(h, _)| *h == host) {
+            Some((_, paths)) => paths.push(path),
+            None => hosts.push((host, vec![path])),
+        }
+    }
+    Ok(hosts
+        .into_iter()
+        .map(|(host, paths)| {
+            let mut rule = json!({"http": {"paths": paths}});
+            if !host.is_empty() {
+                rule["host"] = json!(host);
+            }
+            rule
+        })
+        .collect())
+}
+
+/// `createIngress` (create_ingress.go), after [`validate_ingress`].
 pub fn build_ingress(
     name: &str,
     namespace: &str,
@@ -552,125 +674,31 @@ pub fn build_ingress(
 ) -> Result<Value> {
     let mut spec = serde_json::Map::new();
 
-    if let Some(class) = ingress_class {
+    if let Some(class) = ingress_class.filter(|c| !c.is_empty()) {
         spec.insert("ingressClassName".to_string(), json!(class));
     }
 
-    if let Some(backend) = default_backend {
-        let parts: Vec<&str> = backend.split(':').collect();
-        if parts.len() != 2 {
-            anyhow::bail!("default-backend should be in format servicename:serviceport");
-        }
-        spec.insert(
-            "defaultBackend".to_string(),
-            build_ingress_backend(parts[0], parts[1]),
-        );
+    if let Some(backend) = default_backend.filter(|b| !b.is_empty()) {
+        let backend = ingress_backend_from(backend).ok_or_else(|| {
+            anyhow!("default-backend should be in format servicename:serviceport")
+        })?;
+        spec.insert("defaultBackend".to_string(), backend);
     }
 
-    // Build rules
-    let mut ingress_rules: Vec<Value> = Vec::new();
-    let mut tls_entries: Vec<Value> = Vec::new();
-
-    for rule_str in rules {
-        let (rule_part, tls_part) = if let Some(idx) = rule_str.find(",tls") {
-            (&rule_str[..idx], Some(&rule_str[idx + 1..]))
-        } else {
-            (rule_str.as_str(), None)
-        };
-
-        let host_path_svc: Vec<&str> = rule_part.splitn(2, '/').collect();
-        let host = host_path_svc[0];
-        let path_svc = if host_path_svc.len() > 1 {
-            host_path_svc[1]
-        } else {
-            anyhow::bail!("Rule must contain a path: {}", rule_str);
-        };
-
-        let eq_parts: Vec<&str> = path_svc.splitn(2, '=').collect();
-        if eq_parts.len() != 2 {
-            anyhow::bail!("Rule must be in format host/path=svc:port: {}", rule_str);
-        }
-        let raw_path = eq_parts[0];
-        let svc_port = eq_parts[1];
-
-        let (path, path_type) = if let Some(stripped) = raw_path.strip_suffix('*') {
-            (format!("/{}", stripped), "Prefix")
-        } else {
-            (format!("/{}", raw_path), "Exact")
-        };
-
-        let svc_parts: Vec<&str> = svc_port.split(':').collect();
-        if svc_parts.len() != 2 {
-            anyhow::bail!("Service must be svc:port in rule: {}", rule_str);
-        }
-
-        let http_path = json!({
-            "path": path,
-            "pathType": path_type,
-            "backend": build_ingress_backend(svc_parts[0], svc_parts[1]),
-        });
-
-        // Check if host already exists in rules
-        let mut found = false;
-        for existing in &mut ingress_rules {
-            if existing.get("host").and_then(|h| h.as_str()).unwrap_or("") == host {
-                if let Some(http) = existing.get_mut("http") {
-                    if let Some(paths) = http.get_mut("paths") {
-                        if let Some(arr) = paths.as_array_mut() {
-                            arr.push(http_path.clone());
-                            found = true;
-                            break;
-                        }
-                    }
-                }
-            }
-        }
-
-        if !found {
-            let mut rule = json!({
-                "http": { "paths": [http_path] }
-            });
-            if !host.is_empty() {
-                rule["host"] = json!(host);
-            }
-            ingress_rules.push(rule);
-        }
-
-        // Handle TLS
-        if let Some(tls_str) = tls_part {
-            let secret_parts: Vec<&str> = tls_str.splitn(2, '=').collect();
-            let secret_name = if secret_parts.len() > 1 {
-                secret_parts[1]
-            } else {
-                ""
-            };
-            let mut tls = json!({});
-            if !host.is_empty() {
-                tls["hosts"] = json!([host]);
-            }
-            if !secret_name.is_empty() {
-                tls["secretName"] = json!(secret_name);
-            }
-            if tls.as_object().is_some_and(|o| !o.is_empty()) {
-                tls_entries.push(tls);
-            }
-        }
+    let tls = build_ingress_tls(rules);
+    if !tls.is_empty() {
+        spec.insert("tls".to_string(), json!(tls));
     }
-
+    let ingress_rules = build_ingress_rules(rules)?;
     if !ingress_rules.is_empty() {
         spec.insert("rules".to_string(), json!(ingress_rules));
     }
-    if !tls_entries.is_empty() {
-        spec.insert("tls".to_string(), json!(tls_entries));
-    }
 
-    let mut annot_map = serde_json::Map::new();
-    for ann in annotations {
-        let parts: Vec<&str> = ann.splitn(2, '=').collect();
-        if parts.len() == 2 {
-            annot_map.insert(parts[0].to_string(), json!(parts[1]));
-        }
-    }
+    let annot_map: serde_json::Map<String, Value> = annotations
+        .iter()
+        .filter_map(|a| a.split_once('='))
+        .map(|(key, value)| (key.to_string(), json!(value)))
+        .collect();
 
     let mut metadata = json!({
         "name": name,
@@ -1489,10 +1517,12 @@ pub fn parse_duration_to_seconds(s: &str) -> Result<i64> {
 }
 
 pub fn build_ingress_backend(svc_name: &str, svc_port: &str) -> Value {
-    let port = if let Ok(num) = svc_port.parse::<i32>() {
-        json!({ "number": num })
-    } else {
-        json!({ "name": svc_port })
+    // `intstr.Parse` (apimachinery/pkg/util/intstr/intstr.go) takes what fits
+    // int32 as a number; `ServiceBackendPort.Number` is `omitempty`.
+    let port = match svc_port.parse::<i32>() {
+        Ok(0) => json!({}),
+        Ok(num) => json!({ "number": num }),
+        Err(_) => json!({ "name": svc_port }),
     };
 
     json!({

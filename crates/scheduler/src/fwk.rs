@@ -15,9 +15,11 @@
 //! PreFilter and later write; the per-node Filter pass reads shared), where
 //! upstream's is internally locked.
 
+use crate::diagnosis::Diagnosis;
 use crate::dra_allocated::ConcurrentModification;
 use crate::dra_constraints::DeviceId;
 use crate::node_volume_limits::NodeVolumeLimitsSnapshot;
+use crate::queue::nominator::NominatingInfo;
 use crate::volume_binding::VolumeSnapshot;
 use async_trait::async_trait;
 use kubernetes_rs_common::resources::dra::DeviceClass;
@@ -742,12 +744,19 @@ pub trait ReservePlugin: Plugin {
     async fn unreserve(&self, state: &CycleState, pod: &Pod, node_name: &str, handle: &dyn Handle);
 }
 
-/// `fwk.PostFilterPlugin`: runs when Filter found no node for the pod. Only
-/// the plugin's `Status` is modelled (no `PostFilterResult` yet: the
-/// DynamicResources plugin never nominates a node).
+/// `fwk.PostFilterPlugin` (interface.go:503-523): runs when Filter found no
+/// node for the pod.
 #[async_trait]
 pub trait PostFilterPlugin: Plugin {
-    async fn post_filter(&self, state: &CycleState, pod: &Pod, handle: &dyn Handle) -> Status;
+    /// `node_to_status` is the `NodeToStatusReader` of the failed cycle. The
+    /// [`NominatingInfo`] is the `PostFilterResult`; `None` is a nil result.
+    async fn post_filter(
+        &self,
+        state: &CycleState,
+        pod: &Pod,
+        node_to_status: &Diagnosis,
+        handle: &dyn Handle,
+    ) -> (Option<NominatingInfo>, Status);
 }
 
 /// `fwk.PreBindPlugin`: work before the pod is bound.

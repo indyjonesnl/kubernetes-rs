@@ -19,8 +19,9 @@
 
 use crate::fwk::{
     BindPlugin, Code, CycleState, FilterPlugin, Handle, NodeInfo, NodeScore, PermitPlugin,
-    PodSignature, PostBindPlugin, PreBindPlugin, PreFilterPlugin, PreFilterResult, PreScorePlugin,
-    QueueSortPlugin, ReservePlugin, ScorePlugin, SignPlugin, Status,
+    PodSignature, PostBindPlugin, PostFilterPlugin, PreBindPlugin, PreFilterPlugin,
+    PreFilterResult, PreScorePlugin, QueueSortPlugin, ReservePlugin, ScorePlugin, SignPlugin,
+    Status,
 };
 use kubernetes_rs_common::feature_gates::{self, Feature};
 use kubernetes_rs_common::resources::pod::NodeAffinity;
@@ -393,6 +394,7 @@ pub struct PluginInstance {
     pub pre_enqueue: Option<Arc<dyn crate::queue::scheduling_queue::PreEnqueuePlugin>>,
     pub pre_filter: Option<Arc<dyn PreFilterPlugin>>,
     pub filter: Option<Arc<dyn FilterPlugin>>,
+    pub post_filter: Option<Arc<dyn PostFilterPlugin>>,
     pub pre_score: Option<Arc<dyn PreScorePlugin>>,
     pub score: Option<Arc<dyn ScorePlugin>>,
     pub reserve: Option<Arc<dyn ReservePlugin>>,
@@ -403,30 +405,13 @@ pub struct PluginInstance {
 }
 
 impl PluginInstance {
-    /// Whether an instance has a slot for `ep`.
-    fn can_carry(&self, ep: ExtensionPoint) -> bool {
-        matches!(
-            ep,
-            ExtensionPoint::QueueSort
-                | ExtensionPoint::PreEnqueue
-                | ExtensionPoint::PreFilter
-                | ExtensionPoint::Filter
-                | ExtensionPoint::PreScore
-                | ExtensionPoint::Score
-                | ExtensionPoint::Reserve
-                | ExtensionPoint::PreBind
-                | ExtensionPoint::Permit
-                | ExtensionPoint::PostBind
-                | ExtensionPoint::Bind
-        )
-    }
-
     fn implements(&self, ep: ExtensionPoint) -> bool {
         match ep {
             ExtensionPoint::QueueSort => self.queue_sort.is_some(),
             ExtensionPoint::PreEnqueue => self.pre_enqueue.is_some(),
             ExtensionPoint::PreFilter => self.pre_filter.is_some(),
             ExtensionPoint::Filter => self.filter.is_some(),
+            ExtensionPoint::PostFilter => self.post_filter.is_some(),
             ExtensionPoint::PreScore => self.pre_score.is_some(),
             ExtensionPoint::Score => self.score.is_some(),
             ExtensionPoint::Reserve => self.reserve.is_some(),
@@ -434,7 +419,6 @@ impl PluginInstance {
             ExtensionPoint::Permit => self.permit.is_some(),
             ExtensionPoint::PostBind => self.post_bind.is_some(),
             ExtensionPoint::Bind => self.bind.is_some(),
-            _ => false,
         }
     }
 }
@@ -552,24 +536,13 @@ impl Registry {
     }
 
     /// `Registry.Register` with a factory: add an out-of-tree plugin whose
-    /// objects come from `factory` (`WithFrameworkOutOfTreeRegistry`). The
-    /// extension points must be ones a [`PluginInstance`] can carry; PostFilter
-    /// plugins are not pluggable out of tree yet.
+    /// objects come from `factory` (`WithFrameworkOutOfTreeRegistry`).
     pub fn register_factory(
         &mut self,
         name: &str,
         points: &[ExtensionPoint],
         factory: PluginFactory,
     ) -> Result<(), String> {
-        if let Some(ep) = points
-            .iter()
-            .find(|ep| !PluginInstance::default().can_carry(**ep))
-        {
-            return Err(format!(
-                "plugin {name} cannot be registered out of tree at {}",
-                ep.interface_name()
-            ));
-        }
         self.register(name, points)?;
         self.factories.insert(name.to_string(), factory);
         Ok(())
@@ -677,6 +650,7 @@ pub struct Framework {
     /// Reserve and PreBind plugin objects, in execution order.
     reserve_plugin_objects: ReservePluginObjects,
     pre_bind_plugin_objects: PreBindPluginObjects,
+    post_filter_plugin_objects: PostFilterPluginObjects,
     /// `f.bindPlugins` (framework.go:72): the Bind plugin objects, in
     /// execution order.
     bind_plugin_objects: BindPluginObjects,
@@ -815,6 +789,19 @@ impl std::fmt::Debug for PreBindPluginObjects {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_list()
             .entries(self.0.iter().map(|p| p.name()))
+            .finish()
+    }
+}
+
+/// The PostFilter plugin objects of a [`Framework`], by registry name.
+/// DefaultPreemption is not one of them: the scheduler runs it itself.
+#[derive(Clone, Default)]
+pub struct PostFilterPluginObjects(Vec<(String, Arc<dyn PostFilterPlugin>)>);
+
+impl std::fmt::Debug for PostFilterPluginObjects {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_list()
+            .entries(self.0.iter().map(|(name, _)| name))
             .finish()
     }
 }
@@ -1931,6 +1918,12 @@ impl Framework {
         !self.plugins_at(ExtensionPoint::Filter).is_empty()
     }
 
+    /// The PostFilter plugin object registered as `name`.
+    pub fn post_filter_plugin(&self, name: &str) -> Option<&Arc<dyn PostFilterPlugin>> {
+        let objects = &self.post_filter_plugin_objects.0;
+        objects.iter().find(|(n, _)| n == name).map(|(_, p)| p)
+    }
+
     /// `HasPostFilterPlugins`.
     pub fn has_post_filter_plugins(&self) -> bool {
         !self.plugins_at(ExtensionPoint::PostFilter).is_empty()
@@ -2152,6 +2145,21 @@ pub fn new_framework(r: &Registry, profile: &ProfileSpec<'_>) -> Result<Framewor
             .filter_map(|name| {
                 crate::in_tree::new_pre_filter_plugin(name, &plugin_args(profile, &handle))
                     .or_else(|| ext(name).and_then(|p| p.pre_filter.clone()))
+            })
+            .collect(),
+    );
+    f.post_filter_plugin_objects = PostFilterPluginObjects(
+        f.plugins_at(ExtensionPoint::PostFilter)
+            .iter()
+            .filter_map(|name| {
+                let plugin = match name.as_str() {
+                    names::DYNAMIC_RESOURCES => {
+                        Some(Arc::new(crate::in_tree::DynamicResources::default())
+                            as Arc<dyn PostFilterPlugin>)
+                    }
+                    _ => ext(name).and_then(|p| p.post_filter.clone()),
+                };
+                plugin.map(|p| (name.clone(), p))
             })
             .collect(),
     );

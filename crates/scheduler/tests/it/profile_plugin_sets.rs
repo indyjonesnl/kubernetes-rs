@@ -400,15 +400,6 @@ profiles:
         err.contains("initializing plugin \"Liar\"") && err.contains("does not implement"),
         "{err}"
     );
-
-    let err = r
-        .register_factory(
-            "Post",
-            &[ExtensionPoint::PostFilter],
-            Arc::new(|_, _| Ok(PluginInstance::default())),
-        )
-        .unwrap_err();
-    assert!(err.contains("cannot be registered out of tree"), "{err}");
 }
 
 /// The PVC and PV listers VolumeZone reads.

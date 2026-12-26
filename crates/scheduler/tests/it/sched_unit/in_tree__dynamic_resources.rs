@@ -433,7 +433,7 @@ async fn post_filter_deallocates_an_unavailable_unused_claim() {
     let s = dr.filter(&state, &p, &NodeInfo::new(&n, &pods)).await;
     assert_eq!(s.code(), Code::UnschedulableAndUnresolvable);
 
-    let s = dr.post_filter(&state, &p, &h).await;
+    let (_, s) = dr.post_filter(&state, &p, &Default::default(), &h).await;
     assert_eq!(s.code(), Code::Unschedulable);
     assert_eq!(s.reasons(), ["deallocation of ResourceClaim completed"]);
     let written = h.written.lock().unwrap();
@@ -468,7 +468,7 @@ async fn post_filter_deallocates_a_claim_unavailable_on_the_node() {
     assert_eq!(s.code(), Code::UnschedulableAndUnresolvable);
     assert_eq!(s.reasons(), ["resourceclaim not available on the node"]);
 
-    let s = dr.post_filter(&state, &p, &h).await;
+    let (_, s) = dr.post_filter(&state, &p, &Default::default(), &h).await;
     assert_eq!(s.code(), Code::Unschedulable);
     assert_eq!(s.reasons(), ["deallocation of ResourceClaim completed"]);
     let written = h.written.lock().unwrap();
@@ -497,7 +497,7 @@ async fn post_filter_leaves_a_claim_reserved_for_another_pod() {
     let n = node("n1", "b");
     let pods: Vec<Pod> = vec![];
     dr.filter(&state, &p, &NodeInfo::new(&n, &pods)).await;
-    let s = dr.post_filter(&state, &p, &h).await;
+    let (_, s) = dr.post_filter(&state, &p, &Default::default(), &h).await;
     assert_eq!(s.reasons(), ["still not schedulable"]);
     assert!(h.written.lock().unwrap().is_empty());
 }

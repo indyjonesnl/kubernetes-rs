@@ -3,6 +3,7 @@
 //! `scheduler.rs` one at a time (#3455).
 
 use crate::advanced::toleration_matches_taint;
+use crate::diagnosis::Diagnosis;
 use crate::framework_runtime::names;
 use crate::framework_runtime::PluginHandle;
 use crate::fwk::{
@@ -10,6 +11,7 @@ use crate::fwk::{
     Plugin, PostFilterPlugin, PreBindPlugin, PreFilterExtensions, PreFilterPlugin, PreFilterResult,
     PreScorePlugin, ReservePlugin, ScorePlugin, SignFragment, SignPlugin, Status,
 };
+use crate::queue::nominator::NominatingInfo;
 use crate::signers;
 use async_trait::async_trait;
 use kubernetes_rs_common::resources::pod::{
@@ -2354,7 +2356,28 @@ impl PostFilterPlugin for DynamicResources {
     /// schedulable. If yes, it picks one and requests its deallocation." The
     /// special claim of extended resources (DRAExtendedResource) is not
     /// handled here yet.
-    async fn post_filter(&self, state: &CycleState, pod: &Pod, handle: &dyn Handle) -> Status {
+    async fn post_filter(
+        &self,
+        state: &CycleState,
+        pod: &Pod,
+        _node_to_status: &Diagnosis,
+        handle: &dyn Handle,
+    ) -> (Option<NominatingInfo>, Status) {
+        // It never nominates a node: the `PostFilterResult` is always nil.
+        (
+            None,
+            self.deallocate_unavailable_claim(state, pod, handle).await,
+        )
+    }
+}
+
+impl DynamicResources {
+    async fn deallocate_unavailable_claim(
+        &self,
+        state: &CycleState,
+        pod: &Pod,
+        handle: &dyn Handle,
+    ) -> Status {
         let Some(s) = state.read::<DynamicResourcesState>(DYNAMIC_RESOURCES_STATE_KEY) else {
             return missing_state(DYNAMIC_RESOURCES_STATE_KEY);
         };

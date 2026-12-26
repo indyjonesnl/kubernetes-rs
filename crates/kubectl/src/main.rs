@@ -1733,8 +1733,18 @@ enum Commands {
 
     /// Create debugging sessions for troubleshooting workloads and nodes
     Debug {
-        /// Target to debug (pod name or type/name, e.g., pod/nginx or node/mynode)
-        target: String,
+        /// Targets to debug (pod name or type/name, e.g., pod/nginx or node/mynode)
+        #[arg(value_name = "NAME")]
+        targets: Vec<String>,
+
+        /// Filename, directory, or URL to files identifying the resource to debug
+        #[arg(short = 'f', long = "filename", value_delimiter = ',')]
+        filename: Vec<String>,
+
+        /// Path to a JSON or YAML file containing a partial container spec to
+        /// customize built-in debug profiles
+        #[arg(long, default_value = "")]
+        custom: String,
 
         /// Container image to use for debug container
         #[arg(long, default_value = "")]
@@ -1833,7 +1843,7 @@ enum Commands {
         image_pull_policy: String,
 
         /// Command to run in the debug container
-        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        #[arg(last = true)]
         command: Vec<String>,
     },
 
@@ -3738,7 +3748,9 @@ async fn main() -> Result<()> {
             commands::autoscale::execute(&client, &options).await?;
         }
         Commands::Debug {
-            target,
+            targets,
+            filename,
+            custom,
             image,
             container,
             stdin,
@@ -3764,9 +3776,16 @@ async fn main() -> Result<()> {
             keep_init_containers,
             quiet,
         } => {
+            // `explicitNamespace`: only a non-empty `-n` override.
+            let enforce_namespace = namespace.as_deref().is_some_and(|ns| !ns.is_empty())
+                || cli
+                    .config_flags
+                    .namespace
+                    .as_deref()
+                    .is_some_and(|ns| !ns.is_empty());
             commands::debug::execute_with(
                 &client,
-                &target,
+                &targets,
                 namespace.as_deref().unwrap_or(&default_namespace),
                 &image,
                 container.as_deref(),
@@ -3795,6 +3814,9 @@ async fn main() -> Result<()> {
                         init_containers: keep_init_containers,
                     }),
                     quiet,
+                    custom,
+                    filenames: filename,
+                    enforce_namespace,
                 },
             )
             .await?;

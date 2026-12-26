@@ -28,40 +28,6 @@ mod tests {
     }
 
     #[test]
-    fn test_generate_debug_container_name() {
-        let pod = serde_json::json!({
-            "spec": {}
-        });
-        assert_eq!(generate_debug_container_name(&pod), "debugger");
-
-        let pod_with_debugger = serde_json::json!({
-            "spec": {
-                "ephemeralContainers": [
-                    {"name": "debugger"}
-                ]
-            }
-        });
-        assert_eq!(
-            generate_debug_container_name(&pod_with_debugger),
-            "debugger-1"
-        );
-    }
-
-    #[test]
-    fn test_generate_debug_container_name_multiple_existing() {
-        let pod = serde_json::json!({
-            "spec": {
-                "ephemeralContainers": [
-                    {"name": "debugger"},
-                    {"name": "debugger-1"},
-                    {"name": "debugger-2"}
-                ]
-            }
-        });
-        assert_eq!(generate_debug_container_name(&pod), "debugger-3");
-    }
-
-    #[test]
     fn test_ephemeral_container_patch_construction() {
         let image = "busybox:latest";
         let debug_container_name = "debugger";
@@ -138,13 +104,6 @@ mod tests {
         let (rtype, name) = parse_target("NODE/worker-1").unwrap();
         assert_eq!(rtype, "node");
         assert_eq!(name, "worker-1");
-    }
-
-    #[test]
-    fn test_generate_suffix_returns_numeric_string() {
-        let suffix = generate_suffix();
-        assert!(suffix.parse::<u128>().is_ok(), "Suffix should be numeric");
-        assert!(suffix.len() <= 5, "Suffix should be at most 5 digits");
     }
 
     #[test]
@@ -250,13 +209,6 @@ mod tests {
     }
 
     #[test]
-    fn test_generate_debug_container_name_no_ephemeral_containers_key() {
-        // Pod with no ephemeralContainers key at all
-        let pod = serde_json::json!({"spec": {"containers": [{"name": "app"}]}});
-        assert_eq!(generate_debug_container_name(&pod), "debugger");
-    }
-
-    #[test]
     fn test_parse_target_with_aliases() {
         let (rtype, name) = parse_target("po/nginx").unwrap();
         assert_eq!(rtype, "po");
@@ -269,45 +221,6 @@ mod tests {
         let (rtype, name) = parse_target("pods/nginx").unwrap();
         assert_eq!(rtype, "pods");
         assert_eq!(name, "nginx");
-    }
-
-    #[test]
-    fn test_generate_debug_container_name_empty_ephemeral_list() {
-        let pod = serde_json::json!({
-            "spec": {
-                "ephemeralContainers": []
-            }
-        });
-        assert_eq!(generate_debug_container_name(&pod), "debugger");
-    }
-
-    #[test]
-    fn test_generate_debug_container_name_gap_in_numbering() {
-        // If "debugger" and "debugger-2" exist but not "debugger-1"
-        let pod = serde_json::json!({
-            "spec": {
-                "ephemeralContainers": [
-                    {"name": "debugger"},
-                    {"name": "debugger-2"}
-                ]
-            }
-        });
-        // Should pick "debugger-1" since it's the first available
-        assert_eq!(generate_debug_container_name(&pod), "debugger-1");
-    }
-
-    #[test]
-    fn test_generate_debug_container_name_no_spec() {
-        let pod = serde_json::json!({});
-        assert_eq!(generate_debug_container_name(&pod), "debugger");
-    }
-
-    #[test]
-    fn test_generate_suffix_is_bounded() {
-        // suffix is ts % 100000, so should be < 100000
-        let suffix = generate_suffix();
-        let val: u128 = suffix.parse().unwrap();
-        assert!(val < 100000);
     }
 
     #[test]

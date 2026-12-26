@@ -1,7 +1,11 @@
 use crate::commands::attach;
+use crate::commands::get::path_segment;
 use crate::commands::run_attach::{print_logs, wait_for_pod_until};
 use anyhow::{Context, Result};
 use kubernetes_rs_client::http::ApiClient;
+use kubernetes_rs_common::patch::{apply_patch, PatchType};
+use kubernetes_rs_common::resources::Container;
+use kubernetes_rs_common::strategic_diff::diff_maps;
 use serde_json::{json, Value};
 use std::io::IsTerminal;
 use std::time::Duration;
@@ -46,6 +50,12 @@ pub struct DebugContainerOptions {
     pub keep: Option<KeepFlags>,
     /// `-q/--quiet`.
     pub quiet: bool,
+    /// `--custom`: a file with a partial container spec; empty is none.
+    pub custom: String,
+    /// `-f/--filename`: the pods and nodes to debug.
+    pub filenames: Vec<String>,
+    /// `--namespace` was given, so the files must not name another one.
+    pub enforce_namespace: bool,
 }
 
 /// pflag `stringToString` `Set` (vendor/github.com/spf13/pflag/string_to_string.go),
@@ -215,6 +225,43 @@ impl DebugContainerOptions {
     }
 }
 
+/// The `--custom` file as `Complete` reads it into a `corev1.Container`, with
+/// the fields that marshalling it omits left out.
+fn load_custom_profile(path: &str) -> Result<Option<Value>> {
+    let bytes = std::fs::read(path).map_err(|e| {
+        anyhow::anyhow!("must pass a container spec json file for custom profile: open {path}: {e}")
+    })?;
+    let invalid =
+        |e: String| anyhow::anyhow!("{path} does not contain a valid container spec: {e}");
+    // JSON is YAML too.
+    let value: Value = serde_yaml::from_slice(&bytes).map_err(|e| invalid(e.to_string()))?;
+    if value.is_null() {
+        return Ok(None);
+    }
+    let container: Container = serde_json::from_value(value).map_err(|e| invalid(e.to_string()))?;
+    let mut container = serde_json::to_value(container)?;
+    if let Some(fields) = container.as_object_mut() {
+        fields.retain(|key, value| match value {
+            Value::Null => false,
+            Value::String(s) => !s.is_empty(),
+            Value::Array(a) => !a.is_empty(),
+            // Not pointers upstream, so `false` is omitted.
+            Value::Bool(b) => *b || !matches!(key.as_str(), "stdin" | "stdinOnce" | "tty"),
+            _ => true,
+        });
+    }
+    Ok(Some(container))
+}
+
+/// The check of `Validate`: what a custom profile cannot set.
+fn validate_custom_profile(custom: &Value) -> Result<()> {
+    let fields = ["name", "command", "image", "lifecycle", "volumeDevices"];
+    if fields.iter().any(|f| custom.get(f).is_some()) {
+        anyhow::bail!("name, command, image, lifecycle and volume devices are not modifiable via custom profile");
+    }
+    Ok(())
+}
+
 /// The `EphemeralContainer` of `generateDebugContainer` (debug.go:670-690):
 /// stdin/TTY follow `-i`/`-t`, termination message policy `File`, env, pull
 /// policy, target container, and `Command` or (with `--arguments-only`)
@@ -282,7 +329,7 @@ pub async fn execute(
     };
     execute_with(
         client,
-        target,
+        &[target.to_string()],
         namespace,
         image,
         container_name,
@@ -295,7 +342,7 @@ pub async fn execute(
 /// `kubectl debug` with the container-shaping flags.
 pub async fn execute_with(
     client: &ApiClient,
-    target: &str,
+    targets: &[String],
     namespace: &str,
     image: &str,
     container_name: Option<&str>,
@@ -307,48 +354,94 @@ pub async fn execute_with(
         opts.container = name.to_string();
     }
     let applier = opts.applier()?;
+    let custom = match opts.custom.as_str() {
+        "" => None,
+        path => load_custom_profile(path)?,
+    };
     opts.validate_flags(image, command)?;
+    if targets.is_empty() && opts.filenames.is_empty() {
+        anyhow::bail!("NAME or filename is required for debug");
+    }
+    if let Some(custom) = &custom {
+        validate_custom_profile(custom)?;
+    }
     if matches!(opts.profile.as_str(), "" | PROFILE_LEGACY) {
         eprintln!(
             "--profile=legacy is deprecated and will be removed in the future. It is \
              recommended to explicitly specify a profile, for example \"--profile=general\"."
         );
     }
-    // Parse target: could be "pod/name" or just "name" (defaults to pod)
-    let (resource_type, name) = parse_target(target)?;
-    let session = Session {
+    let mut session = Session {
         client,
-        namespace,
+        namespace: namespace.to_string(),
         image,
         command,
         opts: &opts,
         applier,
+        custom,
     };
 
-    // The pod and debug container `--attach` goes to.
-    let (pod_name, container) = match resource_type.as_str() {
-        "pod" | "pods" | "po" => {
-            let pod: Value = client
-                .get(&format!("/api/v1/namespaces/{namespace}/pods/{name}"))
-                .await
-                .map_err(|e| anyhow::anyhow!("pod \"{}\" not found: {}", name, e))?;
-            if opts.copy_to.is_empty() {
-                session.debug_by_ephemeral_container(name, pod).await
-            } else {
-                session.debug_by_copy(name, &pod).await
+    if opts.filenames.is_empty() {
+        for target in targets {
+            // Parse target: could be "pod/name" or just "name" (a pod)
+            let (resource_type, name) = parse_target(target)?;
+            let debugged = match resource_type.as_str() {
+                "pod" | "pods" | "po" => {
+                    let pod: Value = client
+                        .get(&format!("/api/v1/namespaces/{namespace}/pods/{name}"))
+                        .await
+                        .map_err(|e| anyhow::anyhow!("pod \"{}\" not found: {}", name, e))?;
+                    session.debug_pod(name, pod).await?
+                }
+                "node" | "nodes" | "no" => {
+                    let _node: Value = client
+                        .get(&format!("/api/v1/nodes/{name}"))
+                        .await
+                        .map_err(|e| anyhow::anyhow!("node \"{}\" not found: {}", name, e))?;
+                    session.debug_node(name).await?
+                }
+                _ => anyhow::bail!(
+                    "unsupported resource type for debug: {}. Supported: pod, node",
+                    resource_type
+                ),
+            };
+            session.follow(debugged).await?;
+        }
+        return Ok(());
+    }
+
+    // `ResourceNames` turns the arguments into resource/name tuples, which
+    // `visitByPaths` refuses; the objects are the files' own.
+    if !targets.is_empty() {
+        anyhow::bail!("resource/name arguments cannot be provided when a path is specified");
+    }
+    // One `FileVisitor` per file: the first error ends that file, the others
+    // are still visited, and the first error of all is returned (`visitByPaths`
+    // with `ConcurrentVisitorList`). No `Flatten`: a `List` is one object.
+    let mut first_error = None;
+    for file in crate::commands::apply::collect_files(&opts.filenames, false)? {
+        let (objects, parse_error) = match crate::manifest::read_source(&file) {
+            Ok(text) => crate::manifest::stream_documents(&text),
+            Err(e) => (Vec::new(), Some(e)),
+        };
+        let mut result = Ok(());
+        for object in objects {
+            result = session.visit_object(object, namespace).await;
+            if result.is_err() {
+                break;
             }
         }
-        "node" | "nodes" | "no" => session.debug_node(name).await,
-        _ => anyhow::bail!(
-            "unsupported resource type for debug: {}. Supported: pod, node",
-            resource_type
-        ),
-    }?;
-    // `Complete`: `--attach` defaults to `--stdin`.
-    if opts.attach.unwrap_or(opts.interactive) && !container.is_empty() {
-        session.attach(&pod_name, &container).await?;
+        if let (Ok(()), Some(e)) = (&result, parse_error) {
+            result = Err(anyhow::anyhow!("error parsing {file}: {e:#}"));
+        }
+        if let Err(e) = result {
+            first_error.get_or_insert(e);
+        }
     }
-    Ok(())
+    match first_error {
+        Some(e) => Err(e),
+        None => Ok(()),
+    }
 }
 
 pub fn parse_target(target: &str) -> Result<(String, &str)> {
@@ -418,14 +511,128 @@ fn find_container<'a>(pod: &'a Value, list: &str, name: &str) -> Option<&'a Valu
 /// What one `kubectl debug` run shares between its targets.
 struct Session<'a> {
     client: &'a ApiClient,
-    namespace: &'a str,
+    /// Of the object being debugged.
+    namespace: String,
     image: &'a str,
     command: &'a [String],
     opts: &'a DebugContainerOptions,
     applier: ProfileApplier,
+    /// The `--custom` container.
+    custom: Option<Value>,
 }
 
 impl Session<'_> {
+    /// The visit function of `DebugOptions.Run` for an object of a file.
+    async fn visit_object(&mut self, object: Value, namespace: &str) -> Result<()> {
+        let api_version = object["apiVersion"].as_str().unwrap_or_default();
+        let kind = object["kind"].as_str().unwrap_or_default();
+        // A missing name is not refused here: the builder takes it, and
+        // `generateNodeDebugPod` uses whatever the node has.
+        let name = object["metadata"]["name"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        let debugged = match (api_version, kind) {
+            ("v1", "Pod") => {
+                // `SetNamespace` and `RequireNamespace`.
+                let own = object["metadata"]["namespace"]
+                    .as_str()
+                    .filter(|ns| !ns.is_empty());
+                let enforced = self.opts.enforce_namespace;
+                if let Some(own) = own.filter(|own| enforced && *own != namespace) {
+                    anyhow::bail!("the namespace from the provided object \"{own}\" does not match the namespace \"{namespace}\". You must pass '--namespace={own}' to perform this operation.");
+                }
+                self.namespace = own.unwrap_or(namespace).to_string();
+                let mut pod = object.clone();
+                pod["metadata"]["namespace"] = json!(self.namespace);
+                self.debug_pod(&name, pod).await?
+            }
+            ("v1", "Node") => {
+                self.namespace = namespace.to_string();
+                self.debug_node(&name).await?
+            }
+            _ => {
+                // `GroupVersionKind.String`.
+                let (group, version) = api_version.split_once('/').unwrap_or(("", api_version));
+                anyhow::bail!("\"{group}/{version}, Kind={kind}\" not supported by debug");
+            }
+        };
+        self.follow(debugged).await
+    }
+
+    /// `visitPod`.
+    async fn debug_pod(&self, name: &str, pod: Value) -> Result<(String, String)> {
+        if self.opts.copy_to.is_empty() {
+            self.debug_by_ephemeral_container(name, pod).await
+        } else {
+            self.debug_by_copy(name, &pod).await
+        }
+    }
+
+    /// Attaches to what was created: `--attach` defaults to `--stdin`.
+    async fn follow(&self, (pod_name, container): (String, String)) -> Result<()> {
+        if self.opts.attach.unwrap_or(self.opts.interactive) && !container.is_empty() {
+            self.attach(&pod_name, &container).await?;
+        }
+        Ok(())
+    }
+
+    /// `computeDebugContainerName`.
+    fn container_name(&self, pod: &Value) -> String {
+        if !self.opts.container.is_empty() {
+            return self.opts.container.clone();
+        }
+        let name = loop {
+            let name = format!("debugger-{}", random_suffix());
+            if ["containers", "initContainers", "ephemeralContainers"]
+                .iter()
+                .all(|list| find_container(pod, list, &name).is_none())
+            {
+                break name;
+            }
+        };
+        if !self.opts.quiet {
+            println!("Defaulting debug container name to {name}.");
+        }
+        name
+    }
+
+    /// `applyCustomProfile` and `applyCustomProfileEphemeral`: the `--custom`
+    /// container strategically merged into the one called `name` in `list`.
+    fn apply_custom_profile(&self, pod: &mut Value, list: &str, name: &str) -> Result<()> {
+        let Some(custom) = &self.custom else {
+            return Ok(());
+        };
+        let pod_name = pod["metadata"]["name"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        let container = pod["spec"][list]
+            .as_array_mut()
+            .and_then(|cs| cs.iter_mut().find(|c| c["name"] == name));
+        let Some(container) = container else {
+            let kind = if list == "ephemeralContainers" {
+                "ephemeral container"
+            } else {
+                "container"
+            };
+            anyhow::bail!("unable to find the {name} {kind} in the pod {pod_name}");
+        };
+        let mut custom = custom.clone();
+        custom["name"] = json!(name);
+        // The merge keys of a container's lists come from the pod's schema.
+        let mut merged = apply_patch(
+            &json!({"apiVersion": "v1", "kind": "Pod", "spec": {"containers": [container]}}),
+            &json!({"spec": {"containers": [custom]}}),
+            PatchType::StrategicMergePatch,
+        )
+        .map_err(|e| {
+            anyhow::anyhow!("error creating three way patch to add debug container: {e}")
+        })?;
+        *container = merged["spec"]["containers"][0].take();
+        Ok(())
+    }
+
     /// `handleAttachPod`: wait for the container, attach to it, and print its
     /// logs when it has finished or cannot be attached to.
     async fn attach(&self, pod_name: &str, container: &str) -> Result<()> {
@@ -434,7 +641,7 @@ impl Session<'_> {
         // `waitForContainer`.
         let pod = wait_for_pod_until(
             self.client,
-            self.namespace,
+            &self.namespace,
             pod_name,
             Duration::MAX,
             |event, pod| {
@@ -461,7 +668,7 @@ impl Session<'_> {
         let logs = || {
             print_logs(
                 self.client,
-                self.namespace,
+                &self.namespace,
                 pod_name,
                 &pod,
                 container,
@@ -476,7 +683,7 @@ impl Session<'_> {
         match attach::attach_pod(
             self.client,
             &pod,
-            self.namespace,
+            &self.namespace,
             Some(container),
             o.tty,
             o.interactive,
@@ -511,17 +718,9 @@ impl Session<'_> {
         pod_name: &str,
         pod: Value,
     ) -> Result<(String, String)> {
-        let name = if self.opts.container.is_empty() {
-            let name = generate_debug_container_name(&pod);
-            if !self.opts.quiet {
-                println!("Defaulting debug container name to {name}.");
-            }
-            name
-        } else {
-            self.opts.container.clone()
-        };
+        let name = self.container_name(&pod);
         let ephemeral = build_ephemeral_container(&name, self.image, self.command, self.opts)?;
-        let mut copied = pod;
+        let mut copied = pod.clone();
         let containers = &mut copied["spec"]["ephemeralContainers"];
         match containers.as_array_mut() {
             Some(list) => list.push(ephemeral),
@@ -530,19 +729,29 @@ impl Session<'_> {
         self.applier
             .apply(&mut copied, &name, &Target::SamePod)
             .map_err(anyhow::Error::msg)?;
+        self.apply_custom_profile(&mut copied, "ephemeralContainers", &name)?;
         display_warning(
             find_container(&copied, "ephemeralContainers", &name),
             &copied,
         );
 
-        let patch = json!({
-            "spec": {"ephemeralContainers": copied["spec"]["ephemeralContainers"]}
-        });
+        // `CreateTwoWayMergePatch`; only this list differs.
+        let empty = serde_json::Map::new();
+        let patch = diff_maps(
+            pod.as_object().unwrap_or(&empty),
+            copied.as_object().unwrap_or(&empty),
+            "",
+            |path| (path == "spec.ephemeralContainers").then_some(Some("name")),
+        )
+        .map_err(|e| anyhow::anyhow!("error creating patch to add debug container: {e}"))?;
+        // `Request.Name`: a manifest without a name is refused here, not by
+        // the builder.
+        let target = path_segment("resource name", pod_name)?;
         let _: Value = self
             .client
             .patch(
                 &format!(
-                    "/api/v1/namespaces/{}/pods/{pod_name}/ephemeralcontainers",
+                    "/api/v1/namespaces/{}/pods/{target}/ephemeralcontainers",
                     self.namespace
                 ),
                 &patch,
@@ -608,21 +817,7 @@ impl Session<'_> {
                     }
                     anyhow::bail!("you must specify image when creating new container");
                 }
-                if name.is_empty() {
-                    // `computeDebugContainerName`.
-                    name = loop {
-                        let name = format!("debugger-{}", random_suffix());
-                        if ["containers", "initContainers"]
-                            .iter()
-                            .all(|l| find_container(&copied, l, &name).is_none())
-                        {
-                            break name;
-                        }
-                    };
-                    if !o.quiet {
-                        println!("Defaulting debug container name to {name}.");
-                    }
-                }
+                name = self.container_name(&copied);
                 let new = json!({"name": name, "terminationMessagePolicy": "File"});
                 let containers = &mut copied["spec"]["containers"];
                 match containers.as_array_mut() {
@@ -669,6 +864,7 @@ impl Session<'_> {
         self.applier
             .apply(&mut copied, &name, &Target::PodCopy)
             .map_err(anyhow::Error::msg)?;
+        self.apply_custom_profile(&mut copied, "containers", &name)?;
         Ok((copied, name))
     }
 
@@ -679,9 +875,11 @@ impl Session<'_> {
         let pods = format!("/api/v1/namespaces/{}/pods", self.namespace);
         let _: Value = self.client.post(&pods, &copied).await?;
         if self.opts.replace {
+            // `Request.Name`, after the copy has been created, as `debugByCopy`.
+            let original = path_segment("resource name", pod_name)?;
             self.client
                 .delete_checked(
-                    &format!("{pods}/{pod_name}"),
+                    &format!("{pods}/{original}"),
                     &json!({"apiVersion": "v1", "kind": "DeleteOptions",
                             "gracePeriodSeconds": 0}),
                 )
@@ -693,12 +891,6 @@ impl Session<'_> {
     /// `generateNodeDebugPod` and the create of `visitNode`.
     async fn debug_node(&self, node_name: &str) -> Result<(String, String)> {
         let o = self.opts;
-        let _node: Value = self
-            .client
-            .get(&format!("/api/v1/nodes/{node_name}"))
-            .await
-            .map_err(|e| anyhow::anyhow!("node \"{}\" not found: {}", node_name, e))?;
-
         let pod_name = format!("node-debugger-{node_name}-{}", random_suffix());
         let cname = if o.container.is_empty() {
             "debugger"
@@ -731,6 +923,7 @@ impl Session<'_> {
         self.applier
             .apply(&mut pod, cname, &Target::Node)
             .map_err(anyhow::Error::msg)?;
+        self.apply_custom_profile(&mut pod, "containers", cname)?;
         let _: Value = self
             .client
             .post(&format!("/api/v1/namespaces/{}/pods", self.namespace), &pod)
@@ -738,44 +931,6 @@ impl Session<'_> {
             .context("Failed to create node debug pod")?;
         Ok((pod_name, cname.to_string()))
     }
-}
-
-pub fn generate_debug_container_name(pod: &Value) -> String {
-    let existing: Vec<String> = pod
-        .get("spec")
-        .and_then(|s| s.get("ephemeralContainers"))
-        .and_then(|c| c.as_array())
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|c| {
-                    c.get("name")
-                        .and_then(|n| n.as_str())
-                        .map(|s| s.to_string())
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-
-    for i in 0u32.. {
-        let name = if i == 0 {
-            "debugger".to_string()
-        } else {
-            format!("debugger-{}", i)
-        };
-        if !existing.contains(&name) {
-            return name;
-        }
-    }
-    "debugger".to_string()
-}
-
-pub fn generate_suffix() -> String {
-    use std::time::{SystemTime, UNIX_EPOCH};
-    let ts = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis();
-    format!("{}", ts % 100000)
 }
 
 #[cfg(test)]

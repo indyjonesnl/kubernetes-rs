@@ -74,7 +74,6 @@
 //!
 
 use kubernetes_rs_apiserver_defaults::filtering::apply_selectors;
-use kubernetes_rs_apiserver_handlers_core::watch::build_delete_fallback_json;
 use kubernetes_rs_apiserver_handlers_core::watch::extract_rv_from_json;
 use kubernetes_rs_apiserver_handlers_core::watch::is_watch_request;
 use kubernetes_rs_apiserver_handlers_core::watch::normalize_resource_version;
@@ -276,54 +275,6 @@ async fn watch_envelope_includes_type_and_object() {
     assert_eq!(
         v["object"]["metadata"]["name"].as_str(),
         Some("envelope-cm")
-    );
-}
-
-/// [sig-api-machinery] Watch DELETE event must include the object body even
-/// when prev_kv is absent.
-///
-/// Upstream: k8s.io/kubernetes/test/e2e/apimachinery/watch.go:60
-///   ("should observe add, update, and delete watch notifications on
-///   configmaps") — the delete-event payload.
-/// Mirror audit (#1749, 2026-08-27): re-cited; the old citation named the file only.
-/// per-resource lifecycle tests under test/e2e/network/service.go
-/// Sonobuoy (Round 160, 2026-04-26): PASS
-#[tokio::test]
-async fn watch_delete_event_includes_body_from_key_fallback() {
-    let json = build_delete_fallback_json("/registry/configmaps/default/cm1", "", None).unwrap();
-    let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
-    assert_eq!(parsed["type"].as_str(), Some("DELETED"));
-    assert_eq!(parsed["object"]["metadata"]["name"].as_str(), Some("cm1"));
-    assert_eq!(
-        parsed["object"]["metadata"]["namespace"].as_str(),
-        Some("default")
-    );
-}
-
-/// [sig-api-machinery] Watch DELETE event preserves the full prev value when
-/// valid JSON is available.
-///
-/// Upstream: no conformance case — the DELETE event's payload shape (that it
-///   carries the prior object) is defined by
-///   staging/src/k8s.io/apimachinery/pkg/watch/watch.go, not asserted by an
-///   upstream conformance body.
-/// Mirror audit (#1749, 2026-08-27): re-cited a second time. The first pass
-/// today cited watch.go:257 ("should observe an object deletion if it stops
-/// meeting the requirements of the selector"), which is a different
-/// mechanism: that case is about an object leaving a *selector*, not about
-/// what a real delete carries. :257 is mirrored by
-/// `watch_selector_exit_surfaces_as_deleted` below.
-/// Sonobuoy (Round 160, 2026-04-26): PASS
-#[tokio::test]
-async fn watch_delete_event_preserves_prev_object_when_present() {
-    let prev = r#"{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"cm","namespace":"ns","resourceVersion":"55"},"data":{"k":"v"}}"#;
-    let json = build_delete_fallback_json("/registry/configmaps/ns/cm", prev, None).unwrap();
-    let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
-    assert_eq!(parsed["type"].as_str(), Some("DELETED"));
-    assert_eq!(parsed["object"]["data"]["k"].as_str(), Some("v"));
-    assert_eq!(
-        parsed["object"]["metadata"]["resourceVersion"].as_str(),
-        Some("55")
     );
 }
 

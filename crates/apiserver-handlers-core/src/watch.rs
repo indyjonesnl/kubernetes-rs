@@ -9,6 +9,7 @@ use kubernetes_rs_apiserver_core::apiserver_request_metrics::WatchStream;
 use kubernetes_rs_apiserver_endpoints::state::ApiServerState;
 use kubernetes_rs_apiserver_registry::rest::HasMetadata;
 use kubernetes_rs_common::{
+    api_errors::new_internal_error,
     authz::{Decision, RequestAttributes},
     types::{ObjectMeta, Status},
     Error, Result,
@@ -265,10 +266,10 @@ pub fn watch_params_from_query(params: &std::collections::HashMap<String, String
 /// is deserialized into the watched type `T`. Used by the custom-resource watch
 /// path to convert every event's object into the API version the client
 /// requested, mirroring the LIST conversion in `list_custom_resources`.
-/// Best-effort: on any conversion error the converter returns its input
-/// unchanged (LIST is likewise tolerant of objects that won't convert).
+/// An object that does not decode or convert is an `Err`, which ends the watch
+/// (see [`decode_error_line`]).
 pub type WatchObjectConverter =
-    Arc<dyn Fn(serde_json::Value) -> BoxFuture<'static, serde_json::Value> + Send + Sync>;
+    Arc<dyn Fn(serde_json::Value) -> BoxFuture<'static, Result<serde_json::Value>> + Send + Sync>;
 
 /// A [`WatchObjectConverter`] that runs `decode`, the storage codec's
 /// defaulting and conversion, on every watched object. Upstream's storage
@@ -279,31 +280,78 @@ where
     T: Serialize + DeserializeOwned + Send + 'static,
 {
     Arc::new(move |value| {
-        let decoded = serde_json::from_value::<T>(value.clone())
-            .ok()
-            .and_then(|mut object| {
-                decode(&mut object);
-                serde_json::to_value(object).ok()
-            })
-            .unwrap_or(value);
-        Box::pin(futures::future::ready(decoded))
+        let decoded = serde_json::from_value::<T>(value).and_then(|mut object| {
+            decode(&mut object);
+            serde_json::to_value(object)
+        });
+        Box::pin(futures::future::ready(decoded.map_err(Error::from)))
     })
 }
 
-/// Deserialize a raw JSON string into `T`, first running it through `converter`
-/// when present. Returns `None` if any stage (parse → convert → deserialize)
-/// fails — callers treat that exactly like the previous `from_str` failure.
-async fn deserialize_converted<T: DeserializeOwned>(
+/// Decode a watched object into `T`, first running it through `converter` when
+/// present.
+async fn decode_object<T: DeserializeOwned>(
+    value: serde_json::Value,
+    converter: &Option<WatchObjectConverter>,
+) -> Result<T> {
+    let value = match converter {
+        Some(convert) => convert(value).await?,
+        None => value,
+    };
+    Ok(serde_json::from_value(value)?)
+}
+
+/// [`decode_object`] of the raw JSON of a storage event.
+async fn decode_event<T: DeserializeOwned>(
     raw: &str,
     converter: &Option<WatchObjectConverter>,
-) -> Option<T> {
+) -> Result<T> {
     match converter {
-        Some(convert) => {
-            let value = serde_json::from_str::<serde_json::Value>(raw).ok()?;
-            serde_json::from_value(convert(value).await).ok()
-        }
-        None => serde_json::from_str::<T>(raw).ok(),
+        Some(_) => decode_object(serde_json::from_str(raw)?, converter).await,
+        None => Ok(serde_json::from_str(raw)?),
     }
+}
+
+/// Decode the objects a watch opens with. When they are `sent` as initial
+/// events, the first object that does not decode ends the watch after the ones
+/// before it, and the second value is its [`decode_error_line`]: `watchChan.sync`
+/// queues them as events like any other
+/// (staging/src/k8s.io/apiserver/pkg/storage/etcd3/watcher.go). Otherwise they
+/// only seed the selector state and one that does not decode is left out.
+async fn decode_snapshot<T: DeserializeOwned>(
+    raw: Vec<serde_json::Value>,
+    converter: &Option<WatchObjectConverter>,
+    sent: bool,
+) -> (Vec<T>, Option<String>) {
+    let mut objects = Vec::with_capacity(raw.len());
+    for value in raw {
+        match decode_object(value, converter).await {
+            Ok(object) => objects.push(object),
+            Err(e) if sent => return (objects, Some(decode_error_line(e))),
+            Err(e) => debug!("watch: an object of the opening snapshot does not decode: {e}"),
+        }
+    }
+    (objects, None)
+}
+
+/// The `ERROR` event for an object the watch cannot decode. It is the last
+/// event: `prepareObjs` returns the decode error and `serialProcessEvents`
+/// sends it and stops
+/// (staging/src/k8s.io/apiserver/pkg/storage/etcd3/watcher.go), as the `Status`
+/// of `transformErrorToEvent`: an error without one becomes a
+/// `NewInternalError`.
+fn decode_error_line(err: Error) -> String {
+    warn!("watch: cannot decode a stored object, ending the watch: {err}");
+    let err = match err {
+        Error::Status(_) => err,
+        e => new_internal_error(&e.to_string()),
+    };
+    let status = match err {
+        Error::Status(status) => Some(status),
+        _ => None,
+    };
+    let event = serde_json::json!({"type": "ERROR", "object": status});
+    format!("{event}\n")
 }
 
 /// Does this watch open with a snapshot of the current state, delivered as one
@@ -764,36 +812,16 @@ where
     };
 
     // List existing resources to send as initial ADDED events.
-    // List as raw JSON Values first so that one undeserializable stored
-    // object (e.g. a Deployment missing `spec`) does not abort the entire
-    // watch with HTTP 400. Upstream Kubernetes skips bad objects and
-    // continues streaming valid ones.
+    // Each one is converted to the requested version before it becomes an
+    // initial ADDED event, so field-selector filtering sees the
+    // requested-version layout (mirrors the LIST path).
     let (raw_existing, snapshot_rv) = watch_snapshot(&state, &prefix).await?;
-    // Convert each stored object to the requested version before it becomes an
-    // initial ADDED event, so field-selector filtering sees the requested-version
-    // layout (mirrors the LIST path). No-op when `converter` is None.
-    let raw_existing: Vec<serde_json::Value> = if let Some(ref convert) = converter {
-        let mut converted = Vec::with_capacity(raw_existing.len());
-        for v in raw_existing {
-            converted.push(convert(v).await);
-        }
-        converted
-    } else {
-        raw_existing
-    };
-    let existing_resources: Vec<T> = raw_existing
-        .into_iter()
-        .filter_map(|v| match serde_json::from_value::<T>(v) {
-            Ok(obj) => Some(obj),
-            Err(e) => {
-                debug!(
-                    "watch initial-events: skipping undeserializable object in prefix={}: {}",
-                    prefix, e
-                );
-                None
-            }
-        })
-        .collect();
+    // Determine whether to send initial ADDED events. A specific
+    // resourceVersion (> 1) is served by the replay above instead.
+    let should_send_initial =
+        opens_with_current_state(send_initial_events, requested_rv.as_deref());
+    let (existing_resources, snapshot_error) =
+        decode_snapshot::<T>(raw_existing, &converter, should_send_initial).await;
 
     // Get the current revision from storage for bookmark fallback.
     // This prevents sending bookmark RV "0" which confuses client-go.
@@ -802,15 +830,12 @@ where
 
     // Create channel for sending events to client.
     // Buffer must be large enough to hold initial events + bookmarks without
-    // blocking the pre-buffer loop (which uses try_send). 256 is enough for
-    // most namespaces while keeping memory usage reasonable. Real events in
+    // blocking the pre-buffer loop (which uses try_send). Real events in
     // the background task use send().await to guarantee delivery.
-    let (tx, rx) = tokio::sync::mpsc::channel::<std::result::Result<String, std::io::Error>>(256);
+    let (tx, rx) = tokio::sync::mpsc::channel::<std::result::Result<String, std::io::Error>>(
+        256 + existing_resources.len(),
+    );
 
-    // Determine whether to send initial ADDED events. A specific
-    // resourceVersion (> 1) is served by the replay above instead.
-    let should_send_initial =
-        opens_with_current_state(send_initial_events, requested_rv.as_deref());
     // Cut the live stream at the snapshot (#2038): see
     // `skip_events_covered_by_snapshot`. A resumed watch has no snapshot.
     let watch_stream = if should_send_initial {
@@ -870,7 +895,7 @@ where
     }
 
     // Send initial-events-end bookmark if sendInitialEvents was requested
-    if watchlist && allow_bookmarks {
+    if watchlist && allow_bookmarks && snapshot_error.is_none() {
         let rv = initial_latest_rv
             .clone()
             .unwrap_or_else(|| current_rev_str.clone());
@@ -899,7 +924,10 @@ where
     // first HTTP/2 DATA frame.
     // ONLY send when allowWatchBookmarks is true — clients that don't
     // request bookmarks treat them as unexpected events and fail.
-    if (!should_send_initial || existing_resources.is_empty()) && allow_bookmarks {
+    if (!should_send_initial || existing_resources.is_empty())
+        && allow_bookmarks
+        && snapshot_error.is_none()
+    {
         let rv = initial_latest_rv
             .clone()
             .or_else(|| requested_rv.clone())
@@ -925,6 +953,10 @@ where
     // Initial events are already in the channel — this task handles
     // subsequent ADDED/MODIFIED/DELETED events and periodic bookmarks.
     tokio::spawn(async move {
+        if let Some(line) = snapshot_error {
+            let _ = tx.send(Ok(line)).await;
+            return;
+        }
         // Initial events already sent to channel before spawn.
         // Track the latest resourceVersion for bookmarks.
         let mut latest_resource_version: Option<String> = {
@@ -970,131 +1002,123 @@ where
                         match event_opt {
                             Some(Ok(WatchEvent::Added(key, value))) => {
                                 debug!("Watch ADDED event for key={}, should_send_initial={}", key, should_send_initial);
-                                if let Some(object) =
-                                    deserialize_converted::<T>(&value, &converter).await
-                                {
-                                    // Update latest resourceVersion
-                                    if let Some(rv) = object.metadata().resource_version.as_ref() {
-                                        latest_resource_version = Some(rv.clone());
+                                let object = match decode_event::<T>(&value, &converter).await {
+                                    Ok(object) => object,
+                                    Err(e) => {
+                                        let _ = tx.send(Ok(decode_error_line(e))).await;
+                                        break;
                                     }
+                                };
+                                // Update latest resourceVersion
+                                if let Some(rv) = object.metadata().resource_version.as_ref() {
+                                    latest_resource_version = Some(rv.clone());
+                                }
 
-                                    // Apply label+field selectors; track exclusions so a
-                                    // later transition INTO the selector emits ADDED.
-                                    if !watch_added_matches(
-                                        &object,
-                                        &label_selector,
-                                        &field_selector,
-                                        &mut deleted_from_watch,
-                                    ) {
-                                        continue;
-                                    }
+                                // Apply label+field selectors; track exclusions so a
+                                // later transition INTO the selector emits ADDED.
+                                if !watch_added_matches(
+                                    &object,
+                                    &label_selector,
+                                    &field_selector,
+                                    &mut deleted_from_watch,
+                                ) {
+                                    continue;
+                                }
 
-                                    let k8s_event = K8sWatchEvent {
-                                        event_type: WatchEventType::Added,
-                                        object,
-                                    };
-                                    if let Ok(json) = typed_event_json(&k8s_event, &bookmark_kind, &bookmark_api_version) {
-                                        // Use send().await to guarantee delivery. With
-                                        // rhino/SQLite the poll loop has up to 1s latency,
-                                        // so events can arrive in bursts. try_send() would
-                                        // drop events when the channel is temporarily full
-                                        // (e.g. HTTP/2 back-pressure), permanently losing
-                                        // watch notifications. send() waits for channel
-                                        // space or returns Err if the receiver is dropped.
-                                        if tx.send(Ok(format!("{}\n", json))).await.is_err() {
-                                            debug!("Watch: tx.send failed, client disconnected");
-                                            break;
-                                        }
+                                let k8s_event = K8sWatchEvent {
+                                    event_type: WatchEventType::Added,
+                                    object,
+                                };
+                                if let Ok(json) = typed_event_json(&k8s_event, &bookmark_kind, &bookmark_api_version) {
+                                    // Use send().await to guarantee delivery. With
+                                    // rhino/SQLite the poll loop has up to 1s latency,
+                                    // so events can arrive in bursts. try_send() would
+                                    // drop events when the channel is temporarily full
+                                    // (e.g. HTTP/2 back-pressure), permanently losing
+                                    // watch notifications. send() waits for channel
+                                    // space or returns Err if the receiver is dropped.
+                                    if tx.send(Ok(format!("{}\n", json))).await.is_err() {
+                                        debug!("Watch: tx.send failed, client disconnected");
+                                        break;
                                     }
                                 }
                             }
                             Some(Ok(WatchEvent::Modified(key, value))) => {
                                 debug!("Watch MODIFIED event for key={}", key);
-                                if let Some(object) =
-                                    deserialize_converted::<T>(&value, &converter).await
-                                {
-                                    // Update latest resourceVersion
-                                    if let Some(rv) = object.metadata().resource_version.as_ref() {
-                                        latest_resource_version = Some(rv.clone());
+                                let object = match decode_event::<T>(&value, &converter).await {
+                                    Ok(object) => object,
+                                    Err(e) => {
+                                        let _ = tx.send(Ok(decode_error_line(e))).await;
+                                        break;
                                     }
+                                };
+                                // Update latest resourceVersion
+                                if let Some(rv) = object.metadata().resource_version.as_ref() {
+                                    latest_resource_version = Some(rv.clone());
+                                }
 
-                                    // Determine the ADDED/MODIFIED/DELETED transition under
-                                    // the combined label+field selector. None = suppress (still
-                                    // unmatched and already excluded). A field that changes INTO
-                                    // the selector yields ADDED, out of it yields DELETED.
-                                    let event_type = match watch_modified_event_type(
-                                        &object,
-                                        &label_selector,
-                                        &field_selector,
-                                        &mut deleted_from_watch,
-                                    ) {
-                                        Some(et) => et,
-                                        None => continue,
-                                    };
+                                // Determine the ADDED/MODIFIED/DELETED transition under
+                                // the combined label+field selector. None = suppress (still
+                                // unmatched and already excluded). A field that changes INTO
+                                // the selector yields ADDED, out of it yields DELETED.
+                                let event_type = match watch_modified_event_type(
+                                    &object,
+                                    &label_selector,
+                                    &field_selector,
+                                    &mut deleted_from_watch,
+                                ) {
+                                    Some(et) => et,
+                                    None => continue,
+                                };
 
-                                    let k8s_event = K8sWatchEvent {
-                                        event_type,
-                                        object,
-                                    };
-                                    if let Ok(json) = typed_event_json(&k8s_event, &bookmark_kind, &bookmark_api_version) {
-                                        if tx.send(Ok(format!("{}\n", json))).await.is_err() {
-                                            debug!("Watch: tx.send failed, client disconnected");
-                                            break;
-                                        }
+                                let k8s_event = K8sWatchEvent {
+                                    event_type,
+                                    object,
+                                };
+                                if let Ok(json) = typed_event_json(&k8s_event, &bookmark_kind, &bookmark_api_version) {
+                                    if tx.send(Ok(format!("{}\n", json))).await.is_err() {
+                                        debug!("Watch: tx.send failed, client disconnected");
+                                        break;
                                     }
                                 }
                             }
                             Some(Ok(WatchEvent::Deleted(key, prev_value))) => {
                                 debug!("Watch event - Deleted: {}", key);
-                                // For DELETE events, Kubernetes requires the full object with metadata.
-                                // Try typed deserialization first; fall back to raw JSON if it fails.
-                                // prev_kv can be empty after etcd compaction or when the storage
-                                // backend doesn't capture the previous value. Silently dropping
-                                // the DELETE event causes watchers to hang (conformance #4).
-                                if let Some(object) =
-                                    deserialize_converted::<T>(&prev_value, &converter).await
+                                let object = match decode_event::<T>(&prev_value, &converter).await {
+                                    Ok(object) => object,
+                                    Err(e) => {
+                                        let _ = tx.send(Ok(decode_error_line(e))).await;
+                                        break;
+                                    }
+                                };
+                                // Update latest resourceVersion
+                                if let Some(rv) = object.metadata().resource_version.as_ref() {
+                                    latest_resource_version = Some(rv.clone());
+                                }
+
+                                // Filter DELETED events by both label and field selector.
+                                // Only send DELETED to watchers whose selector matches the
+                                // deleted object — otherwise watchers receive spurious deletes
+                                // for objects they never saw as ADDED.
+                                if !matches_label_selector(object.metadata(), &label_selector)
+                                    || !matches_field_selector(&object, &field_selector)
                                 {
-                                    // Update latest resourceVersion
-                                    if let Some(rv) = object.metadata().resource_version.as_ref() {
-                                        latest_resource_version = Some(rv.clone());
-                                    }
+                                    continue;
+                                }
 
-                                    // Filter DELETED events by both label and field selector.
-                                    // Only send DELETED to watchers whose selector matches the
-                                    // deleted object — otherwise watchers receive spurious deletes
-                                    // for objects they never saw as ADDED.
-                                    if !matches_label_selector(object.metadata(), &label_selector)
-                                        || !matches_field_selector(&object, &field_selector)
-                                    {
-                                        continue;
-                                    }
+                                // Remove from deleted_from_watch tracking since the object
+                                // is truly gone now
+                                let obj_key = object.metadata().name.clone();
+                                deleted_from_watch.remove(&obj_key);
 
-                                    // Remove from deleted_from_watch tracking since the object
-                                    // is truly gone now
-                                    let obj_key = object.metadata().name.clone();
-                                    deleted_from_watch.remove(&obj_key);
-
-                                    let k8s_event = K8sWatchEvent {
-                                        event_type: WatchEventType::Deleted,
-                                        object,
-                                    };
-                                    if let Ok(json) = typed_event_json(&k8s_event, &bookmark_kind, &bookmark_api_version) {
-                                        if tx.send(Ok(format!("{}\n", json))).await.is_err() {
-                                            debug!("Watch: tx.send failed, client disconnected");
-                                            break;
-                                        }
-                                    }
-                                } else {
-                                    // Typed deserialization failed — use raw JSON fallback.
-                                    debug!("Watch: typed deser failed for DELETE key={}, using raw fallback", key);
-                                    if let Some(rv) = extract_rv_from_json(&prev_value) {
-                                        latest_resource_version = Some(rv);
-                                    }
-                                    if let Some(json) = build_delete_fallback_json(&key, &prev_value, Some((&bookmark_kind, &bookmark_api_version))) {
-                                        if tx.send(Ok(format!("{}\n", json))).await.is_err() {
-                                            debug!("Watch: tx.send failed, client disconnected");
-                                            break;
-                                        }
+                                let k8s_event = K8sWatchEvent {
+                                    event_type: WatchEventType::Deleted,
+                                    object,
+                                };
+                                if let Ok(json) = typed_event_json(&k8s_event, &bookmark_kind, &bookmark_api_version) {
+                                    if tx.send(Ok(format!("{}\n", json))).await.is_err() {
+                                        debug!("Watch: tx.send failed, client disconnected");
+                                        break;
                                     }
                                 }
                             }
@@ -1399,36 +1423,16 @@ where
     };
 
     // List existing resources to send as initial ADDED events.
-    // List as raw JSON Values first so that one undeserializable stored
-    // object (e.g. a Deployment missing `spec`) does not abort the entire
-    // watch with HTTP 400. Upstream Kubernetes skips bad objects and
-    // continues streaming valid ones.
+    // Each one is converted to the requested version before it becomes an
+    // initial ADDED event, so field-selector filtering sees the
+    // requested-version layout (mirrors the LIST path).
     let (raw_existing, snapshot_rv) = watch_snapshot(&state, &prefix).await?;
-    // Convert each stored object to the requested version before it becomes an
-    // initial ADDED event, so field-selector filtering sees the requested-version
-    // layout (mirrors the LIST path). No-op when `converter` is None.
-    let raw_existing: Vec<serde_json::Value> = if let Some(ref convert) = converter {
-        let mut converted = Vec::with_capacity(raw_existing.len());
-        for v in raw_existing {
-            converted.push(convert(v).await);
-        }
-        converted
-    } else {
-        raw_existing
-    };
-    let existing_resources: Vec<T> = raw_existing
-        .into_iter()
-        .filter_map(|v| match serde_json::from_value::<T>(v) {
-            Ok(obj) => Some(obj),
-            Err(e) => {
-                debug!(
-                    "watch initial-events: skipping undeserializable object in prefix={}: {}",
-                    prefix, e
-                );
-                None
-            }
-        })
-        .collect();
+    // Determine whether to send initial ADDED events. A specific
+    // resourceVersion (> 1) is served by the replay above instead.
+    let should_send_initial =
+        opens_with_current_state(send_initial_events, requested_rv.as_deref());
+    let (existing_resources, snapshot_error) =
+        decode_snapshot::<T>(raw_existing, &converter, should_send_initial).await;
 
     // Get the current revision from storage for bookmark fallback.
     let current_rev = state.storage.current_revision().await.unwrap_or(1);
@@ -1440,10 +1444,6 @@ where
     // guarantee delivery under HTTP/2 back-pressure.
     let (tx, rx) = tokio::sync::mpsc::channel::<std::result::Result<String, std::io::Error>>(256);
 
-    // Determine whether to send initial ADDED events. A specific
-    // resourceVersion (> 1) is served by the replay above instead.
-    let should_send_initial =
-        opens_with_current_state(send_initial_events, requested_rv.as_deref());
     // Cut the live stream at the snapshot (#2038): see
     // `skip_events_covered_by_snapshot`. A resumed watch has no snapshot.
     let watch_stream = if should_send_initial {
@@ -1517,6 +1517,10 @@ where
                 }
             }
         } // end should_send_initial
+        if let Some(line) = snapshot_error {
+            let _ = tx.send(Ok(line)).await;
+            return;
+        }
 
         // If no initial events were sent and client supports bookmarks,
         // send an immediate bookmark so the client sees data right away.
@@ -1603,124 +1607,116 @@ where
                         match event_opt {
                             Some(Ok(WatchEvent::Added(key, value))) => {
                                 debug!("Watch ADDED event for key={}, should_send_initial={}", key, should_send_initial);
-                                if let Some(object) =
-                                    deserialize_converted::<T>(&value, &converter).await
-                                {
-                                    // Update latest resourceVersion
-                                    if let Some(rv) = object.metadata().resource_version.as_ref() {
-                                        latest_resource_version = Some(rv.clone());
+                                let object = match decode_event::<T>(&value, &converter).await {
+                                    Ok(object) => object,
+                                    Err(e) => {
+                                        let _ = tx.send(Ok(decode_error_line(e))).await;
+                                        break;
                                     }
+                                };
+                                // Update latest resourceVersion
+                                if let Some(rv) = object.metadata().resource_version.as_ref() {
+                                    latest_resource_version = Some(rv.clone());
+                                }
 
-                                    // Apply label+field selectors; track exclusions so a
-                                    // later transition INTO the selector emits ADDED.
-                                    if !watch_added_matches(
-                                        &object,
-                                        &label_selector,
-                                        &field_selector,
-                                        &mut deleted_from_watch,
-                                    ) {
-                                        continue;
-                                    }
+                                // Apply label+field selectors; track exclusions so a
+                                // later transition INTO the selector emits ADDED.
+                                if !watch_added_matches(
+                                    &object,
+                                    &label_selector,
+                                    &field_selector,
+                                    &mut deleted_from_watch,
+                                ) {
+                                    continue;
+                                }
 
-                                    let k8s_event = K8sWatchEvent {
-                                        event_type: WatchEventType::Added,
-                                        object,
-                                    };
-                                    if let Ok(json) = typed_event_json(&k8s_event, &bookmark_kind, &bookmark_api_version) {
-                                        if tx.send(Ok(format!("{}\n", json))).await.is_err() {
-                                            debug!("Watch: tx.send failed, client disconnected");
-                                            break;
-                                        }
+                                let k8s_event = K8sWatchEvent {
+                                    event_type: WatchEventType::Added,
+                                    object,
+                                };
+                                if let Ok(json) = typed_event_json(&k8s_event, &bookmark_kind, &bookmark_api_version) {
+                                    if tx.send(Ok(format!("{}\n", json))).await.is_err() {
+                                        debug!("Watch: tx.send failed, client disconnected");
+                                        break;
                                     }
                                 }
                             }
                             Some(Ok(WatchEvent::Modified(key, value))) => {
                                 debug!("Watch MODIFIED event for key={}", key);
-                                if let Some(object) =
-                                    deserialize_converted::<T>(&value, &converter).await
-                                {
-                                    // Update latest resourceVersion
-                                    if let Some(rv) = object.metadata().resource_version.as_ref() {
-                                        latest_resource_version = Some(rv.clone());
+                                let object = match decode_event::<T>(&value, &converter).await {
+                                    Ok(object) => object,
+                                    Err(e) => {
+                                        let _ = tx.send(Ok(decode_error_line(e))).await;
+                                        break;
                                     }
+                                };
+                                // Update latest resourceVersion
+                                if let Some(rv) = object.metadata().resource_version.as_ref() {
+                                    latest_resource_version = Some(rv.clone());
+                                }
 
-                                    // Determine the ADDED/MODIFIED/DELETED transition under
-                                    // the combined label+field selector. None = suppress (still
-                                    // unmatched and already excluded). A field that changes INTO
-                                    // the selector yields ADDED, out of it yields DELETED.
-                                    let event_type = match watch_modified_event_type(
-                                        &object,
-                                        &label_selector,
-                                        &field_selector,
-                                        &mut deleted_from_watch,
-                                    ) {
-                                        Some(et) => et,
-                                        None => continue,
-                                    };
+                                // Determine the ADDED/MODIFIED/DELETED transition under
+                                // the combined label+field selector. None = suppress (still
+                                // unmatched and already excluded). A field that changes INTO
+                                // the selector yields ADDED, out of it yields DELETED.
+                                let event_type = match watch_modified_event_type(
+                                    &object,
+                                    &label_selector,
+                                    &field_selector,
+                                    &mut deleted_from_watch,
+                                ) {
+                                    Some(et) => et,
+                                    None => continue,
+                                };
 
-                                    let k8s_event = K8sWatchEvent {
-                                        event_type,
-                                        object,
-                                    };
-                                    if let Ok(json) = typed_event_json(&k8s_event, &bookmark_kind, &bookmark_api_version) {
-                                        if tx.send(Ok(format!("{}\n", json))).await.is_err() {
-                                            debug!("Watch: tx.send failed, client disconnected");
-                                            break;
-                                        }
+                                let k8s_event = K8sWatchEvent {
+                                    event_type,
+                                    object,
+                                };
+                                if let Ok(json) = typed_event_json(&k8s_event, &bookmark_kind, &bookmark_api_version) {
+                                    if tx.send(Ok(format!("{}\n", json))).await.is_err() {
+                                        debug!("Watch: tx.send failed, client disconnected");
+                                        break;
                                     }
                                 }
                             }
                             Some(Ok(WatchEvent::Deleted(key, prev_value))) => {
                                 debug!("Watch event - Deleted: {}", key);
-                                // For DELETE events, Kubernetes requires the full object with metadata.
-                                // Try typed deserialization first; fall back to raw JSON if it fails.
-                                // prev_kv can be empty after etcd compaction or when the storage
-                                // backend doesn't capture the previous value. Silently dropping
-                                // the DELETE event causes watchers to hang (conformance #4).
-                                if let Some(object) =
-                                    deserialize_converted::<T>(&prev_value, &converter).await
+                                let object = match decode_event::<T>(&prev_value, &converter).await {
+                                    Ok(object) => object,
+                                    Err(e) => {
+                                        let _ = tx.send(Ok(decode_error_line(e))).await;
+                                        break;
+                                    }
+                                };
+                                // Update latest resourceVersion
+                                if let Some(rv) = object.metadata().resource_version.as_ref() {
+                                    latest_resource_version = Some(rv.clone());
+                                }
+
+                                // Filter DELETED events by both label and field selector.
+                                // Only send DELETED to watchers whose selector matches the
+                                // deleted object — otherwise watchers receive spurious deletes
+                                // for objects they never saw as ADDED.
+                                if !matches_label_selector(object.metadata(), &label_selector)
+                                    || !matches_field_selector(&object, &field_selector)
                                 {
-                                    // Update latest resourceVersion
-                                    if let Some(rv) = object.metadata().resource_version.as_ref() {
-                                        latest_resource_version = Some(rv.clone());
-                                    }
+                                    continue;
+                                }
 
-                                    // Filter DELETED events by both label and field selector.
-                                    // Only send DELETED to watchers whose selector matches the
-                                    // deleted object — otherwise watchers receive spurious deletes
-                                    // for objects they never saw as ADDED.
-                                    if !matches_label_selector(object.metadata(), &label_selector)
-                                        || !matches_field_selector(&object, &field_selector)
-                                    {
-                                        continue;
-                                    }
+                                // Remove from deleted_from_watch tracking since the object
+                                // is truly gone now
+                                let obj_key = object.metadata().name.clone();
+                                deleted_from_watch.remove(&obj_key);
 
-                                    // Remove from deleted_from_watch tracking since the object
-                                    // is truly gone now
-                                    let obj_key = object.metadata().name.clone();
-                                    deleted_from_watch.remove(&obj_key);
-
-                                    let k8s_event = K8sWatchEvent {
-                                        event_type: WatchEventType::Deleted,
-                                        object,
-                                    };
-                                    if let Ok(json) = typed_event_json(&k8s_event, &bookmark_kind, &bookmark_api_version) {
-                                        if tx.send(Ok(format!("{}\n", json))).await.is_err() {
-                                            debug!("Watch: tx.send failed, client disconnected");
-                                            break;
-                                        }
-                                    }
-                                } else {
-                                    // Typed deserialization failed — use raw JSON fallback.
-                                    debug!("Watch: typed deser failed for DELETE key={}, using raw fallback", key);
-                                    if let Some(rv) = extract_rv_from_json(&prev_value) {
-                                        latest_resource_version = Some(rv);
-                                    }
-                                    if let Some(json) = build_delete_fallback_json(&key, &prev_value, Some((&bookmark_kind, &bookmark_api_version))) {
-                                        if tx.send(Ok(format!("{}\n", json))).await.is_err() {
-                                            debug!("Watch: tx.send failed, client disconnected");
-                                            break;
-                                        }
+                                let k8s_event = K8sWatchEvent {
+                                    event_type: WatchEventType::Deleted,
+                                    object,
+                                };
+                                if let Ok(json) = typed_event_json(&k8s_event, &bookmark_kind, &bookmark_api_version) {
+                                    if tx.send(Ok(format!("{}\n", json))).await.is_err() {
+                                        debug!("Watch: tx.send failed, client disconnected");
+                                        break;
                                     }
                                 }
                             }
@@ -2249,52 +2245,6 @@ fn json_watch_event(
     Some((event_type, object.value))
 }
 
-/// Construct a fallback DELETE event JSON when typed deserialization fails.
-///
-/// When etcd's prev_kv is absent (compaction) or the stored JSON doesn't match
-/// the typed struct, the DELETE event must still be delivered. K8s always
-/// delivers DELETE events; the object payload is best-effort.
-///
-/// Returns `Some(json_string)` if a valid event was constructed, `None` otherwise.
-pub fn build_delete_fallback_json(
-    key: &str,
-    prev_value: &str,
-    kind_hint: Option<(&str, &str)>,
-) -> Option<String> {
-    // Try to parse prev_value as raw JSON
-    if let Ok(raw_obj) = serde_json::from_str::<serde_json::Value>(prev_value) {
-        let mut raw_obj = raw_obj;
-        if let Some((kind, api_version)) = kind_hint {
-            stamp_gvk(&mut raw_obj, kind, api_version);
-        }
-        let k8s_event = serde_json::json!({
-            "type": "DELETED",
-            "object": raw_obj
-        });
-        return serde_json::to_string(&k8s_event).ok();
-    }
-
-    // prev_value is not valid JSON — construct minimal DELETE event from the key path.
-    // Key format: /registry/{type}/{ns}/{name} or /registry/{type}/{name}
-    let parts: Vec<&str> = key.split('/').collect();
-    let name = parts.last().unwrap_or(&"");
-    let ns = if parts.len() >= 5 {
-        parts[parts.len() - 2]
-    } else {
-        ""
-    };
-    let k8s_event = serde_json::json!({
-        "type": "DELETED",
-        "object": {
-            "metadata": {
-                "name": name,
-                "namespace": ns,
-            }
-        }
-    });
-    serde_json::to_string(&k8s_event).ok()
-}
-
 /// Stamp `kind` / `apiVersion` onto a JSON watch-event object that lacks them.
 ///
 /// Same upstream mechanism as the typed path: the watch encoder is
@@ -2551,27 +2501,15 @@ fn json_resource_version(val: &serde_json::Value) -> Option<String> {
         .map(|s| s.to_string())
 }
 
-/// Watch cluster-scoped resources using serde_json::Value (for DRA types without HasMetadata)
+/// Watch cluster-scoped resources using serde_json::Value (for types without HasMetadata).
+/// `converter` decodes every object ([`decoding_converter`]).
 pub async fn watch_cluster_scoped_json(
     state: Arc<ApiServerState>,
     auth_ctx: AuthContext,
     resource_type: &str,
     api_group: &str,
     params: WatchParams,
-) -> Result<Response> {
-    watch_cluster_scoped_json_converted(state, auth_ctx, resource_type, api_group, params, None)
-        .await
-}
-
-/// [`watch_cluster_scoped_json`] with every streamed object run through
-/// `converter` before filtering, as the typed `_converted` watches do.
-pub async fn watch_cluster_scoped_json_converted(
-    state: Arc<ApiServerState>,
-    auth_ctx: AuthContext,
-    resource_type: &str,
-    api_group: &str,
-    params: WatchParams,
-    converter: Option<WatchObjectConverter>,
+    converter: WatchObjectConverter,
 ) -> Result<Response> {
     info!("Starting JSON watch for cluster-scoped {}", resource_type);
 
@@ -2614,12 +2552,12 @@ pub async fn watch_cluster_scoped_json_converted(
         Ok(stream) => stream,
         Err(expired) => return Ok(expired),
     };
-    let (mut existing_resources, snapshot_rv) = watch_snapshot(&state, &prefix).await?;
-    if let Some(ref convert) = converter {
-        for object in &mut existing_resources {
-            *object = convert(std::mem::take(object)).await;
-        }
-    }
+    let (raw_existing, snapshot_rv) = watch_snapshot(&state, &prefix).await?;
+    let should_send_initial =
+        opens_with_current_state(params.send_initial_events, requested_rv.as_deref());
+    let converter = Some(converter);
+    let (existing_resources, snapshot_error) =
+        decode_snapshot::<serde_json::Value>(raw_existing, &converter, should_send_initial).await;
 
     let current_rev = state.storage.current_revision().await.unwrap_or(1);
     let current_rev_str = current_rev.to_string();
@@ -2637,8 +2575,6 @@ pub async fn watch_cluster_scoped_json_converted(
     let (bookmark_kind, bookmark_api_version) =
         resource_type_to_kind_and_version(resource_type, api_group);
 
-    let should_send_initial =
-        opens_with_current_state(send_initial_events, requested_rv.as_deref());
     // Cut the live stream at the snapshot (#2038): see
     // `skip_events_covered_by_snapshot`. A resumed watch has no snapshot.
     let watch_stream = if should_send_initial {
@@ -2693,6 +2629,11 @@ pub async fn watch_cluster_scoped_json_converted(
             }
         }
 
+        if let Some(line) = snapshot_error {
+            let _ = tx.send(Ok(line)).await;
+            return;
+        }
+
         if watchlist && allow_bookmarks {
             if let Some(ref rv) = latest_resource_version {
                 let bookmark = serde_json::json!({
@@ -2735,31 +2676,33 @@ pub async fn watch_cluster_scoped_json_converted(
                                     WatchEvent::Modified(_, v) => ("MODIFIED", v),
                                     WatchEvent::Deleted(_, v) => ("DELETED", v),
                                 };
-                                if let Ok(mut object) = serde_json::from_str::<serde_json::Value>(&value_str) {
-                                    if let Some(ref convert) = converter {
-                                        object = convert(object).await;
+                                let object = match decode_event::<serde_json::Value>(&value_str, &converter).await {
+                                    Ok(object) => object,
+                                    Err(e) => {
+                                        let _ = tx.send(Ok(decode_error_line(e))).await;
+                                        break;
                                     }
-                                    if let Some(rv) = json_resource_version(&object) {
-                                        latest_resource_version = Some(rv);
-                                    }
-                                    let Some((event_type, mut object)) = json_watch_event(
-                                        event_type,
-                                        object,
-                                        &label_selector,
-                                        &field_selector,
-                                        &mut excluded,
-                                    ) else {
-                                        continue;
-                                    };
-                                    stamp_gvk(&mut object, &bookmark_kind, &bookmark_api_version);
-                                    let k8s_event = serde_json::json!({
-                                        "type": event_type,
-                                        "object": object
-                                    });
-                                    if let Ok(json) = serde_json::to_string(&k8s_event) {
-                                        if tx.send(Ok(format!("{}\n", json))).await.is_err() {
-                                            return;
-                                        }
+                                };
+                                if let Some(rv) = json_resource_version(&object) {
+                                    latest_resource_version = Some(rv);
+                                }
+                                let Some((event_type, mut object)) = json_watch_event(
+                                    event_type,
+                                    object,
+                                    &label_selector,
+                                    &field_selector,
+                                    &mut excluded,
+                                ) else {
+                                    continue;
+                                };
+                                stamp_gvk(&mut object, &bookmark_kind, &bookmark_api_version);
+                                let k8s_event = serde_json::json!({
+                                    "type": event_type,
+                                    "object": object
+                                });
+                                if let Ok(json) = serde_json::to_string(&k8s_event) {
+                                    if tx.send(Ok(format!("{}\n", json))).await.is_err() {
+                                        return;
                                     }
                                 }
                             }
@@ -2837,7 +2780,9 @@ pub async fn watch_cluster_scoped_json_converted(
         .unwrap())
 }
 
-/// Watch namespaced resources using serde_json::Value (for DRA types without HasMetadata)
+/// Watch namespaced resources using serde_json::Value (for types without HasMetadata).
+/// `converter` decodes every object ([`decoding_converter`]).
+#[allow(clippy::too_many_arguments)]
 pub async fn watch_namespaced_json(
     state: Arc<ApiServerState>,
     auth_ctx: AuthContext,
@@ -2845,30 +2790,7 @@ pub async fn watch_namespaced_json(
     resource_type: &str,
     api_group: &str,
     params: WatchParams,
-) -> Result<Response> {
-    watch_namespaced_json_converted(
-        state,
-        auth_ctx,
-        namespace,
-        resource_type,
-        api_group,
-        params,
-        None,
-    )
-    .await
-}
-
-/// [`watch_namespaced_json`] with every streamed object run through
-/// `converter` before filtering, as the typed `_converted` watches do.
-#[allow(clippy::too_many_arguments)]
-pub async fn watch_namespaced_json_converted(
-    state: Arc<ApiServerState>,
-    auth_ctx: AuthContext,
-    namespace: String,
-    resource_type: &str,
-    api_group: &str,
-    params: WatchParams,
-    converter: Option<WatchObjectConverter>,
+    converter: WatchObjectConverter,
 ) -> Result<Response> {
     info!(
         "Starting JSON watch for namespaced {}/{}",
@@ -2911,12 +2833,12 @@ pub async fn watch_namespaced_json_converted(
         Ok(stream) => stream,
         Err(expired) => return Ok(expired),
     };
-    let (mut existing_resources, snapshot_rv) = watch_snapshot(&state, &prefix).await?;
-    if let Some(ref convert) = converter {
-        for object in &mut existing_resources {
-            *object = convert(std::mem::take(object)).await;
-        }
-    }
+    let (raw_existing, snapshot_rv) = watch_snapshot(&state, &prefix).await?;
+    let should_send_initial =
+        opens_with_current_state(params.send_initial_events, requested_rv.as_deref());
+    let converter = Some(converter);
+    let (existing_resources, snapshot_error) =
+        decode_snapshot::<serde_json::Value>(raw_existing, &converter, should_send_initial).await;
     let current_rev = state.storage.current_revision().await.unwrap_or(1);
     let current_rev_str = current_rev.to_string();
 
@@ -2934,8 +2856,6 @@ pub async fn watch_namespaced_json_converted(
         resource_type_to_kind_and_version(resource_type, api_group);
 
     // A specific resourceVersion (> 1) is served by the replay above.
-    let should_send_initial =
-        opens_with_current_state(send_initial_events, requested_rv.as_deref());
     // Cut the live stream at the snapshot (#2038): see
     // `skip_events_covered_by_snapshot`. A resumed watch has no snapshot.
     let watch_stream = if should_send_initial {
@@ -2990,6 +2910,11 @@ pub async fn watch_namespaced_json_converted(
             }
         }
 
+        if let Some(line) = snapshot_error {
+            let _ = tx.send(Ok(line)).await;
+            return;
+        }
+
         if watchlist && allow_bookmarks {
             if let Some(ref rv) = latest_resource_version {
                 let bookmark = serde_json::json!({
@@ -3032,31 +2957,33 @@ pub async fn watch_namespaced_json_converted(
                                     WatchEvent::Modified(_, v) => ("MODIFIED", v),
                                     WatchEvent::Deleted(_, v) => ("DELETED", v),
                                 };
-                                if let Ok(mut object) = serde_json::from_str::<serde_json::Value>(&value_str) {
-                                    if let Some(ref convert) = converter {
-                                        object = convert(object).await;
+                                let object = match decode_event::<serde_json::Value>(&value_str, &converter).await {
+                                    Ok(object) => object,
+                                    Err(e) => {
+                                        let _ = tx.send(Ok(decode_error_line(e))).await;
+                                        break;
                                     }
-                                    if let Some(rv) = json_resource_version(&object) {
-                                        latest_resource_version = Some(rv);
-                                    }
-                                    let Some((event_type, mut object)) = json_watch_event(
-                                        event_type,
-                                        object,
-                                        &label_selector,
-                                        &field_selector,
-                                        &mut excluded,
-                                    ) else {
-                                        continue;
-                                    };
-                                    stamp_gvk(&mut object, &bookmark_kind, &bookmark_api_version);
-                                    let k8s_event = serde_json::json!({
-                                        "type": event_type,
-                                        "object": object
-                                    });
-                                    if let Ok(json) = serde_json::to_string(&k8s_event) {
-                                        if tx.send(Ok(format!("{}\n", json))).await.is_err() {
-                                            return;
-                                        }
+                                };
+                                if let Some(rv) = json_resource_version(&object) {
+                                    latest_resource_version = Some(rv);
+                                }
+                                let Some((event_type, mut object)) = json_watch_event(
+                                    event_type,
+                                    object,
+                                    &label_selector,
+                                    &field_selector,
+                                    &mut excluded,
+                                ) else {
+                                    continue;
+                                };
+                                stamp_gvk(&mut object, &bookmark_kind, &bookmark_api_version);
+                                let k8s_event = serde_json::json!({
+                                    "type": event_type,
+                                    "object": object
+                                });
+                                if let Ok(json) = serde_json::to_string(&k8s_event) {
+                                    if tx.send(Ok(format!("{}\n", json))).await.is_err() {
+                                        return;
                                     }
                                 }
                             }

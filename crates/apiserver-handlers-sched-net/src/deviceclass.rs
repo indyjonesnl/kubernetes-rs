@@ -100,6 +100,8 @@ pub async fn list_deviceclasses(
             "deviceclasses",
             "resource.k8s.io",
             watch_params,
+            // DeviceClass has no defaults (pkg/apis/resource/v1/defaults.go).
+            kubernetes_rs_apiserver_handlers_core::watch::decoding_converter::<DeviceClass>(|_| {}),
         )
         .await;
     }

@@ -101,9 +101,9 @@ fn watch_converter(
     Arc::new(move |val: serde_json::Value| {
         let decoded = decode(val);
         Box::pin(async move {
-            let mut val = decoded.await;
+            let mut val = decoded.await?;
             to_v1beta1(&mut val);
-            val
+            Ok(val)
         })
     })
 }

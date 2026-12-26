@@ -536,8 +536,8 @@ pub async fn watch_custom_resources(
     let bookmark_gvk = Some((crd.spec.names.kind.clone(), format!("{group}/{version}")));
 
     // Per-object converter: stored-version JSON -> requested-version JSON.
-    // Best-effort — on any failure the original object passes through unchanged,
-    // mirroring how LIST tolerates objects that won't convert.
+    // Upstream's storage codec decodes into the served version, conversion
+    // included, so either failing ends the watch (etcd3/watcher.go `decodeObj`).
     let crd = Arc::new(crd);
     let target_version = version.to_string();
     let storage = state.storage.clone();
@@ -554,21 +554,15 @@ pub async fn watch_custom_resources(
                 kubernetes_rs_apiserver_registry_apiextensions::customresource::drop_invalid_root_metadata(
                     &mut val,
                 );
-                let cr: CustomResource = match serde_json::from_value(val.clone()) {
-                    Ok(c) => c,
-                    Err(_) => return val,
-                };
-                match kubernetes_rs_apiserver_registry_apiextensions::conversion::convert_custom_resource(
+                let cr: CustomResource = serde_json::from_value(val)?;
+                let converted = kubernetes_rs_apiserver_registry_apiextensions::conversion::convert_custom_resource(
                     &crd,
                     cr,
                     &target_version,
                     &storage,
                 )
-                .await
-                {
-                    Ok(converted) => serde_json::to_value(converted).unwrap_or(val),
-                    Err(_) => val,
-                }
+                .await?;
+                Ok(serde_json::to_value(converted)?)
             })
         },
     );

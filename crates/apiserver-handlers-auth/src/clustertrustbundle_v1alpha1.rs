@@ -87,7 +87,7 @@ fn watch_converter() -> kubernetes_rs_apiserver_handlers_core::watch::WatchObjec
     Arc::new(|mut val: serde_json::Value| {
         Box::pin(async move {
             to_v1alpha1(&mut val);
-            val
+            Ok(val)
         })
     })
 }

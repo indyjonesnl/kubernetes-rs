@@ -190,7 +190,7 @@ fn hpa_watch_gvk(
         Arc::new(move |val: serde_json::Value| {
             let decoded = decode(val);
             Box::pin(async move {
-                let mut val = decoded.await;
+                let mut val = decoded.await?;
                 if let Some(obj) = val.as_object_mut() {
                     obj.insert("apiVersion".into(), serde_json::json!("autoscaling/v2"));
                     obj.insert("kind".into(), serde_json::json!("HorizontalPodAutoscaler"));
@@ -199,7 +199,7 @@ fn hpa_watch_gvk(
                 if v1 {
                     val = hpa_v2_to_v1(&val);
                 }
-                val
+                Ok(val)
             })
         });
     (

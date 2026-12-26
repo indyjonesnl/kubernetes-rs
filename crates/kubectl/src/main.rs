@@ -415,9 +415,29 @@ enum Commands {
         #[arg(long, hide = true, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
         record: Option<bool>,
 
-        /// Path to YAML/JSON file (use - for stdin)
-        #[arg(short = 'f', long)]
-        file: String,
+        /// The files that contain the configurations to replace (use - for stdin)
+        #[arg(short = 'f', long = "filename", alias = "file")]
+        file: Vec<String>,
+
+        /// Process the directory used in -f recursively
+        #[arg(short = 'R', long)]
+        recursive: bool,
+
+        /// Process a kustomization directory (cannot be used with -f or -R)
+        #[arg(short = 'k', long)]
+        kustomize: Option<String>,
+
+        /// Output format: json, yaml, kyaml, name, jsonpath, go-template
+        #[arg(short = 'o', long)]
+        output: Option<String>,
+
+        /// Keep managedFields when printing objects in JSON or YAML format
+        #[arg(long)]
+        show_managed_fields: bool,
+
+        /// Replace this subresource of the object
+        #[arg(long, default_value = "")]
+        subresource: String,
 
         /// Namespace for the resource
         #[arg(skip)]
@@ -2581,6 +2601,11 @@ async fn main() -> Result<()> {
         }
         Commands::Replace {
             file,
+            recursive,
+            kustomize,
+            output,
+            show_managed_fields,
+            subresource,
             namespace: _namespace,
             dry_run,
             force,
@@ -2613,8 +2638,14 @@ async fn main() -> Result<()> {
                 namespace: default_namespace.clone(),
                 enforce_namespace: cli.config_flags.namespace.is_some(),
                 recorder: recorder(record),
+                recursive,
+                kustomize,
+                output,
+                show_managed_fields,
+                subresource,
             }
             .complete();
+            commands::replace::validate_filenames(&file, &opts).map_err(anyhow::Error::msg)?;
             commands::replace::validate_options(&opts).map_err(anyhow::Error::msg)?;
             commands::replace::execute_with(&client, &file, &opts).await?;
         }

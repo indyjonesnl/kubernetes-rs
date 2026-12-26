@@ -196,7 +196,7 @@ fn stateful(existing: &[&str], gets_before_gone: usize) -> Handler {
 
 #[tokio::test]
 async fn plain_replace_puts_each_object() {
-    let m = start(Arc::new(|_, _, _| (200, ok_obj()))).await;
+    let m = start(echo()).await;
     let (r, out) = run(&m, &format!("{POD}---\n{POD_Q}"), &opts()).await;
     r.unwrap();
     assert_eq!(
@@ -336,7 +336,10 @@ async fn force_existing_deletes_waits_then_creates() {
     // Three GETs reach NotFound in the wait phase (2 alive, then gone) and
     // one more in the poll phase.
     assert!(calls.iter().filter(|c| c.starts_with("GET")).count() >= 3);
-    assert_eq!(out, ["pod/p deleted", "pod/p replaced"]);
+    assert_eq!(
+        out,
+        ["pod \"p\" deleted from default namespace", "pod/p replaced"]
+    );
     assert!(started.elapsed() >= Duration::from_secs(2));
 }
 
@@ -389,7 +392,7 @@ async fn force_with_finalizer_waits_until_timeout_and_never_creates() {
         started.elapsed()
     );
     assert!(m.calls().iter().all(|c| !c.starts_with("POST")));
-    assert_eq!(out, ["pod/p deleted"]);
+    assert_eq!(out, ["pod \"p\" deleted from default namespace"]);
 }
 
 #[tokio::test]
@@ -417,8 +420,8 @@ async fn force_multiple_documents_deletes_all_before_creating() {
     assert_eq!(
         out,
         [
-            "pod/p deleted",
-            "pod/q deleted",
+            "pod \"p\" deleted from default namespace",
+            "pod \"q\" deleted from default namespace",
             "pod/p replaced",
             "pod/q replaced"
         ]
@@ -617,9 +620,13 @@ async fn filename_may_be_a_directory_or_a_pattern() {
     let root = dir.path().to_str().unwrap();
     for source in [root.to_string(), format!("{root}/*.yaml")] {
         m.seen.lock().unwrap().clear();
-        kubernetes_rs_kubectl::commands::replace::execute_with(&m.client(), &source, &opts())
-            .await
-            .unwrap();
+        kubernetes_rs_kubectl::commands::replace::execute_with(
+            &m.client(),
+            std::slice::from_ref(&source),
+            &opts(),
+        )
+        .await
+        .unwrap();
         assert_eq!(
             m.calls(),
             [
@@ -714,9 +721,13 @@ async fn raw_puts_the_file_as_it_is() {
         raw: Some("/api/v1/namespaces/default/pods/p?x=1".into()),
         ..opts()
     };
-    kubernetes_rs_kubectl::commands::replace::execute_with(&m.client(), file.to_str().unwrap(), &o)
-        .await
-        .unwrap();
+    kubernetes_rs_kubectl::commands::replace::execute_with(
+        &m.client(),
+        &[file.to_str().unwrap().to_string()],
+        &o,
+    )
+    .await
+    .unwrap();
     assert_eq!(m.calls(), ["PUT /api/v1/namespaces/default/pods/p?x=1"]);
 }
 
@@ -775,7 +786,7 @@ async fn raw_sends_the_request_uri_client_go_would() {
         };
         kubernetes_rs_kubectl::commands::replace::execute_with(
             &m.client(),
-            file.to_str().unwrap(),
+            &[file.to_str().unwrap().to_string()],
             &o,
         )
         .await
@@ -810,7 +821,10 @@ async fn force_wait_ends_when_the_object_was_recreated() {
     };
     let (r, out) = run(&m, POD, &o).await;
     r.unwrap();
-    assert_eq!(out, ["pod/p deleted", "pod/p replaced"]);
+    assert_eq!(
+        out,
+        ["pod \"p\" deleted from default namespace", "pod/p replaced"]
+    );
     assert!(m
         .calls()
         .iter()
@@ -942,4 +956,156 @@ async fn force_poll_waits_for_a_recreated_object_to_go() {
     let (r, _) = run(&m, POD, &o).await;
     assert_eq!(r.unwrap_err().to_string(), "context deadline exceeded");
     assert!(m.calls().iter().all(|c| !c.starts_with("POST")));
+}
+
+/// Run the `kubectl` binary against `m`: (success, stdout, stderr).
+async fn kubectl(m: &Mock, args: &[&str]) -> (bool, String, String) {
+    let out = tokio::process::Command::new(env!("CARGO_BIN_EXE_kubectl"))
+        .env("KUBECONFIG", "/dev/null")
+        .arg("--server")
+        .arg(&m.url)
+        .args(args)
+        .output()
+        .await
+        .unwrap();
+    (
+        out.status.success(),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+fn echo() -> Handler {
+    Arc::new(|method, _, body| match method {
+        "PUT" => (200, serde_json::from_str(body).unwrap()),
+        _ => (500, json!({})),
+    })
+}
+
+fn manifests(files: &[(&str, &str)]) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    for (name, text) in files {
+        let path = dir.path().join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    dir
+}
+
+/// `-f` repeats and `-R` descends (`DeleteFlags.AddFlags`); `-o name` is the
+/// `NamePrinter` (`TestReplaceMultipleObject`).
+#[tokio::test]
+async fn filename_repeats_recurses_and_prints_names() {
+    let m = start(echo()).await;
+    let dir = manifests(&[("a/sub/p.yaml", POD), ("q.yaml", POD_Q)]);
+    let (ok, stdout, stderr) = kubectl(
+        &m,
+        &[
+            "replace",
+            "-R",
+            "-f",
+            dir.path().join("a").to_str().unwrap(),
+            "-f",
+            dir.path().join("q.yaml").to_str().unwrap(),
+            "-o",
+            "name",
+        ],
+    )
+    .await;
+    assert!(ok, "{stderr}");
+    assert_eq!(stdout, "pod/p\npod/q\n");
+}
+
+/// `-o yaml` prints the server's objects, `---` between them (`YAMLPrinter`).
+#[tokio::test]
+async fn output_yaml_prints_returned_objects() {
+    let m = start(echo()).await;
+    let dir = manifests(&[("p.yaml", &format!("{POD}---\n{POD_Q}"))]);
+    let (ok, stdout, stderr) = kubectl(
+        &m,
+        &["replace", "-f", dir.path().to_str().unwrap(), "-o", "yaml"],
+    )
+    .await;
+    assert!(ok, "{stderr}");
+    let docs: Vec<Value> = serde_yaml::Deserializer::from_str(&stdout)
+        .map(|d| serde::Deserialize::deserialize(d).unwrap())
+        .collect();
+    assert_eq!(docs.len(), 2, "{stdout}");
+    assert_eq!(docs[1]["metadata"]["name"], "q");
+}
+
+#[tokio::test]
+async fn kustomize_directory_is_replaced() {
+    let m = start(echo()).await;
+    let dir = manifests(&[
+        (
+            "kustomization.yaml",
+            "resources:\n- p.yaml\nlabels:\n- pairs:\n    from: kustomize\n",
+        ),
+        ("p.yaml", POD),
+    ]);
+    let (ok, stdout, stderr) = kubectl(&m, &["replace", "-k", dir.path().to_str().unwrap()]).await;
+    assert!(ok, "{stderr}");
+    assert_eq!(stdout, "pod/p replaced\n");
+    assert_eq!(
+        m.bodies("PUT")[0]["metadata"]["labels"]["from"],
+        "kustomize"
+    );
+    assert_eq!(
+        m.calls(),
+        ["PUT /api/v1/namespaces/default/pods/p?fieldManager=kubectl-replace&fieldValidation=Strict"]
+    );
+}
+
+/// `Helper.WithSubresource` (replace.go `Run`).
+#[tokio::test]
+async fn subresource_is_replaced() {
+    let m = start(echo()).await;
+    let dir = manifests(&[("p.yaml", POD)]);
+    let file = dir.path().join("p.yaml");
+    let (ok, _, stderr) = kubectl(
+        &m,
+        &[
+            "replace",
+            "-f",
+            file.to_str().unwrap(),
+            "--subresource",
+            "status",
+        ],
+    )
+    .await;
+    assert!(ok, "{stderr}");
+    assert_eq!(
+        m.calls(),
+        ["PUT /api/v1/namespaces/default/pods/p/status?fieldManager=kubectl-replace&fieldValidation=Strict"]
+    );
+}
+
+/// `ReplaceOptions.Complete` and `Validate` (replace.go).
+#[tokio::test]
+async fn filename_and_raw_flag_checks() {
+    let m = start(echo()).await;
+    for (args, want) in [
+        (&["replace"][..], "must specify one of -f and -k"),
+        (
+            &["replace", "--raw", "/a", "-f", "a", "-f", "b"][..],
+            "--raw can only use a single local file or stdin",
+        ),
+        (
+            &["replace", "--raw", "/a", "-f", "a", "-R"][..],
+            "--raw and --recursive are mutually exclusive",
+        ),
+        (
+            &["replace", "--raw", "/a", "-f", "a", "-o", "json"][..],
+            "--raw and --output are mutually exclusive",
+        ),
+        (
+            &["replace", "-f", "a", "-k", "b"][..],
+            "only one of -f or -k can be specified",
+        ),
+    ] {
+        let (ok, _, stderr) = kubectl(&m, args).await;
+        assert!(!ok, "{args:?}");
+        assert!(stderr.contains(want), "{args:?}: {stderr}");
+    }
 }

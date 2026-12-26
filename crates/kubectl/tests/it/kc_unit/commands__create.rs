@@ -129,36 +129,12 @@ mod tests {
     // 11. build_job — with image
     #[test]
     fn test_build_job_with_image() {
-        let result = build_job("test-job", "default", Some("busybox"), None, &[]).unwrap();
+        let result = build_job("test-job", "default", "busybox", &[]);
         assert_eq!(result["kind"], "Job");
         assert_eq!(
             result["spec"]["template"]["spec"]["containers"][0]["image"],
             "busybox"
         );
-    }
-
-    // 12. build_job — with from cronjob
-    #[test]
-    fn test_build_job_from_cronjob() {
-        let result = build_job("manual-job", "default", None, Some("cronjob/my-cj"), &[]).unwrap();
-        assert_eq!(
-            result["metadata"]["annotations"]["cronjob.kubernetes.io/instantiate"],
-            "manual"
-        );
-    }
-
-    // 13. build_job — error: neither image nor from
-    #[test]
-    fn test_build_job_no_image_no_from() {
-        let result = build_job("bad-job", "default", None, None, &[]);
-        assert!(result.is_err());
-    }
-
-    // 14. build_job — error: both image and from
-    #[test]
-    fn test_build_job_both_image_and_from() {
-        let result = build_job("bad-job", "default", Some("img"), Some("cronjob/cj"), &[]);
-        assert!(result.is_err());
     }
 
     // 15. build_pdb — with min_available

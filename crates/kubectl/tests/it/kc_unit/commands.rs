@@ -441,8 +441,7 @@ metadata:
 
         #[test]
         fn test_build_job_with_image() {
-            let result =
-                build_job("my-job", "default", Some("busybox"), None, &["date".into()]).unwrap();
+            let result = build_job("my-job", "default", "busybox", &["date".into()]);
 
             assert_eq!(result["apiVersion"], "batch/v1");
             assert_eq!(result["kind"], "Job");
@@ -453,24 +452,6 @@ metadata:
             assert_eq!(container["image"], "busybox");
             assert_eq!(container["command"], serde_json::json!(["date"]));
             assert_eq!(result["spec"]["template"]["spec"]["restartPolicy"], "Never");
-        }
-
-        #[test]
-        fn test_build_job_requires_image_or_from() {
-            let result = build_job("my-job", "default", None, None, &[]);
-            assert!(result.is_err());
-        }
-
-        #[test]
-        fn test_build_job_from_cronjob() {
-            let result =
-                build_job("my-job", "default", None, Some("cronjob/my-cron"), &[]).unwrap();
-
-            assert_eq!(result["kind"], "Job");
-            assert_eq!(
-                result["metadata"]["annotations"]["cronjob.kubernetes.io/instantiate"],
-                "manual"
-            );
         }
 
         #[test]

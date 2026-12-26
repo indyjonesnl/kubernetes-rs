@@ -87,7 +87,7 @@ pub struct HorizontalPodAutoscaler {
     #[serde(default)]
     pub spec: HorizontalPodAutoscalerSpec,
 
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(serialize_with = "crate::serde_helpers::serialize_value_struct")]
     pub status: Option<HorizontalPodAutoscalerStatus>,
 }
 
@@ -345,7 +345,7 @@ pub struct HPAScalingPolicy {
 }
 
 /// HorizontalPodAutoscalerStatus describes the current status of the autoscaler
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct HorizontalPodAutoscalerStatus {
     /// Most recent generation observed by this autoscaler
@@ -362,15 +362,15 @@ pub struct HorizontalPodAutoscalerStatus {
     pub last_scale_time: Option<DateTime<Utc>>,
 
     /// Current number of replicas
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_zero")]
     pub current_replicas: i32,
 
     /// Desired number of replicas
     #[serde(default)]
     pub desired_replicas: i32,
 
-    /// Current metric values
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Current metric values. No `omitempty` upstream: `null` when unset.
+    #[serde(default)]
     pub current_metrics: Option<Vec<MetricStatus>>,
 
     /// Conditions describe the current state of the autoscaler

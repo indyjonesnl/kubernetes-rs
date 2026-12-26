@@ -295,7 +295,7 @@ pub struct PodDisruptionBudget {
     #[serde(default)]
     pub spec: PodDisruptionBudgetSpec,
 
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(serialize_with = "crate::serde_helpers::serialize_value_struct")]
     pub status: Option<PodDisruptionBudgetStatus>,
 }
 
@@ -396,7 +396,7 @@ impl std::fmt::Display for IntOrString {
 }
 
 /// PodDisruptionBudgetStatus represents the current status of a PDB
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct PodDisruptionBudgetStatus {
     /// Current number of healthy pods

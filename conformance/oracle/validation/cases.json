@@ -141845,5 +141845,973 @@
   },
   "op": "update",
   "subresource": "ephemeralcontainers"
+ },
+ {
+  "apiVersion": "v1",
+  "id": "Pod/update-status/no-status",
+  "kind": "Pod",
+  "namespace": "default",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "labels": {
+     "n": "v"
+    },
+    "name": "x",
+    "namespace": "default",
+    "resourceVersion": "1"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c"
+     }
+    ]
+   }
+  },
+  "old": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "name": "x",
+    "namespace": "default",
+    "resourceVersion": "1"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "name": "c"
+     }
+    ]
+   }
+  },
+  "op": "update",
+  "subresource": "status"
+ },
+ {
+  "apiVersion": "v1",
+  "id": "Node/update-status/no-status",
+  "kind": "Node",
+  "namespace": "",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "Node",
+   "metadata": {
+    "labels": {
+     "n": "v"
+    },
+    "name": "x",
+    "resourceVersion": "1"
+   },
+   "spec": {}
+  },
+  "old": {
+   "apiVersion": "v1",
+   "kind": "Node",
+   "metadata": {
+    "name": "x",
+    "resourceVersion": "1"
+   },
+   "spec": {}
+  },
+  "op": "update",
+  "subresource": "status"
+ },
+ {
+  "apiVersion": "v1",
+  "id": "Namespace/update-status/no-status",
+  "kind": "Namespace",
+  "namespace": "",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "Namespace",
+   "metadata": {
+    "labels": {
+     "n": "v"
+    },
+    "name": "x",
+    "resourceVersion": "1"
+   }
+  },
+  "old": {
+   "apiVersion": "v1",
+   "kind": "Namespace",
+   "metadata": {
+    "name": "x",
+    "resourceVersion": "1"
+   }
+  },
+  "op": "update",
+  "subresource": "status"
+ },
+ {
+  "apiVersion": "v1",
+  "id": "PersistentVolume/update-status/no-status",
+  "kind": "PersistentVolume",
+  "namespace": "",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "PersistentVolume",
+   "metadata": {
+    "labels": {
+     "n": "v"
+    },
+    "name": "x",
+    "resourceVersion": "1"
+   },
+   "spec": {
+    "accessModes": [
+     "ReadWriteOnce"
+    ],
+    "capacity": {
+     "storage": "1Gi"
+    },
+    "hostPath": {
+     "path": "/x"
+    }
+   }
+  },
+  "old": {
+   "apiVersion": "v1",
+   "kind": "PersistentVolume",
+   "metadata": {
+    "name": "x",
+    "resourceVersion": "1"
+   },
+   "spec": {
+    "accessModes": [
+     "ReadWriteOnce"
+    ],
+    "capacity": {
+     "storage": "1Gi"
+    },
+    "hostPath": {
+     "path": "/x"
+    }
+   }
+  },
+  "op": "update",
+  "subresource": "status"
+ },
+ {
+  "apiVersion": "v1",
+  "id": "PersistentVolumeClaim/update-status/no-status",
+  "kind": "PersistentVolumeClaim",
+  "namespace": "default",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "PersistentVolumeClaim",
+   "metadata": {
+    "labels": {
+     "n": "v"
+    },
+    "name": "x",
+    "namespace": "default",
+    "resourceVersion": "1"
+   },
+   "spec": {
+    "accessModes": [
+     "ReadWriteOnce"
+    ],
+    "resources": {
+     "requests": {
+      "storage": "1Gi"
+     }
+    }
+   }
+  },
+  "old": {
+   "apiVersion": "v1",
+   "kind": "PersistentVolumeClaim",
+   "metadata": {
+    "name": "x",
+    "namespace": "default",
+    "resourceVersion": "1"
+   },
+   "spec": {
+    "accessModes": [
+     "ReadWriteOnce"
+    ],
+    "resources": {
+     "requests": {
+      "storage": "1Gi"
+     }
+    }
+   }
+  },
+  "op": "update",
+  "subresource": "status"
+ },
+ {
+  "apiVersion": "v1",
+  "id": "ReplicationController/update-status/no-status",
+  "kind": "ReplicationController",
+  "namespace": "default",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "ReplicationController",
+   "metadata": {
+    "labels": {
+     "n": "v"
+    },
+    "name": "x",
+    "namespace": "default",
+    "resourceVersion": "1"
+   },
+   "spec": {
+    "replicas": 1,
+    "selector": {
+     "a": "b"
+    },
+    "template": {
+     "metadata": {
+      "labels": {
+       "a": "b"
+      }
+     },
+     "spec": {
+      "containers": [
+       {
+        "image": "busybox",
+        "name": "c"
+       }
+      ]
+     }
+    }
+   }
+  },
+  "old": {
+   "apiVersion": "v1",
+   "kind": "ReplicationController",
+   "metadata": {
+    "name": "x",
+    "namespace": "default",
+    "resourceVersion": "1"
+   },
+   "spec": {
+    "replicas": 1,
+    "selector": {
+     "a": "b"
+    },
+    "template": {
+     "metadata": {
+      "labels": {
+       "a": "b"
+      }
+     },
+     "spec": {
+      "containers": [
+       {
+        "image": "busybox",
+        "name": "c"
+       }
+      ]
+     }
+    }
+   }
+  },
+  "op": "update",
+  "subresource": "status"
+ },
+ {
+  "apiVersion": "apps/v1",
+  "id": "ReplicaSet/update-status/no-status",
+  "kind": "ReplicaSet",
+  "namespace": "default",
+  "object": {
+   "apiVersion": "apps/v1",
+   "kind": "ReplicaSet",
+   "metadata": {
+    "labels": {
+     "n": "v"
+    },
+    "name": "x",
+    "namespace": "default",
+    "resourceVersion": "1"
+   },
+   "spec": {
+    "selector": {
+     "matchLabels": {
+      "a": "b"
+     }
+    },
+    "template": {
+     "metadata": {
+      "labels": {
+       "a": "b"
+      }
+     },
+     "spec": {
+      "containers": [
+       {
+        "image": "busybox",
+        "name": "c"
+       }
+      ]
+     }
+    }
+   }
+  },
+  "old": {
+   "apiVersion": "apps/v1",
+   "kind": "ReplicaSet",
+   "metadata": {
+    "name": "x",
+    "namespace": "default",
+    "resourceVersion": "1"
+   },
+   "spec": {
+    "selector": {
+     "matchLabels": {
+      "a": "b"
+     }
+    },
+    "template": {
+     "metadata": {
+      "labels": {
+       "a": "b"
+      }
+     },
+     "spec": {
+      "containers": [
+       {
+        "image": "busybox",
+        "name": "c"
+       }
+      ]
+     }
+    }
+   }
+  },
+  "op": "update",
+  "subresource": "status"
+ },
+ {
+  "apiVersion": "apps/v1",
+  "id": "Deployment/update-status/no-status",
+  "kind": "Deployment",
+  "namespace": "default",
+  "object": {
+   "apiVersion": "apps/v1",
+   "kind": "Deployment",
+   "metadata": {
+    "labels": {
+     "n": "v"
+    },
+    "name": "x",
+    "namespace": "default",
+    "resourceVersion": "1"
+   },
+   "spec": {
+    "selector": {
+     "matchLabels": {
+      "a": "b"
+     }
+    },
+    "template": {
+     "metadata": {
+      "labels": {
+       "a": "b"
+      }
+     },
+     "spec": {
+      "containers": [
+       {
+        "image": "busybox",
+        "name": "c"
+       }
+      ]
+     }
+    }
+   }
+  },
+  "old": {
+   "apiVersion": "apps/v1",
+   "kind": "Deployment",
+   "metadata": {
+    "name": "x",
+    "namespace": "default",
+    "resourceVersion": "1"
+   },
+   "spec": {
+    "selector": {
+     "matchLabels": {
+      "a": "b"
+     }
+    },
+    "template": {
+     "metadata": {
+      "labels": {
+       "a": "b"
+      }
+     },
+     "spec": {
+      "containers": [
+       {
+        "image": "busybox",
+        "name": "c"
+       }
+      ]
+     }
+    }
+   }
+  },
+  "op": "update",
+  "subresource": "status"
+ },
+ {
+  "apiVersion": "apps/v1",
+  "id": "StatefulSet/update-status/no-status",
+  "kind": "StatefulSet",
+  "namespace": "default",
+  "object": {
+   "apiVersion": "apps/v1",
+   "kind": "StatefulSet",
+   "metadata": {
+    "labels": {
+     "n": "v"
+    },
+    "name": "x",
+    "namespace": "default",
+    "resourceVersion": "1"
+   },
+   "spec": {
+    "selector": {
+     "matchLabels": {
+      "a": "b"
+     }
+    },
+    "serviceName": "s",
+    "template": {
+     "metadata": {
+      "labels": {
+       "a": "b"
+      }
+     },
+     "spec": {
+      "containers": [
+       {
+        "image": "busybox",
+        "name": "c"
+       }
+      ]
+     }
+    }
+   }
+  },
+  "old": {
+   "apiVersion": "apps/v1",
+   "kind": "StatefulSet",
+   "metadata": {
+    "name": "x",
+    "namespace": "default",
+    "resourceVersion": "1"
+   },
+   "spec": {
+    "selector": {
+     "matchLabels": {
+      "a": "b"
+     }
+    },
+    "serviceName": "s",
+    "template": {
+     "metadata": {
+      "labels": {
+       "a": "b"
+      }
+     },
+     "spec": {
+      "containers": [
+       {
+        "image": "busybox",
+        "name": "c"
+       }
+      ]
+     }
+    }
+   }
+  },
+  "op": "update",
+  "subresource": "status"
+ },
+ {
+  "apiVersion": "apps/v1",
+  "id": "DaemonSet/update-status/no-status",
+  "kind": "DaemonSet",
+  "namespace": "default",
+  "object": {
+   "apiVersion": "apps/v1",
+   "kind": "DaemonSet",
+   "metadata": {
+    "labels": {
+     "n": "v"
+    },
+    "name": "x",
+    "namespace": "default",
+    "resourceVersion": "1"
+   },
+   "spec": {
+    "selector": {
+     "matchLabels": {
+      "a": "b"
+     }
+    },
+    "template": {
+     "metadata": {
+      "labels": {
+       "a": "b"
+      }
+     },
+     "spec": {
+      "containers": [
+       {
+        "image": "busybox",
+        "name": "c"
+       }
+      ]
+     }
+    }
+   }
+  },
+  "old": {
+   "apiVersion": "apps/v1",
+   "kind": "DaemonSet",
+   "metadata": {
+    "name": "x",
+    "namespace": "default",
+    "resourceVersion": "1"
+   },
+   "spec": {
+    "selector": {
+     "matchLabels": {
+      "a": "b"
+     }
+    },
+    "template": {
+     "metadata": {
+      "labels": {
+       "a": "b"
+      }
+     },
+     "spec": {
+      "containers": [
+       {
+        "image": "busybox",
+        "name": "c"
+       }
+      ]
+     }
+    }
+   }
+  },
+  "op": "update",
+  "subresource": "status"
+ },
+ {
+  "apiVersion": "batch/v1",
+  "id": "Job/update-status/no-status",
+  "kind": "Job",
+  "namespace": "default",
+  "object": {
+   "apiVersion": "batch/v1",
+   "kind": "Job",
+   "metadata": {
+    "labels": {
+     "n": "v"
+    },
+    "name": "x",
+    "namespace": "default",
+    "resourceVersion": "1"
+   },
+   "spec": {
+    "template": {
+     "metadata": {
+      "labels": {
+       "a": "b"
+      }
+     },
+     "spec": {
+      "containers": [
+       {
+        "image": "busybox",
+        "name": "c"
+       }
+      ],
+      "restartPolicy": "Never"
+     }
+    }
+   }
+  },
+  "old": {
+   "apiVersion": "batch/v1",
+   "kind": "Job",
+   "metadata": {
+    "name": "x",
+    "namespace": "default",
+    "resourceVersion": "1"
+   },
+   "spec": {
+    "template": {
+     "metadata": {
+      "labels": {
+       "a": "b"
+      }
+     },
+     "spec": {
+      "containers": [
+       {
+        "image": "busybox",
+        "name": "c"
+       }
+      ],
+      "restartPolicy": "Never"
+     }
+    }
+   }
+  },
+  "op": "update",
+  "subresource": "status"
+ },
+ {
+  "apiVersion": "batch/v1",
+  "id": "CronJob/update-status/no-status",
+  "kind": "CronJob",
+  "namespace": "default",
+  "object": {
+   "apiVersion": "batch/v1",
+   "kind": "CronJob",
+   "metadata": {
+    "labels": {
+     "n": "v"
+    },
+    "name": "x",
+    "namespace": "default",
+    "resourceVersion": "1"
+   },
+   "spec": {
+    "jobTemplate": {
+     "spec": {
+      "template": {
+       "metadata": {
+        "labels": {
+         "a": "b"
+        }
+       },
+       "spec": {
+        "containers": [
+         {
+          "image": "busybox",
+          "name": "c"
+         }
+        ],
+        "restartPolicy": "Never"
+       }
+      }
+     }
+    },
+    "schedule": "* * * * *"
+   }
+  },
+  "old": {
+   "apiVersion": "batch/v1",
+   "kind": "CronJob",
+   "metadata": {
+    "name": "x",
+    "namespace": "default",
+    "resourceVersion": "1"
+   },
+   "spec": {
+    "jobTemplate": {
+     "spec": {
+      "template": {
+       "metadata": {
+        "labels": {
+         "a": "b"
+        }
+       },
+       "spec": {
+        "containers": [
+         {
+          "image": "busybox",
+          "name": "c"
+         }
+        ],
+        "restartPolicy": "Never"
+       }
+      }
+     }
+    },
+    "schedule": "* * * * *"
+   }
+  },
+  "op": "update",
+  "subresource": "status"
+ },
+ {
+  "apiVersion": "autoscaling/v2",
+  "id": "HorizontalPodAutoscaler/update-status/no-status",
+  "kind": "HorizontalPodAutoscaler",
+  "namespace": "default",
+  "object": {
+   "apiVersion": "autoscaling/v2",
+   "kind": "HorizontalPodAutoscaler",
+   "metadata": {
+    "labels": {
+     "n": "v"
+    },
+    "name": "x",
+    "namespace": "default",
+    "resourceVersion": "1"
+   },
+   "spec": {
+    "maxReplicas": 3,
+    "scaleTargetRef": {
+     "apiVersion": "apps/v1",
+     "kind": "Deployment",
+     "name": "d"
+    }
+   }
+  },
+  "old": {
+   "apiVersion": "autoscaling/v2",
+   "kind": "HorizontalPodAutoscaler",
+   "metadata": {
+    "name": "x",
+    "namespace": "default",
+    "resourceVersion": "1"
+   },
+   "spec": {
+    "maxReplicas": 3,
+    "scaleTargetRef": {
+     "apiVersion": "apps/v1",
+     "kind": "Deployment",
+     "name": "d"
+    }
+   }
+  },
+  "op": "update",
+  "subresource": "status"
+ },
+ {
+  "apiVersion": "v1",
+  "id": "Service/update-status/no-status",
+  "kind": "Service",
+  "namespace": "default",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "Service",
+   "metadata": {
+    "labels": {
+     "n": "v"
+    },
+    "name": "x",
+    "namespace": "default",
+    "resourceVersion": "1"
+   },
+   "spec": {
+    "ports": [
+     {
+      "port": 80
+     }
+    ],
+    "selector": {
+     "a": "b"
+    }
+   }
+  },
+  "old": {
+   "apiVersion": "v1",
+   "kind": "Service",
+   "metadata": {
+    "name": "x",
+    "namespace": "default",
+    "resourceVersion": "1"
+   },
+   "spec": {
+    "ports": [
+     {
+      "port": 80
+     }
+    ],
+    "selector": {
+     "a": "b"
+    }
+   }
+  },
+  "op": "update",
+  "subresource": "status"
+ },
+ {
+  "apiVersion": "networking.k8s.io/v1",
+  "id": "Ingress/update-status/no-status",
+  "kind": "Ingress",
+  "namespace": "default",
+  "object": {
+   "apiVersion": "networking.k8s.io/v1",
+   "kind": "Ingress",
+   "metadata": {
+    "labels": {
+     "n": "v"
+    },
+    "name": "x",
+    "namespace": "default",
+    "resourceVersion": "1"
+   },
+   "spec": {
+    "defaultBackend": {
+     "service": {
+      "name": "s",
+      "port": {
+       "number": 80
+      }
+     }
+    }
+   }
+  },
+  "old": {
+   "apiVersion": "networking.k8s.io/v1",
+   "kind": "Ingress",
+   "metadata": {
+    "name": "x",
+    "namespace": "default",
+    "resourceVersion": "1"
+   },
+   "spec": {
+    "defaultBackend": {
+     "service": {
+      "name": "s",
+      "port": {
+       "number": 80
+      }
+     }
+    }
+   }
+  },
+  "op": "update",
+  "subresource": "status"
+ },
+ {
+  "apiVersion": "policy/v1",
+  "id": "PodDisruptionBudget/update-status/no-status",
+  "kind": "PodDisruptionBudget",
+  "namespace": "default",
+  "object": {
+   "apiVersion": "policy/v1",
+   "kind": "PodDisruptionBudget",
+   "metadata": {
+    "labels": {
+     "n": "v"
+    },
+    "name": "x",
+    "namespace": "default",
+    "resourceVersion": "1"
+   },
+   "spec": {
+    "minAvailable": 1,
+    "selector": {
+     "matchLabels": {
+      "a": "b"
+     }
+    }
+   }
+  },
+  "old": {
+   "apiVersion": "policy/v1",
+   "kind": "PodDisruptionBudget",
+   "metadata": {
+    "name": "x",
+    "namespace": "default",
+    "resourceVersion": "1"
+   },
+   "spec": {
+    "minAvailable": 1,
+    "selector": {
+     "matchLabels": {
+      "a": "b"
+     }
+    }
+   }
+  },
+  "op": "update",
+  "subresource": "status"
+ },
+ {
+  "apiVersion": "v1",
+  "id": "ResourceQuota/update-status/no-status",
+  "kind": "ResourceQuota",
+  "namespace": "default",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "ResourceQuota",
+   "metadata": {
+    "labels": {
+     "n": "v"
+    },
+    "name": "x",
+    "namespace": "default",
+    "resourceVersion": "1"
+   },
+   "spec": {
+    "hard": {
+     "pods": "10"
+    }
+   }
+  },
+  "old": {
+   "apiVersion": "v1",
+   "kind": "ResourceQuota",
+   "metadata": {
+    "name": "x",
+    "namespace": "default",
+    "resourceVersion": "1"
+   },
+   "spec": {
+    "hard": {
+     "pods": "10"
+    }
+   }
+  },
+  "op": "update",
+  "subresource": "status"
+ },
+ {
+  "apiVersion": "networking.k8s.io/v1",
+  "id": "ServiceCIDR/update-status/no-status",
+  "kind": "ServiceCIDR",
+  "namespace": "",
+  "object": {
+   "apiVersion": "networking.k8s.io/v1",
+   "kind": "ServiceCIDR",
+   "metadata": {
+    "labels": {
+     "n": "v"
+    },
+    "name": "x",
+    "resourceVersion": "1"
+   },
+   "spec": {
+    "cidrs": [
+     "10.96.0.0/24"
+    ]
+   }
+  },
+  "old": {
+   "apiVersion": "networking.k8s.io/v1",
+   "kind": "ServiceCIDR",
+   "metadata": {
+    "name": "x",
+    "resourceVersion": "1"
+   },
+   "spec": {
+    "cidrs": [
+     "10.96.0.0/24"
+    ]
+   }
+  },
+  "op": "update",
+  "subresource": "status"
  }
 ]

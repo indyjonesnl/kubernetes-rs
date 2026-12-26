@@ -12,7 +12,7 @@ pub struct Node {
     #[serde(default)]
     pub metadata: ObjectMeta,
     pub spec: Option<NodeSpec>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(serialize_with = "crate::serde_helpers::serialize_value_struct")]
     pub status: Option<NodeStatus>,
 }
 
@@ -107,7 +107,7 @@ pub struct NodeStatus {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub addresses: Option<Vec<NodeAddress>>,
 
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(serialize_with = "crate::serde_helpers::serialize_value_struct")]
     pub node_info: Option<NodeSystemInfo>,
 
     /// Images is the list of container images on this node
@@ -123,7 +123,7 @@ pub struct NodeStatus {
     pub volumes_attached: Option<Vec<AttachedVolume>>,
 
     /// DaemonEndpoints contains endpoints of daemons running on the node
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(serialize_with = "crate::serde_helpers::serialize_value_struct")]
     pub daemon_endpoints: Option<NodeDaemonEndpoints>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -180,16 +180,16 @@ pub struct AttachedVolume {
 }
 
 /// NodeDaemonEndpoints lists ports opened by daemons running on the node
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct NodeDaemonEndpoints {
     /// KubeletEndpoint is the endpoint on which Kubelet is listening
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(serialize_with = "crate::serde_helpers::serialize_value_struct")]
     pub kubelet_endpoint: Option<DaemonEndpoint>,
 }
 
 /// DaemonEndpoint contains information about a single Daemon endpoint
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct DaemonEndpoint {
     /// Port number of the given endpoint

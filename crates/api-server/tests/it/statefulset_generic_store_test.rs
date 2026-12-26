@@ -51,7 +51,12 @@ async fn create_resets_status_and_generation() {
     let (status, out) = api.post(STS, &body).await;
     assert_eq!(status, StatusCode::CREATED, "{out}");
     assert_eq!(out["metadata"]["generation"], 1, "{out}");
-    assert_eq!(out["status"], json!({"replicas": 0}), "{out}");
+    // Neither field has `omitempty` (apps/v1/types.go).
+    assert_eq!(
+        out["status"],
+        json!({"replicas": 0, "availableReplicas": 0}),
+        "{out}"
+    );
 }
 
 /// `ValidateStatefulSetName` is `NameIsDNSLabel` (validation.go:50-55).
@@ -113,7 +118,12 @@ async fn update_keeps_status_and_bumps_generation_on_spec() {
     let (status, out) = api.put(&uri, &obj).await;
     assert_eq!(status, StatusCode::OK, "{out}");
     assert_eq!(out["metadata"]["generation"], 2, "{out}");
-    assert_eq!(out["status"], json!({"replicas": 0}), "{out}");
+    // Neither field has `omitempty` (apps/v1/types.go).
+    assert_eq!(
+        out["status"],
+        json!({"replicas": 0, "availableReplicas": 0}),
+        "{out}"
+    );
 }
 
 /// `ValidateStatefulSetUpdate` (validation.go:255-269): a field outside the

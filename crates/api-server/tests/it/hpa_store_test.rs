@@ -23,7 +23,10 @@ async fn create_clears_status() {
     obj["status"] = json!({"currentReplicas": 3, "desiredReplicas": 4});
     let (s, body) = api.post(BASE, &obj).await;
     assert_eq!(s, StatusCode::CREATED, "{body}");
-    assert_eq!(body["status"]["currentReplicas"], 0, "{body}");
+    // `currentReplicas` has `omitempty` (autoscaling/v2/types.go:412);
+    // `desiredReplicas` does not.
+    assert!(body["status"].get("currentReplicas").is_none(), "{body}");
+    assert_eq!(body["status"]["desiredReplicas"], 0, "{body}");
     assert_eq!(body["status"]["desiredReplicas"], 0, "{body}");
 }
 
@@ -72,7 +75,10 @@ async fn update_cannot_set_status() {
     update["status"] = json!({"currentReplicas": 9, "desiredReplicas": 9});
     let (s, body) = api.put(&format!("{BASE}/h1"), &update).await;
     assert_eq!(s, StatusCode::OK, "{body}");
-    assert_eq!(body["status"]["currentReplicas"], 0, "{body}");
+    // `currentReplicas` has `omitempty` (autoscaling/v2/types.go:412);
+    // `desiredReplicas` does not.
+    assert!(body["status"].get("currentReplicas").is_none(), "{body}");
+    assert_eq!(body["status"]["desiredReplicas"], 0, "{body}");
 }
 
 /// `AllowUnconditionalUpdate() == true` (strategy.go:116): a PUT without a

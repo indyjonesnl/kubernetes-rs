@@ -19,7 +19,7 @@ pub struct ReplicationController {
     #[serde(default)]
     pub spec: ReplicationControllerSpec,
 
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(serialize_with = "crate::serde_helpers::serialize_value_struct")]
     pub status: Option<ReplicationControllerStatus>,
 }
 
@@ -131,7 +131,7 @@ pub struct ReplicaSet {
     #[serde(default)]
     pub spec: ReplicaSetSpec,
 
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(serialize_with = "crate::serde_helpers::serialize_value_struct")]
     pub status: Option<ReplicaSetStatus>,
 }
 
@@ -253,7 +253,7 @@ pub struct StatefulSet {
     #[serde(default)]
     pub spec: StatefulSetSpec,
 
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(serialize_with = "crate::serde_helpers::serialize_value_struct")]
     pub status: Option<StatefulSetStatus>,
 }
 
@@ -383,8 +383,9 @@ pub struct StatefulSetStatus {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub updated_replicas: Option<i32>,
 
-    /// Number of available replicas (ready for at least minReadySeconds)
-    #[serde(skip_serializing_if = "Option::is_none")]
+    /// Number of available replicas (ready for at least minReadySeconds).
+    /// No `omitempty` upstream.
+    #[serde(serialize_with = "crate::serde_helpers::serialize_zero")]
     pub available_replicas: Option<i32>,
 
     /// Hash collision count for pod template
@@ -445,7 +446,7 @@ pub struct DaemonSet {
     #[serde(default)]
     pub spec: DaemonSetSpec,
 
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(serialize_with = "crate::serde_helpers::serialize_value_struct")]
     pub status: Option<DaemonSetStatus>,
 }
 

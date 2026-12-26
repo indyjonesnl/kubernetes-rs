@@ -29,11 +29,10 @@ fn read(name: &str) -> Value {
 }
 
 /// Drop nulls, `false`, `""` and empty arrays, and `{}` at the `values` paths
-/// (post-order). Go `omitempty` drops the zero scalar, Rust may emit it. Inside
-/// `status` a numeric `0` is dropped too: Go emits the fields that carry no
-/// `omitempty` (`replicas: 0`, `kubeletEndpoint.Port: 0`), which is
-/// serialization, not defaulting. Status is otherwise compared, so
-/// `status.phase: Pending` and the ResourceList rounding are checked.
+/// (post-order). Go `omitempty` drops the zero scalar, Rust may emit it. A
+/// numeric `0` is compared everywhere, `status` included: the fields that carry
+/// no `omitempty` (`replicas: 0`, `kubeletEndpoint.Port: 0`) are always on the
+/// wire.
 fn canon(v: &Value, values: &HashSet<&str>, scalars: &HashSet<&str>) -> Value {
     canon_in(v, &mut Vec::new(), values, scalars)
 }
@@ -44,7 +43,6 @@ fn canon_in(
     values: &HashSet<&str>,
     scalars: &HashSet<&str>,
 ) -> Value {
-    let in_status = path.iter().any(|p| p == "status");
     match v {
         Value::Object(m) => {
             let mut out = Map::new();
@@ -54,9 +52,8 @@ fn canon_in(
                 let pointer_scalar = !c.is_null() && scalars.contains(path.join(".").as_str());
                 let value_struct = c.as_object().is_some_and(Map::is_empty)
                     && values.contains(path.join(".").as_str());
-                let zero_number = (in_status || k == "status") && c == json!(0);
                 path.pop();
-                if pointer_scalar || (!is_empty(&c) && !value_struct && !zero_number) {
+                if pointer_scalar || (!is_empty(&c) && !value_struct) {
                     out.insert(k.clone(), c);
                 }
             }
@@ -190,10 +187,13 @@ fn rust_default(kind: &str, api: &str, obj: &Value) -> Result<Value, String> {
             r::networking::ingressclass::convert_to_internal
         ),
         // Kinds with no decode-time defaulting upstream and none in Rust.
-        ("v1", "ConfigMap" | "ServiceAccount")
-        | ("networking.k8s.io/v1", "Ingress")
-        | ("policy/v1", "PodDisruptionBudget") => Ok(obj.clone()),
-        // No defaulter either, but the typed round trip must add nothing.
+        ("v1", "ConfigMap" | "ServiceAccount") => Ok(obj.clone()),
+        // No defaulter either, but the typed round trip must add nothing
+        // beyond what upstream's encoding does.
+        ("networking.k8s.io/v1", "Ingress") => conv!(obj, res::Ingress, |_: &mut _| {}),
+        ("policy/v1", "PodDisruptionBudget") => {
+            conv!(obj, res::PodDisruptionBudget, |_: &mut _| {})
+        }
         ("apps/v1", "ControllerRevision") => {
             conv!(obj, res::ControllerRevision, |_: &mut _| {})
         }

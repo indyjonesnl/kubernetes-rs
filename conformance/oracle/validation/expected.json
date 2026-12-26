@@ -99058,5 +99058,736 @@
   },
   "ok": true,
   "warnings": []
+ },
+ {
+  "id": "Pod/update-status/no-status",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "Pod",
+   "metadata": {
+    "labels": {
+     "n": "v"
+    },
+    "name": "x",
+    "namespace": "default",
+    "resourceVersion": "1"
+   },
+   "spec": {
+    "containers": [
+     {
+      "image": "busybox",
+      "imagePullPolicy": "Always",
+      "name": "c",
+      "resources": {},
+      "terminationMessagePath": "/dev/termination-log",
+      "terminationMessagePolicy": "File"
+     }
+    ],
+    "dnsPolicy": "ClusterFirst",
+    "enableServiceLinks": true,
+    "restartPolicy": "Always",
+    "schedulerName": "default-scheduler",
+    "securityContext": {},
+    "terminationGracePeriodSeconds": 30
+   },
+   "status": {}
+  },
+  "ok": true,
+  "warnings": []
+ },
+ {
+  "id": "Node/update-status/no-status",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "Node",
+   "metadata": {
+    "labels": {
+     "n": "v"
+    },
+    "name": "x",
+    "resourceVersion": "1"
+   },
+   "spec": {},
+   "status": {
+    "daemonEndpoints": {
+     "kubeletEndpoint": {
+      "Port": 0
+     }
+    },
+    "nodeInfo": {
+     "architecture": "",
+     "bootID": "",
+     "containerRuntimeVersion": "",
+     "kernelVersion": "",
+     "kubeProxyVersion": "",
+     "kubeletVersion": "",
+     "machineID": "",
+     "operatingSystem": "",
+     "osImage": "",
+     "systemUUID": ""
+    }
+   }
+  },
+  "ok": true,
+  "warnings": []
+ },
+ {
+  "id": "Namespace/update-status/no-status",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "Namespace",
+   "metadata": {
+    "labels": {
+     "kubernetes.io/metadata.name": "x",
+     "n": "v"
+    },
+    "name": "x",
+    "resourceVersion": "1"
+   },
+   "spec": {},
+   "status": {
+    "phase": "Active"
+   }
+  },
+  "ok": true,
+  "warnings": []
+ },
+ {
+  "id": "PersistentVolume/update-status/no-status",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "PersistentVolume",
+   "metadata": {
+    "labels": {
+     "n": "v"
+    },
+    "name": "x",
+    "resourceVersion": "1"
+   },
+   "spec": {
+    "accessModes": [
+     "ReadWriteOnce"
+    ],
+    "capacity": {
+     "storage": "1Gi"
+    },
+    "hostPath": {
+     "path": "/x",
+     "type": ""
+    },
+    "persistentVolumeReclaimPolicy": "Retain",
+    "volumeMode": "Filesystem"
+   },
+   "status": {
+    "phase": "Pending"
+   }
+  },
+  "ok": true,
+  "warnings": []
+ },
+ {
+  "id": "PersistentVolumeClaim/update-status/no-status",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "PersistentVolumeClaim",
+   "metadata": {
+    "labels": {
+     "n": "v"
+    },
+    "name": "x",
+    "namespace": "default",
+    "resourceVersion": "1"
+   },
+   "spec": {
+    "accessModes": [
+     "ReadWriteOnce"
+    ],
+    "resources": {
+     "requests": {
+      "storage": "1Gi"
+     }
+    },
+    "volumeMode": "Filesystem"
+   },
+   "status": {
+    "phase": "Pending"
+   }
+  },
+  "ok": true,
+  "warnings": []
+ },
+ {
+  "id": "ReplicationController/update-status/no-status",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "ReplicationController",
+   "metadata": {
+    "labels": {
+     "n": "v"
+    },
+    "name": "x",
+    "namespace": "default",
+    "resourceVersion": "1"
+   },
+   "spec": {
+    "replicas": 1,
+    "selector": {
+     "a": "b"
+    },
+    "template": {
+     "metadata": {
+      "labels": {
+       "a": "b"
+      }
+     },
+     "spec": {
+      "containers": [
+       {
+        "image": "busybox",
+        "imagePullPolicy": "Always",
+        "name": "c",
+        "resources": {},
+        "terminationMessagePath": "/dev/termination-log",
+        "terminationMessagePolicy": "File"
+       }
+      ],
+      "dnsPolicy": "ClusterFirst",
+      "restartPolicy": "Always",
+      "schedulerName": "default-scheduler",
+      "securityContext": {},
+      "terminationGracePeriodSeconds": 30
+     }
+    }
+   },
+   "status": {
+    "replicas": 0
+   }
+  },
+  "ok": true,
+  "warnings": []
+ },
+ {
+  "id": "ReplicaSet/update-status/no-status",
+  "object": {
+   "apiVersion": "apps/v1",
+   "kind": "ReplicaSet",
+   "metadata": {
+    "labels": {
+     "n": "v"
+    },
+    "name": "x",
+    "namespace": "default",
+    "resourceVersion": "1"
+   },
+   "spec": {
+    "replicas": 1,
+    "selector": {
+     "matchLabels": {
+      "a": "b"
+     }
+    },
+    "template": {
+     "metadata": {
+      "labels": {
+       "a": "b"
+      }
+     },
+     "spec": {
+      "containers": [
+       {
+        "image": "busybox",
+        "imagePullPolicy": "Always",
+        "name": "c",
+        "resources": {},
+        "terminationMessagePath": "/dev/termination-log",
+        "terminationMessagePolicy": "File"
+       }
+      ],
+      "dnsPolicy": "ClusterFirst",
+      "restartPolicy": "Always",
+      "schedulerName": "default-scheduler",
+      "securityContext": {},
+      "terminationGracePeriodSeconds": 30
+     }
+    }
+   },
+   "status": {
+    "replicas": 0
+   }
+  },
+  "ok": true,
+  "warnings": []
+ },
+ {
+  "id": "Deployment/update-status/no-status",
+  "object": {
+   "apiVersion": "apps/v1",
+   "kind": "Deployment",
+   "metadata": {
+    "name": "x",
+    "namespace": "default",
+    "resourceVersion": "1"
+   },
+   "spec": {
+    "progressDeadlineSeconds": 600,
+    "replicas": 1,
+    "revisionHistoryLimit": 10,
+    "selector": {
+     "matchLabels": {
+      "a": "b"
+     }
+    },
+    "strategy": {
+     "rollingUpdate": {
+      "maxSurge": "25%",
+      "maxUnavailable": "25%"
+     },
+     "type": "RollingUpdate"
+    },
+    "template": {
+     "metadata": {
+      "labels": {
+       "a": "b"
+      }
+     },
+     "spec": {
+      "containers": [
+       {
+        "image": "busybox",
+        "imagePullPolicy": "Always",
+        "name": "c",
+        "resources": {},
+        "terminationMessagePath": "/dev/termination-log",
+        "terminationMessagePolicy": "File"
+       }
+      ],
+      "dnsPolicy": "ClusterFirst",
+      "restartPolicy": "Always",
+      "schedulerName": "default-scheduler",
+      "securityContext": {},
+      "terminationGracePeriodSeconds": 30
+     }
+    }
+   },
+   "status": {}
+  },
+  "ok": true,
+  "warnings": []
+ },
+ {
+  "id": "StatefulSet/update-status/no-status",
+  "object": {
+   "apiVersion": "apps/v1",
+   "kind": "StatefulSet",
+   "metadata": {
+    "labels": {
+     "n": "v"
+    },
+    "name": "x",
+    "namespace": "default",
+    "resourceVersion": "1"
+   },
+   "spec": {
+    "persistentVolumeClaimRetentionPolicy": {
+     "whenDeleted": "Retain",
+     "whenScaled": "Retain"
+    },
+    "podManagementPolicy": "OrderedReady",
+    "replicas": 1,
+    "revisionHistoryLimit": 10,
+    "selector": {
+     "matchLabels": {
+      "a": "b"
+     }
+    },
+    "serviceName": "s",
+    "template": {
+     "metadata": {
+      "labels": {
+       "a": "b"
+      }
+     },
+     "spec": {
+      "containers": [
+       {
+        "image": "busybox",
+        "imagePullPolicy": "Always",
+        "name": "c",
+        "resources": {},
+        "terminationMessagePath": "/dev/termination-log",
+        "terminationMessagePolicy": "File"
+       }
+      ],
+      "dnsPolicy": "ClusterFirst",
+      "restartPolicy": "Always",
+      "schedulerName": "default-scheduler",
+      "securityContext": {},
+      "terminationGracePeriodSeconds": 30
+     }
+    },
+    "updateStrategy": {
+     "rollingUpdate": {
+      "partition": 0
+     },
+     "type": "RollingUpdate"
+    }
+   },
+   "status": {
+    "availableReplicas": 0,
+    "replicas": 0
+   }
+  },
+  "ok": true,
+  "warnings": []
+ },
+ {
+  "id": "DaemonSet/update-status/no-status",
+  "object": {
+   "apiVersion": "apps/v1",
+   "kind": "DaemonSet",
+   "metadata": {
+    "annotations": {
+     "deprecated.daemonset.template.generation": "0"
+    },
+    "labels": {
+     "n": "v"
+    },
+    "name": "x",
+    "namespace": "default",
+    "resourceVersion": "1"
+   },
+   "spec": {
+    "revisionHistoryLimit": 10,
+    "selector": {
+     "matchLabels": {
+      "a": "b"
+     }
+    },
+    "template": {
+     "metadata": {
+      "labels": {
+       "a": "b"
+      }
+     },
+     "spec": {
+      "containers": [
+       {
+        "image": "busybox",
+        "imagePullPolicy": "Always",
+        "name": "c",
+        "resources": {},
+        "terminationMessagePath": "/dev/termination-log",
+        "terminationMessagePolicy": "File"
+       }
+      ],
+      "dnsPolicy": "ClusterFirst",
+      "restartPolicy": "Always",
+      "schedulerName": "default-scheduler",
+      "securityContext": {},
+      "terminationGracePeriodSeconds": 30
+     }
+    },
+    "updateStrategy": {
+     "rollingUpdate": {
+      "maxSurge": 0,
+      "maxUnavailable": 1
+     },
+     "type": "RollingUpdate"
+    }
+   },
+   "status": {
+    "currentNumberScheduled": 0,
+    "desiredNumberScheduled": 0,
+    "numberMisscheduled": 0,
+    "numberReady": 0
+   }
+  },
+  "ok": true,
+  "warnings": []
+ },
+ {
+  "id": "Job/update-status/no-status",
+  "object": {
+   "apiVersion": "batch/v1",
+   "kind": "Job",
+   "metadata": {
+    "labels": {
+     "n": "v"
+    },
+    "name": "x",
+    "namespace": "default",
+    "resourceVersion": "1"
+   },
+   "spec": {
+    "backoffLimit": 6,
+    "completionMode": "NonIndexed",
+    "completions": 1,
+    "manualSelector": false,
+    "parallelism": 1,
+    "podReplacementPolicy": "TerminatingOrFailed",
+    "suspend": false,
+    "template": {
+     "metadata": {
+      "labels": {
+       "a": "b"
+      }
+     },
+     "spec": {
+      "containers": [
+       {
+        "image": "busybox",
+        "imagePullPolicy": "Always",
+        "name": "c",
+        "resources": {},
+        "terminationMessagePath": "/dev/termination-log",
+        "terminationMessagePolicy": "File"
+       }
+      ],
+      "dnsPolicy": "ClusterFirst",
+      "restartPolicy": "Never",
+      "schedulerName": "default-scheduler",
+      "securityContext": {},
+      "terminationGracePeriodSeconds": 30
+     }
+    }
+   },
+   "status": {}
+  },
+  "ok": true,
+  "warnings": []
+ },
+ {
+  "id": "CronJob/update-status/no-status",
+  "object": {
+   "apiVersion": "batch/v1",
+   "kind": "CronJob",
+   "metadata": {
+    "labels": {
+     "n": "v"
+    },
+    "name": "x",
+    "namespace": "default",
+    "resourceVersion": "1"
+   },
+   "spec": {
+    "concurrencyPolicy": "Allow",
+    "failedJobsHistoryLimit": 1,
+    "jobTemplate": {
+     "metadata": {},
+     "spec": {
+      "template": {
+       "metadata": {
+        "labels": {
+         "a": "b"
+        }
+       },
+       "spec": {
+        "containers": [
+         {
+          "image": "busybox",
+          "imagePullPolicy": "Always",
+          "name": "c",
+          "resources": {},
+          "terminationMessagePath": "/dev/termination-log",
+          "terminationMessagePolicy": "File"
+         }
+        ],
+        "dnsPolicy": "ClusterFirst",
+        "restartPolicy": "Never",
+        "schedulerName": "default-scheduler",
+        "securityContext": {},
+        "terminationGracePeriodSeconds": 30
+       }
+      }
+     }
+    },
+    "schedule": "* * * * *",
+    "successfulJobsHistoryLimit": 3,
+    "suspend": false
+   },
+   "status": {}
+  },
+  "ok": true,
+  "warnings": []
+ },
+ {
+  "id": "HorizontalPodAutoscaler/update-status/no-status",
+  "object": {
+   "apiVersion": "autoscaling/v2",
+   "kind": "HorizontalPodAutoscaler",
+   "metadata": {
+    "labels": {
+     "n": "v"
+    },
+    "name": "x",
+    "namespace": "default",
+    "resourceVersion": "1"
+   },
+   "spec": {
+    "maxReplicas": 3,
+    "metrics": [
+     {
+      "resource": {
+       "name": "cpu",
+       "target": {
+        "averageUtilization": 80,
+        "type": "Utilization"
+       }
+      },
+      "type": "Resource"
+     }
+    ],
+    "minReplicas": 1,
+    "scaleTargetRef": {
+     "apiVersion": "apps/v1",
+     "kind": "Deployment",
+     "name": "d"
+    }
+   },
+   "status": {
+    "currentMetrics": null,
+    "desiredReplicas": 0
+   }
+  },
+  "ok": true,
+  "warnings": []
+ },
+ {
+  "id": "Service/update-status/no-status",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "Service",
+   "metadata": {
+    "labels": {
+     "n": "v"
+    },
+    "name": "x",
+    "namespace": "default",
+    "resourceVersion": "1"
+   },
+   "spec": {
+    "internalTrafficPolicy": "Cluster",
+    "ports": [
+     {
+      "port": 80,
+      "protocol": "TCP",
+      "targetPort": 80
+     }
+    ],
+    "selector": {
+     "a": "b"
+    },
+    "sessionAffinity": "None",
+    "type": "ClusterIP"
+   },
+   "status": {
+    "loadBalancer": {}
+   }
+  },
+  "ok": true,
+  "warnings": []
+ },
+ {
+  "id": "Ingress/update-status/no-status",
+  "object": {
+   "apiVersion": "networking.k8s.io/v1",
+   "kind": "Ingress",
+   "metadata": {
+    "labels": {
+     "n": "v"
+    },
+    "name": "x",
+    "namespace": "default",
+    "resourceVersion": "1"
+   },
+   "spec": {
+    "defaultBackend": {
+     "service": {
+      "name": "s",
+      "port": {
+       "number": 80
+      }
+     }
+    }
+   },
+   "status": {
+    "loadBalancer": {}
+   }
+  },
+  "ok": true,
+  "warnings": []
+ },
+ {
+  "id": "PodDisruptionBudget/update-status/no-status",
+  "object": {
+   "apiVersion": "policy/v1",
+   "kind": "PodDisruptionBudget",
+   "metadata": {
+    "labels": {
+     "n": "v"
+    },
+    "name": "x",
+    "namespace": "default",
+    "resourceVersion": "1"
+   },
+   "spec": {
+    "minAvailable": 1,
+    "selector": {
+     "matchLabels": {
+      "a": "b"
+     }
+    }
+   },
+   "status": {
+    "currentHealthy": 0,
+    "desiredHealthy": 0,
+    "disruptionsAllowed": 0,
+    "expectedPods": 0
+   }
+  },
+  "ok": true,
+  "warnings": []
+ },
+ {
+  "id": "ResourceQuota/update-status/no-status",
+  "object": {
+   "apiVersion": "v1",
+   "kind": "ResourceQuota",
+   "metadata": {
+    "labels": {
+     "n": "v"
+    },
+    "name": "x",
+    "namespace": "default",
+    "resourceVersion": "1"
+   },
+   "spec": {
+    "hard": {
+     "pods": "10"
+    }
+   },
+   "status": {}
+  },
+  "ok": true,
+  "warnings": []
+ },
+ {
+  "id": "ServiceCIDR/update-status/no-status",
+  "object": {
+   "apiVersion": "networking.k8s.io/v1",
+   "kind": "ServiceCIDR",
+   "metadata": {
+    "name": "x",
+    "resourceVersion": "1"
+   },
+   "spec": {
+    "cidrs": [
+     "10.96.0.0/24"
+    ]
+   },
+   "status": {}
+  },
+  "ok": true,
+  "warnings": []
  }
 ]

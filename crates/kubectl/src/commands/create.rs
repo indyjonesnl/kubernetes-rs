@@ -9,7 +9,7 @@ use crate::commands::patch::print_object;
 use crate::discovery::RestMapper;
 use crate::record::Recorder;
 use crate::resource_builder::{
-    add_source_to_err, aggregate, check_selection, file_target, Selection,
+    add_source_to_err, aggregate, check_selection, file_target, resource_requests, Selection,
 };
 use crate::types::{CreateCommands, CreateFlags, SecretCommands, ServiceCommands};
 use crate::validation::Validator;
@@ -175,7 +175,19 @@ pub async fn execute_subcommand(
             command,
         } => {
             let ns = namespace.as_deref().unwrap_or(default_namespace);
-            let body = build_job(name, ns, image.as_deref(), from.as_deref(), command)?;
+            // `CreateJobOptions.Validate` (create_job.go).
+            let image = image.as_deref().filter(|i| !i.is_empty());
+            let from = from.as_deref().filter(|f| !f.is_empty());
+            let body = match (image, from) {
+                (Some(image), None) => build_job(name, ns, image, command),
+                (None, Some(_)) if !command.is_empty() => {
+                    anyhow::bail!("cannot specify --from and command")
+                }
+                (None, Some(from)) => {
+                    job_from_cronjob(name, ns, &get_cronjob(client, from, ns).await?)
+                }
+                _ => anyhow::bail!("either --image or --from must be specified"),
+            };
             finish(client, flags, ns, enforced(namespace), &body).await?;
         }
         CreateCommands::Pdb {
@@ -676,54 +688,7 @@ pub fn build_ingress(
     }))
 }
 
-pub fn build_job(
-    name: &str,
-    namespace: &str,
-    image: Option<&str>,
-    from: Option<&str>,
-    command: &[String],
-) -> Result<Value> {
-    if image.is_none() && from.is_none() {
-        anyhow::bail!("Either --image or --from must be specified");
-    }
-    if image.is_some() && from.is_some() {
-        anyhow::bail!("Either --image or --from must be specified, not both");
-    }
-
-    if let Some(from_ref) = from {
-        // For --from, we just create a minimal job referencing the intent;
-        // the server doesn't support this natively, so we create a basic job
-        // and annotate it. In real kubectl, this fetches the CronJob first.
-        let parts: Vec<&str> = from_ref.splitn(2, '/').collect();
-        if parts.len() != 2 || parts[0] != "cronjob" {
-            anyhow::bail!("--from must be in format cronjob/name");
-        }
-        // Build a placeholder job; in a real impl we'd GET the CronJob first
-        return Ok(json!({
-            "apiVersion": "batch/v1",
-            "kind": "Job",
-            "metadata": {
-                "name": name,
-                "namespace": namespace,
-                "annotations": {
-                    "cronjob.kubernetes.io/instantiate": "manual"
-                }
-            },
-            "spec": {
-                "template": {
-                    "spec": {
-                        "containers": [{
-                            "name": name,
-                            "image": "placeholder",
-                        }],
-                        "restartPolicy": "Never",
-                    }
-                }
-            }
-        }));
-    }
-
-    let image = image.unwrap();
+pub fn build_job(name: &str, namespace: &str, image: &str, command: &[String]) -> Value {
     let mut container = json!({
         "name": name,
         "image": image,
@@ -732,7 +697,7 @@ pub fn build_job(
         container["command"] = json!(command);
     }
 
-    Ok(json!({
+    json!({
         "apiVersion": "batch/v1",
         "kind": "Job",
         "metadata": {
@@ -747,7 +712,61 @@ pub fn build_job(
                 }
             }
         }
-    }))
+    })
+}
+
+/// The object `--from` names, as `CreateJobOptions.Run` (create_job.go) reads
+/// it through the resource builder; only a CronJob is accepted.
+async fn get_cronjob(client: &ApiClient, from: &str, namespace: &str) -> Result<Value> {
+    let requests = resource_requests(std::slice::from_ref(&from.to_string()))?;
+    let Some((resource, Some(name))) = requests.into_iter().next() else {
+        anyhow::bail!("resource(s) were provided, but no name was specified");
+    };
+    let mut mapper = RestMapper::from_server(client).await?;
+    let mapping = mapper
+        .resolve_or_refresh(client, &resource)
+        .await
+        .ok_or_else(|| anyhow!("the server doesn't have a resource type \"{resource}\""))?;
+    let object = crate::ops::get_value(client, mapping, Some(namespace), &name).await?;
+    if mapping.group != "batch" || mapping.kind != "CronJob" {
+        // `%T` of the typed object.
+        anyhow::bail!("unknown object type *{}.{}", mapping.version, mapping.kind);
+    }
+    Ok(object)
+}
+
+/// `createJobFromCronJob` (create_job.go).
+pub fn job_from_cronjob(name: &str, namespace: &str, cronjob: &Value) -> Value {
+    let template = &cronjob["spec"]["jobTemplate"];
+    let mut annotations = serde_json::Map::new();
+    annotations.insert("cronjob.kubernetes.io/instantiate".into(), json!("manual"));
+    if let Some(own) = template["metadata"]["annotations"].as_object() {
+        annotations.extend(own.clone());
+    }
+    let mut metadata = json!({
+        "name": name,
+        "namespace": namespace,
+        "annotations": annotations,
+        // Not `NewControllerRef`: `blockOwnerDeletion` would need the
+        // `cronjobs/finalizers` permission.
+        "ownerReferences": [{
+            "apiVersion": "batch/v1",
+            "kind": "CronJob",
+            "name": cronjob["metadata"]["name"],
+            "uid": cronjob["metadata"]["uid"],
+            "controller": true,
+        }],
+    });
+    if let Some(labels) = template["metadata"]["labels"].as_object() {
+        metadata["labels"] = json!(labels);
+    }
+
+    json!({
+        "apiVersion": "batch/v1",
+        "kind": "Job",
+        "metadata": metadata,
+        "spec": template["spec"],
+    })
 }
 
 pub fn build_pdb(

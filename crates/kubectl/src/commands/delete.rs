@@ -553,9 +553,93 @@ pub fn validate_inputs(a: &DeleteArgs) -> Result<()> {
     Ok(())
 }
 
+/// Where `--interactive` reads the answer and writes the question.
+pub struct Prompt<'a> {
+    pub input: &'a mut (dyn std::io::BufRead + Send),
+    pub out: &'a mut (dyn std::io::Write + Send),
+}
+
+impl Prompt<'_> {
+    /// `DeleteOptions.confirmation` (delete.go): only the one word `y`, in
+    /// either case, goes on.
+    fn confirm(&mut self, resources: &[String]) -> Result<bool> {
+        writeln!(
+            self.out,
+            "You are about to delete the following {} resource(s):",
+            resources.len()
+        )?;
+        for resource in resources {
+            writeln!(self.out, "{resource}")?;
+        }
+        write!(self.out, "Do you want to continue? (y/N): ")?;
+        self.out.flush()?;
+        let mut line = String::new();
+        // `fmt.Fscanln` into one string: a read error is a "no".
+        if self.input.read_line(&mut line).is_err() {
+            return Ok(false);
+        }
+        let mut words = line.split_whitespace();
+        Ok(words.next().is_some_and(|w| w.eq_ignore_ascii_case("y")) && words.next().is_none())
+    }
+}
+
+/// The `--raw` checks of `DeleteOptions.Validate` (delete.go).
+pub fn validate_raw(
+    raw: &str,
+    file: Option<&str>,
+    output: Option<&str>,
+    interactive: bool,
+) -> Result<()> {
+    if interactive {
+        anyhow::bail!("--interactive can not be used with --raw");
+    }
+    if file.is_some_and(|f| f.starts_with("http://") || f.starts_with("https://")) {
+        anyhow::bail!("--raw cannot read from a url");
+    }
+    if output.is_some_and(|o| !o.is_empty()) {
+        anyhow::bail!("--raw and --output are mutually exclusive");
+    }
+    crate::commands::get::raw_request_path(raw)?;
+    Ok(())
+}
+
+/// `rawhttp.RawDelete` (cmd/util/rawhttp/raw.go): the file, or stdin, is the
+/// body as it is, and the answer's bytes are copied out.
+pub async fn raw(
+    client: &ApiClient,
+    uri: &str,
+    file: Option<&str>,
+    out: &mut (dyn std::io::Write + Send),
+) -> Result<()> {
+    let body = match file {
+        None | Some("") => Vec::new(),
+        Some("-") => {
+            let mut body = Vec::new();
+            std::io::Read::read_to_end(&mut std::io::stdin(), &mut body)?;
+            body
+        }
+        Some(file) => std::fs::read(file)?,
+    };
+    let path = crate::commands::get::raw_request_path(uri)?;
+    out.write_all(&client.delete_raw(&path, body).await?)?;
+    out.flush()?;
+    Ok(())
+}
+
 /// `RunDelete` / `DeleteResult` for files, names, `--all`, `-l` and
 /// `--field-selector`.
 pub async fn run(client: &ApiClient, a: &DeleteArgs, opts: &DeleteOptions) -> Result<()> {
+    run_with_prompt(client, a, opts, None).await
+}
+
+/// [`run`], asking before anything is deleted when there is a `prompt`
+/// (`--interactive`).
+pub async fn run_with_prompt(
+    client: &ApiClient,
+    a: &DeleteArgs,
+    opts: &DeleteOptions,
+    prompt: Option<Prompt<'_>>,
+) -> Result<()> {
     validate_selectors(a)?;
     let mut opts = opts.clone();
     opts.ignore_not_found = effective_ignore_not_found(a);
@@ -636,6 +720,23 @@ pub async fn run(client: &ApiClient, a: &DeleteArgs, opts: &DeleteOptions) -> Re
     if targets.is_empty() {
         println!("No resources found");
         return Ok(());
+    }
+    if let Some(mut prompt) = prompt {
+        let resources: Vec<String> = targets
+            .iter()
+            .map(|(m, _, name)| {
+                let kind = m.kind.to_lowercase();
+                if m.group.is_empty() {
+                    format!("{kind}/{name}")
+                } else {
+                    format!("{kind}.{}/{name}", m.group)
+                }
+            })
+            .collect();
+        if !prompt.confirm(&resources)? {
+            writeln!(prompt.out, "deletion is cancelled")?;
+            return Ok(());
+        }
     }
     let mut found = 0;
     let mut deleted: Vec<(String, Option<String>)> = Vec::new();

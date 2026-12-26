@@ -32,7 +32,7 @@ use kubernetes_rs_controller_support::pod_creation::{
     MAX_NAME_GENERATION_CREATE_ATTEMPTS,
 };
 use kubernetes_rs_controller_support::pod_informer::{
-    ControllerRef, PodEventTarget, ResolvedController, SharedPodInformer,
+    found, ControllerRef, PodEventTarget, ResolvedController, SharedPodInformer,
 };
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -433,19 +433,24 @@ impl<S: Storage + 'static> PodEventTarget for JobController<S> {
         &self,
         namespace: &str,
         controller_ref: &ControllerRef,
-    ) -> Option<ResolvedController> {
+    ) -> kubernetes_rs_common::Result<Option<ResolvedController>> {
         if controller_ref.kind != "Job" {
-            return None;
+            return Ok(None);
         }
-        let job: Job = self
-            .storage
-            .get(&build_key("jobs", Some(namespace), &controller_ref.name))
-            .await
-            .ok()?;
-        (job.metadata.uid == controller_ref.uid).then(|| ResolvedController {
-            name: job.metadata.name.clone(),
-            min_ready_seconds: 0,
-        })
+        let Some(job) = found::<Job>(
+            self.storage
+                .get(&build_key("jobs", Some(namespace), &controller_ref.name))
+                .await,
+        )?
+        else {
+            return Ok(None);
+        };
+        Ok(
+            (job.metadata.uid == controller_ref.uid).then(|| ResolvedController {
+                name: job.metadata.name.clone(),
+                min_ready_seconds: 0,
+            }),
+        )
     }
 
     /// `getPodJobs` (`job_controller.go:280-297`) over `GetPodJobs` (client-go
@@ -456,17 +461,14 @@ impl<S: Storage + 'static> PodEventTarget for JobController<S> {
         &self,
         namespace: &str,
         pod_labels: &HashMap<String, String>,
-    ) -> Vec<String> {
+    ) -> kubernetes_rs_common::Result<Vec<String>> {
         if pod_labels.is_empty() {
-            return Vec::new();
+            return Ok(Vec::new());
         }
-        let Ok(jobs) = self
+        let jobs = self
             .storage
             .list::<Job>(&build_prefix("jobs", Some(namespace)))
-            .await
-        else {
-            return Vec::new();
-        };
+            .await?;
         let matching: Vec<String> = jobs
             .into_iter()
             .filter(|job| {
@@ -483,7 +485,7 @@ impl<S: Storage + 'static> PodEventTarget for JobController<S> {
                 pod_labels
             );
         }
-        matching
+        Ok(matching)
     }
 
     fn creation_observed(&self, key: &str) {
@@ -506,11 +508,17 @@ impl<S: Storage + 'static> PodEventTarget for JobController<S> {
         SYNC_JOB_BATCH_PERIOD
     }
 
-    async fn controller_finished(&self, namespace: &str, name: &str) -> bool {
-        self.storage
-            .get::<Job>(&build_key("jobs", Some(namespace), name))
-            .await
-            .is_ok_and(|job| job_is_finished(&job))
+    async fn controller_finished(
+        &self,
+        namespace: &str,
+        name: &str,
+    ) -> kubernetes_rs_common::Result<bool> {
+        let job = found(
+            self.storage
+                .get::<Job>(&build_key("jobs", Some(namespace), name))
+                .await,
+        )?;
+        Ok(job.is_some_and(|job| job_is_finished(&job)))
     }
 
     fn finalizer_removal_observed(&self, key: &str, uid: &str) {

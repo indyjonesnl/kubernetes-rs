@@ -34,7 +34,7 @@ use kubernetes_rs_controller_support::pod_creation::{
     is_namespace_terminating_rejection, slow_start_batches_capped,
 };
 use kubernetes_rs_controller_support::pod_informer::{
-    ControllerRef, PodEventTarget, ResolvedController, SharedPodInformer,
+    found, ControllerRef, PodEventTarget, ResolvedController, SharedPodInformer,
 };
 use kubernetes_rs_storage::{
     build_key, build_prefix, extract_key, EventRecorder, Storage, WorkQueue,
@@ -1996,23 +1996,28 @@ impl<S: Storage + 'static> PodEventTarget for DaemonSetController<S> {
         &self,
         namespace: &str,
         controller_ref: &ControllerRef,
-    ) -> Option<ResolvedController> {
+    ) -> kubernetes_rs_common::Result<Option<ResolvedController>> {
         if controller_ref.kind != "DaemonSet" {
-            return None;
+            return Ok(None);
         }
-        let ds: DaemonSet = self
-            .storage
-            .get(&build_key(
-                "daemonsets",
-                Some(namespace),
-                &controller_ref.name,
-            ))
-            .await
-            .ok()?;
-        (ds.metadata.uid == controller_ref.uid).then(|| ResolvedController {
-            name: ds.metadata.name.clone(),
-            min_ready_seconds: ds.spec.min_ready_seconds.unwrap_or(0),
-        })
+        let Some(ds) = found::<DaemonSet>(
+            self.storage
+                .get(&build_key(
+                    "daemonsets",
+                    Some(namespace),
+                    &controller_ref.name,
+                ))
+                .await,
+        )?
+        else {
+            return Ok(None);
+        };
+        Ok(
+            (ds.metadata.uid == controller_ref.uid).then(|| ResolvedController {
+                name: ds.metadata.name.clone(),
+                min_ready_seconds: ds.spec.min_ready_seconds.unwrap_or(0),
+            }),
+        )
     }
 
     /// `GetPodDaemonSets`: a pod without labels matches none; an invalid
@@ -2021,18 +2026,16 @@ impl<S: Storage + 'static> PodEventTarget for DaemonSetController<S> {
         &self,
         namespace: &str,
         pod_labels: &HashMap<String, String>,
-    ) -> Vec<String> {
+    ) -> kubernetes_rs_common::Result<Vec<String>> {
         if pod_labels.is_empty() {
-            return Vec::new();
+            return Ok(Vec::new());
         }
-        let Ok(sets) = self
+        let sets = self
             .storage
             .list::<DaemonSet>(&build_prefix("daemonsets", Some(namespace)))
-            .await
-        else {
-            return Vec::new();
-        };
-        sets.into_iter()
+            .await?;
+        Ok(sets
+            .into_iter()
             .filter(|ds| {
                 matches!(
                     label_selector_as_selector(ds.spec.selector.as_ref()),
@@ -2040,7 +2043,7 @@ impl<S: Storage + 'static> PodEventTarget for DaemonSetController<S> {
                 )
             })
             .map(|ds| ds.metadata.name)
-            .collect()
+            .collect())
     }
 
     /// `dsc.expectations.CreationObserved(dsKey)` (:551) for the plain count.

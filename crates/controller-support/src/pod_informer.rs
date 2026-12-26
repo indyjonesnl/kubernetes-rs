@@ -33,12 +33,12 @@ use kubernetes_rs_common::resources::Pod;
 use kubernetes_rs_common::types::Phase;
 use kubernetes_rs_storage::{build_prefix, Storage, WatchEvent, WorkQueue};
 use std::collections::hash_map::DefaultHasher;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::future::Future;
 use std::hash::{Hash, Hasher};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 use tracing::{error, warn};
 
@@ -483,7 +483,29 @@ pub struct ResolvedController {
     pub min_ready_seconds: i32,
 }
 
+/// A handler's read of a controller: `None` when it does not exist, the error
+/// when the read itself failed.
+pub fn found<T>(read: kubernetes_rs_common::Result<T>) -> kubernetes_rs_common::Result<Option<T>> {
+    match read {
+        Ok(object) => Ok(Some(object)),
+        Err(kubernetes_rs_common::Error::NotFound(_)) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// The backoff between tries of effects whose read failed: from 5ms, doubling
+/// (`DefaultTypedControllerRateLimiter`), up to the reflector's 30s cap
+/// (`NewReflectorWithOptions`, client-go tools/cache/reflector.go:282). There
+/// is no retry limit: the cache has already recorded the event, so nothing
+/// would report a dropped one again.
+const READ_RETRY_BASE_DELAY: Duration = Duration::from_millis(5);
+const READ_RETRY_MAX_DELAY: Duration = Duration::from_secs(30);
+
 /// The controller-specific half of the pod event handlers.
+///
+/// Upstream's handlers read the informers' indexers, which cannot fail. Ours
+/// read storage, so a failed read is returned as an error and the effect is
+/// tried again (kubernetes-rs only; see [`apply_pod_observation`]).
 pub trait PodEventTarget: Sync {
     /// The work-queue key prefix: `replicasets` or `replicationcontrollers`.
     fn queue_prefix(&self) -> &'static str;
@@ -495,7 +517,7 @@ pub trait PodEventTarget: Sync {
         &self,
         namespace: &str,
         controller_ref: &ControllerRef,
-    ) -> impl Future<Output = Option<ResolvedController>> + Send;
+    ) -> impl Future<Output = kubernetes_rs_common::Result<Option<ResolvedController>>> + Send;
 
     /// `getPodReplicaSets` (replica_set.go:289-300): the names of the
     /// controllers in `namespace` that could adopt a pod with these labels.
@@ -503,7 +525,7 @@ pub trait PodEventTarget: Sync {
         &self,
         namespace: &str,
         pod_labels: &HashMap<String, String>,
-    ) -> impl Future<Output = Vec<String>> + Send;
+    ) -> impl Future<Output = kubernetes_rs_common::Result<Vec<String>>> + Send;
 
     /// `expectations.CreationObserved(key)`.
     fn creation_observed(&self, key: &str);
@@ -539,8 +561,8 @@ pub trait PodEventTarget: Sync {
         &self,
         _namespace: &str,
         _name: &str,
-    ) -> impl Future<Output = bool> + Send {
-        async { false }
+    ) -> impl Future<Output = kubernetes_rs_common::Result<bool>> + Send {
+        async { Ok(false) }
     }
 
     /// `jm.finalizerExpectations.finalizerRemovalObserved(logger, key, uid)`
@@ -559,16 +581,15 @@ pub trait PodEventTarget: Sync {
     fn finished_tracked_pod(&self, _added: bool) {}
 }
 
-/// Run the effects of one observation against `target`.
+/// Run the effects of one observation against `target`. Returns the effects
+/// not performed because a read failed, for the caller to try again.
 pub async fn apply_pod_observation<T: PodEventTarget>(
     target: &T,
     queue: &WorkQueue,
     observation: &PodObservation,
-) {
+) -> Option<PodObservation> {
     let pod_key = observation.pod_key.as_str();
-    let Some((namespace, pod_name)) = pod_key.split_once('/') else {
-        return;
-    };
+    let (namespace, pod_name) = pod_key.split_once('/')?;
     let enqueue = |name: &str| format!("{}/{namespace}/{name}", target.queue_prefix());
     let delay = target.enqueue_delay();
     // `enqueueRS` / `enqueueSyncJobBatched`: now, or after the target's batch
@@ -580,99 +601,115 @@ pub async fn apply_pod_observation<T: PodEventTarget>(
             queue.add_after(name, delay).await;
         }
     };
+    let mut failed = Vec::new();
     for effect in &observation.effects {
-        match effect {
-            PodEffect::ObserveCreation(controller_ref) => {
-                if let Some(ResolvedController { name, .. }) = target
-                    .resolve_controller_ref(namespace, controller_ref)
-                    .await
-                {
-                    target.creation_observed_of(&format!("{namespace}/{name}"), pod_key);
+        // Every read of an effect comes before what it records, so a failed
+        // one leaves nothing half done.
+        let performed: kubernetes_rs_common::Result<()> = async {
+            match effect {
+                PodEffect::ObserveCreation(controller_ref) => {
+                    if let Some(ResolvedController { name, .. }) = target
+                        .resolve_controller_ref(namespace, controller_ref)
+                        .await?
+                    {
+                        target.creation_observed_of(&format!("{namespace}/{name}"), pod_key);
+                        add(enqueue(&name)).await;
+                    }
+                }
+                PodEffect::ObserveDeletion(controller_ref) => {
+                    if let Some(ResolvedController { name, .. }) = target
+                        .resolve_controller_ref(namespace, controller_ref)
+                        .await?
+                    {
+                        target.deletion_observed(&format!("{namespace}/{name}"), pod_key);
+                        add(enqueue(&name)).await;
+                    }
+                }
+                PodEffect::Enqueue(controller_ref) => {
+                    if let Some(ResolvedController { name, .. }) = target
+                        .resolve_controller_ref(namespace, controller_ref)
+                        .await?
+                    {
+                        add(enqueue(&name)).await;
+                    }
+                }
+                PodEffect::EnqueueAfterMinReady(controller_ref) => {
+                    if let Some(ResolvedController {
+                        name,
+                        min_ready_seconds,
+                    }) = target
+                        .resolve_controller_ref(namespace, controller_ref)
+                        .await?
+                    {
+                        if min_ready_seconds > 0 {
+                            queue
+                                .add_after(
+                                    enqueue(&name),
+                                    target.min_ready_requeue_delay(min_ready_seconds),
+                                )
+                                .await;
+                        }
+                    }
+                }
+                PodEffect::ObserveTrackedDeletion {
+                    controller,
+                    uid,
+                    has_finalizer,
+                    final_delete,
+                } => {
+                    // `deletePod` (job_controller.go:434-488).
+                    let resolved = target.resolve_controller_ref(namespace, controller).await?;
+                    let finished = match &resolved {
+                        Some(ResolvedController { name, .. }) => {
+                            target.controller_finished(namespace, name).await?
+                        }
+                        None => false,
+                    };
+                    let Some(ResolvedController { name, .. }) = resolved.filter(|_| !finished)
+                    else {
+                        // "syncJob will not remove this finalizer."
+                        if *has_finalizer {
+                            target.orphan_pod(namespace, pod_name).await;
+                        }
+                        return Ok(());
+                    };
+                    let job_key = format!("{namespace}/{name}");
+                    target.deletion_observed(&job_key, pod_key);
+                    // "Consider the finalizer removed if this is the final delete.
+                    // Otherwise, it's an update for the deletion timestamp, then
+                    // check finalizer."
+                    if *final_delete || !*has_finalizer {
+                        target.finalizer_removal_observed(&job_key, uid);
+                    }
                     add(enqueue(&name)).await;
                 }
-            }
-            PodEffect::ObserveDeletion(controller_ref) => {
-                if let Some(ResolvedController { name, .. }) = target
-                    .resolve_controller_ref(namespace, controller_ref)
-                    .await
-                {
-                    target.deletion_observed(&format!("{namespace}/{name}"), pod_key);
-                    add(enqueue(&name)).await;
+                PodEffect::ObserveFinalizerRemoval { controller, uid } => {
+                    if let Some(ResolvedController { name, .. }) =
+                        target.resolve_controller_ref(namespace, controller).await?
+                    {
+                        target.finalizer_removal_observed(&format!("{namespace}/{name}"), uid);
+                    }
                 }
-            }
-            PodEffect::Enqueue(controller_ref) => {
-                if let Some(ResolvedController { name, .. }) = target
-                    .resolve_controller_ref(namespace, controller_ref)
-                    .await
-                {
-                    add(enqueue(&name)).await;
-                }
-            }
-            PodEffect::EnqueueAfterMinReady(controller_ref) => {
-                if let Some(ResolvedController {
-                    name,
-                    min_ready_seconds,
-                }) = target
-                    .resolve_controller_ref(namespace, controller_ref)
-                    .await
-                {
-                    if min_ready_seconds > 0 {
-                        queue
-                            .add_after(
-                                enqueue(&name),
-                                target.min_ready_requeue_delay(min_ready_seconds),
-                            )
-                            .await;
+                PodEffect::ReleaseOrphan => target.orphan_pod(namespace, pod_name).await,
+                PodEffect::FinishedTrackedPod { added } => target.finished_tracked_pod(*added),
+                PodEffect::EnqueueMatching(labels) => {
+                    for name in target.pod_controllers(namespace, labels).await? {
+                        add(enqueue(&name)).await;
                     }
                 }
             }
-            PodEffect::ObserveTrackedDeletion {
-                controller,
-                uid,
-                has_finalizer,
-                final_delete,
-            } => {
-                // `deletePod` (job_controller.go:434-488).
-                let resolved = target.resolve_controller_ref(namespace, controller).await;
-                let finished = match &resolved {
-                    Some(ResolvedController { name, .. }) => {
-                        target.controller_finished(namespace, name).await
-                    }
-                    None => false,
-                };
-                let Some(ResolvedController { name, .. }) = resolved.filter(|_| !finished) else {
-                    // "syncJob will not remove this finalizer."
-                    if *has_finalizer {
-                        target.orphan_pod(namespace, pod_name).await;
-                    }
-                    continue;
-                };
-                let job_key = format!("{namespace}/{name}");
-                target.deletion_observed(&job_key, pod_key);
-                // "Consider the finalizer removed if this is the final delete.
-                // Otherwise, it's an update for the deletion timestamp, then
-                // check finalizer."
-                if *final_delete || !*has_finalizer {
-                    target.finalizer_removal_observed(&job_key, uid);
-                }
-                add(enqueue(&name)).await;
-            }
-            PodEffect::ObserveFinalizerRemoval { controller, uid } => {
-                if let Some(ResolvedController { name, .. }) =
-                    target.resolve_controller_ref(namespace, controller).await
-                {
-                    target.finalizer_removal_observed(&format!("{namespace}/{name}"), uid);
-                }
-            }
-            PodEffect::ReleaseOrphan => target.orphan_pod(namespace, pod_name).await,
-            PodEffect::FinishedTrackedPod { added } => target.finished_tracked_pod(*added),
-            PodEffect::EnqueueMatching(labels) => {
-                for name in target.pod_controllers(namespace, labels).await {
-                    add(enqueue(&name)).await;
-                }
-            }
+            Ok(())
+        }
+        .await;
+        if let Err(e) = performed {
+            warn!("Error handling an event of pod {pod_key}: {e}");
+            failed.push(effect.clone());
         }
     }
+    (!failed.is_empty()).then(|| PodObservation {
+        pod_key: observation.pod_key.clone(),
+        effects: failed,
+    })
 }
 
 /// One registered `ResourceEventHandler`: a [`PodEventTarget`] and the queue
@@ -685,9 +722,14 @@ trait PodObservationHandler: Send + Sync {
     ) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>>;
 }
 
+/// Per pod, the observations one handler has not performed yet, oldest first.
+/// An entry exists exactly while [`drain_backlog`] runs for that pod.
+type Backlog = Arc<Mutex<HashMap<String, VecDeque<PodObservation>>>>;
+
 struct RegisteredTarget<T> {
     target: Arc<T>,
     queue: WorkQueue,
+    backlog: Backlog,
 }
 
 impl<T: PodEventTarget + Send + Sync + 'static> PodObservationHandler for RegisteredTarget<T> {
@@ -695,11 +737,90 @@ impl<T: PodEventTarget + Send + Sync + 'static> PodObservationHandler for Regist
         &'a self,
         observation: &'a PodObservation,
     ) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>> {
-        Box::pin(apply_pod_observation(
-            &*self.target,
-            &self.queue,
-            observation,
-        ))
+        Box::pin(async move {
+            // A pod's notifications reach a listener one at a time, in order
+            // (`processorListener.run`, shared_informer.go:1052-1086): behind
+            // an unperformed one, a newer one waits.
+            if let Some(pending) = self.backlog.lock().unwrap().get_mut(&observation.pod_key) {
+                // A repeat of the last waiting observation adds nothing.
+                // The head does not count: it may be half performed.
+                if pending.len() < 2 || pending.back() != Some(observation) {
+                    pending.push_back(observation.clone());
+                }
+                return;
+            }
+            // Calls of `handle` are serialized by `block_deltas`, so no other
+            // one can add this pod's entry while the effects are applied.
+            let Some(failed) = apply_pod_observation(&*self.target, &self.queue, observation).await
+            else {
+                return;
+            };
+            let pod_key = failed.pod_key.clone();
+            self.backlog
+                .lock()
+                .unwrap()
+                .insert(pod_key.clone(), VecDeque::from([failed]));
+            // Off the informer's delivery, so other pods and handlers go on.
+            tokio::spawn(drain_backlog(
+                Arc::clone(&self.target),
+                self.queue.clone(),
+                Arc::downgrade(&self.backlog),
+                pod_key,
+            ));
+        })
+    }
+}
+
+/// Perform one pod's backlog in order: the head, whose first try failed, is
+/// tried again until it is performed, then the observations that arrived
+/// behind it. Ends with the handler's registration.
+async fn drain_backlog<T: PodEventTarget + Send>(
+    target: Arc<T>,
+    queue: WorkQueue,
+    backlog: Weak<Mutex<HashMap<String, VecDeque<PodObservation>>>>,
+    pod_key: String,
+) {
+    let mut delay = READ_RETRY_BASE_DELAY;
+    let mut head_failed = true;
+    loop {
+        if head_failed {
+            tokio::time::sleep(delay).await;
+            delay = (delay * 2).min(READ_RETRY_MAX_DELAY);
+        }
+        let head = {
+            let Some(backlog) = backlog.upgrade() else {
+                return;
+            };
+            let mut backlog = backlog.lock().unwrap();
+            let head = backlog.get(&pod_key).and_then(|p| p.front().cloned());
+            if head.is_none() {
+                backlog.remove(&pod_key);
+            }
+            head
+        };
+        let Some(head) = head else {
+            return;
+        };
+        let failed = apply_pod_observation(&*target, &queue, &head).await;
+        head_failed = failed.is_some();
+        let Some(backlog) = backlog.upgrade() else {
+            return;
+        };
+        let mut backlog = backlog.lock().unwrap();
+        let Some(pending) = backlog.get_mut(&pod_key) else {
+            return;
+        };
+        match failed {
+            Some(failed) => {
+                if let Some(head) = pending.front_mut() {
+                    *head = failed;
+                }
+            }
+            None => {
+                pending.pop_front();
+                delay = READ_RETRY_BASE_DELAY;
+            }
+        }
     }
 }
 
@@ -756,7 +877,11 @@ impl<S: Storage + 'static> SharedPodInformer<S> {
         target: Arc<T>,
         queue: WorkQueue,
     ) {
-        let handler: Arc<dyn PodObservationHandler> = Arc::new(RegisteredTarget { target, queue });
+        let handler: Arc<dyn PodObservationHandler> = Arc::new(RegisteredTarget {
+            target,
+            queue,
+            backlog: Backlog::default(),
+        });
         // shared_informer.go:698-699: `s.blockDeltas.Lock()` across
         // addListener and the replay, so no delta is distributed in between.
         let _block = self.block_deltas.lock().await;
@@ -785,15 +910,20 @@ impl<S: Storage + 'static> SharedPodInformer<S> {
     }
 
     /// The reflector's list (`DeltaFIFO.Replace`) delivered to every handler.
-    pub async fn relist(&self) {
+    /// `false` when the list failed.
+    pub async fn relist(&self) -> bool {
         match self.storage.list::<Pod>(&build_prefix("pods", None)).await {
             Ok(pods) => {
                 let _block = self.block_deltas.lock().await;
                 for observation in self.cache.replace(&pods) {
                     self.distribute(&observation).await;
                 }
+                true
             }
-            Err(e) => error!("Failed to list pods for the informer re-list: {}", e),
+            Err(e) => {
+                error!("Failed to list pods for the informer re-list: {}", e);
+                false
+            }
         }
     }
 
@@ -823,7 +953,12 @@ impl<S: Storage + 'static> SharedPodInformer<S> {
             // The reflector's list: with the watch established first, nothing
             // that happens from here on is missed, and the pods created or
             // deleted while the previous watch was down are observed now.
-            self.relist().await;
+            // A failed list is retried before anything is watched
+            // (`Reflector.ListAndWatchWithContext`, reflector.go:439-444).
+            if !self.relist().await {
+                tokio::time::sleep(self.interval).await;
+                continue;
+            }
             loop {
                 match watch.next().await {
                     Some(Ok(event)) => self.on_event(&event).await,

@@ -19,8 +19,8 @@ use kubernetes_rs_controller_support::pod_creation::{
     MAX_NAME_GENERATION_CREATE_ATTEMPTS, SLOW_START_INITIAL_BATCH_SIZE,
 };
 use kubernetes_rs_controller_support::pod_informer::{
-    apply_pod_observation, ControllerRef, PodEventTarget, PodObservation, ResolvedController,
-    SharedPodInformer,
+    apply_pod_observation, found, ControllerRef, PodEventTarget, PodObservation,
+    ResolvedController, SharedPodInformer,
 };
 use kubernetes_rs_storage::WatchEvent;
 use kubernetes_rs_storage::{build_key, build_prefix, extract_key, Storage, WorkQueue};
@@ -1011,25 +1011,30 @@ impl<S: Storage + 'static> PodEventTarget for ReplicaSetController<S> {
         &self,
         namespace: &str,
         controller_ref: &ControllerRef,
-    ) -> Option<ResolvedController> {
+    ) -> kubernetes_rs_common::Result<Option<ResolvedController>> {
         if controller_ref.kind != "ReplicaSet" {
-            return None;
+            return Ok(None);
         }
-        let rs: ReplicaSet = self
-            .storage
-            .get(&build_key(
-                "replicasets",
-                Some(namespace),
-                &controller_ref.name,
-            ))
-            .await
-            .ok()?;
+        let Some(rs) = found::<ReplicaSet>(
+            self.storage
+                .get(&build_key(
+                    "replicasets",
+                    Some(namespace),
+                    &controller_ref.name,
+                ))
+                .await,
+        )?
+        else {
+            return Ok(None);
+        };
         // "The controller we found with this Name is not the same one that
         // the ControllerRef points to."
-        (rs.metadata.uid == controller_ref.uid).then(|| ResolvedController {
-            name: rs.metadata.name.clone(),
-            min_ready_seconds: rs.spec.min_ready_seconds.unwrap_or(0),
-        })
+        Ok(
+            (rs.metadata.uid == controller_ref.uid).then(|| ResolvedController {
+                name: rs.metadata.name.clone(),
+                min_ready_seconds: rs.spec.min_ready_seconds.unwrap_or(0),
+            }),
+        )
     }
 
     /// `ReplicaSetLister.GetPodReplicaSets` (client-go
@@ -1041,18 +1046,15 @@ impl<S: Storage + 'static> PodEventTarget for ReplicaSetController<S> {
         &self,
         namespace: &str,
         pod_labels: &HashMap<String, String>,
-    ) -> Vec<String> {
+    ) -> kubernetes_rs_common::Result<Vec<String>> {
         if pod_labels.is_empty() {
-            return Vec::new();
+            return Ok(Vec::new());
         }
-        let Ok(replicasets) = self
+        let replicasets = self
             .storage
             .list::<ReplicaSet>(&build_prefix("replicasets", Some(namespace)))
-            .await
-        else {
-            return Vec::new();
-        };
-        replicasets
+            .await?;
+        Ok(replicasets
             .into_iter()
             .filter(|rs| {
                 matches!(
@@ -1061,7 +1063,7 @@ impl<S: Storage + 'static> PodEventTarget for ReplicaSetController<S> {
                 )
             })
             .map(|rs| rs.metadata.name)
-            .collect()
+            .collect())
     }
 
     fn creation_observed(&self, key: &str) {

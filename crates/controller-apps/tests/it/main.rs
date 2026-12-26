@@ -14,6 +14,7 @@ mod deployment_rollback;
 mod deployment_sync;
 mod deployment_util;
 mod pod_control;
+mod pod_handler_reads;
 mod replicaset;
 mod replicationcontroller;
 mod replicationcontroller_claim;

@@ -78,7 +78,7 @@ const OPTIONAL_FIELD_FN: &str = "__optionalField";
 /// The reserved value of an absent optional struct field.
 const OMIT_FIELD: &str = "\u{1}omitField";
 /// Guard replacing the `_?._` optional-select operator ([`opt_select`]).
-const OPT_SELECT_FN: &str = "__optSelect";
+pub(crate) const OPT_SELECT_FN: &str = "__optSelect";
 /// `jsonpatch.escapeKey` (apiserver `pkg/cel/library/jsonpatch.go:57-62`).
 /// The interpreter parses `jsonpatch.escapeKey(x)` as a member call on the
 /// identifier `jsonpatch`; [`rewrite`] turns it into a global call of this

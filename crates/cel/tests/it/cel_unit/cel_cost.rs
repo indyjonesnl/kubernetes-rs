@@ -477,4 +477,140 @@ mod tests {
             assert_eq!(got, want, "{expr}");
         }
     }
+
+    /// Actual costs recorded from cel-go v0.26.0 in the release-1.35
+    /// `StoredExpressions` environment (`cel.EvalOptions(cel.OptTrackCost)`).
+    /// `.?f` and `[?k]` are qualifiers of the operand's attribute
+    /// (interpreter/planner.go:257-258 `planCallIndex`), observed only when the
+    /// member is present (interpreter/interpretable.go `QualifyIfPresent`); an
+    /// absent optional ends the attribute before later qualifiers and their
+    /// keys (interpreter/attributes.go `applyQualifiers`).
+    #[test]
+    fn optional_qualifier_costs() {
+        let mut c = CELContext::new();
+        c.add_json_variable("m", &json!({"a": 1, "n": {"b": 2}, "l": [1, 2]}))
+            .unwrap();
+        c.add_json_variable("k", &json!("zz")).unwrap();
+        c.add_json_variable("o", &json!({})).unwrap();
+        let mut wrong = vec![];
+        for (expr, want) in [
+            (r#"dyn({"a":1}).?a"#, 2),
+            (r#"dyn({"a":1}).?b"#, 1),
+            (r#"dyn({"a":1}).?a.hasValue()"#, 3),
+            (r#"dyn({"a":1}).a"#, 2),
+            (r#"m.a"#, 2),
+            (r#"m.?a"#, 2),
+            (r#"m.?z"#, 1),
+            (r#"m.?z.hasValue()"#, 2),
+            (r#"m.?n.b"#, 3),
+            (r#"m.?n.?b"#, 3),
+            (r#"m.?n.z"#, 2),
+            (r#"m.?z.b"#, 1),
+            (r#"m.?z.b.c"#, 1),
+            (r#"m.?n.b.hasValue()"#, 4),
+            (r#"m.n.?b"#, 3),
+            (r#"m.n.?z"#, 2),
+            (r#"m.z.?b"#, 2),
+            (r#"m[?"a"]"#, 2),
+            (r#"m[?"z"]"#, 1),
+            (r#"m[?"n"].b"#, 3),
+            (r#"m[?"z"].b"#, 1),
+            (r#"m[?"n"]["b"]"#, 3),
+            (r#"m[?"z"]["b"]"#, 1),
+            (r#"m.?n["b"]"#, 3),
+            (r#"m.?z["b"]"#, 1),
+            (r#"m.l[?0]"#, 3),
+            (r#"m.l[?5]"#, 2),
+            (r#"m[?k]"#, 1),
+            (r#"m[?m.n.b]"#, 3),
+            (r#"m[?"z" + ""]"#, 2),
+            (r#"m[?"" + "a"]"#, 3),
+            (r#"m.?a.orValue(2)"#, 2),
+            (r#"m.?z.orValue(2)"#, 1),
+            (r#"m.?z.or(m.?a)"#, 3),
+            (r#"has(m.?n.b)"#, 2),
+            (r#"has(m.?z.b)"#, 0),
+            (r#"has(m.?n.z)"#, 1),
+            (r#"has(m.n.b)"#, 2),
+            (r#"has(o.a)"#, 1),
+            (r#"optional.of(m).a"#, 4),
+            (r#"optional.of(m).z"#, 3),
+            (r#"optional.of(m).n.b"#, 5),
+            (r#"optional.none().a"#, 2),
+            (r#"optional.none().?a"#, 2),
+            (r#"optional.none()[?0]"#, 2),
+            (r#"m.?z.optMap(x, x)"#, 3),
+            (r#"m.?a.optMap(x, x)"#, 8),
+            (r#"(true ? m.?a : m.?z)"#, 1),
+            (r#"(false ? m.?a : m.?z)"#, 0),
+            (r#"[?m.?a, ?m.?z]"#, 13),
+            (r#"{?"q": m.?z}"#, 31),
+            (r#"dyn(1).?a"#, 1),
+            (r#"m.?a.b"#, 2),
+            (r#"m.?a.orValue(m.n.b)"#, 2),
+            (r#"m.?z.orValue(m.n.b)"#, 4),
+            (r#"m.?a.or(m.n.?b)"#, 2),
+            (r#"m.?z.or(m.n.?b)"#, 4),
+            (r#"m.?a.value()"#, 3),
+            (r#"m.?z.value()"#, 2),
+            (r#"m[?m.a == 1 ? "a" : "z"]"#, 5),
+            (r#"m[?dyn(k)]"#, 3),
+            (r#"m.l[?m.a]"#, 4),
+            (r#"m.l[?m.n.b + 5]"#, 6),
+            (r#"m.?z[m.a]"#, 1),
+            (r#"m.?z[?k]"#, 1),
+            (r#"m.?n[?k]"#, 2),
+            (r#"m.?n[m.?a.value()]"#, 5),
+            (r#"dyn(m).?n.b"#, 5),
+            (r#"dyn(m).?z.b"#, 3),
+            (r#"m.?l[0]"#, 3),
+            (r#"m.?l[?9]"#, 2),
+            (r#"(true ? m : m).?a"#, 1),
+            (r#"(true ? m.?n : m.?z).b"#, 2),
+            (r#"[1].all(x, m.?a.hasValue())"#, 7),
+            (r#"[1].all(x, m.?z.hasValue())"#, 6),
+            (r#"has(dyn(m).?z.b)"#, 2),
+            (r#"has(dyn(m).?n.b)"#, 4),
+            (r#"optional.of(m).?z"#, 3),
+            (r#"optional.of(m).?a"#, 4),
+            (r#"optional.of(m)["a"]"#, 4),
+            (r#"optional.of(m)["z"]"#, 3),
+            (r#"{"p": m}.p.?z"#, 33),
+            (r#"{"p": m}["p"].?a"#, 34),
+            (r#"m.?a == m.?z"#, 4),
+            (r#"m.?a.optFlatMap(x, m.?z)"#, 4),
+            (r#"m[?"n"].optMap(v, v.b)"#, 9),
+            (r#"m.?z[m.n.b + 5]"#, 1),
+            (r#"m.?z[dyn(k)]"#, 1),
+            (r#"m.?z[1/0]"#, 1),
+            (r#"optional.none()[m.a]"#, 2),
+            (r#"m.z[m.a]"#, 2),
+            (r#"(true ? m : m).a"#, 1),
+            (r#"(true ? m : m)["a"]"#, 1),
+            (r#"(true ? m.n : m).b"#, 2),
+            (r#"(true ? dyn(m) : m).a"#, 3),
+            (r#"(true ? dyn(m) : m).?a"#, 3),
+            (r#"(true ? {"a":1} : m).a"#, 1),
+            (r#"has((true ? m : m).a)"#, 0),
+            (r#"[1].all(x, true ? m.?a.hasValue() : false)"#, 7),
+            (r#"m.?z.orValue(m.z)"#, 3),
+            (r#"m.?z[0].b"#, 1),
+            (r#"m.?z.or(m.?n).b"#, 5),
+            (r#"m.?z.orValue(m.n).b"#, 5),
+            (r#"m.?a.orValue(m.?z.value())"#, 2),
+            (r#"m.?z.or(m.?z).orValue(m.a)"#, 4),
+            (r#"(true ? (true ? m : m) : m).a"#, 1),
+            (r#"(true ? m : m)[(true ? "a" : "l")]"#, 1),
+            (r#"m[true ? "a" : "l"]"#, 2),
+            (r#"m.n[?(true ? "b" : "l")]"#, 3),
+            (r#"(m.a == 1 ? m.?n : m.?z).?b"#, 5),
+            (r#"{"a": m}.?a.n.?b"#, 35),
+        ] {
+            let (_, got) = CELEvaluator::new().evaluate_with_cost(expr, &c, CostOptions::default());
+            if got != want {
+                wrong.push(format!("{expr}: got {got}, cel-go {want}"));
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
 }

@@ -309,3 +309,19 @@ fn tolerated_core_404s_are_cached() {
     assert!(server.names(&["--cached"]).is_empty());
     assert_eq!(requests.load(Ordering::SeqCst), asked);
 }
+
+/// `--namespaced` is a `BoolVar`, and `Complete` refuses arguments
+/// (cmd/apiresources/apiresources.go).
+#[test]
+fn namespaced_is_a_bool_flag_and_arguments_are_refused() {
+    let s = spawn();
+    assert_eq!(s.names(&["--namespaced"]), s.names(&["--namespaced=true"]));
+    assert!(!s.names(&["--namespaced"]).is_empty());
+    assert!(s.names(&["--namespaced=false"]).is_empty());
+    let (ok, out, err) = s.run(&["--namespaced", "false"]);
+    assert!(!ok, "{out}");
+    assert_eq!(
+        err,
+        "error: unexpected arguments: [false]\nSee 'kubectl api-resources -h' for help and examples\n"
+    );
+}

@@ -226,6 +226,7 @@ fn event_summary(ev: &AuditEvent) -> AuditEvent {
         kind: ev.kind.clone(),
         level: ev.level.clone(),
         impersonated_user: ev.impersonated_user.clone(),
+        authentication_metadata: ev.authentication_metadata.clone(),
         audit_id: ev.audit_id.clone(),
         stage: ev.stage.clone(),
         request_uri: ev.request_uri.clone(),

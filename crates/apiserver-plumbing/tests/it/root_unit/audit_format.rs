@@ -23,6 +23,7 @@ fn event() -> AuditEvent {
         kind: "Event".into(),
         level: AuditLevel::Metadata,
         impersonated_user: None,
+        authentication_metadata: None,
         audit_id: "abc".into(),
         stage: AuditStage::ResponseComplete,
         request_uri: "/api/v1/pods".into(),

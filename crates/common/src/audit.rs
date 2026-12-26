@@ -32,6 +32,9 @@ pub struct AuditEvent {
     /// `LogImpersonatedUser` (the `user` field is then the real caller).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub impersonated_user: Option<UserInfo>,
+    /// How the request was authenticated (audit/v1 types.go).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authentication_metadata: Option<AuthenticationMetadata>,
     /// Unique ID for this audit event
     pub audit_id: String,
     /// Stage of the request (RequestReceived, ResponseStarted, ResponseComplete, Panic)
@@ -112,6 +115,15 @@ pub struct UserInfo {
     pub groups: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub extra: Option<std::collections::HashMap<String, Vec<String>>>,
+}
+
+/// `audit.AuthenticationMetadata`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuthenticationMetadata {
+    /// The verb that allowed a constrained impersonation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub impersonation_constraint: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -392,6 +404,7 @@ impl AuditLogger {
             response_object: None,
             request_object: None,
             impersonated_user: None,
+            authentication_metadata: None,
             request_received_timestamp: now,
             stage_timestamp: now,
             annotations: None,
@@ -442,6 +455,7 @@ impl AuditLogger {
             response_object: None,
             request_object: None,
             impersonated_user: None,
+            authentication_metadata: None,
             request_received_timestamp: now, // Should be the original timestamp
             stage_timestamp: now,
             annotations: None,

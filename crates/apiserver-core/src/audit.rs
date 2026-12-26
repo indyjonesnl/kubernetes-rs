@@ -26,7 +26,8 @@ use axum::{
 use chrono::Utc;
 use futures::FutureExt;
 use kubernetes_rs_common::audit::{
-    AuditBackend, AuditEvent, AuditLevel, AuditStage, ObjectReference, ResponseStatus, UserInfo,
+    AuditBackend, AuditEvent, AuditLevel, AuditStage, AuthenticationMetadata, ObjectReference,
+    ResponseStatus, UserInfo,
 };
 use serde::Deserialize;
 use std::panic::AssertUnwindSafe;
@@ -810,9 +811,9 @@ impl AuditContext {
     }
 
     /// `AuditContext.LogImpersonatedUser` (context.go:135-156): below Metadata
-    /// nothing is recorded. The constraint half (`AuthenticationMetadata`)
-    /// belongs to constrained impersonation, which is not ported.
-    fn log_impersonated_user(&self, user: &UserInfo) {
+    /// nothing is recorded. `constraint` is set by constrained impersonation
+    /// only.
+    fn log_impersonated_user(&self, user: &UserInfo, constraint: Option<String>) {
         let Ok(mut g) = self.inner.lock() else {
             return;
         };
@@ -826,6 +827,11 @@ impl AuditContext {
             u.extra = None;
         }
         g.event.impersonated_user = Some(u);
+        if constraint.is_some() {
+            g.event.authentication_metadata = Some(AuthenticationMetadata {
+                impersonation_constraint: constraint,
+            });
+        }
     }
 
     /// `GetEventLevel`.
@@ -1072,6 +1078,7 @@ fn new_audit_context(
         response_object: None,
         request_object: None,
         impersonated_user: None,
+        authentication_metadata: None,
         request_received_timestamp: received,
         stage_timestamp: received,
         annotations: None,
@@ -1144,7 +1151,11 @@ pub async fn with_audit(cfg: Arc<AuditConfig>, req: Request, next: Next) -> Resp
     // filter runs after RequestReceived is emitted, so only the later stages
     // carry it.
     if let Some((_, effective)) = &impersonated {
-        ac.log_impersonated_user(&UserInfo {
+        let constraint = req
+            .extensions()
+            .get::<kubernetes_rs_middleware::impersonation::ImpersonationConstraint>()
+            .map(|c| c.0.clone());
+        let impersonated_user = UserInfo {
             username: effective.username.clone(),
             uid: effective.uid.clone(),
             groups: effective.groups.clone(),
@@ -1153,7 +1164,8 @@ pub async fn with_audit(cfg: Arc<AuditConfig>, req: Request, next: Next) -> Resp
             } else {
                 Some(effective.extra.clone())
             },
-        });
+        };
+        ac.log_impersonated_user(&impersonated_user, constraint);
     }
 
     let long_running = attrs.verb == "watch" || attrs.verb == "proxy";

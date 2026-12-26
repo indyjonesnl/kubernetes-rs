@@ -20,4 +20,5 @@ mod flow_control_integrator;
 mod flow_control_metrics;
 mod flow_control_queueset;
 mod post_start_hooks;
+mod request_info_impersonation;
 mod watch_cache;

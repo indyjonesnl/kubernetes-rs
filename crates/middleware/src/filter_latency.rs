@@ -97,15 +97,16 @@ pub fn track_failed(req: &Request) {
     }
 }
 
-/// Finish the `impersonation` filter (`TrackStarted(handler, "impersonation")`
-/// ... `TrackCompleted`, server/config.go:1043-1048). Impersonation runs inside
+/// Finish the `impersonation` filter (`TrackStarted(handler, name)` ...
+/// `TrackCompleted`, server/config.go:1034-1040), `name` being
+/// `impersonation` or `constrainedimpersonation`. Impersonation runs inside
 /// the authentication middleware here rather than as its own layer, so its
-/// duration since `started` is recorded under `impersonation` and taken out of
-/// the enclosing filter's record (`authentication`), which upstream ends before
+/// duration since `started` is recorded under `name` and taken out of the
+/// enclosing filter's record (`authentication`), which upstream ends before
 /// impersonation begins.
-pub fn track_impersonation_completed(req: &Request, started: Instant) {
+pub fn track_impersonation_completed(req: &Request, name: &'static str, started: Instant) {
     let elapsed = started.elapsed();
-    record_filter_latency("impersonation", elapsed);
+    record_filter_latency(name, elapsed);
     if let Some(fr) = req.extensions().get::<SharedRecord>() {
         let mut fr = fr.lock().unwrap_or_else(|e| e.into_inner());
         fr.started_timestamp += elapsed;

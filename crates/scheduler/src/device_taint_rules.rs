@@ -2,9 +2,8 @@
 //!
 //! Port of `staging/src/k8s.io/dynamic-resource-allocation/resourceslice/tracker/tracker.go`
 //! (`applyPatches`): given the pod's ResourceSlices, append the taints of
-//! every matching DeviceTaintRule to the matching devices. The scheduler's
-//! dynamic-resources plugin calls this in PreFilter when the `DRADeviceTaintRules`
-//! feature gate is on (the tracker's `EnableDeviceTaintRules` does the same).
+//! every matching DeviceTaintRule to the matching devices.
+//! [`crate::resource_slice_cache`] calls this as slices and rules change.
 //!
 //! Semantics (matching upstream exactly):
 //! - A nil `deviceSelector` (or a selector without a `device`) matches the
@@ -26,10 +25,11 @@ use kubernetes_rs_common::resources::dra::ResourceSlice;
 
 /// Append every matching DeviceTaintRule's taint to the devices of `slice`.
 ///
-/// Returns the patched slice. When no rule applies, the patched slice is
-/// equal to the input (a clone is still returned to keep the signature
-/// simple; upstream returns the same object in that case).
-pub fn apply_device_taint_rules(slice: &ResourceSlice, rules: &[DeviceTaintRule]) -> ResourceSlice {
+/// Returns the patched copy, or `None` when no rule applies.
+pub fn apply_device_taint_rules<'a>(
+    slice: &ResourceSlice,
+    rules: impl IntoIterator<Item = &'a DeviceTaintRule>,
+) -> Option<ResourceSlice> {
     let mut patched: Option<ResourceSlice> = None;
     for rule in rules {
         let device_selector = rule.spec.device_selector.as_ref();
@@ -57,7 +57,7 @@ pub fn apply_device_taint_rules(slice: &ResourceSlice, rules: &[DeviceTaintRule]
             p.spec.devices[d_index].taints.push(rule.spec.taint.clone());
         }
     }
-    patched.unwrap_or_else(|| slice.clone())
+    patched
 }
 
 #[cfg(test)]
@@ -79,6 +79,11 @@ mod tests {
         slice
     }
 
+    /// The slice as listed: the patched copy, or the input unchanged.
+    fn apply(slice: &ResourceSlice, rules: &[DeviceTaintRule]) -> ResourceSlice {
+        apply_device_taint_rules(slice, rules).unwrap_or_else(|| slice.clone())
+    }
+
     fn rule(device_selector: Option<serde_json::Value>) -> DeviceTaintRule {
         let mut spec = serde_json::json!({
             "taint": {"key": "example.com/tainted", "effect": "NoExecute"},
@@ -96,14 +101,14 @@ mod tests {
     #[test]
     fn no_rules_leaves_slice_unchanged() {
         let s = slice("d", "p", &["dev0", "dev1"]);
-        let patched = apply_device_taint_rules(&s, &[]);
+        let patched = apply(&s, &[]);
         assert_eq!(patched, s);
     }
 
     #[test]
     fn nil_selector_taints_all_devices() {
         let s = slice("d", "p", &["dev0", "dev1"]);
-        let patched = apply_device_taint_rules(&s, &[rule(None)]);
+        let patched = apply(&s, &[rule(None)]);
         assert_eq!(patched.spec.devices.len(), 2);
         for d in &patched.spec.devices {
             assert_eq!(d.taints.len(), 1);
@@ -114,24 +119,21 @@ mod tests {
     #[test]
     fn driver_mismatch_skips_rule() {
         let s = slice("d", "p", &["dev0"]);
-        let patched =
-            apply_device_taint_rules(&s, &[rule(Some(serde_json::json!({"driver": "other"})))]);
+        let patched = apply(&s, &[rule(Some(serde_json::json!({"driver": "other"})))]);
         assert!(patched.spec.devices[0].taints.is_empty());
     }
 
     #[test]
     fn pool_mismatch_skips_rule() {
         let s = slice("d", "p", &["dev0"]);
-        let patched =
-            apply_device_taint_rules(&s, &[rule(Some(serde_json::json!({"pool": "other"})))]);
+        let patched = apply(&s, &[rule(Some(serde_json::json!({"pool": "other"})))]);
         assert!(patched.spec.devices[0].taints.is_empty());
     }
 
     #[test]
     fn device_mismatch_taints_only_named_device() {
         let s = slice("d", "p", &["dev0", "dev1"]);
-        let patched =
-            apply_device_taint_rules(&s, &[rule(Some(serde_json::json!({"device": "dev1"})))]);
+        let patched = apply(&s, &[rule(Some(serde_json::json!({"device": "dev1"})))]);
         assert!(patched.spec.devices[0].taints.is_empty());
         assert_eq!(patched.spec.devices[1].taints.len(), 1);
     }
@@ -149,7 +151,7 @@ mod tests {
             "spec": {"taint": {"key": "k2"}},
         }))
         .unwrap();
-        let patched = apply_device_taint_rules(&s, &[r1, r2]);
+        let patched = apply(&s, &[r1, r2]);
         let keys: Vec<&str> = patched.spec.devices[0]
             .taints
             .iter()
@@ -161,7 +163,7 @@ mod tests {
     #[test]
     fn empty_device_list_is_fine() {
         let s = slice("d", "p", &[]);
-        let patched = apply_device_taint_rules(&s, &[rule(None)]);
+        let patched = apply(&s, &[rule(None)]);
         assert!(patched.spec.devices.is_empty());
     }
 
@@ -177,7 +179,7 @@ mod tests {
                 time_added: None,
             });
         let input = s.clone();
-        let patched = apply_device_taint_rules(&s, &[rule(None)]);
+        let patched = apply(&s, &[rule(None)]);
         assert_eq!(s, input, "input must not be mutated");
         assert_eq!(patched.spec.devices[0].taints.len(), 2);
         assert_eq!(patched.spec.devices[0].taints[0].key, "existing");

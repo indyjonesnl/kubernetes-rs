@@ -123,6 +123,20 @@ pub async fn wait_for_pod(
     timeout: Duration,
     c: Condition,
 ) -> Result<Value> {
+    wait_for_pod_until(client, namespace, name, timeout, |event, pod| {
+        condition_met(c, event, pod)
+    })
+    .await
+}
+
+/// [`wait_for_pod`] with the condition as a function of the event and the pod.
+pub(crate) async fn wait_for_pod_until(
+    client: &ApiClient,
+    namespace: &str,
+    name: &str,
+    timeout: Duration,
+    mut met: impl FnMut(&str, &Value) -> Result<bool>,
+) -> Result<Value> {
     let path = format!("/api/v1/namespaces/{namespace}/pods?fieldSelector=metadata.name%3D{name}");
     let wait = async {
         // The reflector's backoff: 800ms, doubling up to 30s.
@@ -140,11 +154,11 @@ pub async fn wait_for_pod(
                 let items = list["items"].as_array().map_or(&[][..], Vec::as_slice);
                 // The pod went away between two lists: the informer deletes it.
                 if seen && items.is_empty() {
-                    condition_met(c, "DELETED", &Value::Null)?;
+                    met("DELETED", &Value::Null)?;
                 }
                 for pod in items {
                     seen = true;
-                    if condition_met(c, "ADDED", pod)? {
+                    if met("ADDED", pod)? {
                         return Ok(pod.clone());
                     }
                 }
@@ -180,7 +194,7 @@ pub async fn wait_for_pod(
                             break 'attempt;
                         }
                         seen = kind != "DELETED";
-                        if condition_met(c, kind, &event["object"])? {
+                        if met(kind, &event["object"])? {
                             return Ok(event["object"].clone());
                         }
                     }
@@ -237,17 +251,19 @@ fn get_error(e: GetError) -> anyhow::Error {
     }
 }
 
-/// `logOpts` (run.go:534-552).
-async fn print_logs(
+/// `logOpts` (run.go:534-552, debug.go): the logs of `container`, or of the
+/// default one when it is empty.
+pub(crate) async fn print_logs(
     client: &ApiClient,
     namespace: &str,
     name: &str,
     pod: &Value,
+    container: &str,
     timeout: Duration,
     quiet: bool,
 ) -> Result<()> {
-    let container = find_or_default_container(pod, "", quiet, &mut std::io::stderr())?;
-    let mut args = LogsArgs {
+    let container = find_or_default_container(pod, container, quiet, &mut std::io::stderr())?;
+    let args = LogsArgs {
         resources: vec![name.to_string()],
         namespace: namespace.to_string(),
         selector: None,
@@ -267,7 +283,7 @@ async fn print_logs(
         pod_running_timeout: timeout,
         insecure_skip_tls_verify_backend: false,
     };
-    crate::commands::logs::execute(client, &mut args).await
+    crate::commands::logs::print_pod_logs(client, pod, &args).await
 }
 
 /// `AttachOptions.reattachMessage` (attach.go:354-362). The message has no
@@ -306,7 +322,7 @@ pub async fn attach(
     .await?;
     let phase = pod["status"]["phase"].as_str().unwrap_or("");
     if phase == "Succeeded" || phase == "Failed" {
-        print_logs(client, namespace, &p.name, &pod, o.timeout, o.quiet).await?;
+        print_logs(client, namespace, &p.name, &pod, "", o.timeout, o.quiet).await?;
     } else {
         let target = Target {
             resource_name: Some(&p.name),
@@ -328,7 +344,7 @@ pub async fn attach(
                     "warning: couldn't attach to pod/{}, falling back to streaming logs: {e}",
                     p.name
                 );
-                print_logs(client, namespace, &p.name, &pod, o.timeout, o.quiet).await?;
+                print_logs(client, namespace, &p.name, &pod, "", o.timeout, o.quiet).await?;
             }
         }
     }

@@ -1,6 +1,10 @@
+use crate::commands::attach;
+use crate::commands::run_attach::{print_logs, wait_for_pod_until};
 use anyhow::{Context, Result};
 use kubernetes_rs_client::http::ApiClient;
 use serde_json::{json, Value};
+use std::io::IsTerminal;
+use std::time::Duration;
 
 #[path = "debug_profiles.rs"]
 pub mod profiles;
@@ -12,6 +16,8 @@ use profiles::{new_profile_applier, KeepFlags, ProfileApplier, Target, PROFILE_L
 #[derive(Debug, Clone, Default)]
 pub struct DebugContainerOptions {
     pub interactive: bool,
+    /// `--attach`; `None` when the flag was not given, then it follows `-i`.
+    pub attach: Option<bool>,
     pub tty: bool,
     pub target_container: Option<String>,
     /// `--arguments-only`: the trailing args become `args` instead of `command`.
@@ -154,6 +160,9 @@ impl DebugContainerOptions {
     /// the image and the arguments.
     fn validate_flags(&self, image: &str, args: &[String]) -> Result<()> {
         let set_images = parse_string_to_string(&self.set_images)?;
+        if self.attach == Some(true) && image.is_empty() && self.container.is_empty() {
+            anyhow::bail!("you must specify --container or create a new container using --image in order to attach.");
+        }
         let container = !self.container.is_empty();
         if !self.copy_to.is_empty() {
             if image.is_empty() && set_images.is_empty() && args.is_empty() {
@@ -316,7 +325,8 @@ pub async fn execute_with(
         applier,
     };
 
-    match resource_type.as_str() {
+    // The pod and debug container `--attach` goes to.
+    let (pod_name, container) = match resource_type.as_str() {
         "pod" | "pods" | "po" => {
             let pod: Value = client
                 .get(&format!("/api/v1/namespaces/{namespace}/pods/{name}"))
@@ -333,7 +343,12 @@ pub async fn execute_with(
             "unsupported resource type for debug: {}. Supported: pod, node",
             resource_type
         ),
+    }?;
+    // `Complete`: `--attach` defaults to `--stdin`.
+    if opts.attach.unwrap_or(opts.interactive) && !container.is_empty() {
+        session.attach(&pod_name, &container).await?;
     }
+    Ok(())
 }
 
 pub fn parse_target(target: &str) -> Result<(String, &str)> {
@@ -380,6 +395,19 @@ fn display_warning(container: Option<&Value>, pod: &Value) {
 }
 
 /// The container of `pod` named `name`, in the list `list`.
+/// `getContainerStatusByName`.
+fn container_status<'a>(pod: &'a Value, name: &str) -> Option<&'a Value> {
+    [
+        "initContainerStatuses",
+        "containerStatuses",
+        "ephemeralContainerStatuses",
+    ]
+    .iter()
+    .filter_map(|list| pod["status"][list].as_array())
+    .flatten()
+    .find(|status| status["name"] == name)
+}
+
 fn find_container<'a>(pod: &'a Value, list: &str, name: &str) -> Option<&'a Value> {
     pod["spec"][list]
         .as_array()?
@@ -398,17 +426,91 @@ struct Session<'a> {
 }
 
 impl Session<'_> {
-    fn attach_hint(&self, pod: &str, container: &str) {
-        if !self.opts.quiet {
-            eprintln!(
-                "If you don't see a command prompt, try pressing enter.\n\
-                 Use 'kubectl attach {pod} -c {container} -i -t' to connect to the debug container."
-            );
+    /// `handleAttachPod`: wait for the container, attach to it, and print its
+    /// logs when it has finished or cannot be attached to.
+    async fn attach(&self, pod_name: &str, container: &str) -> Result<()> {
+        let o = self.opts;
+        let mut state = Value::Null;
+        // `waitForContainer`.
+        let pod = wait_for_pod_until(
+            self.client,
+            self.namespace,
+            pod_name,
+            Duration::MAX,
+            |event, pod| {
+                if event == "DELETED" {
+                    anyhow::bail!("pods \"\" not found");
+                }
+                let Some(status) = container_status(pod, container) else {
+                    return Ok(false);
+                };
+                state = status["state"].clone();
+                if state.get("running").is_some() || state.get("terminated").is_some() {
+                    return Ok(true);
+                }
+                match state["waiting"]["message"].as_str() {
+                    Some(message) if !o.quiet && !message.is_empty() => {
+                        eprintln!("Warning: container {container}: {message}");
+                    }
+                    _ => {}
+                }
+                Ok(false)
+            },
+        )
+        .await?;
+        let logs = || {
+            print_logs(
+                self.client,
+                self.namespace,
+                pod_name,
+                &pod,
+                container,
+                // `defaultPodLogsTimeout`; the container already runs or ran.
+                Duration::from_secs(20),
+                o.quiet,
+            )
+        };
+        if state.get("terminated").is_some() {
+            return logs().await;
+        }
+        match attach::attach_pod(
+            self.client,
+            &pod,
+            self.namespace,
+            Some(container),
+            o.tty,
+            o.interactive,
+            o.quiet,
+        )
+        .await
+        {
+            Ok(()) => {
+                // `reattachMessage` (attach.go).
+                let raw = o.tty && std::io::stdin().is_terminal();
+                if !o.quiet && o.interactive && raw && pod["spec"]["restartPolicy"] == "Always" {
+                    if find_container(&pod, "ephemeralContainers", container).is_some() {
+                        println!("Session ended, the ephemeral container will not be restarted but may be reattached using 'kubectl attach {pod_name} -c {container} -i -t' if it is still running");
+                    } else {
+                        println!("Session ended, resume using 'kubectl attach {pod_name} -c {container} -i -t' command when the pod is running");
+                    }
+                }
+                Ok(())
+            }
+            Err(e) => {
+                eprintln!(
+                    "warning: couldn't attach to pod/{pod_name}, falling back to streaming logs: {e}"
+                );
+                logs().await
+            }
         }
     }
 
     /// `debugByEphemeralContainer`.
-    async fn debug_by_ephemeral_container(&self, pod_name: &str, pod: Value) -> Result<()> {
+    async fn debug_by_ephemeral_container(
+        &self,
+        pod_name: &str,
+        pod: Value,
+    ) -> Result<(String, String)> {
         let name = if self.opts.container.is_empty() {
             let name = generate_debug_container_name(&pod);
             if !self.opts.quiet {
@@ -448,8 +550,7 @@ impl Session<'_> {
             )
             .await
             .context("Failed to add ephemeral container to pod")?;
-        self.attach_hint(pod_name, &name);
-        Ok(())
+        Ok((pod_name.to_string(), name))
     }
 
     /// `generatePodCopyWithDebugContainer`: the copy and the name of its
@@ -572,7 +673,7 @@ impl Session<'_> {
     }
 
     /// `debugByCopy`.
-    async fn debug_by_copy(&self, pod_name: &str, pod: &Value) -> Result<()> {
+    async fn debug_by_copy(&self, pod_name: &str, pod: &Value) -> Result<(String, String)> {
         let (copied, name) = self.pod_copy(pod)?;
         display_warning(find_container(&copied, "containers", &name), &copied);
         let pods = format!("/api/v1/namespaces/{}/pods", self.namespace);
@@ -586,14 +687,11 @@ impl Session<'_> {
                 )
                 .await?;
         }
-        if self.opts.interactive && !name.is_empty() {
-            self.attach_hint(&self.opts.copy_to, &name);
-        }
-        Ok(())
+        Ok((self.opts.copy_to.clone(), name))
     }
 
     /// `generateNodeDebugPod` and the create of `visitNode`.
-    async fn debug_node(&self, node_name: &str) -> Result<()> {
+    async fn debug_node(&self, node_name: &str) -> Result<(String, String)> {
         let o = self.opts;
         let _node: Value = self
             .client
@@ -638,8 +736,7 @@ impl Session<'_> {
             .post(&format!("/api/v1/namespaces/{}/pods", self.namespace), &pod)
             .await
             .context("Failed to create node debug pod")?;
-        self.attach_hint(&pod_name, cname);
-        Ok(())
+        Ok((pod_name, cname.to_string()))
     }
 }
 

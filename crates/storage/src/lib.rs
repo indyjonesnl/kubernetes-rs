@@ -41,7 +41,7 @@ pub mod workqueue_metrics;
 pub use preconditions::Preconditions;
 pub use scale::ScaleResource;
 pub mod server_resources;
-pub use server_resources::{ServerResource, ServerResources};
+pub use server_resources::{DiscoveryDocument, ServerResource, ServerResources};
 
 // Re-export MemoryStorage for convenient testing
 pub use memory::MemoryStorage;
@@ -146,6 +146,14 @@ pub trait Storage: Send + Sync {
     /// discovery.
     async fn server_preferred_resources(&self) -> Result<Option<ServerResources>> {
         Ok(None)
+    }
+
+    /// `GET` of a discovery or OpenAPI document of the api-server this storage
+    /// reaches (`/apis/<group>/<version>`, `/openapi/v3/...`): the document
+    /// half of a `discovery.DiscoveryInterface`.
+    async fn discovery_document(&self, path: &str) -> Result<DiscoveryDocument> {
+        let _ = path;
+        Ok(DiscoveryDocument::Unsupported)
     }
 
     /// `mapper.RESTMapping(gk, version)` against the api-server's discovery:
@@ -1413,6 +1421,10 @@ impl<S: Storage> Storage for std::sync::Arc<S> {
         (**self).server_preferred_resources().await
     }
 
+    async fn discovery_document(&self, path: &str) -> Result<DiscoveryDocument> {
+        (**self).discovery_document(path).await
+    }
+
     async fn kind_mapping(
         &self,
         group: &str,
@@ -2315,6 +2327,16 @@ impl Storage for StorageBackend {
             return Storage::server_preferred_resources(s).await;
         }
         Ok(None)
+    }
+
+    /// Only the `Api` variant has a discovery to ask.
+    async fn discovery_document(&self, path: &str) -> Result<DiscoveryDocument> {
+        #[cfg(feature = "api-client")]
+        if let StorageBackend::Api(s) = self {
+            return Storage::discovery_document(s, path).await;
+        }
+        let _ = path;
+        Ok(DiscoveryDocument::Unsupported)
     }
 
     async fn kind_mapping(

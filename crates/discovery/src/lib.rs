@@ -14,6 +14,7 @@ pub use kubernetes_rs_common::kube_version;
 pub mod negotiation;
 pub mod resource_config;
 pub mod restmapper;
+pub mod vap_schema_resolver;
 pub mod vap_typechecking;
 
 /// Version information (`apimachinery/pkg/version.Info`).

@@ -6,8 +6,10 @@
 //! `extractVersions`, `extractResources`, `maxTypesToCheck`), `declType`,
 //! `paramsGVK`, `CheckExpression`. The schemas come from the embedded upstream
 //! OpenAPI v2 definitions through `DefinitionsSchemaResolver`
-//! (`cel/openapi/resolver`); a GVK that is not there (custom resources) is
-//! skipped, as upstream skips `ErrSchemaNotFound`.
+//! (`cel/openapi/resolver`). The admission-side shadow run and [`check`] skip a
+//! GVK that is not there (custom resources), as upstream skips
+//! `ErrSchemaNotFound`; [`check_with_discovery`] resolves those through
+//! discovery ([`crate::vap_schema_resolver`]).
 //!
 //! Upstream reports the results as `status.typeChecking` warnings. Here they
 //! are only compared with the untyped compile probe and logged
@@ -16,6 +18,7 @@
 use crate::restmapper::{
     new_discovery_rest_mapper, served_group_resources, Gvr, PriorityRestMapper,
 };
+use crate::vap_schema_resolver;
 use kubernetes_rs_cel::cel_openapi_resolver::{DefinitionsSchemaResolver, Gvk, ResolveError};
 use kubernetes_rs_cel::cel_policy_types::{
     check_policy_expression_with, CheckOptions, DeclType, ParamsType, PolicyCheck,
@@ -23,9 +26,11 @@ use kubernetes_rs_cel::cel_policy_types::{
 };
 use kubernetes_rs_cel::cel_schema_types::schema_decl_type;
 use kubernetes_rs_cel::cel_versions::{self, EnvSet, EnvType};
+use kubernetes_rs_common::resources::crd::JSONSchemaProps;
 use kubernetes_rs_common::resources::{
     ExpressionWarning, ValidatingAdmissionPolicy, ValidatingAdmissionPolicySpec,
 };
+use kubernetes_rs_storage::Storage;
 use std::collections::BTreeSet;
 use std::sync::OnceLock;
 
@@ -78,6 +83,13 @@ fn extract_resources(values: &[String]) -> Vec<String> {
 /// `typesToCheck`: the GVKs the policy's resource rules select, sorted by
 /// group, version and kind.
 pub fn types_to_check(spec: &ValidatingAdmissionPolicySpec) -> Vec<Gvk> {
+    types_to_check_with(spec, rest_mapper())
+}
+
+fn types_to_check_with(
+    spec: &ValidatingAdmissionPolicySpec,
+    mapper: &PriorityRestMapper,
+) -> Vec<Gvk> {
     let rules = spec
         .match_constraints
         .as_ref()
@@ -107,8 +119,7 @@ pub fn types_to_check(spec: &ValidatingAdmissionPolicySpec) -> Vec<Gvk> {
         for group in &groups {
             for version in &versions {
                 for resource in &resources {
-                    let Ok(kinds) = rest_mapper().kinds_for(&Gvr::new(group, version, resource))
-                    else {
+                    let Ok(kinds) = mapper.kinds_for(&Gvr::new(group, version, resource)) else {
                         continue;
                     };
                     for k in kinds {
@@ -143,8 +154,11 @@ fn params_gvk(spec: &ValidatingAdmissionPolicySpec) -> Option<Gvk> {
 
 /// `declType(gvk)`: `SchemaDeclType(resolved, true)`, uniquely named.
 fn decl_type(gvk: &Gvk) -> Result<DeclType, ResolveError> {
-    let schema = resolver().resolve_schema(gvk)?;
-    let decl = schema_decl_type(&schema, true)
+    named_decl_type(gvk, &resolver().resolve_schema(gvk)?)
+}
+
+fn named_decl_type(gvk: &Gvk, schema: &JSONSchemaProps) -> Result<DeclType, ResolveError> {
+    let decl = schema_decl_type(schema, true)
         .ok_or_else(|| ResolveError::Internal(format!("{} is not exposed to CEL", gvk.kind)))?;
     Ok(PolicyTypeContext::named(&gvk.kind, &decl))
 }
@@ -312,9 +326,87 @@ pub fn check(policy: &ValidatingAdmissionPolicy, set: &EnvSet) -> Vec<Expression
         .collect();
     // `paramsGVK` + `declType`: no resolvable params type leaves `params`
     // undeclared.
-    let params = params_gvk(spec)
-        .and_then(|gvk| decl_type(&gvk).ok())
-        .map_or(ParamsType::None, ParamsType::Typed);
+    let params = params_gvk(spec).and_then(|gvk| decl_type(&gvk).ok());
+    check_types(spec, set, objects, params)
+}
+
+/// [`check`] with the schema resolver of
+/// `newValidatingAdmissionPolicyStatusController`: the built-in definitions,
+/// then discovery for every other type, custom resources included
+/// (`NewDefinitionsSchemaResolver(..).Combine(&ClientDiscoveryResolver{..})`),
+/// and the discovery `RESTMapper`.
+pub async fn check_with_discovery<S: Storage>(
+    policy: &ValidatingAdmissionPolicy,
+    set: &EnvSet,
+    storage: &S,
+) -> Vec<ExpressionWarning> {
+    let Some(spec) = &policy.spec else {
+        return vec![];
+    };
+    let group_versions = rule_group_versions(spec);
+    let mapper = new_discovery_rest_mapper(
+        &vap_schema_resolver::group_resources(storage, &group_versions).await,
+    );
+    let mut objects = Vec::new();
+    for gvk in types_to_check_with(spec, &mapper) {
+        if let Some(t) = discovered_decl_type(storage, &gvk).await {
+            objects.push((gvk, t));
+        }
+    }
+    let params = match params_gvk(spec) {
+        Some(gvk) => discovered_decl_type(storage, &gvk).await,
+        None => None,
+    };
+    check_types(spec, set, objects, params)
+}
+
+/// The group versions the resource rules name (`extractGroups`,
+/// `extractVersions`).
+fn rule_group_versions(spec: &ValidatingAdmissionPolicySpec) -> BTreeSet<(String, String)> {
+    let mut out = BTreeSet::new();
+    let rules = spec
+        .match_constraints
+        .as_ref()
+        .and_then(|m| m.resource_rules.as_ref());
+    for named in rules.into_iter().flatten() {
+        let (Some(groups), Some(versions)) = (
+            extract_exact(named.rule.api_groups.as_deref().unwrap_or_default()),
+            extract_exact(named.rule.api_versions.as_deref().unwrap_or_default()),
+        ) else {
+            continue;
+        };
+        for group in &groups {
+            out.extend(versions.iter().map(|v| (group.clone(), v.clone())));
+        }
+    }
+    out
+}
+
+/// `declType(gvk)` with the combined resolver: `None` skips the type, and any
+/// error but `ErrSchemaNotFound` is logged.
+async fn discovered_decl_type<S: Storage>(storage: &S, gvk: &Gvk) -> Option<DeclType> {
+    // The definitions resolver handles every GVK it knows.
+    let resolved = match resolver().resolve_schema(gvk) {
+        Err(ResolveError::NotFound(_)) => vap_schema_resolver::resolve_schema(storage, gvk).await,
+        other => other,
+    };
+    match resolved.and_then(|schema| named_decl_type(gvk, &schema)) {
+        Ok(t) => Some(t),
+        Err(ResolveError::NotFound(_)) => None,
+        Err(ResolveError::Internal(e)) => {
+            tracing::error!("internal error: fail to resolve schema of {gvk:?}: {e}");
+            None
+        }
+    }
+}
+
+fn check_types(
+    spec: &ValidatingAdmissionPolicySpec,
+    set: &EnvSet,
+    objects: Vec<(Gvk, DeclType)>,
+    params: Option<DeclType>,
+) -> Vec<ExpressionWarning> {
+    let params = params.map_or(ParamsType::None, ParamsType::Typed);
     let variables: Vec<(String, String)> = spec
         .variables
         .iter()

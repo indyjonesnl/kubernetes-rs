@@ -15,7 +15,8 @@
 //!   success -> `Forget`; error -> `AddRateLimited`.
 //! * `reconcile`: skipped when `generation <= status.observedGeneration`;
 //!   otherwise type-checks the policy (`TypeChecker.Check`, ported in
-//!   `kubernetes_rs_discovery::vap_typechecking::check`) and applies
+//!   `kubernetes_rs_discovery::vap_typechecking::check_with_discovery`) and
+//!   applies
 //!   `status.observedGeneration = generation` and
 //!   `status.typeChecking.expressionWarnings`.
 //!
@@ -27,9 +28,10 @@
 //! compare-and-swap that grafts only `.status`), leaving `status.conditions`
 //! untouched, as apply does for fields the manager does not own. The apply
 //! also records managedFields for the manager, which storage-level writes do
-//! not. The schema resolver is the embedded upstream definitions only; upstream
-//! combines it with a `ClientDiscoveryResolver` for custom resources, which
-//! are skipped here.
+//! not. The schema resolver is the embedded upstream definitions combined with
+//! discovery for every other type (`ClientDiscoveryResolver`,
+//! `kubernetes_rs_discovery::vap_schema_resolver`); a direct storage backend
+//! derives it from the stored CustomResourceDefinitions.
 
 use anyhow::{anyhow, Result};
 use futures::StreamExt;
@@ -38,7 +40,7 @@ use kubernetes_rs_common::resources::{
     TypeChecking, ValidatingAdmissionPolicy, ValidatingAdmissionPolicyStatus,
 };
 use kubernetes_rs_controller_core::worker_pool::spawn_workers;
-use kubernetes_rs_discovery::vap_typechecking::check;
+use kubernetes_rs_discovery::vap_typechecking::check_with_discovery;
 use kubernetes_rs_storage::{build_key, build_prefix, extract_key, Storage, WorkQueue};
 use std::sync::Arc;
 use std::time::Duration;
@@ -199,7 +201,7 @@ impl<S: Storage + 'static> VapStatusController<S> {
         if generation <= observed {
             return Ok(());
         }
-        let warnings = check(policy, &self.env_set);
+        let warnings = check_with_discovery(policy, &self.env_set, self.storage.as_ref()).await;
         let key = build_key(PLURAL, None, &policy.metadata.name);
         // ApplyStatus of observedGeneration + typeChecking.expressionWarnings
         // (see the module docs for the deviation).

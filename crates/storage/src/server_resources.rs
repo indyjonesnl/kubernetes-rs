@@ -19,3 +19,13 @@ pub struct ServerResources {
     /// Each as `(group, version, error)`.
     pub failed_group_versions: Vec<(String, String, String)>,
 }
+
+/// The answer to [`crate::Storage::discovery_document`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum DiscoveryDocument {
+    /// The backend has no api-server, hence no discovery.
+    Unsupported,
+    /// The api-server answered 404.
+    NotFound,
+    Found(serde_json::Value),
+}

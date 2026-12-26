@@ -381,6 +381,7 @@ mod unsafe_delete_test;
 mod unverified_fixes_test;
 mod upstream_openapi_golden;
 mod vap_param_authz_test;
+mod vap_status_api_mode_test;
 mod vap_typechecking;
 mod vap_v1beta1_test;
 mod vap_validation_actions_test;

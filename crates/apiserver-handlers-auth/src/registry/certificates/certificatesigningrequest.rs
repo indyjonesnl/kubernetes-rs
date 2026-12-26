@@ -30,6 +30,10 @@ use kubernetes_rs_apiserver_registry::rest::{
     RestUpdateStrategy,
 };
 
+use super::certificatesigningrequest_metrics::{
+    CountCsrDuration, CSR_HONORED_DURATION, CSR_REQUESTED_DURATION,
+};
+
 const APPROVED: &str = "Approved";
 const DENIED: &str = "Denied";
 
@@ -343,7 +347,11 @@ pub fn new_stores(
         GroupResource::new("certificates.k8s.io", "certificatesigningrequests"),
         Arc::new(Strategy),
     );
-    let status = store.with_update_strategy(Arc::new(StatusStrategy));
+    let mut status = store.with_update_strategy(Arc::new(StatusStrategy));
+    status.begin_update = Some(Arc::new(CountCsrDuration {
+        requested: CSR_REQUESTED_DURATION.clone(),
+        honored: CSR_HONORED_DURATION.clone(),
+    }));
     let approval = store.with_update_strategy(Arc::new(ApprovalStrategy));
     (store, status, approval)
 }

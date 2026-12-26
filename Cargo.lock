@@ -3010,7 +3010,9 @@ dependencies = [
 name = "kubernetes-rs-apiserver-handlers-auth"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "axum 0.7.9",
+ "base64",
  "chrono",
  "kubernetes-rs-apiserver-admission",
  "kubernetes-rs-apiserver-core",
@@ -3023,9 +3025,15 @@ dependencies = [
  "kubernetes-rs-storage",
  "kubernetes-rs-validation",
  "kubernetes-rs-validation-base",
+ "pem",
+ "prometheus",
+ "rcgen",
  "serde_json",
+ "time",
+ "tokio",
  "tracing",
  "uuid",
+ "x509-parser",
 ]
 
 [[package]]

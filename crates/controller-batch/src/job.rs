@@ -387,14 +387,16 @@ impl FinishedCondition {
 /// exactly once and an ignored one is never counted at all. Porting that
 /// accounting is tracked separately; until then, keeping the counters
 /// monotonic is what the API contract requires.
-fn clamp_counters_monotonic(next: &mut JobStatus, persisted: Option<&JobStatus>) {
+fn clamp_counters_monotonic(next: &mut JobStatus, persisted: Option<&JobStatus>, elastic: bool) {
     let Some(old) = persisted else {
         return;
     };
     if next.failed.unwrap_or(0) < old.failed.unwrap_or(0) {
         next.failed = old.failed;
     }
-    if next.succeeded.unwrap_or(0) < old.succeeded.unwrap_or(0) {
+    // An elastic Indexed Job loses the indexes a scale-down cuts off
+    // (`RejectDecreasingSucceededCounter`, pkg/registry/batch/job/strategy.go).
+    if !elastic && next.succeeded.unwrap_or(0) < old.succeeded.unwrap_or(0) {
         next.succeeded = old.succeeded;
     }
 }
@@ -1135,8 +1137,10 @@ impl<S: Storage + 'static> JobController<S> {
         };
         // Counters must not go backwards against what is already persisted, or
         // the api-server refuses this and every later write (#1955).
+        let elastic = job.spec.completion_mode.as_deref() == Some("Indexed")
+            && job.spec.completions == job.spec.parallelism;
         if let Some(next) = job.status.as_mut() {
-            clamp_counters_monotonic(next, persisted.status.as_ref());
+            clamp_counters_monotonic(next, persisted.status.as_ref(), elastic);
         }
         let stale = job.metadata.resource_version.is_some()
             && persisted.metadata.resource_version != job.metadata.resource_version;
@@ -2045,12 +2049,15 @@ impl<S: Storage + 'static> JobController<S> {
         // unions the persisted string with the succeeded pods it can still see.
         // Recomputing it from the live list alone loses an index the moment its
         // pod is collected.
+        // The persisted strings are clipped to `completions`, which an elastic
+        // Indexed Job may have lowered (`parseIndexesFromString`).
         let succeeded_index_set: HashSet<i32> = if is_indexed {
-            let mut set = parse_index_ranges(
+            let mut set = index_set(
                 job.status
                     .as_ref()
                     .and_then(|s| s.completed_indexes.as_deref())
                     .unwrap_or(""),
+                completions,
             );
             // kubernetes-rs deviation (no upstream equivalent): once
             // SuccessCriteriaMet is published, a pod this controller already
@@ -2076,6 +2083,7 @@ impl<S: Storage + 'static> JobController<S> {
                     .filter(|p| !(success_criteria_met && p.metadata.deletion_timestamp.is_some())),
                 Phase::Succeeded,
             ));
+            set.retain(|&i| i < completions);
             set
         } else {
             HashSet::new()
@@ -2130,8 +2138,9 @@ impl<S: Storage + 'static> JobController<S> {
                     .as_ref()
                     .and_then(|s| s.failed_indexes.as_deref())
                 {
-                    backoff_failed_index_set.extend(parse_index_ranges(prev));
+                    backoff_failed_index_set.extend(index_set(prev, completions));
                 }
+                backoff_failed_index_set.retain(|&i| i < completions);
                 let failed_now: HashSet<i32> = fail_index_set
                     .union(&backoff_failed_index_set)
                     .copied()
@@ -2261,6 +2270,7 @@ impl<S: Storage + 'static> JobController<S> {
         let all_failed_index_set: HashSet<i32> = fail_index_set
             .union(&backoff_failed_index_set)
             .copied()
+            .filter(|&i| i < completions)
             .collect();
 
         let failed_indexes: Option<String> = if !all_failed_index_set.is_empty() {
@@ -3902,6 +3912,14 @@ fn parse_indexes_from_string(indexes_str: &str, completions: i32) -> Vec<(i32, i
     result
 }
 
+/// The indexes of [`parse_indexes_from_string`].
+fn index_set(indexes_str: &str, completions: i32) -> HashSet<i32> {
+    parse_indexes_from_string(indexes_str, completions)
+        .into_iter()
+        .flat_map(|(first, last)| first..=last)
+        .collect()
+}
+
 /// Port of `matchSuccessPolicy` (success_policy.go:28) and
 /// `matchSucceededIndexesRule` (:67). Returns the SuccessCriteriaMet message.
 fn match_success_policy(
@@ -3966,31 +3984,21 @@ pub fn parse_index_ranges(s: &str) -> HashSet<i32> {
     set
 }
 
-/// Format a sorted, deduped list of indexes into compressed ranges: [0, 1, 2, 5] -> "0-2,5"
+/// `orderedIntervals.String` (`indexed_job_utils.go:167`) of a sorted,
+/// deduplicated list: [0, 1, 3, 4, 5] -> "0,1,3-5".
 pub fn format_index_ranges(indexes: &[i32]) -> String {
-    if indexes.is_empty() {
-        return String::new();
-    }
     let mut ranges: Vec<String> = Vec::new();
-    let mut start = indexes[0];
-    let mut end = indexes[0];
-    for &idx in &indexes[1..] {
-        if idx == end + 1 {
-            end = idx;
-        } else {
-            if start == end {
-                ranges.push(start.to_string());
-            } else {
-                ranges.push(format!("{}-{}", start, end));
-            }
-            start = idx;
-            end = idx;
+    let mut rest = indexes.iter().copied().peekable();
+    while let Some(first) = rest.next() {
+        let mut last = first;
+        while rest.next_if_eq(&(last + 1)).is_some() {
+            last += 1;
         }
-    }
-    if start == end {
-        ranges.push(start.to_string());
-    } else {
-        ranges.push(format!("{}-{}", start, end));
+        ranges.push(match last - first {
+            0 => first.to_string(),
+            1 => format!("{first},{last}"),
+            _ => format!("{first}-{last}"),
+        });
     }
     ranges.join(",")
 }

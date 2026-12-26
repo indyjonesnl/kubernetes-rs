@@ -104,19 +104,6 @@ pub const TERMINAL_FINALIZE_BACKOFF_MAX: Duration = Duration::from_secs(300);
 /// Attempt count at which the still-present warning escalates to `error!`.
 const TERMINAL_FINALIZE_ERROR_THRESHOLD: u32 = 3;
 
-/// Per-attempt ceiling on `runtime.start_pod` (sandbox creation → image pull →
-/// container start). On expiry the future is dropped, which cancels the
-/// in-flight CRI call — and a cancelled `RunPodSandbox` leaves an orphaned
-/// NOT_READY sandbox that keeps its name reserved in containerd, so every
-/// subsequent retry fails permanently with "failed to reserve sandbox name …
-/// is reserved for <id>" and the pod never starts (#1050). The old 30s value
-/// was shorter than a *cold* `pause`/app image pull from a slow registry, so an
-/// early pod could churn the full 300s e2e deadline (later pods succeeded once
-/// the image cached), surfacing as flaky "Networking Granular Checks" failures.
-/// Upstream imposes no such blanket cap — RunPodSandbox is bounded by the 2-min
-/// `runtimeRequestTimeout` and image pulls run unbounded-with-progress. 4 min
-/// comfortably covers a cold pull while still bounding a genuinely wedged call.
-const POD_START_TIMEOUT: Duration = Duration::from_secs(240);
 pub(crate) use crate::pod_status::ACTIVE_DEADLINE_MESSAGE;
 pub use crate::pod_status::{active_deadline_elapsed, ACTIVE_DEADLINE_REASON};
 
@@ -4820,44 +4807,31 @@ impl Kubelet {
 
                 match pod {
                     Some(pod) => {
-                        // Use a longer timeout for pods being deleted — preStop hooks
-                        // plus container stop grace period can exceed 30s.
-                        // K8s ref: pkg/kubelet/kuberuntime/kuberuntime_container.go:860
-                        //   grace_period can be up to terminationGracePeriodSeconds (default 30s)
-                        //   plus preStop hook execution time.
-                        // K8s pod workers don't have a per-sync timeout — they
-                        // K8s pod workers don't have a per-sync timeout.
-                        // 120s is generous enough for container startup + probes.
-                        let timeout_secs = 120u64;
+                        // A sync has no deadline (pod_workers.go
+                        // `podWorkerLoop`): each CRI call carries its own, and
+                        // only a termination cancels the sync.
                         let body = serde_json::to_vec(&*pod).unwrap_or_default().into();
-                        let synced = tokio::time::timeout(
-                            Duration::from_secs(timeout_secs),
-                            kubernetes_rs_common::dump::with_payload(body, async {
-                                // `podWorkers.UpdatePod` hands the worker the
-                                // pod with its allocated resources (pod_workers.go:983).
-                                let allocated = kubelet.resize.allocated_pod(&pod);
-                                kubelet
-                                    .sync_pod_until_terminating(&allocated, &interrupt)
-                                    .await
-                            }),
-                        )
+                        let synced = kubernetes_rs_common::dump::with_payload(body, async {
+                            // `podWorkers.UpdatePod` hands the worker the
+                            // pod with its allocated resources (pod_workers.go:983).
+                            let allocated = kubelet.resize.allocated_pod(&pod);
+                            kubelet
+                                .sync_pod_until_terminating(&allocated, &interrupt)
+                                .await
+                        })
                         .await;
-                        // A cancelled sync: the update that cancelled it has
-                        // queued the next one (pod_workers.go:1318-1320).
-                        let synced = match synced {
-                            Ok(None) => {
+                        match synced {
+                            // A cancelled sync: the update that cancelled it has
+                            // queued the next one (pod_workers.go:1318-1320).
+                            None => {
                                 debug!("Pod worker {}: sync cancelled, pod is terminating", name);
                                 continue;
                             }
-                            Ok(Some(result)) => Ok(result),
-                            Err(elapsed) => Err(elapsed),
-                        };
-                        match synced {
-                            Ok(Ok(())) => {
+                            Some(Ok(())) => {
                                 // Success — clear any prior backoff
                                 backoff_until = None;
                             }
-                            Ok(Err(e)) => {
+                            Some(Err(e)) => {
                                 let err_str = e.to_string();
                                 // K8s ref: completeWork default case (lines 1512-1533):
                                 //   backOffPeriod = 10s with jitter, capped at resyncInterval.
@@ -4873,12 +4847,6 @@ impl Kubelet {
                                     "Pod worker {}: sync error — backing off for {:?}: {}",
                                     name, backoff, err_str
                                 );
-                            }
-                            Err(_) => {
-                                warn!("Pod worker {}: sync timed out", name);
-                                // Timeout behaves like an error — backoff too
-                                backoff_until =
-                                    Some(tokio::time::Instant::now() + Duration::from_secs(10));
                             }
                         }
                     }
@@ -5586,21 +5554,9 @@ impl Kubelet {
             );
         }
 
-        // Start the pod with a timeout generous enough for a cold image
-        // pull — see POD_START_TIMEOUT (#1050). Too short a cap cancels
-        // RunPodSandbox mid-pull and orphans the reserved sandbox name.
-        match tokio::time::timeout(POD_START_TIMEOUT, self.start_pod_observed(pod)).await {
-            Err(_timeout) => {
-                warn!(
-                    "Timeout starting pod {}/{}, will retry",
-                    namespace, pod_name
-                );
-                return Ok(());
-            }
-            Ok(result) => match result {
-                Ok(_) => Box::pin(self.publish_started_pod(pod)).await?,
-                Err(e) => Box::pin(self.publish_start_failure(pod, e)).await?,
-            },
+        match self.start_pod_observed(pod).await {
+            Ok(_) => Box::pin(self.publish_started_pod(pod)).await?,
+            Err(e) => Box::pin(self.publish_start_failure(pod, e)).await?,
         }
         Ok(())
     }

@@ -5235,6 +5235,53 @@ mod sync_pod_fake_cri_tests {
         });
     }
 
+    /// A sync has no deadline: `startContainer` waits for the postStart hook
+    /// however long it takes (kuberuntime_container.go), and only a
+    /// termination cancels the pod worker's context (pod_workers.go).
+    #[test]
+    #[serial_test::serial]
+    fn the_pod_worker_waits_for_a_long_post_start_hook() {
+        on_big_stack(|| async {
+            let t = new_test_kubelet().await;
+            t.fake.add_image("busybox:latest");
+            t.fake.set_exec_exit_code("/hook", 1);
+            t.fake.block_rpc("ExecSync");
+            let mut p = pod("default", "web-0", "uid-1");
+            p.spec.as_mut().unwrap().containers = serde_json::from_value(serde_json::json!([{
+                "name": "app", "image": "busybox", "imagePullPolicy": "Never",
+                "lifecycle": {"postStart": {"exec": {"command": ["/hook"]}}}
+            }]))
+            .unwrap();
+            store(&t, &p).await;
+
+            t.kubelet.ensure_pod_worker("default", "web-0").await;
+            let called = |rpc: &'static str| {
+                let fake = &t.fake;
+                async move {
+                    while count(fake, rpc) == 0 {
+                        tokio::time::sleep(Duration::from_millis(20)).await;
+                    }
+                }
+            };
+            tokio::time::timeout(Duration::from_secs(10), called("ExecSync"))
+                .await
+                .expect("the hook runs");
+
+            tokio::time::pause();
+            tokio::time::advance(Duration::from_secs(3600)).await;
+            tokio::time::resume();
+            // Let the worker see the elapsed timers before the hook returns.
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            assert_eq!(count(&t.fake, "StopContainer"), 0);
+            t.fake.release_rpc("ExecSync");
+
+            // The hook failed: the container is killed (`ErrPostStartHook`).
+            tokio::time::timeout(Duration::from_secs(3), called("StopContainer"))
+                .await
+                .expect("the sync still awaited the hook");
+        });
+    }
+
     /// `computeInitContainerActions` (kuberuntime_container.go:1124-1150): a
     /// sidecar with a startup probe holds the pod Pending, and the app
     /// container back, until the probe succeeds.

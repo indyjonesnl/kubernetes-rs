@@ -4,7 +4,7 @@ use crate::controller_ref_manager::{
 };
 use crate::stateful_set_revisions::{
     apply_revision, get_stateful_set_revisions, list_revisions, truncate_history,
-    StatefulSetRevisions, STATEFUL_SET_REVISION_LABEL,
+    RevisionEqualityCache, StatefulSetRevisions, STATEFUL_SET_REVISION_LABEL,
 };
 use crate::stateful_set_utils::{
     claim_retention_policy, get_ordinal, get_persistent_volume_claim_name, get_pod_name,
@@ -72,6 +72,8 @@ pub struct StatefulSetController<S: Storage> {
     /// `podInformer.Informer().AddEventHandler`).
     pub pod_informer: Arc<SharedPodInformer<S>>,
     pub(crate) recorder: EventRecorder<S>,
+    /// `defaultStatefulSetControl.revisionEqualityCache`.
+    revision_equality_cache: RevisionEqualityCache,
     /// Workers draining the queue (`--concurrent-*-syncs`).
     workers: usize,
 }
@@ -99,6 +101,7 @@ impl<S: Storage + 'static> StatefulSetController<S> {
         Self {
             workers: CONCURRENT_STATEFULSET_SYNCS,
             recorder: EventRecorder::new(storage.clone()),
+            revision_equality_cache: RevisionEqualityCache::default(),
             storage,
             pod_informer,
         }
@@ -409,7 +412,13 @@ impl<S: Storage + 'static> StatefulSetController<S> {
             current,
             update,
             collision_count,
-        } = get_stateful_set_revisions(&self.storage, statefulset, &mut revisions).await?;
+        } = get_stateful_set_revisions(
+            &self.storage,
+            statefulset,
+            &mut revisions,
+            &self.revision_equality_cache,
+        )
+        .await?;
         let current_set = apply_revision(statefulset, &current)?;
         let update_set = apply_revision(statefulset, &update)?;
         let current_revision = current.metadata.name.clone();

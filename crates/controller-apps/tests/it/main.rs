@@ -17,6 +17,7 @@ mod replicaset;
 mod replicationcontroller;
 mod replicationcontroller_claim;
 mod service_account_alias;
+mod stateful_set_compatibility;
 mod stateful_set_utils;
 mod statefulset;
 mod statefulset_events;

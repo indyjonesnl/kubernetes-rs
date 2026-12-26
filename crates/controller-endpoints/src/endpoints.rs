@@ -532,6 +532,34 @@ impl<S: Storage + 'static> EndpointsController<S> {
         }
     }
 
+    /// `syncService` (endpoints_controller.go:348-362): only NotFound means
+    /// the Service is deleted; any other read error is returned.
+    async fn sync_service(&self, namespace: &str, name: &str) -> Result<()> {
+        let key = build_key("services", Some(namespace), name);
+        match self.storage.get::<Service>(&key).await {
+            Ok(service) => self.reconcile_service(&service).await,
+            Err(kubernetes_rs_common::Error::NotFound(_)) => {
+                Ok(self.sync_deleted_service(namespace, name).await?)
+            }
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// `handleErr` (endpoints_controller.go:326-346).
+    async fn handle_err(&self, queue: &WorkQueue, key: &str, result: Result<()>) {
+        match result {
+            Ok(()) => queue.forget(key).await,
+            Err(e) if queue.num_requeues(key).await < MAX_RETRIES => {
+                debug!("Error syncing endpoints of {}, retrying: {}", key, e);
+                queue.requeue_rate_limited(key.to_string()).await;
+            }
+            Err(e) => {
+                error!("Dropping service {} out of the queue: {}", key, e);
+                queue.forget(key).await;
+            }
+        }
+    }
+
     /// Main reconciliation loop - syncs all services with their endpoints
     async fn worker(&self, queue: WorkQueue) {
         while let Some(key) = queue.get().await {
@@ -543,31 +571,8 @@ impl<S: Storage + 'static> EndpointsController<S> {
                     continue;
                 }
             };
-            let storage_key = build_key("services", Some(ns), name);
-            match self.storage.get::<Service>(&storage_key).await {
-                Ok(service) => match self.reconcile_service(&service).await {
-                    Ok(()) => queue.forget(&key).await,
-                    Err(e) => {
-                        error!("Failed to reconcile {}: {}", key, e);
-                        queue.requeue_rate_limited(key.clone()).await;
-                    }
-                },
-                Err(kubernetes_rs_common::Error::NotFound(_)) => {
-                    match self.sync_deleted_service(ns, name).await {
-                        Ok(()) => queue.forget(&key).await,
-                        Err(e) => {
-                            error!("Failed to delete the endpoints of {}: {}", key, e);
-                            queue.requeue_rate_limited(key.clone()).await;
-                        }
-                    }
-                }
-                // `endpoints_controller.go syncService`: only NotFound means deleted; any other
-                // read error is returned and the key requeued.
-                Err(e) => {
-                    error!("Failed to get {}: {}", key, e);
-                    queue.requeue_rate_limited(key.clone()).await;
-                }
-            }
+            let result = self.sync_service(ns, name).await;
+            self.handle_err(&queue, &key, result).await;
             queue.done(&key).await;
         }
     }
@@ -985,4 +990,44 @@ fn build_endpoint_subsets(service: &Service, pods: &[&Pod]) -> Vec<EndpointSubse
     }
 
     repack_subsets(&subsets)
+}
+
+#[cfg(test)]
+mod worker_tests {
+    use super::*;
+    use kubernetes_rs_storage::{MemoryStorage, WorkQueueConfig};
+    use std::time::Duration;
+
+    /// `handleErr` (endpoints_controller.go:326-346): a Service whose sync failed `maxRetries` times
+    /// is dropped from the queue and forgotten.
+    #[tokio::test]
+    async fn a_service_failing_max_retries_times_is_dropped() {
+        let storage = Arc::new(MemoryStorage::new());
+        let stored = build_key("services", Some("default"), "web");
+        // Unreadable as a Service: every sync fails.
+        let _: serde_json::Value = storage
+            .create(&stored, &serde_json::json!({"spec": 3}))
+            .await
+            .unwrap();
+        let controller = Arc::new(EndpointsController::new(storage));
+        // A back-off this long never matures during the test.
+        let queue = WorkQueue::named_with_config(
+            "test",
+            WorkQueueConfig {
+                base_delay: Duration::from_secs(3600),
+                max_delay: Duration::from_secs(3600),
+            },
+        );
+        let key = "services/default/web".to_string();
+        for _ in 0..15 {
+            queue.requeue_rate_limited(key.clone()).await;
+        }
+        queue.add(key.clone()).await;
+        let worker_queue = queue.clone();
+        let worker = tokio::spawn(async move { controller.worker(worker_queue).await });
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        queue.shutdown().await;
+        worker.await.unwrap();
+        assert_eq!(queue.num_requeues(&key).await, 0);
+    }
 }

@@ -916,6 +916,8 @@ pub struct Kubelet {
     /// `kubelet.resourceAnalyzer` (`kubelet.go:705`), created and started by
     /// [`Kubelet::run`] (`kubelet.go:1724`); read by the stats summary.
     pub resource_analyzer: std::sync::OnceLock<Arc<crate::server_stats::FsResourceAnalyzer>>,
+    /// The node's CPU usage rate, which cAdvisor's housekeeping samples.
+    pub root_cpu: Arc<crate::node_stats::CpuUsageSampler>,
     /// `nodeStatusMaxImages` (v1beta1 default 50, -1 = no cap).
     pub node_status_max_images: i32,
     /// `KubeletConfiguration.localStorageCapacityIsolation`.
@@ -1653,6 +1655,7 @@ impl Kubelet {
             container_log_manager: std::sync::OnceLock::new(),
             volume_stats_agg_period: Duration::from_secs(60),
             resource_analyzer: std::sync::OnceLock::new(),
+            root_cpu: Default::default(),
             node_status_max_images: 50,
             local_storage_capacity_isolation: true,
             status_report_state: Mutex::new(StatusReportState::default()),
@@ -2675,6 +2678,10 @@ impl Kubelet {
                 analyzer.start();
             }
         }
+
+        self.root_cpu
+            .clone()
+            .start(crate::node_stats::CGROUP_ROOT.into());
 
         // Check runtime state once before registering so the first Ready
         // report is honest (kubelet.go:1849-1851), then keep polling every

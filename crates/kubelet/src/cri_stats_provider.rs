@@ -22,8 +22,8 @@
 //! Also ported: `makePSIStats` (:929) and the `KubeletPSI` IO/PSI parts.
 //!
 //! Not ported (tracked in #5539): the cAdvisor merge of the partial path
-//! (pod network and process stats, pod cgroup CPU/memory), the
-//! `cpuUsageCache` fallback for `UsageNanoCores`, and the node stats.
+//! (pod network and process stats, pod cgroup CPU/memory) and the
+//! `cpuUsageCache` fallback for `UsageNanoCores`.
 //!
 //! Deliberate deviation: the fallback is logged at `debug` (upstream
 //! `logger.V(5)`).
@@ -260,7 +260,7 @@ fn value_of(v: &Option<v1::UInt64Value>) -> Option<u64> {
 }
 
 /// `KubeletPSI` feature gate.
-fn psi_enabled() -> bool {
+pub(crate) fn psi_enabled() -> bool {
     kubernetes_rs_common::feature_gates::gate_enabled("KubeletPSI").unwrap_or(false)
 }
 
@@ -757,6 +757,35 @@ pub async fn list_pod_cpu_and_memory_stats(
         }
         CriStats::Container(_) => Ok(None),
     }
+}
+
+/// `criStatsProvider.ImageFsStats` (`:503-540`): the first image filesystem
+/// the runtime reports. Upstream returns it as the container filesystem too.
+pub async fn image_fs_stats(cri: &mut CriClient) -> Result<FsStats, CriError> {
+    let response = cri.image_fs_info().await?;
+    let Some(fs) = response.image_filesystems.first() else {
+        return Err(CriError::Invalid(
+            "imageFs information is unavailable".to_string(),
+        ));
+    };
+    let mut stats = FsStats {
+        time: unix_nanos(fs.timestamp),
+        used_bytes: Some(value_of(&fs.used_bytes).unwrap_or_default()),
+        inodes_used: value_of(&fs.inodes_used),
+        ..Default::default()
+    };
+    let info = match &fs.fs_id {
+        Some(id) => crate::host_stats_provider::dir_fs_info(&id.mountpoint)
+            .map_err(|e| CriError::Invalid(format!("get filesystem info: {e}")))?,
+        None => None,
+    };
+    if let Some(info) = info {
+        stats.available_bytes = info.available_bytes;
+        stats.capacity_bytes = info.capacity_bytes;
+        stats.inodes_free = info.inodes_free;
+        stats.inodes = info.inodes;
+    }
+    Ok(stats)
 }
 
 /// `criStatsProvider.listPodStats` (`:163-190`): strictly from CRI with the

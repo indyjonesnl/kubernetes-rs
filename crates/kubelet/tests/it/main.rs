@@ -71,6 +71,7 @@ mod kubelet_lifecycle_test;
 mod kubelet_predicates_test;
 mod lock_file;
 mod node_registration_preserves_spec;
+mod node_stats;
 mod nodeshutdown;
 mod nodeshutdown_dbus;
 mod oom_watcher;

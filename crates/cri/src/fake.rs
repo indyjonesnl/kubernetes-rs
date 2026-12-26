@@ -40,6 +40,8 @@ use crate::v1::runtime_service_server::{RuntimeService, RuntimeServiceServer};
 /// Shared, mutable runtime state a test can seed and inspect.
 #[derive(Default)]
 struct FakeState {
+    /// The filesystems `ImageFsInfo` reports.
+    image_filesystems: Vec<v1::FilesystemUsage>,
     containers: Vec<v1::Container>,
     sandboxes: Vec<v1::PodSandbox>,
     next_id: u64,
@@ -373,6 +375,11 @@ impl FakeCri {
     /// stats, metrics and sandbox resources RPCs).
     pub fn grpc_timeout(&self, rpc: &str) -> Option<String> {
         self.state.lock().unwrap().grpc_timeouts.get(rpc).cloned()
+    }
+
+    /// Seed the image filesystems `ImageFsInfo` returns.
+    pub fn set_image_filesystems(&self, filesystems: Vec<v1::FilesystemUsage>) {
+        self.state.lock().unwrap().image_filesystems = filesystems;
     }
 
     /// Seed the stats `ListContainerStats` returns.
@@ -1266,6 +1273,9 @@ impl ImageService for FakeCri {
         let mut st = self.state.lock().unwrap();
         st.record("ImageFsInfo");
         st.pop_error("ImageFsInfo")?;
-        Ok(Response::new(v1::ImageFsInfoResponse::default()))
+        Ok(Response::new(v1::ImageFsInfoResponse {
+            image_filesystems: st.image_filesystems.clone(),
+            ..Default::default()
+        }))
     }
 }

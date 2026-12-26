@@ -389,20 +389,17 @@ async fn handle_stats_summary(State(state): State<ServerState>, req: Request) ->
     // below.
     // A legitimate CRI failure (anything but `Unimplemented`) fails the request
     // (`summary.go:106-108`: "failed to list pod stats").
-    let mut node = json!({
-        "nodeName": state.node_name,
-        "cpu": { "usageNanoCores": 0u64 },
-        "memory": { "workingSetBytes": 0u64 },
-    });
-    // `summaryProviderImpl.Get` (`server/stats/summary.go`): the boot time and
-    // the rlimit. `GetCPUAndMemoryStats` has no rlimit.
-    if !only_cpu_and_memory {
-        let proc = std::path::Path::new("/proc");
-        if let Some(boot) = pidlimit::boot_time(proc) {
-            node["startTime"] = json!(boot.to_rfc3339_opts(chrono::SecondsFormat::Secs, true));
+    let node = match node_summary(&state, only_cpu_and_memory).await {
+        Ok(node) => node,
+        Err(e) => {
+            tracing::error!(error = %e, "HTTP InternalServerError serving /stats/summary");
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("Internal Error: {e}"),
+            )
+                .into_response();
         }
-        node["rlimit"] = json!(pidlimit::stats(proc));
-    }
+    };
     match cri_pod_summaries(&state, only_cpu_and_memory).await {
         Ok(Some(summary)) => {
             return Json(json!({ "node": node, "pods": summary })).into_response();
@@ -456,6 +453,62 @@ async fn handle_stats_summary(State(state): State<ServerState>, req: Request) ->
         .collect();
 
     Json(json!({ "node": node, "pods": pod_summaries })).into_response()
+}
+
+/// The node object of `summaryProviderImpl.Get` / `GetCPUAndMemoryStats`
+/// (`server/stats/summary.go`). Network and system containers are not ported
+/// (#5539). The filesystems need a kubelet.
+async fn node_summary(
+    state: &ServerState,
+    only_cpu_and_memory: bool,
+) -> std::result::Result<serde_json::Value, String> {
+    let proc = std::path::Path::new("/proc");
+    let mut root = crate::node_stats::root_cgroup_stats(
+        std::path::Path::new(crate::node_stats::CGROUP_ROOT),
+        proc,
+        crate::cri_stats_provider::psi_enabled(),
+    )
+    .map_err(|e| format!("failed to get root cgroup stats: {e}"))?;
+    if let Some(rate) = state
+        .kubelet
+        .as_ref()
+        .and_then(|k| k.root_cpu.usage_nano_cores())
+    {
+        root.cpu.usage_nano_cores = Some(rate);
+    }
+    let mut node = json!({
+        "nodeName": state.node_name,
+        "cpu": root.cpu,
+        "memory": root.memory,
+        "swap": root.swap,
+    });
+    // `GetCPUAndMemoryStats` takes the root cgroup's start time and stops here.
+    if only_cpu_and_memory {
+        if let Some(start) = root.start_time {
+            node["startTime"] = json!(start.to_rfc3339_opts(chrono::SecondsFormat::Secs, true));
+        }
+        return Ok(node);
+    }
+    if let Some(io) = root.io {
+        node["io"] = json!(io);
+    }
+    if let Some(boot) = pidlimit::boot_time(proc) {
+        node["startTime"] = json!(boot.to_rfc3339_opts(chrono::SecondsFormat::Secs, true));
+    }
+    node["rlimit"] = json!(pidlimit::stats(proc));
+    if let Some(kubelet) = state.kubelet.as_ref() {
+        node["fs"] = json!(crate::host_stats_provider::root_fs_stats(
+            &kubelet.eviction_root_dir.to_string_lossy(),
+            root.time,
+        )
+        .map_err(|e| format!("failed to get rootFs stats: {e}"))?);
+        let mut cri = kubelet.runtime.cri_client();
+        let image_fs = crate::cri_stats_provider::image_fs_stats(&mut cri)
+            .await
+            .map_err(|e| format!("failed to get imageFs stats: {e}"))?;
+        node["runtime"] = json!({ "imageFs": image_fs, "containerFs": image_fs });
+    }
+    Ok(node)
 }
 
 /// Pod summaries from CRI stats. `None` without a kubelet, and for

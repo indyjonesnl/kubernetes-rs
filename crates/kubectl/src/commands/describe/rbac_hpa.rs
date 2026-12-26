@@ -112,7 +112,7 @@ fn go_slice(v: &[String]) -> String {
 impl PolicyRule {
     /// Generated `PolicyRule.String()` (api/rbac/v1/generated.pb.go:980),
     /// the key of `SortableRuleSlice`.
-    fn sort_key(&self) -> String {
+    pub(crate) fn sort_key(&self) -> String {
         format!(
             "&PolicyRule{{Verbs:{},APIGroups:{},Resources:{},ResourceNames:{},NonResourceURLs:{},}}",
             go_slice(&self.verbs),

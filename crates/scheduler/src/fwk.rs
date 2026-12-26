@@ -188,6 +188,7 @@ pub struct CycleState {
     skip_filter_plugins: HashSet<String>,
     skip_score_plugins: HashSet<String>,
     skip_pre_bind_plugins: HashSet<String>,
+    record_plugin_metrics: bool,
 }
 
 impl Clone for CycleState {
@@ -206,6 +207,7 @@ impl Clone for CycleState {
             skip_filter_plugins: self.skip_filter_plugins.clone(),
             skip_score_plugins: self.skip_score_plugins.clone(),
             skip_pre_bind_plugins: self.skip_pre_bind_plugins.clone(),
+            record_plugin_metrics: self.record_plugin_metrics,
         }
     }
 }
@@ -260,6 +262,17 @@ impl CycleState {
             .or_insert_with(|| std::sync::Arc::new(init()))
             .clone();
         v.downcast::<T>().expect("a lazy key holds one type")
+    }
+
+    /// `SetRecordPluginMetrics` (cycle_state.go:54-60): whether this cycle
+    /// records `plugin_execution_duration_seconds`.
+    pub fn set_record_plugin_metrics(&mut self, record: bool) {
+        self.record_plugin_metrics = record;
+    }
+
+    /// `ShouldRecordPluginMetrics`.
+    pub fn should_record_plugin_metrics(&self) -> bool {
+        self.record_plugin_metrics
     }
 
     /// `SetSkipFilterPlugins`: plugins whose Filter is skipped this cycle

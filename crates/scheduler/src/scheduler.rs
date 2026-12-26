@@ -123,6 +123,36 @@ pub enum ScheduleOutcome {
     ),
 }
 
+/// `pluginMetricsSamplePercent` (schedule_one.go:51): the share of scheduling
+/// cycles that record `plugin_execution_duration_seconds`.
+const PLUGIN_METRICS_SAMPLE_PERCENT: i32 = 10;
+
+/// The `CycleState` of one scheduling cycle (schedule_one.go:103-107).
+fn new_cycle_state() -> CycleState {
+    let mut state = CycleState::new();
+    state.set_record_plugin_metrics(rand::random_range(0..100) < PLUGIN_METRICS_SAMPLE_PERCENT);
+    state
+}
+
+/// The scheduler's `MetricAsyncRecorder`; its flush loop ends with `stop`.
+fn new_metrics_recorder(
+    stop: &kubernetes_rs_common::signal::ShutdownContext,
+) -> crate::queue::scheduling_queue::SharedMetricRecorder {
+    let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
+    let stop = stop.clone();
+    tokio::spawn(async move {
+        stop.cancelled().await;
+        let _ = stop_tx.send(true);
+    });
+    let (recorder, _stopped) = crate::metrics::MetricAsyncRecorder::new(
+        crate::metrics::metrics().clone(),
+        1000,
+        std::time::Duration::from_secs(1),
+        stop_rx,
+    );
+    Arc::new(std::sync::Mutex::new(recorder))
+}
+
 /// `metrics.EventHandlingLatency.WithLabelValues(evt.Label()).Observe(secs)`.
 fn observe_event_handling(evt: &ClusterEvent, seconds: f64) {
     crate::metrics::metrics()
@@ -858,8 +888,19 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
                 // `profiles[options.profiles[0].SchedulerName].QueueSortFunc()`
                 // (scheduler.go:407); every profile agrees on it (validated in
                 // `Map::new_map`).
+                // `metrics.NewMetricsAsyncRecorder(1000, time.Second, stop)`
+                // (scheduler.go:323), shared by the queue (scheduler.go:413-415)
+                // and every profile's framework.
+                let metrics_recorder = new_metrics_recorder(&self.informer_stop);
+                for profile in self.profiles.profiles() {
+                    profile
+                        .framework
+                        .set_metrics_recorder(Arc::clone(&metrics_recorder));
+                }
                 let mut queue_options = PriorityQueueOptions {
                     queueing_hint_map,
+                    metrics_recorder: Some(metrics_recorder),
+                    plugin_metrics_sample_percent: PLUGIN_METRICS_SAMPLE_PERCENT,
                     // `WithPreEnqueuePluginMap` (scheduler.go:388-414): gated pods
                     // stay out of activeQ.
                     pre_enqueue_plugin_map:
@@ -1824,7 +1865,7 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
         // Try to schedule
         // The cycle's state outlives a failed cycle: PostFilter's dry run
         // clones it per node.
-        let mut cycle_state = CycleState::new();
+        let mut cycle_state = new_cycle_state();
         let mut diagnosis = Diagnosis::default();
         let selected = self
             .select_node_in_state(
@@ -2754,7 +2795,7 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
         diag: &mut Diagnosis,
         cycle_count: Option<i64>,
     ) -> Option<(Node, CycleState)> {
-        let mut cycle_state = CycleState::new();
+        let mut cycle_state = new_cycle_state();
         let node = self
             .select_node_in_state(
                 &mut cycle_state,
@@ -3385,6 +3426,16 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
         let mut outcome = PostFilterOutcome::Wait;
         let mut code = crate::fwk::Code::Unschedulable;
         for name in plugins {
+            let plugin_start =
+                cycle_state.and_then(crate::framework_runtime::Framework::plugin_start);
+            let observe = |status: crate::fwk::Code| {
+                profile.framework.observe_plugin(
+                    crate::metrics::POST_FILTER,
+                    name,
+                    status,
+                    plugin_start,
+                );
+            };
             match name.as_str() {
                 names::DEFAULT_PREEMPTION => {
                     let result = self
@@ -3399,6 +3450,13 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
                             diagnosis,
                         )
                         .await;
+                    // `Evaluator.Preempt`'s status code (preemption.go:232-328):
+                    // Success only with a nomination.
+                    observe(match &result {
+                        Ok((PostFilterOutcome::Preempt(..), _)) => crate::fwk::Code::Success,
+                        Ok(_) => crate::fwk::Code::Unschedulable,
+                        Err(_) => crate::fwk::Code::Error,
+                    });
                     // `DefaultPreemption.PostFilter` prefixes a non-empty
                     // message (default_preemption.go:125-130).
                     let prefixed = |m: &str| format!("preemption: {m}");
@@ -3440,6 +3498,7 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
                     let (result, status) = plugin
                         .post_filter(state, pod, diagnosis, &self.cycle_handle(profile))
                         .await;
+                    observe(status.code());
                     let result = result.and_then(PostFilterOutcome::from_result);
                     match status.code() {
                         // `IsRejected`: go on, keeping the last result that

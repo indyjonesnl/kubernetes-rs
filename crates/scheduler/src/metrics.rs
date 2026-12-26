@@ -640,6 +640,15 @@ pub struct MetricAsyncRecorder {
     aggregated_inflight_event_metric_last_flush_time: Instant,
 }
 
+impl std::fmt::Debug for MetricAsyncRecorder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MetricAsyncRecorder")
+            .field("buffer_size", &self.buffer_size)
+            .field("interval", &self.interval)
+            .finish_non_exhaustive()
+    }
+}
+
 impl MetricAsyncRecorder {
     /// A recorder without the background flusher (callers invoke
     /// [`Self::flush_metrics`]); the struct literal upstream's test builds.

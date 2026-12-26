@@ -23,6 +23,7 @@ use crate::fwk::{
     PreFilterResult, PreScorePlugin, QueueSortPlugin, ReservePlugin, ScorePlugin, SignPlugin,
     Status,
 };
+use crate::queue::scheduling_queue::SharedMetricRecorder;
 use kubernetes_rs_common::feature_gates::{self, Feature};
 use kubernetes_rs_common::resources::pod::NodeAffinity;
 use kubernetes_rs_common::resources::{Node, Pod};
@@ -665,6 +666,9 @@ pub struct Framework {
     /// by every clone of the framework, as upstream shares the one map of a
     /// profile's framework.
     waiting_pods: Arc<crate::waiting_pods::WaitingPodsMap>,
+    /// `f.metricsRecorder` (framework.go:96): set when the scheduler starts;
+    /// shared by every clone of the framework.
+    metrics_recorder: Arc<std::sync::OnceLock<SharedMetricRecorder>>,
     /// `f.batchablePlugins` (framework.go:75): the signers of the
     /// PreFilter/Filter/PreScore/Score plugins, once per plugin name.
     batchable_plugins: SignPluginObjects,
@@ -853,6 +857,55 @@ impl Framework {
         self.handle.set_parallelism(parallelism);
     }
 
+    /// `WithMetricsRecorder` (framework.go:196-201). Only the first call
+    /// takes effect.
+    pub fn set_metrics_recorder(&self, recorder: SharedMetricRecorder) {
+        let _ = self.metrics_recorder.set(recorder);
+    }
+
+    /// The start time of a plugin call whose duration this cycle records
+    /// (`state.ShouldRecordPluginMetrics()`, the guard of every `run*Plugin`,
+    /// framework.go:926-1738).
+    pub(crate) fn plugin_start(state: &CycleState) -> Option<std::time::Instant> {
+        state
+            .should_record_plugin_metrics()
+            .then(std::time::Instant::now)
+    }
+
+    /// `f.metricsRecorder.ObservePluginDurationAsync(point, plugin,
+    /// status.Code().String(), SinceInSeconds(start))`; nothing without a
+    /// `start` (an unsampled cycle).
+    pub(crate) fn observe_plugin(
+        &self,
+        point: &str,
+        plugin: &str,
+        code: Code,
+        start: Option<std::time::Instant>,
+    ) {
+        if let (Some(start), Some(recorder)) = (start, self.metrics_recorder.get()) {
+            recorder
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .observe_plugin_duration_async(
+                    point,
+                    plugin,
+                    code.as_str(),
+                    crate::metrics::since_in_seconds(start),
+                );
+        }
+    }
+
+    /// `metrics.PluginEvaluationTotal.WithLabelValues(plugin, point,
+    /// f.profileName).Inc()`, what the instrumented PreFilter, Filter,
+    /// PreScore and Score plugins do (`setInstrumentedPlugins`,
+    /// framework.go:455-483; runtime/instrumented_plugins.go).
+    fn count_evaluation(&self, plugin: &str, point: &str) {
+        crate::metrics::metrics()
+            .plugin_evaluation_total
+            .with_label_values(&[plugin, point, &self.profile_name])
+            .inc();
+    }
+
     /// `metrics.FrameworkExtensionPointDuration.WithLabelValues(point,
     /// status.Code().String(), f.profileName).Observe(SinceInSeconds(start))`,
     /// the `defer` at the top of each `Run*Plugins` (framework.go:1234, 1416,
@@ -901,9 +954,14 @@ impl Framework {
     ) -> Status {
         let mut skip: HashSet<String> = HashSet::new();
         for pl in &self.pre_score_plugin_objects.0 {
+            let start = Self::plugin_start(state);
             let s = pl
                 .pre_score(state, pod, nodes, all_pods, all_nodes, handle)
                 .await;
+            self.observe_plugin(crate::metrics::PRE_SCORE, pl.name(), s.code(), start);
+            if !s.is_skip() {
+                self.count_evaluation(pl.name(), crate::metrics::PRE_SCORE);
+            }
             if s.is_skip() {
                 skip.insert(pl.name().to_string());
                 continue;
@@ -949,7 +1007,9 @@ impl Framework {
         handle: &dyn Handle,
     ) -> Status {
         for pl in &self.reserve_plugin_objects.0 {
+            let start = Self::plugin_start(state);
             let mut s = pl.reserve(state, pod, node_name, handle).await;
+            self.observe_plugin(crate::metrics::RESERVE, pl.name(), s.code(), start);
             if s.is_success() {
                 continue;
             }
@@ -989,7 +1049,9 @@ impl Framework {
         handle: &dyn Handle,
     ) {
         for pl in self.reserve_plugin_objects.0.iter().rev() {
+            let start = Self::plugin_start(state);
             pl.unreserve(state, pod, node_name, handle).await;
+            self.observe_plugin(crate::metrics::UNRESERVE, pl.name(), Code::Success, start);
         }
     }
 
@@ -1017,7 +1079,14 @@ impl Framework {
         let mut skip: HashSet<String> = HashSet::new();
         let mut returning = Status::new(crate::fwk::Code::Skip, Vec::new());
         for pl in &self.pre_bind_plugin_objects.0 {
+            let start = Self::plugin_start(state);
             let s = pl.pre_bind_pre_flight(state, pod, node_name);
+            self.observe_plugin(
+                crate::metrics::PRE_BIND_PRE_FLIGHT,
+                pl.name(),
+                s.code(),
+                start,
+            );
             if s.code() == crate::fwk::Code::Error {
                 return Status::from_error(format!(
                     "running PreBindPreFlight {:?}: {}",
@@ -1069,7 +1138,9 @@ impl Framework {
             if state.skip_pre_bind_plugins().contains(pl.name()) {
                 continue;
             }
+            let start = Self::plugin_start(state);
             let mut s = pl.pre_bind(state, pod, node_name, handle).await;
+            self.observe_plugin(crate::metrics::PRE_BIND, pl.name(), s.code(), start);
             if s.is_success() {
                 continue;
             }
@@ -1123,7 +1194,9 @@ impl Framework {
     ) -> Status {
         let mut status = Status::new(Code::Skip, Vec::new());
         for pl in &self.bind_plugin_objects.0 {
+            let start = Self::plugin_start(state);
             status = pl.bind(state, pod, node_name, handle).await;
+            self.observe_plugin(crate::metrics::BIND, pl.name(), status.code(), start);
             if status.is_skip() {
                 continue;
             }
@@ -1179,7 +1252,9 @@ impl Framework {
         handle: &dyn Handle,
     ) {
         for pl in &self.post_bind_plugin_objects.0 {
+            let start = Self::plugin_start(state);
             pl.post_bind(state, pod, node_name, handle).await;
+            self.observe_plugin(crate::metrics::POST_BIND, pl.name(), Code::Success, start);
         }
     }
 
@@ -1217,7 +1292,9 @@ impl Framework {
         let mut plugins_wait_time: HashMap<String, std::time::Duration> = HashMap::new();
         let mut status_code = Code::Success;
         for pl in &self.permit_plugin_objects.0 {
+            let start = Self::plugin_start(state);
             let (mut status, mut timeout) = pl.permit(state, pod, node_name, handle).await;
+            self.observe_plugin(crate::metrics::PERMIT, pl.name(), status.code(), start);
             if status.is_success() {
                 continue;
             }
@@ -1393,7 +1470,10 @@ impl Framework {
             parallelizer.until_cancellable(nodes.len(), crate::metrics::SCORE, &cancelled, |i| {
                 let info = NodeInfo::new(nodes[i], all_pods).with_all_nodes(all_nodes);
                 for (p, pl) in plugins.iter().enumerate() {
+                    self.count_evaluation(pl.name(), crate::metrics::SCORE);
+                    let start = Self::plugin_start(state);
                     let (score, status) = pl.score(state, pod, &info);
+                    self.observe_plugin(crate::metrics::SCORE, pl.name(), status.code(), start);
                     if !status.is_success() {
                         fail(pl.name(), &status);
                         return;
@@ -1426,7 +1506,15 @@ impl Framework {
         parallelizer.until_cancellable(plugins.len(), crate::metrics::SCORE, &cancelled, |p| {
             let pl = &plugins[p];
             let mut list = lists[p].lock().unwrap_or_else(|e| e.into_inner());
+            let start = Self::plugin_start(state);
+            // `None` is a plugin without `ScoreExtensions`: nothing ran.
             if let Some(status) = pl.normalize_score(state, pod, &mut list) {
+                self.observe_plugin(
+                    crate::metrics::SCORE_EXTENSION_NORMALIZE,
+                    pl.name(),
+                    status.code(),
+                    start,
+                );
                 if !status.is_success() {
                     fail(pl.name(), &status);
                 }
@@ -1500,7 +1588,9 @@ impl Framework {
                 .unwrap_or("")),
         );
         for plugin in &self.batchable_plugins.0 {
+            let start = Some(std::time::Instant::now());
             let (fragments, status) = plugin.sign_pod(pod);
+            self.observe_plugin(crate::metrics::SIGN, plugin.name(), status.code(), start);
             if !status.is_success() {
                 if status.code() == crate::fwk::Code::Error {
                     tracing::error!(
@@ -1673,7 +1763,12 @@ impl Framework {
         let mut plugins_with_nodes: HashSet<String> = HashSet::new();
         let mut return_status = Status::success();
         for pl in &self.pre_filter_plugin_objects.0 {
+            let start = Self::plugin_start(state);
             let (r, mut s) = pl.pre_filter(state, pod, nodes, all_pods, handle).await;
+            self.observe_plugin(crate::metrics::PRE_FILTER, pl.name(), s.code(), start);
+            if !s.is_skip() {
+                self.count_evaluation(pl.name(), crate::metrics::PRE_FILTER);
+            }
             if s.is_skip() {
                 skip_plugins.insert(pl.name().to_string());
                 continue;
@@ -1746,7 +1841,10 @@ impl Framework {
             if state.skip_filter_plugins().contains(pl.name()) {
                 continue;
             }
+            self.count_evaluation(pl.name(), crate::metrics::FILTER);
+            let start = Self::plugin_start(state);
             let mut status = pl.filter(state, pod, node_info).await;
+            self.observe_plugin(crate::metrics::FILTER, pl.name(), status.code(), start);
             if !status.is_success() {
                 if !status.is_rejected() {
                     // Filter plugins are not supposed to return any status
@@ -1775,7 +1873,8 @@ impl Framework {
         pod_to_add: &Pod,
         node_info: &NodeInfo<'_>,
     ) -> Status {
-        self.run_pre_filter_extension(state, "AddPod", |ext, state| {
+        let point = crate::metrics::PRE_FILTER_EXTENSION_ADD_POD;
+        self.run_pre_filter_extension(state, "AddPod", point, |ext, state| {
             ext.add_pod(state, pod_to_schedule, pod_to_add, node_info)
         })
     }
@@ -1789,7 +1888,8 @@ impl Framework {
         pod_to_remove: &Pod,
         node_info: &NodeInfo<'_>,
     ) -> Status {
-        self.run_pre_filter_extension(state, "RemovePod", |ext, state| {
+        let point = crate::metrics::PRE_FILTER_EXTENSION_REMOVE_POD;
+        self.run_pre_filter_extension(state, "RemovePod", point, |ext, state| {
             ext.remove_pod(state, pod_to_schedule, pod_to_remove, node_info)
         })
     }
@@ -1798,6 +1898,7 @@ impl Framework {
         &self,
         state: &mut CycleState,
         operation: &str,
+        point: &str,
         call: impl Fn(&dyn crate::fwk::PreFilterExtensions, &mut CycleState) -> Status,
     ) -> Status {
         for pl in &self.pre_filter_plugin_objects.0 {
@@ -1807,7 +1908,9 @@ impl Framework {
             if state.skip_filter_plugins().contains(pl.name()) {
                 continue;
             }
+            let start = Self::plugin_start(state);
             let status = call(ext, state);
+            self.observe_plugin(point, pl.name(), status.code(), start);
             if !status.is_success() {
                 return Status::from_error(format!(
                     "running {operation} on PreFilter plugin {:?}: {}",

@@ -32,7 +32,7 @@ mod tests {
         Container, ControllerRevision, PodCondition, PodSpec, PodTemplateSpec, StatefulSetSpec,
     };
     use kubernetes_rs_common::types::LabelSelector;
-    use kubernetes_rs_controller_apps::stateful_set_revisions::get_patch;
+    use kubernetes_rs_controller_apps::stateful_set_revisions::{apply_revision, get_patch};
     use kubernetes_rs_controller_apps::statefulset::*;
     use kubernetes_rs_storage::MemoryStorage;
     use std::collections::HashMap;
@@ -67,6 +67,135 @@ mod tests {
         assert_eq!(patch, get_patch(&set).unwrap());
         set.spec.template.spec.containers[0].image = "nginx:1.20".to_string();
         assert_ne!(patch, get_patch(&set).unwrap());
+    }
+
+    /// `getPatch` reads the set back with `encoding/json`, where every number
+    /// is a `float64`: an integer beyond 2^53 is rounded and written with the
+    /// shortest digits, and `ApplyRevision` reads that integer.
+    #[test]
+    fn test_revision_patch_numbers_are_float64() {
+        let mut set = make_statefulset("web", "default", 1, "nginx:1.19");
+        for (given, written) in [
+            (30, 30),
+            (9_007_199_254_740_993, 9_007_199_254_740_992),
+            (1_234_567_890_123_456_789, 1_234_567_890_123_456_800),
+            (-1_234_567_890_123_456_789, -1_234_567_890_123_456_800_i64),
+        ] {
+            set.spec.template.spec.termination_grace_period_seconds = Some(given);
+            let patch = get_patch(&set).unwrap();
+            let seconds = &patch["spec"]["template"]["spec"]["terminationGracePeriodSeconds"];
+            assert_eq!(seconds.to_string(), written.to_string(), "{given}");
+
+            let revision: ControllerRevision = serde_json::from_value(serde_json::json!({
+                "apiVersion": "apps/v1", "kind": "ControllerRevision",
+                "metadata": {"name": "web-1"}, "revision": 1, "data": patch,
+            }))
+            .unwrap();
+            let applied = apply_revision(&set, &revision).unwrap();
+            assert_eq!(
+                applied.spec.template.spec.termination_grace_period_seconds,
+                Some(written)
+            );
+        }
+    }
+
+    /// `int64`'s limits round to digits outside it: the revision carries them
+    /// as `encoding/json` writes them, and `ApplyRevision` cannot read them
+    /// back. The expected digits are Go's.
+    #[test]
+    fn test_revision_patch_numbers_beyond_int64() {
+        let mut set = make_statefulset("web", "default", 1, "nginx:1.19");
+        for (given, written, applied) in [
+            (i64::MIN, "-9223372036854776000", None),
+            (i64::MIN + 512, "-9223372036854776000", None),
+            (
+                i64::MIN + 513,
+                "-9223372036854775000",
+                Some(-9_223_372_036_854_775_000),
+            ),
+            (i64::MAX, "9223372036854776000", None),
+        ] {
+            set.spec.template.spec.termination_grace_period_seconds = Some(given);
+            let patch = get_patch(&set).unwrap();
+            // The bytes that are hashed, also after a trip through storage.
+            let stored: serde_json::Value = serde_json::from_str(&patch.to_string()).unwrap();
+            assert_eq!(stored, patch, "{given}");
+            let bytes = kubernetes_rs_common::go_json::marshal(&stored);
+            assert!(
+                bytes.contains(&format!("\"terminationGracePeriodSeconds\":{written}")),
+                "{given}: {bytes}"
+            );
+
+            let revision: ControllerRevision = serde_json::from_value(serde_json::json!({
+                "apiVersion": "apps/v1", "kind": "ControllerRevision",
+                "metadata": {"name": "web-1"}, "revision": 1, "data": stored,
+            }))
+            .unwrap();
+            let got = apply_revision(&set, &revision)
+                .ok()
+                .and_then(|s| s.spec.template.spec.termination_grace_period_seconds);
+            assert_eq!(got, applied, "{given}");
+        }
+    }
+
+    /// A set left by the controller before it kept upstream's revision history:
+    /// a revision whose data is the bare template, and a bare template hash in
+    /// `status.currentRevision`. The hash names no revision, so the old data is
+    /// never applied and the update revision is current.
+    #[tokio::test]
+    async fn test_pre_history_revision_is_not_applied() {
+        let storage = Arc::new(MemoryStorage::new());
+        let controller = StatefulSetController::new(storage.clone());
+        let key = build_key("statefulsets", Some("default"), "web-old");
+        let mut set = make_statefulset("web-old", "default", 1, "nginx:2");
+        set.metadata.uid = "web-old-uid".to_string();
+        set.status = Some(StatefulSetStatus {
+            current_revision: Some("0123456789".to_string()),
+            update_revision: Some("0123456789".to_string()),
+            ..Default::default()
+        });
+        storage.create(&key, &set).await.unwrap();
+        let old: ControllerRevision = serde_json::from_value(serde_json::json!({
+            "apiVersion": "apps/v1", "kind": "ControllerRevision",
+            "metadata": {
+                "name": "web-old-0123456789", "namespace": "default",
+                "labels": {"app": "web-old", "controller.kubernetes.io/hash": "0123456789"},
+                "ownerReferences": [{
+                    "apiVersion": "apps/v1", "kind": "StatefulSet",
+                    "name": "web-old", "uid": "web-old-uid", "controller": true,
+                }],
+            },
+            "revision": 1,
+            "data": serde_json::to_value(
+                &make_statefulset("web-old", "default", 1, "nginx:1").spec.template
+            )
+            .unwrap(),
+        }))
+        .unwrap();
+        let old_key = build_key("controllerrevisions", Some("default"), "web-old-0123456789");
+        storage.create(&old_key, &old).await.unwrap();
+
+        let mut set: StatefulSet = storage.get(&key).await.unwrap();
+        controller.reconcile(&mut set).await.unwrap();
+
+        let status = storage
+            .get::<StatefulSet>(&key)
+            .await
+            .unwrap()
+            .status
+            .unwrap();
+        let update = status.update_revision.unwrap();
+        assert_eq!(status.current_revision.as_ref(), Some(&update));
+        let new: ControllerRevision = storage
+            .get(&build_key("controllerrevisions", Some("default"), &update))
+            .await
+            .unwrap();
+        assert_eq!(new.revision, 2);
+        let pod: Pod = storage
+            .get(&build_key("pods", Some("default"), "web-old-0"))
+            .await
+            .unwrap();
+        assert_eq!(pod.spec.unwrap().containers[0].image, "nginx:2");
     }
 
     /// `getStatefulSetRevisions`: revisions are numbered, a rollback renumbers

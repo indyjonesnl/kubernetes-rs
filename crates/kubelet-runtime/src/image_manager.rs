@@ -31,6 +31,13 @@
 pub mod image_pull_manager;
 #[path = "image_pull_manager_core.rs"]
 pub mod image_pull_manager_core;
+/// `ImagePodPullingTimeRecorder` (`pkg/kubelet/images/image_manager.go:51-55`):
+/// told when a pod's image pull starts and finishes, keyed by pod UID.
+pub trait PodPullingTimeRecorder: Send + Sync {
+    fn record_image_started_pulling(&self, pod_uid: &str);
+    fn record_image_finished_pulling(&self, pod_uid: &str);
+}
+
 #[path = "image_pull_metrics.rs"]
 pub mod image_pull_metrics;
 #[path = "image_pull_policies.rs"]

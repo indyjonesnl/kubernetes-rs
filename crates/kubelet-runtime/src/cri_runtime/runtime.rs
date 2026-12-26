@@ -1135,6 +1135,8 @@ pub struct CriContainerRuntime {
     /// (`serializeImagePulls` defaults to true), shared across clones so the
     /// limit holds across every pod sync.
     pub image_puller: crate::image_manager::image_puller::ImagePuller,
+    /// `imageManager.podPullingTimeRecorder`.
+    pull_time_recorder: Option<std::sync::Arc<dyn crate::image_manager::PodPullingTimeRecorder>>,
     /// `throttleImagePulling` (`images/helpers.go:32`): token bucket guarding
     /// `PullImage`; `None` when `registryPullQPS` is 0.
     pub image_pull_throttle: Option<Arc<crate::image_manager::image_pull_throttle::PullThrottle>>,
@@ -1293,6 +1295,7 @@ impl CriContainerRuntime {
             runtime_name: Arc::new(tokio::sync::OnceCell::new()),
             image_pull_manager: None,
             image_puller: crate::image_manager::image_puller::ImagePuller::new(true, None),
+            pull_time_recorder: None,
             swap_environment: None,
             memory_qos: None,
             change_container_status_on_restart: kubernetes_rs_common::feature_gates::gate_enabled(
@@ -1342,6 +1345,25 @@ impl CriContainerRuntime {
     pub fn with_image_pulls(mut self, serialize: bool, max_parallel: Option<i32>) -> Self {
         self.image_puller =
             crate::image_manager::image_puller::ImagePuller::new(serialize, max_parallel);
+        self
+    }
+
+    /// The image is present already: "stop recording if it is still in
+    /// progress, as the image has already been pulled by another pod"
+    /// (`image_manager.go:247-263`).
+    fn stop_recording_pull(&self, event_ctx: Option<(&Pod, &str)>) {
+        if let (Some(recorder), Some((pod, _))) = (&self.pull_time_recorder, event_ctx) {
+            recorder.record_image_finished_pulling(&self.pod_uid(pod));
+        }
+    }
+
+    /// Report each pod's image pulls to `recorder`.
+    #[must_use]
+    pub fn with_pull_time_recorder(
+        mut self,
+        recorder: std::sync::Arc<dyn crate::image_manager::PodPullingTimeRecorder>,
+    ) -> Self {
+        self.pull_time_recorder = Some(recorder);
         self
     }
 
@@ -2027,6 +2049,7 @@ impl CriContainerRuntime {
                         im::already_present_message(image),
                     )
                     .await;
+                    self.stop_recording_pull(event_ctx);
                     return Ok(present.id);
                 };
                 // `MustAttemptImagePull` (`image_manager.go:251-262`): the
@@ -2054,6 +2077,7 @@ impl CriContainerRuntime {
                         ),
                     )
                     .await;
+                    self.stop_recording_pull(event_ctx);
                     return Ok(present.id);
                 }
             }
@@ -2154,6 +2178,9 @@ impl CriContainerRuntime {
             }
             .into());
         }
+        if let (Some(recorder), Some(uid)) = (&self.pull_time_recorder, pod_uid.as_deref()) {
+            recorder.record_image_started_pulling(uid);
+        }
         // `pullImage` (`image_manager.go:300-359`).
         log_it(
             EventType::Normal,
@@ -2190,6 +2217,10 @@ impl CriContainerRuntime {
         }
         let (image_ref, used_creds, size) =
             (pulled.image_ref, pulled.credentials_used, pulled.image_size);
+        // `image_manager.go:371`: only a successful pull ends the session.
+        if let (Some(recorder), Some(uid)) = (&self.pull_time_recorder, pod_uid.as_deref()) {
+            recorder.record_image_finished_pulling(uid);
+        }
         // `m.backOff.GC()` (`image_manager.go:378`).
         self.pull_back_off.record_success(std::time::Instant::now());
         // `ImagePullDuration`, including the time waiting in the puller's queue.

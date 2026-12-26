@@ -3381,6 +3381,7 @@ dependencies = [
  "kubernetes-rs-storage",
  "kubernetes-rs-validation",
  "kubernetes-rs-validation-base",
+ "prometheus",
  "serde",
  "serde_json",
  "serde_yaml",

@@ -45,6 +45,13 @@ impl History {
         self.suffixes.push(suffix.to_string());
     }
 
+    /// The name and effective namespace of each earlier id.
+    pub(super) fn previous_ids(&self) -> impl Iterator<Item = (String, Option<String>)> + '_ {
+        self.previous
+            .iter()
+            .map(|p| (p.name.clone(), p.namespace.clone()))
+    }
+
     /// Whether `doc` is or was called `name`
     /// (`resWrangler.GetMatchingResourcesByAnyId`).
     pub(super) fn any_name_is(&self, doc: &Value, name: &str) -> bool {

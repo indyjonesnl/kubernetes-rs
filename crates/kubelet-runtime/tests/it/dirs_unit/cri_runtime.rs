@@ -1325,6 +1325,66 @@ mod fake_cri_tests {
         assert!(fake.create_configs().is_empty());
     }
 
+    fn pod_with_debugger() -> kubernetes_rs_common::resources::Pod {
+        let mut p = pod("ns", "web-0", "uid-e");
+        p.spec.as_mut().unwrap().ephemeral_containers = Some(vec![serde_json::from_value(
+            serde_json::json!({"name": "debugger", "image": "busybox"}),
+        )
+        .unwrap()]);
+        p
+    }
+
+    async fn debugger_waiting(
+        rt: &CriContainerRuntime,
+        pod: &kubernetes_rs_common::resources::Pod,
+    ) -> kubernetes_rs_common::resources::ContainerStateWaiting {
+        let statuses = rt.get_ephemeral_container_statuses(pod).await.unwrap();
+        statuses[0]
+            .state
+            .clone()
+            .and_then(|s| s.waiting)
+            .expect("waiting")
+    }
+
+    /// `convertToAPIContainerStatuses` (kubelet_pods.go:2630-2668) runs for the
+    /// ephemeral containers too: a failed start is reported from the reason
+    /// cache.
+    #[tokio::test]
+    async fn a_failed_ephemeral_start_is_reported_from_the_reason_cache() {
+        let fake = FakeCri::new();
+        let (mut cri, rt, _tmp) = setup_client(&fake).await;
+        let p = pod_with_debugger();
+        run_sandbox_only(&mut cri, &p).await;
+        fake.inject_error("CreateContainer", tonic::Status::unknown("no space left"));
+        let debugger =
+            serde_json::from_value(serde_json::json!({"name": "debugger", "image": "busybox"}))
+                .unwrap();
+
+        rt.start_container(&p, &debugger, &Default::default(), None, None, None)
+            .await
+            .unwrap_err();
+
+        let waiting = debugger_waiting(&rt, &p).await;
+        assert_eq!(waiting.reason.as_deref(), Some("CreateContainerError"));
+        assert_eq!(waiting.message.as_deref(), Some("no space left"));
+    }
+
+    /// `kubelet_pods.go:2446-2448`, with the `hasInitContainers` the ephemeral
+    /// conversion is given (:2141-2147).
+    #[tokio::test]
+    async fn a_waiting_ephemeral_container_of_a_pod_with_init_containers_is_initializing() {
+        let fake = FakeCri::new();
+        let (_cri, rt, _tmp) = setup_client(&fake).await;
+        let mut p = pod_with_debugger();
+        p.spec.as_mut().unwrap().init_containers = Some(vec![serde_json::from_value(
+            serde_json::json!({"name": "init", "image": "busybox"}),
+        )
+        .unwrap()]);
+
+        let waiting = debugger_waiting(&rt, &p).await;
+        assert_eq!(waiting.reason.as_deref(), Some("PodInitializing"));
+    }
+
     #[tokio::test]
     async fn start_container_creates_and_starts_once_and_pulls_image() {
         let fake = FakeCri::new();

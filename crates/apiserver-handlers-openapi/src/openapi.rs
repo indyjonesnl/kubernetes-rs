@@ -1202,25 +1202,7 @@ fn static_swagger_spec() -> serde_json::Value {
     // `pkg/builder` output published as api/openapi-spec/swagger.json); the
     // stubs only remain for kinds upstream has no definition for.
     for (key, def) in upstream_v2_definitions() {
-        // Definitions of an unserved group version are not published (see
-        // [`openapi_path_served`]).
-        // `DeleteOptions` / `WatchEvent` list every group version: they stay
-        // while any of theirs is served.
-        let gvks = def["x-kubernetes-group-version-kind"]
-            .as_array()
-            .map(Vec::as_slice)
-            .unwrap_or_default();
-        let unserved = !gvks.is_empty()
-            && gvks.iter().all(|g| {
-                !openapi_path_served(&format!(
-                    "apis/{}/{}",
-                    g["group"].as_str().unwrap_or_default(),
-                    g["version"].as_str().unwrap_or_default()
-                ))
-            });
-        if !unserved {
-            definitions.insert(key.clone(), def.clone());
-        }
+        definitions.insert(key.clone(), def.clone());
     }
 
     // Upstream's generated v2 `paths` (every verb and subresource with
@@ -1232,22 +1214,39 @@ fn static_swagger_spec() -> serde_json::Value {
         include_str!("../../api-server/openapi/upstream/v1.35/v2.paths.json"),
     )
     .unwrap_or_default();
-    let mut paths = serde_json::Map::new();
-    for (p, ops) in upstream_paths {
-        if v2_path_served(&p) {
-            paths.insert(p, ops);
-        }
-    }
-
-    serde_json::json!({
+    let mut spec = serde_json::json!({
         "swagger": "2.0",
         "info": {
             "title": "kubernetes-rs Kubernetes API",
             "version": "v1.35.0"
         },
-        "paths": paths,
+        "paths": upstream_paths,
         "definitions": definitions
-    })
+    });
+    // Before the filter below, so that the types only an unserved path reaches
+    // through an unserved definition go too.
+    kubernetes_rs_discovery::retain_openapi_paths(&mut spec, v2_path_served);
+    // Definitions of an unserved group version are not published (see
+    // [`openapi_path_served`]).
+    // `DeleteOptions` / `WatchEvent` list every group version: they stay
+    // while any of theirs is served.
+    if let Some(definitions) = spec["definitions"].as_object_mut() {
+        definitions.retain(|_, def| {
+            let gvks = def["x-kubernetes-group-version-kind"]
+                .as_array()
+                .map(Vec::as_slice)
+                .unwrap_or_default();
+            gvks.is_empty()
+                || gvks.iter().any(|g| {
+                    openapi_path_served(&format!(
+                        "apis/{}/{}",
+                        g["group"].as_str().unwrap_or_default(),
+                        g["version"].as_str().unwrap_or_default()
+                    ))
+                })
+        });
+    }
+    spec
 }
 
 /// Hand-written stub schemas for the most commonly referenced built-in
@@ -1371,6 +1370,49 @@ fn core_v1_builtin_definitions() -> Vec<(String, serde_json::Value)> {
 #[cfg(test)]
 mod gv_path_tests {
     use super::*;
+
+    /// Upstream builds the spec from the installed web services only, so the
+    /// types of a disabled resource or version have no definition.
+    #[serial_test::serial]
+    #[test]
+    fn runtime_config_drops_the_definitions_of_what_it_disables() {
+        use kubernetes_rs_discovery::resource_config::ResourceConfig;
+        let mut c = ResourceConfig::new();
+        let gv = |g: &str, v: &str| (g.to_string(), v.to_string());
+        c.enable_versions(&[gv("", "v1"), gv("apps", "v1")]);
+        c.disable_versions(&[gv("certificates.k8s.io", "v1beta1")]);
+        c.disable_resources(&[("apps".into(), "v1".into(), "daemonsets".into())]);
+        kubernetes_rs_discovery::set_runtime_config(Some(c));
+
+        let v2 = build_swagger_spec_for_crds(&[]);
+        let v3 = build_local_document("apis/apps/v1", &[]).map(|mut doc| {
+            kubernetes_rs_discovery::filter_openapi_paths(
+                &mut doc,
+                kubernetes_rs_apiserver_core::request_scope::runtime_config_serves_path,
+            );
+            doc
+        });
+        kubernetes_rs_discovery::set_runtime_config(None);
+
+        for (definitions, has_core) in [
+            (&v2["definitions"], true),
+            (&v3.as_ref().unwrap()["components"]["schemas"], false),
+        ] {
+            let names = definitions.as_object().unwrap();
+            assert!(!names.contains_key("io.k8s.api.apps.v1.DaemonSet"));
+            assert!(!names.contains_key("io.k8s.api.apps.v1.DaemonSetSpec"));
+            assert!(names.contains_key("io.k8s.api.apps.v1.DeploymentSpec"));
+            assert!(names.contains_key("io.k8s.apimachinery.pkg.apis.meta.v1.LabelSelector"));
+            if has_core {
+                assert!(names.contains_key("io.k8s.api.core.v1.PodSpec"));
+                let left: Vec<&String> = names
+                    .keys()
+                    .filter(|k| k.starts_with("io.k8s.api.certificates.v1beta1."))
+                    .collect();
+                assert!(left.is_empty(), "{left:?}");
+            }
+        }
+    }
 
     /// kube-openapi handler3 documents hold only their own group version's
     /// operations.

@@ -757,9 +757,10 @@ enum Commands {
         #[arg(skip)]
         namespace: Option<String>,
 
-        /// Address to bind to
-        #[arg(long, default_value = "localhost")]
-        address: String,
+        /// Addresses to listen on (comma separated). Only accepts IP
+        /// addresses or localhost, which binds both 127.0.0.1 and ::1
+        #[arg(long, default_value = "localhost", value_delimiter = ',')]
+        address: Vec<String>,
 
         /// The length of time (like 5s, 2m, or 3h, higher than zero) to wait
         /// until at least one pod is running

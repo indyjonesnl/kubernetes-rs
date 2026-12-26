@@ -1,12 +1,15 @@
 /// WebSocket streaming support for kubectl
 ///
 /// Implements the Kubernetes streaming protocol for exec, attach, and port-forward
+use crate::commands::port_forward::ListenAddress;
 use crate::term;
 use anyhow::{anyhow, Result};
 use bytes::Bytes;
 use futures::stream::FuturesUnordered;
 use futures::{SinkExt, StreamExt};
 use kubernetes_rs_client::http::ApiClient;
+use socket2::{Domain, Protocol, Socket, Type};
+use std::net::SocketAddr;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio_tungstenite::tungstenite::protocol::Role;
@@ -611,25 +614,47 @@ where
     read_err.map_or(Ok(()), Err)
 }
 
-/// Bind the local listener for one forwarded port (client-go
-/// `getListener`, tools/portforward/portforward.go:289) and print the
+/// Bind the local listener for one forwarded port and address (client-go
+/// `getListener`, tools/portforward/portforward.go) and print the
 /// `Forwarding from` line. Binding is separate from serving so that
-/// `forward()` (portforward.go:216) can try every port before any is served.
-/// `local_port` 0 (`:REMOTE`) binds an ephemeral port, reported in the line.
+/// `forward()` can try every port before any is served. `local_port` 0
+/// (`:REMOTE`) binds an ephemeral port, reported in the line.
 pub async fn bind_port_forward_listener(
     local_port: u16,
     remote_port: u16,
-    bind_address: &str,
+    address: &ListenAddress,
 ) -> Result<tokio::net::TcpListener> {
-    let listener = tokio::net::TcpListener::bind(format!("{}:{}", bind_address, local_port))
-        .await
+    let listener = listen(SocketAddr::new(address.ip, local_port))
         .map_err(|e| anyhow::anyhow!("unable to create listener: Error {}", e))?;
     let local_port = listener.local_addr()?.port();
-    println!(
-        "Forwarding from {}:{} -> {}",
-        bind_address, local_port, remote_port
-    );
+    // `net.JoinHostPort`: brackets around a host with a colon.
+    let host = &address.address;
+    let (open, close) = if host.contains(':') {
+        ("[", "]")
+    } else {
+        ("", "")
+    };
+    println!("Forwarding from {open}{host}{close}:{local_port} -> {remote_port}");
     Ok(listener)
+}
+
+/// `net.Listen("tcp4"|"tcp6", ...)`: a `tcp6` socket takes IPv6 only, so that
+/// `::` and `0.0.0.0` can share a port.
+fn listen(address: SocketAddr) -> std::io::Result<tokio::net::TcpListener> {
+    let socket = Socket::new(
+        Domain::for_address(address),
+        Type::STREAM,
+        Some(Protocol::TCP),
+    )?;
+    if address.is_ipv6() {
+        socket.set_only_v6(true)?;
+    }
+    #[cfg(unix)]
+    socket.set_reuse_address(true)?;
+    socket.set_nonblocking(true)?;
+    socket.bind(&address.into())?;
+    socket.listen(1024)?;
+    tokio::net::TcpListener::from_std(socket.into())
 }
 
 /// Source of local connections for [`serve_port_forward_listener`]

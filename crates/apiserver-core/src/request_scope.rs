@@ -15,6 +15,7 @@ use crate::audit::{new_request_info, request_info, Attributes};
 /// `crate::audit`, so code compiled into both must name the type through
 /// here (the lib's), which is what the task-local holds.
 pub type RequestInfo = Attributes;
+use kubernetes_rs_common::auth::UserInfo;
 use kubernetes_rs_common::authz::RequestAttributes;
 
 tokio::task_local! {
@@ -32,15 +33,41 @@ pub fn current_request_info() -> Option<Attributes> {
     REQUEST_INFO.try_with(|info| info.clone()).ok()
 }
 
+/// `GetAuthorizerAttributes` (authorization.go:101-153) for the request's
+/// `RequestInfo`. The selectors are parsed as `AuthorizeWithSelectors` does
+/// (GA and locked on since 1.34, kube_features.go:353).
+pub fn get_authorizer_attributes(user: UserInfo, info: &RequestInfo) -> RequestAttributes {
+    let mut attrs = if info.is_resource_request {
+        RequestAttributes::new(user, info.verb.clone(), info.resource.clone())
+    } else {
+        RequestAttributes::new_non_resource(user, info.verb.clone(), info.path.clone())
+    };
+    attrs.api_group = info.api_group.clone();
+    attrs.api_version = info.api_version.clone();
+    attrs.namespace = Some(info.namespace.clone()).filter(|s| !s.is_empty());
+    attrs.name = Some(info.name.clone()).filter(|s| !s.is_empty());
+    attrs.subresource = Some(info.subresource.clone()).filter(|s| !s.is_empty());
+    attrs.set_selectors(&info.field_selector, &info.label_selector);
+    attrs
+}
+
 /// Axum layer: install `NewRequestInfo` of each request (`WithRequestInfo`,
 /// filters/requestinfo.go).
 pub async fn request_info_middleware(
-    req: axum::extract::Request,
+    mut req: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> axum::response::Response {
     let (info, failed) = new_request_info(req.method(), req.uri().path(), req.uri().query());
     if failed {
         return request_info_error(req.uri());
+    }
+    // Constrained impersonation authorizes the request being made before
+    // the authorization filter does; the impersonation filter fills in the user.
+    if kubernetes_rs_middleware::impersonation::requested(req.headers()) {
+        let attributes =
+            get_authorizer_attributes(kubernetes_rs_common::auth::UserInfo::anonymous(), &info);
+        req.extensions_mut()
+            .insert(kubernetes_rs_middleware::impersonation::RequestedAttributes(attributes));
     }
     let (group, resource) = (info.api_group.clone(), info.resource.clone());
     kubernetes_rs_storage::etcd_overrides::with_request_resource(

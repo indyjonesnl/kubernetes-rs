@@ -6,6 +6,7 @@ pub mod cors;
 pub mod filter_latency;
 pub mod healthz;
 pub mod hsts;
+pub mod impersonation;
 pub mod lifecycle;
 pub mod negotiated_error;
 pub mod pretty;
@@ -37,7 +38,7 @@ use axum::{
     Extension,
 };
 use kubernetes_rs_common::auth::{TokenManager, UserInfo};
-use kubernetes_rs_common::authz::{Authorizer, Decision, RequestAttributes};
+use kubernetes_rs_common::authz::Authorizer;
 use kubernetes_rs_storage::{build_key, Storage, StorageBackend};
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock};
@@ -96,14 +97,6 @@ pub async fn limited_read_request_body(
 /// Global protobuf schema registry — initialized once on first use
 static PROTO_REGISTRY: LazyLock<kubernetes_rs_protobuf::ProtoRegistry> =
     LazyLock::new(kubernetes_rs_protobuf::ProtoRegistry::new);
-
-/// Standard Kubernetes impersonation request headers. Mirrors the constants in
-/// upstream `k8s.io/api/authentication/v1/types.go` and the filter in
-/// `staging/src/k8s.io/apiserver/pkg/endpoints/filters/impersonation`.
-const IMPERSONATE_USER_HEADER: &str = "Impersonate-User";
-const IMPERSONATE_GROUP_HEADER: &str = "Impersonate-Group";
-const IMPERSONATE_UID_HEADER: &str = "Impersonate-Uid";
-const IMPERSONATE_EXTRA_PREFIX: &str = "Impersonate-Extra-";
 
 /// Extension type to carry UserInfo through the request
 #[derive(Clone, Debug)]
@@ -505,186 +498,6 @@ fn add_authenticated_group(mut user: UserInfo) -> UserInfo {
     user
 }
 
-/// One thing the caller is asking to impersonate, paired with the authorization
-/// attributes that must be allowed against the *original* caller before the
-/// switch is applied. Mirrors `buildImpersonationRequests` upstream.
-struct ImpersonationRequest {
-    /// The `impersonate` resource to authorize against
-    /// (`users` / `groups` / `serviceaccounts` / `userextras` / `uids`).
-    resource: &'static str,
-    /// Namespace, used for ServiceAccount impersonation only.
-    namespace: Option<String>,
-    /// Name (username, group name, SA name, extra value, or uid).
-    name: String,
-    /// Subresource (the extra key) for `userextras` requests.
-    subresource: Option<String>,
-}
-
-/// Parsed impersonation intent extracted from the request headers, before the
-/// authorization gate is applied.
-struct ImpersonationIntent {
-    /// The effective username being requested. For a ServiceAccount this is the
-    /// canonical `system:serviceaccount:<ns>:<name>` form.
-    username: String,
-    /// Explicitly requested groups.
-    groups: Vec<String>,
-    /// Whether the caller specified any `Impersonate-Group` header. When false
-    /// for a ServiceAccount we synthesize the fixed SA group mapping, matching
-    /// upstream.
-    groups_specified: bool,
-    /// `Some(namespace)` when the impersonated user is a ServiceAccount (drives
-    /// synthetic group injection).
-    sa_namespace: Option<String>,
-    /// Extra attributes.
-    extra: HashMap<String, Vec<String>>,
-    /// Requested UID.
-    uid: String,
-    /// The per-item authorization requests to run against the original caller.
-    auth_requests: Vec<ImpersonationRequest>,
-}
-
-/// Reason an impersonation request is malformed. Kept small (clippy
-/// `result_large_err`) and translated into a `metav1.Status` response at the
-/// middleware boundary.
-enum ImpersonationParseError {
-    /// Groups / extra / uid requested without an accompanying user header.
-    GroupsWithoutUser,
-}
-
-/// Parse the `Impersonate-*` headers into an [`ImpersonationIntent`]. Returns
-/// `Ok(None)` when no impersonation headers are present.
-///
-/// Mirrors upstream `buildImpersonationRequests`: requesting any of groups,
-/// extra, or uid without also requesting a user is a BadRequest.
-fn parse_impersonation_headers(
-    headers: &axum::http::HeaderMap,
-) -> Result<Option<ImpersonationIntent>, ImpersonationParseError> {
-    let requested_user = headers
-        .get(IMPERSONATE_USER_HEADER)
-        .and_then(|h| h.to_str().ok())
-        .map(str::to_string);
-
-    let group_values: Vec<String> = headers
-        .get_all(IMPERSONATE_GROUP_HEADER)
-        .iter()
-        .filter_map(|h| h.to_str().ok())
-        .map(str::to_string)
-        .collect();
-
-    // Collect extra values, keyed by the (lowercased, percent-decoded) suffix
-    // after the `Impersonate-Extra-` prefix. Header names are case-insensitive.
-    let mut extra: HashMap<String, Vec<String>> = HashMap::new();
-    for (name, value) in headers.iter() {
-        let name_str = name.as_str();
-        // HeaderName is already lowercased; compare case-insensitively anyway.
-        if name_str.len() <= IMPERSONATE_EXTRA_PREFIX.len()
-            || !name_str
-                .get(..IMPERSONATE_EXTRA_PREFIX.len())
-                .map(|p| p.eq_ignore_ascii_case(IMPERSONATE_EXTRA_PREFIX))
-                .unwrap_or(false)
-        {
-            continue;
-        }
-        let raw_key = &name_str[IMPERSONATE_EXTRA_PREFIX.len()..];
-        let key = percent_decode(&raw_key.to_ascii_lowercase());
-        if let Ok(v) = value.to_str() {
-            extra.entry(key).or_default().push(v.to_string());
-        }
-    }
-
-    let requested_uid = headers
-        .get(IMPERSONATE_UID_HEADER)
-        .and_then(|h| h.to_str().ok())
-        .map(str::to_string)
-        .filter(|s| !s.is_empty());
-
-    let has_groups = !group_values.is_empty();
-    let has_extra = !extra.is_empty();
-    let has_uid = requested_uid.is_some();
-
-    let requested_user = match requested_user.filter(|s| !s.is_empty()) {
-        Some(u) => u,
-        None => {
-            if has_groups || has_extra || has_uid {
-                // Groups / extra / uid without a user is a hard error upstream.
-                return Err(ImpersonationParseError::GroupsWithoutUser);
-            }
-            return Ok(None);
-        }
-    };
-
-    let mut auth_requests = Vec::new();
-
-    // A username of the form `system:serviceaccount:<ns>:<name>` impersonates a
-    // ServiceAccount; everything else is a plain user.
-    let (username, sa_namespace) = if let Some((ns, name)) = split_sa_username(&requested_user) {
-        auth_requests.push(ImpersonationRequest {
-            resource: "serviceaccounts",
-            namespace: Some(ns.clone()),
-            name: name.clone(),
-            subresource: None,
-        });
-        (requested_user.clone(), Some(ns))
-    } else {
-        auth_requests.push(ImpersonationRequest {
-            resource: "users",
-            namespace: None,
-            name: requested_user.clone(),
-            subresource: None,
-        });
-        (requested_user.clone(), None)
-    };
-
-    for group in &group_values {
-        auth_requests.push(ImpersonationRequest {
-            resource: "groups",
-            namespace: None,
-            name: group.clone(),
-            subresource: None,
-        });
-    }
-
-    for (key, values) in &extra {
-        for value in values {
-            auth_requests.push(ImpersonationRequest {
-                resource: "userextras",
-                namespace: None,
-                name: value.clone(),
-                subresource: Some(key.clone()),
-            });
-        }
-    }
-
-    if let Some(ref uid) = requested_uid {
-        auth_requests.push(ImpersonationRequest {
-            resource: "uids",
-            namespace: None,
-            name: uid.clone(),
-            subresource: None,
-        });
-    }
-
-    Ok(Some(ImpersonationIntent {
-        username,
-        groups: group_values,
-        groups_specified: has_groups,
-        sa_namespace,
-        extra,
-        uid: requested_uid.unwrap_or_default(),
-        auth_requests,
-    }))
-}
-
-/// Split a `system:serviceaccount:<namespace>:<name>` username into its parts.
-fn split_sa_username(username: &str) -> Option<(String, String)> {
-    let rest = username.strip_prefix("system:serviceaccount:")?;
-    let (ns, name) = rest.split_once(':')?;
-    if ns.is_empty() || name.is_empty() {
-        return None;
-    }
-    Some((ns.to_string(), name.to_string()))
-}
-
 /// Best-effort `url.PathUnescape` (impersonation extra keys, request paths);
 /// on malformed input it keeps the raw value.
 fn percent_decode(encoded: &str) -> String {
@@ -718,140 +531,6 @@ fn bad_request(message: &str) -> Response {
         ),
     )
         .into_response()
-}
-
-/// Build a `metav1.Status`-shaped 403 response.
-fn forbidden(message: &str) -> Response {
-    (
-        StatusCode::FORBIDDEN,
-        [(axum::http::header::CONTENT_TYPE, "application/json")],
-        format!(
-            r#"{{"kind":"Status","apiVersion":"v1","metadata":{{}},"status":"Failure","message":"{}","reason":"Forbidden","code":403}}"#,
-            message.replace('"', "'")
-        ),
-    )
-        .into_response()
-}
-
-/// "clear all the impersonation headers from the request"
-/// (filters/impersonation/impersonation.go:172-180).
-fn clear_impersonation_headers(headers: &mut axum::http::HeaderMap) {
-    let prefix = IMPERSONATE_EXTRA_PREFIX.to_ascii_lowercase();
-    let extra: Vec<_> = headers
-        .keys()
-        .filter(|n| n.as_str().starts_with(&prefix))
-        .cloned()
-        .collect();
-    for name in extra {
-        headers.remove(name);
-    }
-    headers.remove(IMPERSONATE_USER_HEADER);
-    headers.remove(IMPERSONATE_GROUP_HEADER);
-    headers.remove(IMPERSONATE_UID_HEADER);
-}
-
-/// Apply inbound impersonation to `requestor` if the request carries the
-/// `Impersonate-*` headers. The original caller must hold the `impersonate`
-/// verb on every requested subject (authorized via `authorizer`) before the
-/// identity is switched, matching upstream `WithImpersonation`.
-///
-/// Returns the effective [`UserInfo`] for the request and, when impersonation
-/// was applied, the requestor it replaced. On a missing-user or authorization
-/// failure it returns the appropriate `Err(Response)`.
-#[allow(
-    clippy::result_large_err,
-    reason = "axum middleware early-returns a Response as the Err; it is never propagated further"
-)]
-async fn apply_impersonation(
-    headers: &axum::http::HeaderMap,
-    requestor: UserInfo,
-    authorizer: &Arc<dyn Authorizer>,
-) -> Result<(UserInfo, Option<UserInfo>), Response> {
-    let intent = match parse_impersonation_headers(headers) {
-        Ok(Some(intent)) => intent,
-        Ok(None) => return Ok((requestor, None)),
-        Err(ImpersonationParseError::GroupsWithoutUser) => {
-            return Err(bad_request(
-                "requested impersonation without impersonating a user",
-            ));
-        }
-    };
-
-    // Gate: the original caller must be allowed to impersonate each subject.
-    for req in &intent.auth_requests {
-        let mut attrs = RequestAttributes::new(requestor.clone(), "impersonate", req.resource);
-        if let Some(ref ns) = req.namespace {
-            attrs = attrs.with_namespace(ns.clone());
-        }
-        if !req.name.is_empty() {
-            attrs = attrs.with_name(req.name.clone());
-        }
-        if let Some(ref sub) = req.subresource {
-            attrs = attrs.with_subresource(sub.clone());
-        }
-        match authorizer.authorize(&attrs).await {
-            Ok(Decision::Allow) => {}
-            Ok(Decision::Deny(reason)) => {
-                warn!(
-                    "Impersonation of {} {} denied for {}: {}",
-                    req.resource, req.name, requestor.username, reason
-                );
-                return Err(forbidden(&format!(
-                    "{} is not allowed to impersonate {}",
-                    requestor.username, req.resource
-                )));
-            }
-            Err(e) => {
-                warn!("Impersonation authorization error: {}", e);
-                return Err(forbidden("impersonation authorization failed"));
-            }
-        }
-    }
-
-    // Build the impersonated identity's group set, mirroring upstream:
-    //   - ServiceAccount with no explicit groups → the fixed SA group mapping.
-    //   - otherwise → exactly the requested groups.
-    let mut groups = intent.groups.clone();
-    if let Some(ref ns) = intent.sa_namespace {
-        if !intent.groups_specified {
-            groups = vec![
-                "system:serviceaccounts".to_string(),
-                format!("system:serviceaccounts:{ns}"),
-            ];
-        }
-    }
-
-    // Mirror upstream's group-marker injection:
-    //   - a non-anonymous impersonated user gets `system:authenticated`
-    //   - the anonymous user (`system:anonymous`) gets `system:unauthenticated`
-    // unless the requested groups already carry an authenticated/unauthenticated
-    // marker, in which case the explicit choice is honored.
-    let has_unauthenticated = groups.iter().any(|g| g == "system:unauthenticated");
-    if intent.username == "system:anonymous" {
-        if !has_unauthenticated {
-            groups.push("system:unauthenticated".to_string());
-        }
-    } else {
-        let has_marker = groups.iter().any(|g| g == "system:authenticated") || has_unauthenticated;
-        if !has_marker {
-            groups.push("system:authenticated".to_string());
-        }
-    }
-
-    debug!(
-        "{} is impersonating {}",
-        requestor.username, intent.username
-    );
-
-    Ok((
-        UserInfo {
-            username: intent.username,
-            uid: intent.uid,
-            groups,
-            extra: intent.extra,
-        },
-        Some(requestor),
-    ))
 }
 
 /// Domain validation for a service-account token whose signature, issuer and
@@ -1519,15 +1198,56 @@ pub async fn auth_middleware(
         conn.config.clear_headers(request.headers_mut());
     }
 
-    // Apply inbound impersonation headers. The authenticated caller must hold
-    // the `impersonate` verb on each requested subject; on success the
-    // effective user becomes the impersonated identity.
+    // Apply inbound impersonation headers: on success the effective user
+    // becomes the impersonated identity.
     let impersonation_started = std::time::Instant::now();
-    let (user, impersonator) = apply_impersonation(request.headers(), user, &authorizer).await?;
-    filter_latency::track_impersonation_completed(&request, impersonation_started);
-
-    if impersonator.is_some() {
-        clear_impersonation_headers(request.headers_mut());
+    let tracker = request
+        .extensions()
+        .get::<Arc<impersonation::ImpersonationModesTracker>>()
+        .cloned();
+    let filter_name = if tracker.is_some() {
+        "constrainedimpersonation"
+    } else {
+        "impersonation"
+    };
+    let mut impersonator = None;
+    let mut constraint = None;
+    let wanted = impersonation::process_impersonation_headers(request.headers())
+        .map_err(IntoResponse::into_response)?;
+    let user = match wanted {
+        None => user,
+        Some(wanted) => {
+            let impersonated = match tracker {
+                None => impersonation::impersonate(authorizer.as_ref(), &user, &wanted).await,
+                Some(tracker) => match request
+                    .extensions()
+                    .get::<impersonation::RequestedAttributes>()
+                    .cloned()
+                {
+                    Some(impersonation::RequestedAttributes(mut attrs)) => {
+                        attrs.user = user.clone();
+                        tracker.impersonated_user(&wanted, &attrs).await.map(|i| {
+                            constraint = Some(i.constraint).filter(|c| !c.is_empty());
+                            i.user
+                        })
+                    }
+                    None => Err(impersonation::ImpersonationError::Internal(
+                        "no RequestInfo found in the context".to_string(),
+                    )),
+                },
+            }
+            .map_err(IntoResponse::into_response)?;
+            impersonator = Some(user);
+            // "clear all the impersonation headers from the request"
+            impersonation::clear_impersonation_headers(request.headers_mut());
+            impersonated
+        }
+    };
+    filter_latency::track_impersonation_completed(&request, filter_name, impersonation_started);
+    if let Some(constraint) = constraint {
+        request
+            .extensions_mut()
+            .insert(impersonation::ImpersonationConstraint(constraint));
     }
 
     // Insert UserInfo into request extensions

@@ -9,6 +9,7 @@ use kubernetes_rs_apiserver_core::audit::AuditConfig;
 use kubernetes_rs_apiserver_core::audit::Policy;
 use kubernetes_rs_common::audit::{AuditBackend, AuditEvent, AuditStage};
 use kubernetes_rs_common::auth::UserInfo;
+use kubernetes_rs_middleware::impersonation::ImpersonationConstraint;
 use kubernetes_rs_middleware::{AuthContext, AuthImpersonator};
 use std::sync::Arc;
 use tower::ServiceExt;
@@ -36,6 +37,11 @@ fn user(name: &str, groups: &[&str]) -> UserInfo {
 }
 
 async fn run(rules: &str, impersonate: bool) -> Vec<AuditEvent> {
+    run_with(rules, impersonate, None).await
+}
+
+async fn run_with(rules: &str, impersonate: bool, constraint: Option<&str>) -> Vec<AuditEvent> {
+    let constraint = constraint.map(|c| ImpersonationConstraint(c.to_string()));
     let cap = Arc::new(Capture(Default::default()));
     let cfg = Arc::new(AuditConfig {
         policy: Policy::from_yaml(&format!(
@@ -55,19 +61,25 @@ async fn run(rules: &str, impersonate: bool) -> Vec<AuditEvent> {
         }))
         // Authentication (and its impersonation step) runs before audit here.
         .layer(axum::middleware::from_fn(
-            move |mut req: axum::extract::Request, next: axum::middleware::Next| async move {
-                if impersonate {
-                    req.extensions_mut().insert(AuthContext {
-                        user: user("target", &["g1"]),
-                    });
-                    req.extensions_mut()
-                        .insert(AuthImpersonator(user("alice", &["system:authenticated"])));
-                } else {
-                    req.extensions_mut().insert(AuthContext {
-                        user: user("alice", &[]),
-                    });
+            move |mut req: axum::extract::Request, next: axum::middleware::Next| {
+                let constraint = constraint.clone();
+                async move {
+                    if impersonate {
+                        req.extensions_mut().insert(AuthContext {
+                            user: user("target", &["g1"]),
+                        });
+                        req.extensions_mut()
+                            .insert(AuthImpersonator(user("alice", &["system:authenticated"])));
+                        if let Some(c) = constraint.clone() {
+                            req.extensions_mut().insert(c);
+                        }
+                    } else {
+                        req.extensions_mut().insert(AuthContext {
+                            user: user("alice", &[]),
+                        });
+                    }
+                    next.run(req).await
                 }
-                next.run(req).await
             },
         ));
     let resp = app
@@ -119,4 +131,18 @@ async fn plain_request_has_no_impersonated_user() {
     let ev = run("- level: Metadata\n", false).await;
     assert!(ev.iter().all(|e| e.impersonated_user.is_none()));
     assert_eq!(ev[1].user.username, "alice");
+}
+
+/// `LogImpersonatedUser` records a constrained impersonation's verb
+/// (context.go:147-154).
+#[tokio::test]
+async fn constrained_impersonation_records_its_constraint() {
+    let ev = run_with("- level: Metadata\n", true, Some("impersonate:user-info")).await;
+    let done = serde_json::to_value(&ev[1]).unwrap();
+    assert_eq!(
+        done["authenticationMetadata"],
+        serde_json::json!({"impersonationConstraint": "impersonate:user-info"})
+    );
+    let ev = run("- level: Metadata\n", true).await;
+    assert!(ev[1].authentication_metadata.is_none());
 }

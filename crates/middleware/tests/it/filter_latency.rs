@@ -131,7 +131,7 @@ async fn filter_latency_impersonation_excluded_from_enclosing_filter() {
             |r: Request, n: axum::middleware::Next| async move {
                 let t = std::time::Instant::now();
                 tokio::time::sleep(Duration::from_millis(50)).await;
-                track_impersonation_completed(&r, t);
+                track_impersonation_completed(&r, "impersonation", t);
                 n.run(r).await
             },
         ))

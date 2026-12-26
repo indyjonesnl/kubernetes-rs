@@ -20,7 +20,6 @@
 
 use crate::audit::{add_audit_annotation, add_audit_annotations};
 use crate::negotiated_error::respond_with_error;
-use crate::request_scope::RequestInfo;
 use axum::extract::{Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::middleware::Next;
@@ -39,23 +38,7 @@ const DECISION_ALLOW: &str = "allow";
 const DECISION_FORBID: &str = "forbid";
 const REASON_ERROR: &str = "internal error";
 
-/// `GetAuthorizerAttributes` (authorization.go:101-153) for the request's
-/// `RequestInfo`. The selectors are parsed as `AuthorizeWithSelectors` does
-/// (GA and locked on since 1.34, kube_features.go:353).
-pub fn get_authorizer_attributes(user: UserInfo, info: &RequestInfo) -> RequestAttributes {
-    let mut attrs = if info.is_resource_request {
-        RequestAttributes::new(user, info.verb.clone(), info.resource.clone())
-    } else {
-        RequestAttributes::new_non_resource(user, info.verb.clone(), info.path.clone())
-    };
-    attrs.api_group = info.api_group.clone();
-    attrs.api_version = info.api_version.clone();
-    attrs.namespace = Some(info.namespace.clone()).filter(|s| !s.is_empty());
-    attrs.name = Some(info.name.clone()).filter(|s| !s.is_empty());
-    attrs.subresource = Some(info.subresource.clone()).filter(|s| !s.is_empty());
-    attrs.set_selectors(&info.field_selector, &info.label_selector);
-    attrs
-}
+pub use crate::request_scope::get_authorizer_attributes;
 
 /// `sanitizer` (errors.go:40): avoid emitting errors that look like valid HTML.
 fn sanitize(s: &str) -> String {

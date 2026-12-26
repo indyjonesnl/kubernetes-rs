@@ -53,6 +53,7 @@ fn audit_context() -> Arc<AuditContext> {
                 response_object: None,
                 request_object: None,
                 impersonated_user: None,
+                authentication_metadata: None,
                 request_received_timestamp: Utc::now(),
                 stage_timestamp: Utc::now(),
                 annotations: None,

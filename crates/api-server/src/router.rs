@@ -1657,6 +1657,17 @@ pub fn build_router_with_lifecycle(
             state.anonymous_paths.clone(),
         )));
 
+    // `WithConstrainedImpersonation` replaces `WithImpersonation` behind its
+    // gate (server/config.go:1034-1040); auth_middleware runs whichever is
+    // installed.
+    if kubernetes_rs_common::feature_gates::gate_enabled("ConstrainedImpersonation") == Some(true) {
+        protected_routes = protected_routes.layer(Extension(Arc::new(
+            kubernetes_rs_middleware::impersonation::ImpersonationModesTracker::new(
+                state.unfiltered_authorizer.clone(),
+            ),
+        )));
+    }
+
     // Combine routes and add shared state.
     let app = Router::new().merge(protected_routes);
 

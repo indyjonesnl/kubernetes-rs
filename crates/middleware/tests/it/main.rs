@@ -25,6 +25,8 @@ mod hsts_filter;
 mod http2_connection_close;
 mod http_logging_chain;
 mod http_server_limits;
+mod impersonation_constrained;
+mod impersonation_legacy;
 mod large_response_negotiation;
 mod legacy_token_observations;
 mod lifecycle_filters;

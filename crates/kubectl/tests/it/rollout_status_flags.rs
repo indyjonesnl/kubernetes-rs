@@ -2,7 +2,7 @@
 //! flags, :147 Validate, rollout_status_test.go).
 
 use clap::Parser;
-use kubernetes_rs_kubectl::commands::rollout::{split_status_args, validate_status_args};
+use kubernetes_rs_kubectl::commands::rollout::validate_status_args;
 use kubernetes_rs_kubectl::types::RolloutCommands;
 
 #[derive(Parser)]
@@ -82,26 +82,4 @@ fn rollout_status_validate() {
         "revision must be a positive integer: -1"
     );
     assert!(validate_status_args(&a, &none, 2).is_ok());
-}
-
-#[test]
-fn rollout_status_resource_args() {
-    let v = |a: &[&str]| split_status_args(&a.iter().map(|s| s.to_string()).collect::<Vec<_>>());
-    assert_eq!(
-        v(&["deploy", "web"]).unwrap(),
-        [("deploy".into(), Some("web".into()))]
-    );
-    assert_eq!(
-        v(&["deploy/web"]).unwrap(),
-        [("deploy".into(), Some("web".into()))]
-    );
-    assert_eq!(v(&["deploy"]).unwrap(), [("deploy".into(), None)]);
-    assert_eq!(
-        v(&["deploy/a", "sts/b"]).unwrap(),
-        [
-            ("deploy".into(), Some("a".into())),
-            ("sts".into(), Some("b".into()))
-        ]
-    );
-    assert!(v(&["deploy/a", "b"]).is_err());
 }

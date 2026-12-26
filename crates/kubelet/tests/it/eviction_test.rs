@@ -9,8 +9,8 @@
 use kubernetes_rs_common::resources::{Container, Node, NodeCondition, NodeStatus, Pod, PodSpec};
 use kubernetes_rs_common::types::{ObjectMeta, ResourceRequirements, TypeMeta};
 use kubernetes_rs_kubelet::eviction::{
-    get_qos_class, EvictionManager, EvictionSignal, EvictionThreshold, EvictionValue, NodeStats,
-    QoSClass,
+    get_qos_class, EvictionManager, EvictionSignal, EvictionThreshold, EvictionValue, FsUsage,
+    NodeStats, QoSClass,
 };
 use std::collections::HashMap;
 use std::time::Duration;
@@ -164,12 +164,11 @@ fn test_memory_pressure_detection_hard_threshold() {
 
     // Simulate low memory (50 MiB available, threshold is 100Mi)
     let low_memory_stats = NodeStats {
-        memory_available_bytes: 50 * 1024 * 1024,   // 50 MiB
-        memory_total_bytes: 8 * 1024 * 1024 * 1024, // 8 GiB
-        nodefs_available_bytes: 50 * 1024 * 1024 * 1024,
-        nodefs_total_bytes: 100 * 1024 * 1024 * 1024,
-        nodefs_inodes_free: 1_000_000,
-        nodefs_inodes_total: 10_000_000,
+        memory: Some((50 * 1024 * 1024, 8 * 1024 * 1024 * 1024)),
+        nodefs: Some(FsUsage {
+            bytes: Some((50 * 1024 * 1024 * 1024, 100 * 1024 * 1024 * 1024)),
+            inodes: Some((1_000_000, 10_000_000)),
+        }),
         pid: Some((30000, 32768)),
         imagefs: None,
         allocatable_memory: None,
@@ -188,12 +187,11 @@ fn test_disk_pressure_detection_hard_threshold() {
 
     // Simulate low disk space (5% available, threshold is 10%)
     let low_disk_stats = NodeStats {
-        memory_available_bytes: 2 * 1024 * 1024 * 1024,
-        memory_total_bytes: 8 * 1024 * 1024 * 1024,
-        nodefs_available_bytes: 5 * 1024 * 1024 * 1024, // 5 GiB
-        nodefs_total_bytes: 100 * 1024 * 1024 * 1024,   // 100 GiB (5%)
-        nodefs_inodes_free: 1_000_000,
-        nodefs_inodes_total: 10_000_000,
+        memory: Some((2 * 1024 * 1024 * 1024, 8 * 1024 * 1024 * 1024)),
+        nodefs: Some(FsUsage {
+            bytes: Some((5 * 1024 * 1024 * 1024, 100 * 1024 * 1024 * 1024)),
+            inodes: Some((1_000_000, 10_000_000)),
+        }),
         pid: Some((30000, 32768)),
         imagefs: None,
         allocatable_memory: None,
@@ -212,12 +210,11 @@ fn test_inode_pressure_detection() {
 
     // Simulate low inodes (3% free, threshold is 5%)
     let low_inode_stats = NodeStats {
-        memory_available_bytes: 2 * 1024 * 1024 * 1024,
-        memory_total_bytes: 8 * 1024 * 1024 * 1024,
-        nodefs_available_bytes: 50 * 1024 * 1024 * 1024,
-        nodefs_total_bytes: 100 * 1024 * 1024 * 1024,
-        nodefs_inodes_free: 300_000,     // 300k inodes free
-        nodefs_inodes_total: 10_000_000, // 10M total (3%)
+        memory: Some((2 * 1024 * 1024 * 1024, 8 * 1024 * 1024 * 1024)),
+        nodefs: Some(FsUsage {
+            bytes: Some((50 * 1024 * 1024 * 1024, 100 * 1024 * 1024 * 1024)),
+            inodes: Some((300_000, 10_000_000)),
+        }),
         pid: Some((30000, 32768)),
         imagefs: None,
         allocatable_memory: None,
@@ -236,12 +233,11 @@ fn test_no_pressure_with_sufficient_resources() {
 
     // Simulate healthy node (plenty of resources)
     let healthy_stats = NodeStats {
-        memory_available_bytes: 4 * 1024 * 1024 * 1024, // 4 GiB available
-        memory_total_bytes: 8 * 1024 * 1024 * 1024,     // 8 GiB total (50%)
-        nodefs_available_bytes: 60 * 1024 * 1024 * 1024, // 60 GiB available
-        nodefs_total_bytes: 100 * 1024 * 1024 * 1024,   // 100 GiB total (60%)
-        nodefs_inodes_free: 8_000_000,                  // 8M inodes free
-        nodefs_inodes_total: 10_000_000,                // 10M total (80%)
+        memory: Some((4 * 1024 * 1024 * 1024, 8 * 1024 * 1024 * 1024)),
+        nodefs: Some(FsUsage {
+            bytes: Some((60 * 1024 * 1024 * 1024, 100 * 1024 * 1024 * 1024)),
+            inodes: Some((8_000_000, 10_000_000)),
+        }),
         pid: Some((30000, 32768)),
         imagefs: None,
         allocatable_memory: None,
@@ -416,12 +412,11 @@ fn test_eviction_threshold_percentage() {
 
     // 5% disk available (below 10% threshold)
     let stats = NodeStats {
-        memory_available_bytes: 2 * 1024 * 1024 * 1024,
-        memory_total_bytes: 8 * 1024 * 1024 * 1024,
-        nodefs_available_bytes: 5 * 1024 * 1024 * 1024, // 5 GiB
-        nodefs_total_bytes: 100 * 1024 * 1024 * 1024,   // 100 GiB (5%)
-        nodefs_inodes_free: 1_000_000,
-        nodefs_inodes_total: 10_000_000,
+        memory: Some((2 * 1024 * 1024 * 1024, 8 * 1024 * 1024 * 1024)),
+        nodefs: Some(FsUsage {
+            bytes: Some((5 * 1024 * 1024 * 1024, 100 * 1024 * 1024 * 1024)),
+            inodes: Some((1_000_000, 10_000_000)),
+        }),
         pid: Some((30000, 32768)),
         imagefs: None,
         allocatable_memory: None,

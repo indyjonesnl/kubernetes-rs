@@ -160,21 +160,14 @@ impl PartialEq for EvictionValue {
 /// published and the kubelet posts back in `status.qosClass`.
 pub use kubernetes_rs_common::qos::QoSClass;
 
-/// Resource statistics for a node
+/// Resource statistics for a node. As in `makeSignalObservations`
+/// (helpers.go), an observation exists only with both of its values.
 #[derive(Debug, Clone)]
 pub struct NodeStats {
-    /// Available memory in bytes
-    pub memory_available_bytes: u64,
-    /// Total memory in bytes
-    pub memory_total_bytes: u64,
-    /// Available disk space in bytes (nodefs)
-    pub nodefs_available_bytes: u64,
-    /// Total disk space in bytes (nodefs)
-    pub nodefs_total_bytes: u64,
-    /// Available inodes (nodefs)
-    pub nodefs_inodes_free: u64,
-    /// Total inodes (nodefs)
-    pub nodefs_inodes_total: u64,
+    /// `(available, capacity)` memory in bytes (`memory.available`).
+    pub memory: Option<(u64, u64)>,
+    /// The node filesystem (`nodefs.*`).
+    pub nodefs: Option<FsUsage>,
     /// `(pid.available, capacity)` from the node rlimit, `None` without both a
     /// task limit and a task count. Signed: the count can exceed the limit.
     pub pid: Option<(i64, i64)>,
@@ -187,13 +180,27 @@ pub struct NodeStats {
     pub allocatable_memory: Option<(u64, u64)>,
 }
 
-/// One filesystem's observation (`signalObservation` available/capacity).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// One filesystem's two observations, each `(available, capacity)`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct FsUsage {
-    pub available_bytes: u64,
-    pub total_bytes: u64,
-    pub inodes_free: u64,
-    pub inodes_total: u64,
+    pub bytes: Option<(u64, u64)>,
+    pub inodes: Option<(u64, u64)>,
+}
+
+impl FsUsage {
+    /// Pair the fields of a `statsapi.FsStats`: `AvailableBytes` with
+    /// `CapacityBytes`, `InodesFree` with `Inodes`.
+    pub fn new(
+        available_bytes: Option<u64>,
+        capacity_bytes: Option<u64>,
+        inodes_free: Option<u64>,
+        inodes: Option<u64>,
+    ) -> Self {
+        Self {
+            bytes: available_bytes.zip(capacity_bytes),
+            inodes: inodes_free.zip(inodes),
+        }
+    }
 }
 
 /// What the eviction manager's `statsFunc` knows about a pod
@@ -757,34 +764,18 @@ impl EvictionManager {
             EvictionSignal::PidAvailable => return stats.pid,
             _ => {}
         }
-        let current = match signal {
-            EvictionSignal::MemoryAvailable => stats.memory_available_bytes,
+        // Without a dedicated image filesystem, `imagefs.*` reads `nodefs`.
+        let imagefs = stats.imagefs.or(stats.nodefs);
+        let (current, total) = match signal {
+            EvictionSignal::MemoryAvailable => stats.memory,
             EvictionSignal::AllocatableMemoryAvailable | EvictionSignal::PidAvailable => {
                 unreachable!("returned above")
             }
-            EvictionSignal::NodeFsAvailable => stats.nodefs_available_bytes,
-            EvictionSignal::NodeFsInodesFree => stats.nodefs_inodes_free,
-            EvictionSignal::ImageFsAvailable => stats
-                .imagefs
-                .map_or(stats.nodefs_available_bytes, |f| f.available_bytes),
-            EvictionSignal::ImageFsInodesFree => stats
-                .imagefs
-                .map_or(stats.nodefs_inodes_free, |f| f.inodes_free),
-        };
-        let total = match signal {
-            EvictionSignal::MemoryAvailable => stats.memory_total_bytes,
-            EvictionSignal::AllocatableMemoryAvailable | EvictionSignal::PidAvailable => {
-                unreachable!("returned above")
-            }
-            EvictionSignal::NodeFsAvailable => stats.nodefs_total_bytes,
-            EvictionSignal::ImageFsAvailable => stats
-                .imagefs
-                .map_or(stats.nodefs_total_bytes, |f| f.total_bytes),
-            EvictionSignal::NodeFsInodesFree => stats.nodefs_inodes_total,
-            EvictionSignal::ImageFsInodesFree => stats
-                .imagefs
-                .map_or(stats.nodefs_inodes_total, |f| f.inodes_total),
-        };
+            EvictionSignal::NodeFsAvailable => stats.nodefs.and_then(|f| f.bytes),
+            EvictionSignal::NodeFsInodesFree => stats.nodefs.and_then(|f| f.inodes),
+            EvictionSignal::ImageFsAvailable => imagefs.and_then(|f| f.bytes),
+            EvictionSignal::ImageFsInodesFree => imagefs.and_then(|f| f.inodes),
+        }?;
 
         Some((int64(current), int64(total)))
     }
@@ -1465,39 +1456,44 @@ pub fn get_node_stats(root_dir: &Path) -> NodeStats {
     let mut sys = System::new_all();
     sys.refresh_all();
 
-    let memory_total_bytes = sys.total_memory();
-    let memory_available_bytes = sys.available_memory();
-
-    let (nodefs_available_bytes, nodefs_total_bytes, nodefs_inodes_free, nodefs_inodes_total) =
-        match statvfs_for_root_dir(root_dir) {
-            Ok((avail, total, ifree, itotal, _)) => (avail, total, ifree, itotal),
-            Err(e) => {
-                warn!(
-                    error = %e,
-                    "statvfs failed; assuming abundant disk to avoid spurious eviction pressure"
-                );
-                // Fail "safe": pretend disk is fine so we don't trigger eviction on a
-                // measurement bug. This is the same fallback semantics as upstream
-                // when cadvisor returns an error.
-                (
-                    1024 * 1024 * 1024 * 1024, // 1 TiB
-                    1024 * 1024 * 1024 * 1024, // 1 TiB
-                    10_000_000,
-                    10_000_000,
-                )
-            }
-        };
-
     NodeStats {
-        memory_available_bytes,
-        memory_total_bytes,
-        nodefs_available_bytes,
-        nodefs_total_bytes,
-        nodefs_inodes_free,
-        nodefs_inodes_total,
+        memory: memory_observation(sys.available_memory(), sys.total_memory()),
+        nodefs: nodefs_observation(statvfs_for_root_dir(root_dir)),
         pid: pid_observation(&crate::pidlimit::stats(Path::new("/proc"))),
         imagefs: None,
         allocatable_memory: None,
+    }
+}
+
+/// The `imagefs.*` observations of a dedicated image filesystem.
+pub fn imagefs_observation(fs: &crate::image_gc::FsStats) -> FsUsage {
+    FsUsage::new(
+        fs.available_bytes,
+        fs.capacity_bytes,
+        fs.inodes_free,
+        fs.inodes,
+    )
+}
+
+/// The `memory.available` observation: none when the memory could not be
+/// read, which `sysinfo` reports as a total of zero.
+pub fn memory_observation(available: u64, total: u64) -> Option<(u64, u64)> {
+    (total > 0).then_some((available, total))
+}
+
+/// The `nodefs.*` observations from [`statvfs_for_root_dir`].
+pub fn nodefs_observation(stat: Result<(u64, u64, u64, u64, PathBuf)>) -> Option<FsUsage> {
+    match stat {
+        Ok((available, total, inodes_free, inodes_total, _)) => Some(FsUsage::new(
+            Some(available),
+            Some(total),
+            Some(inodes_free),
+            Some(inodes_total),
+        )),
+        Err(error) => {
+            warn!(%error, "Eviction manager: no nodefs observation");
+            None
+        }
     }
 }
 

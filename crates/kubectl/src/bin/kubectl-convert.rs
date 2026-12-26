@@ -3,6 +3,7 @@
 use clap::Parser;
 use kubernetes_rs_kubectl::commands::apply::collect_files;
 use kubernetes_rs_kubectl::commands::convert::{convert_all, flatten};
+use kubernetes_rs_kubectl::resource_builder::{read_objects, Selection};
 use std::path::Path;
 
 /// Convert config files between different API versions. Both YAML and JSON
@@ -11,8 +12,13 @@ use std::path::Path;
 #[command(name = "kubectl-convert")]
 struct Args {
     /// Filename, directory, or URL to files to need to get converted.
-    #[arg(short = 'f', long = "filename", required = true)]
+    #[arg(short = 'f', long = "filename")]
     filename: Vec<String>,
+
+    /// Process a kustomization directory. This flag can't be used together
+    /// with -f or -R.
+    #[arg(short = 'k', long)]
+    kustomize: Option<String>,
 
     /// Output the formatted object with the given group version (for ex:
     /// 'extensions/v1beta1').
@@ -47,15 +53,31 @@ fn run() -> anyhow::Result<()> {
         // this binary has no cluster connection.
         anyhow::bail!("--local=false requires a connection to the api-server for schema validation, which kubectl-convert does not support");
     }
+    // `RequireFilenameOrKustomize`.
+    if args.filename.is_empty() && args.kustomize.is_none() {
+        anyhow::bail!("must specify one of -f and -k");
+    }
     // singleItemImplied (cli-runtime builder.go:1122): one path that is
-    // neither a directory nor stdin.
-    let single_item_implied = args.filename.len() == 1
-        && args.filename[0] != "-"
-        && !Path::new(&args.filename[0]).is_dir();
+    // neither a directory nor stdin; a kustomization is one path.
+    let single_item_implied = args.kustomize.is_some()
+        || (args.filename.len() == 1
+            && args.filename[0] != "-"
+            && !Path::new(&args.filename[0]).is_dir());
     let mut objs = Vec::new();
-    for f in collect_files(&args.filename, args.recursive)? {
-        for d in kubernetes_rs_kubectl::manifest::read_documents(&f)? {
-            objs.push(serde_json::to_value(d)?);
+    if let Some(dir) = &args.kustomize {
+        // Also refuses -f and -R next to -k.
+        let selection = Selection {
+            filenames: &args.filename,
+            recursive: args.recursive,
+            kustomize: Some(dir),
+            ..Selection::default()
+        };
+        objs = read_objects(&selection, &mut Vec::new())?;
+    } else {
+        for f in collect_files(&args.filename, args.recursive)? {
+            for d in kubernetes_rs_kubectl::manifest::read_documents(&f)? {
+                objs.push(serde_json::to_value(d)?);
+            }
         }
     }
     let objs = flatten(objs);

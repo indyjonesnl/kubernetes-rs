@@ -378,14 +378,18 @@ mod tests {
             &self,
             _namespace: &str,
             controller_ref: &ControllerRef,
-        ) -> Option<ResolvedController> {
-            Some(ResolvedController {
+        ) -> kubernetes_rs_common::Result<Option<ResolvedController>> {
+            Ok(Some(ResolvedController {
                 name: controller_ref.name.clone(),
                 min_ready_seconds: self.min_ready_seconds,
-            })
+            }))
         }
-        async fn pod_controllers(&self, _: &str, _: &HashMap<String, String>) -> Vec<String> {
-            Vec::new()
+        async fn pod_controllers(
+            &self,
+            _: &str,
+            _: &HashMap<String, String>,
+        ) -> kubernetes_rs_common::Result<Vec<String>> {
+            Ok(Vec::new())
         }
         fn creation_observed(&self, _: &str) {}
         fn deletion_observed(&self, _: &str, _: &str) {}
@@ -468,14 +472,18 @@ mod tests {
             &self,
             _: &str,
             controller_ref: &ControllerRef,
-        ) -> Option<ResolvedController> {
-            Some(ResolvedController {
+        ) -> kubernetes_rs_common::Result<Option<ResolvedController>> {
+            Ok(Some(ResolvedController {
                 name: controller_ref.name.clone(),
                 min_ready_seconds: 0,
-            })
+            }))
         }
-        async fn pod_controllers(&self, _: &str, _: &HashMap<String, String>) -> Vec<String> {
-            Vec::new()
+        async fn pod_controllers(
+            &self,
+            _: &str,
+            _: &HashMap<String, String>,
+        ) -> kubernetes_rs_common::Result<Vec<String>> {
+            Ok(Vec::new())
         }
         fn creation_observed(&self, key: &str) {
             self.log.lock().unwrap().push(format!("created {key}"));
@@ -581,12 +589,16 @@ mod tests {
             &self,
             ns: &str,
             controller_ref: &ControllerRef,
-        ) -> Option<ResolvedController> {
+        ) -> kubernetes_rs_common::Result<Option<ResolvedController>> {
             self.entered.notify_one();
             self.gate.acquire().await.unwrap().forget();
             self.inner.resolve_controller_ref(ns, controller_ref).await
         }
-        async fn pod_controllers(&self, ns: &str, l: &HashMap<String, String>) -> Vec<String> {
+        async fn pod_controllers(
+            &self,
+            ns: &str,
+            l: &HashMap<String, String>,
+        ) -> kubernetes_rs_common::Result<Vec<String>> {
             self.inner.pod_controllers(ns, l).await
         }
         fn creation_observed(&self, key: &str) {
@@ -640,5 +652,213 @@ mod tests {
             vec!["created default/c", "created default/c"],
             "the replayed add of a and the live add of b"
         );
+    }
+
+    /// A target whose reads of controller "c" (and of whether a Job is
+    /// finished) fail while the switches are on.
+    struct Flaky {
+        inner: Arc<Recording>,
+        resolve_fails: AtomicBool,
+        finished_fails: AtomicBool,
+        failed_reads: std::sync::atomic::AtomicUsize,
+        resolved: std::sync::atomic::AtomicUsize,
+    }
+
+    impl Flaky {
+        fn new(resolve_fails: bool, finished_fails: bool) -> Arc<Self> {
+            Arc::new(Self {
+                inner: Recording::new("replicasets"),
+                resolve_fails: AtomicBool::new(resolve_fails),
+                finished_fails: AtomicBool::new(finished_fails),
+                failed_reads: Default::default(),
+                resolved: Default::default(),
+            })
+        }
+        fn read(&self, fails: bool) -> kubernetes_rs_common::Result<()> {
+            if !fails {
+                return Ok(());
+            }
+            self.failed_reads.fetch_add(1, Ordering::SeqCst);
+            Err(kubernetes_rs_common::Error::Storage("unavailable".into()))
+        }
+    }
+
+    impl PodEventTarget for Flaky {
+        fn queue_prefix(&self) -> &'static str {
+            self.inner.queue_prefix()
+        }
+        async fn resolve_controller_ref(
+            &self,
+            ns: &str,
+            controller_ref: &ControllerRef,
+        ) -> kubernetes_rs_common::Result<Option<ResolvedController>> {
+            self.read(controller_ref.name == "c" && self.resolve_fails.load(Ordering::SeqCst))?;
+            self.resolved.fetch_add(1, Ordering::SeqCst);
+            self.inner.resolve_controller_ref(ns, controller_ref).await
+        }
+        async fn pod_controllers(
+            &self,
+            ns: &str,
+            l: &HashMap<String, String>,
+        ) -> kubernetes_rs_common::Result<Vec<String>> {
+            self.inner.pod_controllers(ns, l).await
+        }
+        fn creation_observed(&self, key: &str) {
+            self.inner.creation_observed(key)
+        }
+        fn deletion_observed(&self, key: &str, pod_key: &str) {
+            self.inner.deletion_observed(key, pod_key)
+        }
+        async fn controller_finished(
+            &self,
+            _: &str,
+            _: &str,
+        ) -> kubernetes_rs_common::Result<bool> {
+            self.read(self.finished_fails.load(Ordering::SeqCst))?;
+            Ok(false)
+        }
+    }
+
+    async fn informer_with(
+        target: Arc<Flaky>,
+    ) -> SharedPodInformer<kubernetes_rs_storage::MemoryStorage> {
+        let informer = SharedPodInformer::new(
+            Arc::new(kubernetes_rs_storage::MemoryStorage::new()),
+            Duration::from_secs(3600),
+        );
+        informer.add_event_handler(target, WorkQueue::new()).await;
+        informer
+    }
+
+    fn event(deleted: bool, name: &str, owner: &str) -> WatchEvent {
+        let pod = pod_json(name, Some(owner), false);
+        if deleted {
+            WatchEvent::Deleted(key(name), pod)
+        } else {
+            WatchEvent::Added(key(name), pod)
+        }
+    }
+
+    /// `processorListener.run` (shared_informer.go:1052-1086): a pod's delete
+    /// is handled after its add, also when the add has to be tried again.
+    /// Other pods are not held up.
+    #[tokio::test(start_paused = true)]
+    async fn a_newer_observation_waits_for_the_failed_one_of_its_pod() {
+        let target = Flaky::new(true, false);
+        let informer = informer_with(target.clone()).await;
+        informer.on_event(&event(false, "p", "c")).await;
+        informer.on_event(&event(true, "p", "c")).await;
+        informer.on_event(&event(false, "q", "other")).await;
+        assert_eq!(target.inner.log(), vec!["created default/other"]);
+
+        target.resolve_fails.store(false, Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(
+            target.inner.log(),
+            vec![
+                "created default/other",
+                "created default/c",
+                "deleted default/c default/p"
+            ]
+        );
+    }
+
+    /// The cache has recorded the event, so it is retried until it is
+    /// performed, however long the reads fail.
+    #[tokio::test(start_paused = true)]
+    async fn an_observation_is_retried_until_it_can_be_read() {
+        let target = Flaky::new(true, false);
+        let informer = informer_with(target.clone()).await;
+        informer.on_event(&event(false, "p", "c")).await;
+        informer.on_event(&event(true, "p", "c")).await;
+        tokio::time::sleep(Duration::from_secs(3600)).await;
+        assert!(target.inner.log().is_empty());
+
+        target.resolve_fails.store(false, Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_secs(31)).await;
+        assert_eq!(
+            target.inner.log(),
+            vec!["created default/c", "deleted default/c default/p"]
+        );
+    }
+
+    /// Repeated updates of a pod do not grow its backlog.
+    #[tokio::test(start_paused = true)]
+    async fn repeats_of_a_waiting_observation_are_not_queued() {
+        let target = Flaky::new(true, false);
+        let informer = informer_with(target.clone()).await;
+        informer.on_event(&event(false, "p", "c")).await;
+        for rv in 1..10 {
+            let pod = pod_json_with("p", Some(("c", true)), &[], false, Some(&rv.to_string()));
+            informer
+                .on_event(&WatchEvent::Modified(key("p"), pod))
+                .await;
+        }
+
+        target.resolve_fails.store(false, Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_secs(31)).await;
+        // The add, and one update.
+        assert_eq!(target.resolved.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn retries_end_with_the_informer() {
+        let target = Flaky::new(true, false);
+        let informer = informer_with(target.clone()).await;
+        informer.on_event(&event(false, "p", "c")).await;
+        drop(informer);
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        let failed = target.failed_reads.load(Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_secs(3600)).await;
+        assert_eq!(target.failed_reads.load(Ordering::SeqCst), failed);
+        assert_eq!(Arc::strong_count(&target), 1);
+    }
+
+    /// `Reflector.ListAndWatchWithContext` (reflector.go:439-444): a failed
+    /// list is retried, so a delete during the watch gap is still reported.
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_relist_is_retried() {
+        use kubernetes_rs_storage::memory::MemoryStorage;
+        let storage = Arc::new(MemoryStorage::new());
+        let broken = "/registry/pods/default/broken";
+        let _: serde_json::Value = storage.create(broken, &json!({"spec": 3})).await.unwrap();
+        let informer = Arc::new(SharedPodInformer::new(
+            storage.clone(),
+            Duration::from_secs(1),
+        ));
+        let target = Recording::new("replicasets");
+        informer
+            .add_event_handler(target.clone(), WorkQueue::new())
+            .await;
+        // Held by the cache, gone from storage.
+        informer.on_event(&event(false, "p", "c")).await;
+        informer.start();
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        storage.delete(broken).await.unwrap();
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        assert_eq!(
+            target.log(),
+            vec!["created default/c", "deleted default/c default/p"]
+        );
+    }
+
+    /// `deletePod` of a Job's pod (job_controller.go:434-488) is performed
+    /// once it can be read whether the Job is finished.
+    #[tokio::test(start_paused = true)]
+    async fn a_job_pods_deletion_survives_a_failed_finished_read() {
+        let target = Flaky::new(false, true);
+        let informer = informer_with(target.clone()).await;
+        let pod = json!({"metadata": {"name": "p", "namespace": "default",
+                "ownerReferences": [{"apiVersion": "batch/v1", "kind": "Job",
+                    "name": "j", "uid": "u", "controller": true}]},
+            "spec": {"containers": []}});
+        informer
+            .on_event(&WatchEvent::Deleted(key("p"), pod.to_string()))
+            .await;
+        assert!(target.inner.log().is_empty());
+
+        target.finished_fails.store(false, Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(target.inner.log(), vec!["deleted default/j default/p"]);
     }
 }

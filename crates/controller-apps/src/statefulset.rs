@@ -25,7 +25,7 @@ use kubernetes_rs_controller_core::worker_pool::spawn_workers;
 use kubernetes_rs_controller_support::controller_utils::find_min_next_pod_availability_check;
 use kubernetes_rs_controller_support::pod_creation::slow_start_batches_capped;
 use kubernetes_rs_controller_support::pod_informer::{
-    ControllerRef, PodEventTarget, ResolvedController, SharedPodInformer,
+    found, ControllerRef, PodEventTarget, ResolvedController, SharedPodInformer,
 };
 use kubernetes_rs_storage::{
     build_key, build_prefix, extract_key, EventRecorder, Storage, WorkQueue,
@@ -1706,23 +1706,28 @@ impl<S: Storage + 'static> PodEventTarget for StatefulSetController<S> {
         &self,
         namespace: &str,
         controller_ref: &ControllerRef,
-    ) -> Option<ResolvedController> {
+    ) -> kubernetes_rs_common::Result<Option<ResolvedController>> {
         if controller_ref.kind != "StatefulSet" {
-            return None;
+            return Ok(None);
         }
-        let set: StatefulSet = self
-            .storage
-            .get(&build_key(
-                "statefulsets",
-                Some(namespace),
-                &controller_ref.name,
-            ))
-            .await
-            .ok()?;
-        (set.metadata.uid == controller_ref.uid).then(|| ResolvedController {
-            name: set.metadata.name.clone(),
-            min_ready_seconds: set.spec.min_ready_seconds.unwrap_or(0),
-        })
+        let Some(set) = found::<StatefulSet>(
+            self.storage
+                .get(&build_key(
+                    "statefulsets",
+                    Some(namespace),
+                    &controller_ref.name,
+                ))
+                .await,
+        )?
+        else {
+            return Ok(None);
+        };
+        Ok(
+            (set.metadata.uid == controller_ref.uid).then(|| ResolvedController {
+                name: set.metadata.name.clone(),
+                min_ready_seconds: set.spec.min_ready_seconds.unwrap_or(0),
+            }),
+        )
     }
 
     /// `StatefulSetLister.GetPodStatefulSets` (client-go
@@ -1733,18 +1738,16 @@ impl<S: Storage + 'static> PodEventTarget for StatefulSetController<S> {
         &self,
         namespace: &str,
         pod_labels: &HashMap<String, String>,
-    ) -> Vec<String> {
+    ) -> kubernetes_rs_common::Result<Vec<String>> {
         if pod_labels.is_empty() {
-            return Vec::new();
+            return Ok(Vec::new());
         }
-        let Ok(sets) = self
+        let sets = self
             .storage
             .list::<StatefulSet>(&build_prefix("statefulsets", Some(namespace)))
-            .await
-        else {
-            return Vec::new();
-        };
-        sets.into_iter()
+            .await?;
+        Ok(sets
+            .into_iter()
             .filter(|set| {
                 matches!(
                     label_selector_as_selector(set.spec.selector.as_ref()),
@@ -1752,7 +1755,7 @@ impl<S: Storage + 'static> PodEventTarget for StatefulSetController<S> {
                 )
             })
             .map(|set| set.metadata.name)
-            .collect()
+            .collect())
     }
 
     fn creation_observed(&self, _key: &str) {}

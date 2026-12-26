@@ -21,8 +21,8 @@ use kubernetes_rs_controller_support::pod_creation::{
     MAX_NAME_GENERATION_CREATE_ATTEMPTS, SLOW_START_INITIAL_BATCH_SIZE,
 };
 use kubernetes_rs_controller_support::pod_informer::{
-    apply_pod_observation, ControllerRef, PodEventTarget, PodObservation, ResolvedController,
-    SharedPodInformer,
+    apply_pod_observation, found, ControllerRef, PodEventTarget, PodObservation,
+    ResolvedController, SharedPodInformer,
 };
 use kubernetes_rs_storage::{build_key, build_prefix, extract_key, Storage, WorkQueue};
 use std::collections::HashMap;
@@ -950,23 +950,28 @@ impl<S: Storage + 'static> PodEventTarget for ReplicationControllerController<S>
         &self,
         namespace: &str,
         controller_ref: &ControllerRef,
-    ) -> Option<ResolvedController> {
+    ) -> kubernetes_rs_common::Result<Option<ResolvedController>> {
         if controller_ref.kind != "ReplicationController" {
-            return None;
+            return Ok(None);
         }
-        let rc: ReplicationController = self
-            .storage
-            .get(&build_key(
-                "replicationcontrollers",
-                Some(namespace),
-                &controller_ref.name,
-            ))
-            .await
-            .ok()?;
-        (rc.metadata.uid == controller_ref.uid).then(|| ResolvedController {
-            name: rc.metadata.name.clone(),
-            min_ready_seconds: rc.spec.min_ready_seconds.unwrap_or(0),
-        })
+        let Some(rc) = found::<ReplicationController>(
+            self.storage
+                .get(&build_key(
+                    "replicationcontrollers",
+                    Some(namespace),
+                    &controller_ref.name,
+                ))
+                .await,
+        )?
+        else {
+            return Ok(None);
+        };
+        Ok(
+            (rc.metadata.uid == controller_ref.uid).then(|| ResolvedController {
+                name: rc.metadata.name.clone(),
+                min_ready_seconds: rc.spec.min_ready_seconds.unwrap_or(0),
+            }),
+        )
     }
 
     /// `ReplicationControllerLister.GetPodControllers` (client-go
@@ -977,18 +982,15 @@ impl<S: Storage + 'static> PodEventTarget for ReplicationControllerController<S>
         &self,
         namespace: &str,
         pod_labels: &HashMap<String, String>,
-    ) -> Vec<String> {
+    ) -> kubernetes_rs_common::Result<Vec<String>> {
         if pod_labels.is_empty() {
-            return Vec::new();
+            return Ok(Vec::new());
         }
-        let Ok(controllers) = self
+        let controllers = self
             .storage
             .list::<ReplicationController>(&build_prefix("replicationcontrollers", Some(namespace)))
-            .await
-        else {
-            return Vec::new();
-        };
-        controllers
+            .await?;
+        Ok(controllers
             .into_iter()
             .filter(|rc| {
                 rc.spec.selector.as_ref().is_some_and(|selector| {
@@ -997,7 +999,7 @@ impl<S: Storage + 'static> PodEventTarget for ReplicationControllerController<S>
                 })
             })
             .map(|rc| rc.metadata.name)
-            .collect()
+            .collect())
     }
 
     fn creation_observed(&self, key: &str) {

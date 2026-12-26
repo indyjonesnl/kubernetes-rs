@@ -4740,12 +4740,16 @@ mod tests {
         let controller = JobController::new(storage);
         let labelled = HashMap::from([("a".to_string(), "b".to_string())]);
         assert_eq!(
-            controller.pod_controllers("default", &labelled).await,
+            controller
+                .pod_controllers("default", &labelled)
+                .await
+                .unwrap(),
             vec!["empty".to_string()]
         );
         assert!(controller
             .pod_controllers("default", &HashMap::new())
             .await
+            .unwrap()
             .is_empty());
     }
 

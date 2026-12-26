@@ -2276,4 +2276,108 @@ pub(crate) mod tests {
         queue.shutdown().await;
         worker.await.unwrap();
     }
+
+    /// An RC that is being deleted under `finalizer`, owning one pod.
+    async fn terminating_rc_with_pod(storage: &Arc<MemoryStorage>, finalizer: &str) {
+        let selector = HashMap::from([("app".to_string(), "web".to_string())]);
+        let mut rc = make_rc(
+            "leaving",
+            "default",
+            2,
+            selector.clone(),
+            Some(selector.clone()),
+        );
+        rc.metadata.uid = "rc-uid".to_string();
+        rc.metadata.deletion_timestamp = Some(Utc::now());
+        rc.metadata.finalizers = Some(vec![finalizer.to_string()]);
+        storage
+            .create("/registry/replicationcontrollers/default/leaving", &rc)
+            .await
+            .unwrap();
+        let mut pod = make_orphan_pod("owned", selector);
+        pod.metadata.owner_references = Some(vec![OwnerReference {
+            api_version: "v1".to_string(),
+            kind: "ReplicationController".to_string(),
+            name: "leaving".to_string(),
+            uid: "rc-uid".to_string(),
+            controller: Some(true),
+            block_owner_deletion: Some(true),
+        }]);
+        storage
+            .create("/registry/pods/default/owned", &pod)
+            .await
+            .unwrap();
+    }
+
+    /// Orphaning is the garbage collector's job: `syncReplicaSet`
+    /// (replica_set.go:700-790), which the RC runs on, has no finalizer step.
+    #[tokio::test]
+    async fn rc_leaves_the_orphan_finalizer_to_the_garbage_collector() {
+        let storage = Arc::new(MemoryStorage::new());
+        terminating_rc_with_pod(&storage, "orphan").await;
+
+        ReplicationControllerController::new(storage.clone(), 5)
+            .reconcile_all()
+            .await
+            .unwrap();
+
+        let rc: ReplicationController = storage
+            .get("/registry/replicationcontrollers/default/leaving")
+            .await
+            .unwrap();
+        assert_eq!(rc.metadata.finalizers, Some(vec!["orphan".to_string()]));
+        let pod: Pod = storage.get("/registry/pods/default/owned").await.unwrap();
+        assert_eq!(pod.metadata.owner_references.map(|r| r.len()), Some(1));
+    }
+
+    /// "Always updates status as pods come up or die" (replica_set.go:757-770):
+    /// a terminating RC is not managed, but its status is still written.
+    #[tokio::test]
+    async fn rc_being_deleted_still_updates_status_without_managing_pods() {
+        let storage = Arc::new(MemoryStorage::new());
+        terminating_rc_with_pod(&storage, "foregroundDeletion").await;
+
+        ReplicationControllerController::new(storage.clone(), 5)
+            .reconcile_all()
+            .await
+            .unwrap();
+
+        let rc: ReplicationController = storage
+            .get("/registry/replicationcontrollers/default/leaving")
+            .await
+            .unwrap();
+        assert_eq!(rc.status.map(|s| s.replicas), Some(1));
+        let pods: Vec<Pod> = storage.list("/registry/pods/default/").await.unwrap();
+        assert_eq!(pods.len(), 1, "a terminating RC creates no pods");
+    }
+
+    /// A sync of an RC that is gone forgets what it was waiting for
+    /// (replica_set.go:718-723), so a recreated RC is not held back.
+    #[tokio::test]
+    async fn rc_worker_drops_the_expectations_of_a_deleted_rc() {
+        let storage = Arc::new(MemoryStorage::new());
+        let controller = Arc::new(ReplicationControllerController::new(storage, 5));
+        controller.expectations.expect_creations("default/gone", 1);
+        assert!(!controller.expectations.satisfied("default/gone"));
+
+        let queue = WorkQueue::new();
+        let worker = tokio::spawn({
+            let controller = Arc::clone(&controller);
+            let queue = queue.clone();
+            async move { controller.worker(queue).await }
+        });
+        queue
+            .add("replicationcontrollers/default/gone".to_string())
+            .await;
+
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !controller.expectations.satisfied("default/gone") {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the sync of a deleted RC must delete its expectations");
+        queue.shutdown().await;
+        worker.await.unwrap();
+    }
 }

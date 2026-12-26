@@ -236,9 +236,16 @@ impl<S: Storage + 'static> ReplicationControllerController<S> {
                         queue.requeue_rate_limited(key.clone()).await;
                     }
                 },
-                Err(_) => {
-                    // Resource was deleted — nothing to reconcile
+                // The RC is gone: drop what its syncs were waiting for
+                // (replica_set.go:718-723).
+                Err(kubernetes_rs_common::Error::NotFound(_)) => {
+                    self.expectations
+                        .delete_expectations(&format!("{ns}/{name}"));
                     queue.forget(&key).await;
+                }
+                Err(e) => {
+                    error!("Failed to get {}: {}", key, e);
+                    queue.requeue_rate_limited(key.clone()).await;
                 }
             }
             queue.done(&key).await;
@@ -297,83 +304,6 @@ impl<S: Storage + 'static> ReplicationControllerController<S> {
     ) -> kubernetes_rs_common::Result<Option<Duration>> {
         let namespace = rc.metadata.namespace.as_deref().unwrap_or("default");
         let rc_key = format!("{}/{}", namespace, rc.metadata.name);
-
-        // If RC is being deleted with Orphan policy, remove ownerReferences from pods
-        // and remove the orphan finalizer, then delete the RC.
-        if rc.metadata.deletion_timestamp.is_some() {
-            let has_orphan_finalizer = rc
-                .metadata
-                .finalizers
-                .as_ref()
-                .is_some_and(|f| f.contains(&"orphan".to_string()));
-            if has_orphan_finalizer {
-                info!(
-                    "RC {}/{} being deleted with orphan policy, removing ownerRefs from pods",
-                    namespace, rc.metadata.name
-                );
-                // Remove ownerReferences from all owned pods.
-                // K8s orphan processing: must remove ALL ownerRefs before removing
-                // the finalizer. If any PATCH fails (CAS conflict), retry on the
-                // next reconcile cycle instead of deleting the RC with un-orphaned pods.
-                let pods_prefix = build_prefix("pods", Some(namespace));
-                let all_pods: Vec<Pod> = self.storage.list(&pods_prefix).await?;
-                let mut all_orphaned = true;
-                for pod in &all_pods {
-                    let owned = pod
-                        .metadata
-                        .owner_references
-                        .as_ref()
-                        .is_some_and(|refs| refs.iter().any(|r| r.uid == rc.metadata.uid));
-                    if owned {
-                        let mut updated_pod = pod.clone();
-                        updated_pod.metadata.owner_references =
-                            updated_pod.metadata.owner_references.map(|refs| {
-                                refs.into_iter()
-                                    .filter(|r| r.uid != rc.metadata.uid)
-                                    .collect()
-                            });
-                        let pod_key = build_key("pods", Some(namespace), &pod.metadata.name);
-                        if let Err(e) = self.storage.update(&pod_key, &updated_pod).await {
-                            debug!(
-                                "Failed to orphan pod {}: {} — will retry",
-                                pod.metadata.name, e
-                            );
-                            all_orphaned = false;
-                        }
-                    }
-                }
-                // Only remove the finalizer and delete if ALL pods were orphaned.
-                // If any failed, return and retry on the next cycle.
-                if !all_orphaned {
-                    info!(
-                        "RC {}/{} orphan incomplete, will retry next cycle",
-                        namespace, rc.metadata.name
-                    );
-                    return Ok(None);
-                }
-                // Remove orphan finalizer and delete the RC
-                let mut updated_rc = rc.clone();
-                if let Some(ref mut finalizers) = updated_rc.metadata.finalizers {
-                    finalizers.retain(|f| f != "orphan");
-                }
-                let rc_key =
-                    build_key("replicationcontrollers", Some(namespace), &rc.metadata.name);
-                if updated_rc
-                    .metadata
-                    .finalizers
-                    .as_ref()
-                    .is_none_or(|f| f.is_empty())
-                {
-                    let _ = self.storage.delete(&rc_key).await;
-                } else {
-                    let _ = self.storage.update(&rc_key, &updated_rc).await;
-                }
-                return Ok(None);
-            }
-            // If being deleted without orphan, skip reconciliation (let it terminate)
-            self.expectations.delete_expectations(&rc_key);
-            return Ok(None);
-        }
 
         debug!(
             "Reconciling replicationcontroller: {}/{}",
@@ -434,10 +364,13 @@ impl<S: Storage + 'static> ReplicationControllerController<S> {
         // (replica_set.go:755-774).
         let mut manage_error: Option<String> = None;
         // Upstream: `if rsNeedsSync && rs.DeletionTimestamp == nil { manageReplicas }`
-        // (replica_set.go:757). The deletionTimestamp half is handled by the
-        // early return above. Status is still recalculated below either way —
-        // upstream "always updates status as pods come up or die".
-        if needs_sync {
+        // (replica_set.go:757). Status is recalculated below either way —
+        // upstream "always updates status as pods come up or die". The
+        // `orphan` and `foregroundDeletion` finalizers belong to the garbage
+        // collector.
+        if rc.metadata.deletion_timestamp.is_some() {
+            debug!("RC {} is being deleted, not managing its pods", rc_key);
+        } else if needs_sync {
             manage_error = self.manage_replicas(&active_rc_pods, &all_pods, rc).await;
         } else {
             debug!(

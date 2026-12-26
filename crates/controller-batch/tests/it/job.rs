@@ -2742,7 +2742,7 @@ mod tests {
         pod
     }
 
-    async fn per_index_job(storage: &Arc<MemoryStorage>, limit: i32) -> Job {
+    async fn per_index_job(storage: &MemoryStorage, limit: i32) -> Job {
         let mut job = make_job("idx-job", "default", 2, 2);
         job.spec.completion_mode = Some("Indexed".to_string());
         job.spec.backoff_limit_per_index = Some(limit);
@@ -2793,6 +2793,69 @@ mod tests {
                 .any(|p| p.metadata.name != "idx-0-failed" && get_pod_index(p) == Some(0)),
             "index 0 is retried"
         );
+    }
+
+    /// A `PartialDrainStorage` whose first Pod list still shows `pod` running,
+    /// so the sync's fresh list is the first to see that it failed.
+    fn lists_failure_late(pod: &Pod) -> PartialDrainStorage {
+        let storage = PartialDrainStorage::new();
+        let mut running = pod.clone();
+        running.status.as_mut().unwrap().phase = Some(Phase::Running);
+        running.status.as_mut().unwrap().conditions = None;
+        running.status.as_mut().unwrap().container_statuses = None;
+        *storage.first_pod_list.lock().unwrap() =
+            Some(vec![serde_json::to_value(running).unwrap()]);
+        storage
+    }
+
+    /// Syncs a `backoffLimitPerIndex` Job whose index 0 pod fails between the
+    /// sync's two Pod lists, and returns whether index 0 got another pod.
+    async fn retries_late_failure(limit: i32, action: &str, mut failed: Pod) -> bool {
+        failed.status.as_mut().unwrap().conditions = Some(vec![PodCondition {
+            condition_type: "DisruptionTarget".to_string(),
+            status: "True".to_string(),
+            reason: None,
+            message: None,
+            last_probe_time: None,
+            last_transition_time: None,
+            observed_generation: None,
+        }]);
+        let storage = Arc::new(lists_failure_late(&failed));
+        let mut job = per_index_job(&storage.inner, limit).await;
+        job.spec.pod_failure_policy = Some(
+            serde_json::from_value(serde_json::json!({"rules": [
+                {"action": action,
+                 "onPodConditions": [{"type": "DisruptionTarget", "status": "True"}]}
+            ]}))
+            .unwrap(),
+        );
+        storage
+            .create("/registry/pods/default/idx-0-failed", &failed)
+            .await
+            .unwrap();
+
+        let controller = JobController::new(storage.clone());
+        controller.reconcile(&mut job).await.unwrap();
+
+        let pods: Vec<Pod> = storage.list("/registry/pods/default/").await.unwrap();
+        pods.iter()
+            .any(|p| p.metadata.name != "idx-0-failed" && get_pod_index(p) == Some(0))
+    }
+
+    /// `isIndexFailed` (`indexed_job_utils.go:98`) matches the policy on the
+    /// pod it is looking at, so an `Ignore`d failure first seen by the fresh
+    /// list does not exhaust its index.
+    #[tokio::test]
+    async fn an_ignored_failure_seen_late_does_not_fail_its_index() {
+        let failed = failed_pod_with_count("idx-0-failed", 0, 0, 3600);
+        assert!(retries_late_failure(0, "Ignore", failed).await);
+    }
+
+    /// The same for `FailIndex`, which fails the index whatever its count.
+    #[tokio::test]
+    async fn a_fail_index_failure_seen_late_fails_its_index() {
+        let failed = failed_pod_with_count("idx-0-failed", 0, 0, 3600);
+        assert!(!retries_late_failure(5, "FailIndex", failed).await);
     }
 
     /// Port of `getPodsWithDelayedDeletionPerIndex`
@@ -3362,6 +3425,8 @@ mod tests {
         inner: MemoryStorage,
         fail_pod_updates: std::sync::Mutex<HashSet<String>>,
         job_writes: std::sync::Mutex<Vec<JobStatus>>,
+        /// Served instead of the stored Pods by the first Pod list.
+        first_pod_list: std::sync::Mutex<Option<Vec<serde_json::Value>>>,
     }
 
     impl PartialDrainStorage {
@@ -3370,6 +3435,7 @@ mod tests {
                 inner: MemoryStorage::new(),
                 fail_pod_updates: Default::default(),
                 job_writes: Default::default(),
+                first_pod_list: Default::default(),
             }
         }
         fn record(&self, key: &str, value: &serde_json::Value) {
@@ -3433,6 +3499,11 @@ mod tests {
         where
             T: serde::Serialize + serde::de::DeserializeOwned + Send + Sync,
         {
+            if prefix.starts_with("/registry/pods/") {
+                if let Some(pods) = self.first_pod_list.lock().unwrap().take() {
+                    return Ok(serde_json::from_value(pods.into()).unwrap());
+                }
+            }
             self.inner.list(prefix).await
         }
         async fn watch(&self, prefix: &str) -> CResult<kubernetes_rs_storage::WatchStream> {

@@ -294,3 +294,18 @@ fn library_functions_compile_in_the_stored_environment() {
         assert!(got.is_ok(), "{expr}: {got:?}");
     }
 }
+
+/// Optional field selection compiles and evaluates (`environment/base.go`
+/// `cel.OptionalTypes`).
+#[test]
+fn optional_field_selection_evaluates() {
+    let matcher = CelMatcher::compile(&[WebhookMatchCondition {
+        expression: "request.?resourceAttributes.?namespace.orValue('') == 'kube-system'".into(),
+    }])
+    .unwrap()
+    .unwrap();
+    let spec = |ns: &str| json!({"resourceAttributes": {"namespace": ns}});
+    assert_eq!(matcher.eval(&spec("kube-system")), Ok(true));
+    assert_eq!(matcher.eval(&spec("default")), Ok(false));
+    assert_eq!(matcher.eval(&json!({})), Ok(false));
+}

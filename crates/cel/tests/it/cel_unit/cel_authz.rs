@@ -22,6 +22,39 @@ mod tests {
         assert!(compile_authorization_expression("request.user == 'bob'").is_ok());
     }
 
+    /// compile.go:92-95 `env.Compile`: the type check, also inside macros.
+    #[test]
+    fn type_errors_are_compile_errors() {
+        let e = |x: &str| compile_authorization_expression(x).unwrap_err();
+        for x in [
+            "request.user + 1 == 'bob'",
+            "request.user.startsWith(1)",
+            "request.groups.exists(g, g == 1)",
+        ] {
+            assert!(e(x).contains("found no matching overload"), "{}", e(x));
+        }
+        assert!(e(
+            "request.resourceAttributes.labelSelector.requirements.exists(r, r.bogus == 'a')"
+        )
+        .contains("undefined field 'bogus'"));
+        assert!(e("size(request.groups)").contains("must evaluate to bool but got int"));
+        assert!(e("request.groups").contains("must evaluate to bool but got list(string)"));
+        assert!(e("dyn(true)").contains("must evaluate to bool but got dyn"));
+        assert!(e("request++'").contains("Syntax error"));
+    }
+
+    /// compile.go:128-152: `.?labelSelector` is an optional select and counts
+    /// as a use of the selector.
+    #[test]
+    fn optional_field_selection() {
+        let usage = compile_authorization_expression(
+            "request.?resourceAttributes.?labelSelector.hasValue()",
+        )
+        .unwrap();
+        assert!(usage.uses_label_selector);
+        assert!(!usage.uses_field_selector);
+    }
+
     /// compile_test.go "fieldSelector not enabled" / "labelSelector not enabled".
     #[test]
     #[serial]

@@ -165,7 +165,6 @@ async fn a_no_op_apply_of_a_custom_resource_keeps_the_stored_object() {
 
 /// Upstream's case as written: the defaulted object is atomic.
 #[tokio::test]
-#[ignore = "#6078: re-applying an atomic object drops a field"]
 async fn a_no_op_apply_of_an_atomic_object_keeps_the_stored_object() {
     no_op_apply_of_a_custom_resource("atomic").await;
 }

@@ -212,9 +212,9 @@ fn value_at<'a>(value: &'a Value, path: &[String]) -> Option<&'a Value> {
 }
 
 /// Write into `out` the part of `merged` that `path` names: the value of a
-/// leaf, an empty container for a struct, the key fields of a list item
-/// (`TypedValue.ExtractItems`).
-fn extract_path(out: &mut Value, merged: &Value, path: &[String]) {
+/// `leaf` (an atomic value is kept whole), an empty container for a struct,
+/// the key fields of a list item (`TypedValue.ExtractItems`).
+fn extract_path(out: &mut Value, merged: &Value, path: &[String], leaf: bool) {
     let Some((first, rest)) = path.split_first() else {
         return;
     };
@@ -228,7 +228,7 @@ fn extract_path(out: &mut Value, merged: &Value, path: &[String]) {
         let map = out.as_object_mut().expect("just made an object");
         if rest.is_empty() {
             let value = match source {
-                Value::Object(_) => map
+                Value::Object(_) if !leaf => map
                     .get(name)
                     .cloned()
                     .unwrap_or_else(|| Value::Object(Map::new())),
@@ -237,7 +237,7 @@ fn extract_path(out: &mut Value, merged: &Value, path: &[String]) {
             map.insert(name.to_string(), value);
         } else {
             let child = map.entry(name.to_string()).or_insert(Value::Null);
-            extract_path(child, source, rest);
+            extract_path(child, source, rest, leaf);
         }
     } else if let Some(key) = first.strip_prefix("k:") {
         let Ok(want) = serde_json::from_str::<Map<String, Value>>(key) else {
@@ -258,7 +258,11 @@ fn extract_path(out: &mut Value, merged: &Value, path: &[String]) {
                 items.len() - 1
             }
         };
-        extract_path(&mut items[at], source, rest);
+        if rest.is_empty() && leaf {
+            items[at] = source.clone();
+        } else {
+            extract_path(&mut items[at], source, rest, leaf);
+        }
     } else if first.starts_with("v:") {
         if !out.is_array() {
             *out = Value::Array(Vec::new());
@@ -474,10 +478,12 @@ impl FieldManager {
                     return Err(failed(&format!("at version {version}"), e));
                 }
             };
-            let owned = at_version[&version].intersection(&self.fields_of(&m).set);
+            let fields = self.fields_of(&m);
+            let owned = at_version[&version].intersection(&fields.set);
+            let leaves = fields.leaf_set();
             let mut extracted = Value::Null;
             for path in owned.members() {
-                extract_path(&mut extracted, &m, &path);
+                extract_path(&mut extracted, &m, &path, leaves.has(&path));
             }
             pruned_v = if extracted.is_null() {
                 p

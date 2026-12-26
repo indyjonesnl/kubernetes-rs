@@ -1,9 +1,12 @@
 use crate::commands::apply_patcher::{self, OpenApiPatch, Patcher};
+use crate::commands::apply_prune;
 use crate::discovery::{ResourceMapping, RestMapper};
 use crate::ops::build_path;
 use anyhow::{Context, Result};
+use futures::{StreamExt, TryStreamExt};
 use kubernetes_rs_client::api_status::is_conflict;
 use kubernetes_rs_client::http::{ApiClient, GetError};
+use kubernetes_rs_common::label_selector::LabelSelector;
 use serde_json::Value;
 
 /// `maxRetries`: the tries of one object that keeps changing.
@@ -24,6 +27,14 @@ pub struct DiffOptions {
     pub force_conflicts: bool,
     /// `--show-managed-fields`.
     pub show_managed_fields: bool,
+    /// `-l`: only the objects whose labels match are diffed (and pruned).
+    pub selector: Option<String>,
+    /// `--prune`: show what `apply --prune` would delete.
+    pub prune: bool,
+    /// `--prune-allowlist`, `<group/version/kind>`.
+    pub prune_allowlist: Vec<String>,
+    /// `--concurrency`: objects diffed at once; 0 is 1.
+    pub concurrency: usize,
 }
 
 /// `apply.GetApplyFieldManagerFlag` (apply/apply.go:1109): the flag when set,
@@ -34,6 +45,17 @@ pub fn apply_field_manager(flag: Option<&str>, server_side: bool) -> String {
         None if server_side => "kubectl".to_string(),
         None => "kubectl-client-side-apply".to_string(),
     }
+}
+
+/// The built kustomization of `-k`, in a file for as long as it is held.
+pub fn build_kustomization(dir: &std::path::Path) -> Result<tempfile::NamedTempFile> {
+    let yaml = crate::commands::kustomize::build_yaml_preferring_external(dir)?;
+    let mut file = tempfile::Builder::new()
+        .prefix("kustomize-")
+        .suffix(".yaml")
+        .tempfile()?;
+    std::io::Write::write_all(&mut file, yaml.as_bytes())?;
+    Ok(file)
 }
 
 /// `DiffOptions.Complete`'s flag checks (diff.go:631-651).
@@ -90,6 +112,24 @@ impl Differ {
         Ok(())
     }
 
+    /// A pruned object goes into LIVE only, as it is (`differ.From.Print`).
+    fn pruned(&self, mapping: &ResourceMapping, mut object: Value) -> Result<()> {
+        // Items of a list carry no apiVersion/kind.
+        object["apiVersion"] = Value::from(match mapping.group.as_str() {
+            "" => mapping.version.clone(),
+            group => format!("{group}/{}", mapping.version),
+        });
+        object["kind"] = Value::from(mapping.kind.clone());
+        let name = object_name(
+            &mapping.group,
+            &mapping.version,
+            &mapping.kind,
+            object["metadata"]["namespace"].as_str().unwrap_or(""),
+            object["metadata"]["name"].as_str().unwrap_or(""),
+        );
+        print_object(self.from.path(), &name, Some(&object))
+    }
+
     /// `Differ.Run` (diff.go:603).
     pub fn run(&self, program: &mut DiffProgram) -> Result<()> {
         program.run(
@@ -133,20 +173,107 @@ pub async fn execute(
     validate_options(opts)?;
     let differ = Differ::new("LIVE", "MERGED")?;
     let files = crate::commands::apply::collect_files(&opts.files, opts.recursive)?;
+    let selector = opts.selector.as_deref().filter(|s| !s.is_empty());
+    let matcher = selector
+        .map(|s| {
+            LabelSelector::parse(s)
+                .map_err(|e| anyhow::anyhow!("the provided selector \"{s}\" is not valid: {e}"))
+        })
+        .transpose()?;
     let mut mapper = RestMapper::from_server(client).await?;
-    let openapi = OpenApiPatch::new(client);
+    let prune_resources = if opts.prune {
+        apply_prune::resources(client, &mut mapper, &opts.prune_allowlist).await?
+    } else {
+        Vec::new()
+    };
+
+    // `LabelSelectorParam` and `Flatten`.
+    let mut targets = Vec::new();
     for file in &files {
-        for value in crate::manifest::read_documents(file)? {
-            diff_object(
-                client,
-                &openapi,
-                &mut mapper,
-                &differ,
-                &value,
-                default_namespace,
-                opts,
-            )
-            .await?;
+        for document in crate::manifest::read_documents(file)? {
+            for local in crate::manifest::flatten(serde_json::to_value(document)?) {
+                if matcher
+                    .as_ref()
+                    .is_some_and(|m| !m.matches_resource(&local))
+                {
+                    continue;
+                }
+                let kind = local
+                    .get("kind")
+                    .and_then(|k| k.as_str())
+                    .context("Missing 'kind' field")?;
+                let mapping = mapper
+                    .resolve_or_refresh(client, kind)
+                    .await
+                    .ok_or_else(|| {
+                        anyhow::anyhow!("error: the server doesn't have a resource type \"{kind}\"")
+                    })?
+                    .clone();
+                targets.push((mapping, local));
+            }
+        }
+    }
+
+    let openapi = OpenApiPatch::new(client);
+    // `VisitorConcurrency`.
+    let visits: Vec<(Option<String>, Option<String>)> = futures::stream::iter(targets)
+        .map(|(mapping, local)| {
+            let (openapi, differ) = (&openapi, &differ);
+            async move {
+                diff_object(
+                    client,
+                    openapi,
+                    &mapping,
+                    differ,
+                    &local,
+                    default_namespace,
+                    opts,
+                )
+                .await
+            }
+        })
+        .buffered(opts.concurrency.max(1))
+        .try_collect()
+        .await?;
+
+    if opts.prune {
+        let mut visited = apply_prune::Visited::default();
+        for (uid, namespace) in visits {
+            visited.uids.extend(uid);
+            visited.namespaces.extend(namespace);
+        }
+        // `pruner.pruneAll` (diff/prune.go): listed, never deleted.
+        // `GetRESTMappings` (util/prune/prune.go) warns when
+        // `CmdNamespace != ""`, which always holds: the client config
+        // loader answers "default" when no namespace is set
+        // (`DirectClientConfig.Namespace`, clientcmd/client_config.go).
+        if opts.prune_allowlist.is_empty() {
+            eprintln!("Deprecated: kubectl apply will no longer prune non-namespaced resources by default when used with the --namespace flag in a future release. To preserve the current behaviour, list the resources you want to target explicitly in the --prune-allowlist flag.");
+        }
+        let pruner = apply_prune::Pruner {
+            client,
+            selector,
+            delete: &Default::default(),
+            visited: &visited,
+            dry_run_client: true,
+            dry_run_server: false,
+        };
+        let (namespaced, cluster): (Vec<_>, Vec<_>) =
+            prune_resources.into_iter().partition(|m| m.namespaced);
+        let mut pruned = Vec::new();
+        let mut result = pruner.prune_all(&namespaced, &mut pruned).await;
+        match &result {
+            // `pruneAll` returns only the failed listing's objects (none) for
+            // a namespaced resource, and all found so far for a
+            // cluster-scoped one.
+            Err(_) => pruned.clear(),
+            Ok(()) => result = pruner.prune_all(&cluster, &mut pruned).await,
+        }
+        if let Err(e) = result {
+            eprintln!("pruning failed and could not be evaluated err: {e}");
+        }
+        for (mapping, object) in pruned {
+            differ.pruned(&mapping, object)?;
         }
     }
     differ.run(program)
@@ -155,27 +282,15 @@ pub async fn execute(
 async fn diff_object(
     client: &ApiClient,
     openapi: &OpenApiPatch,
-    mapper: &mut RestMapper,
+    mapping: &ResourceMapping,
     differ: &Differ,
-    value: &serde_yaml::Value,
+    local: &Value,
     default_namespace: &str,
     opts: &DiffOptions,
-) -> Result<()> {
-    let local: Value = serde_json::to_value(value)?;
-    let kind = local
-        .get("kind")
-        .and_then(|k| k.as_str())
-        .context("Missing 'kind' field")?
-        .to_string();
-    let name = crate::ops::value_name(&local).context("Missing 'name' in metadata")?;
-    let mapping = mapper
-        .resolve_or_refresh(client, &kind)
-        .await
-        .ok_or_else(|| {
-            anyhow::anyhow!("error: the server doesn't have a resource type \"{kind}\"")
-        })?;
+) -> Result<(Option<String>, Option<String>)> {
+    let name = crate::ops::value_name(local).context("Missing 'name' in metadata")?;
     let ns: Option<String> = mapping.namespaced.then(|| {
-        crate::ops::value_namespace(&local).unwrap_or_else(|| default_namespace.to_string())
+        crate::ops::value_namespace(local).unwrap_or_else(|| default_namespace.to_string())
     });
     let item = build_path(mapping, ns.as_deref(), Some(&name));
 
@@ -200,7 +315,7 @@ async fn diff_object(
             mapping,
             item: &item,
             namespace: ns.as_deref(),
-            local: &local,
+            local,
             live: live.as_ref(),
             force,
         };
@@ -220,7 +335,13 @@ async fn diff_object(
         ns.as_deref().unwrap_or(""),
         &name,
     );
-    differ.diff(&file, live, Some(merged), opts.show_managed_fields)
+    // `tracker.MarkVisited`.
+    let uid = live
+        .as_ref()
+        .and_then(|live| live["metadata"]["uid"].as_str())
+        .map(String::from);
+    differ.diff(&file, live, Some(merged), opts.show_managed_fields)?;
+    Ok((uid, ns))
 }
 
 /// `InfoObject` (diff.go): one object of the files and its live version.

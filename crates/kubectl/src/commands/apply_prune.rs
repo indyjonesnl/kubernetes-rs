@@ -92,22 +92,23 @@ pub struct Pruner<'a> {
 
 impl Pruner<'_> {
     /// `pruneAll` (prune.go:64-86): namespaced resources in every visited
-    /// namespace, then the cluster-scoped ones. Returns each pruned object and
-    /// its mapping, in order.
+    /// namespace, then the cluster-scoped ones. Appends each pruned object and
+    /// its mapping to `pruned`, in order; on an error it holds what was pruned
+    /// before it.
     pub async fn prune_all(
         &self,
         mappings: &[ResourceMapping],
-    ) -> Result<Vec<(ResourceMapping, Value)>> {
-        let mut pruned = Vec::new();
+        pruned: &mut Vec<(ResourceMapping, Value)>,
+    ) -> Result<()> {
         for namespace in &self.visited.namespaces {
             for m in mappings.iter().filter(|m| m.namespaced) {
-                self.prune(Some(namespace), m, &mut pruned).await?;
+                self.prune(Some(namespace), m, pruned).await?;
             }
         }
         for m in mappings.iter().filter(|m| !m.namespaced) {
-            self.prune(None, m, &mut pruned).await?;
+            self.prune(None, m, pruned).await?;
         }
-        Ok(pruned)
+        Ok(())
     }
 
     /// `prune` (prune.go:88-127): only what `apply` created (it carries the

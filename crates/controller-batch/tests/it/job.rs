@@ -282,7 +282,40 @@ mod tests {
         assert_eq!(format_index_ranges(&[0]), "0");
         assert_eq!(format_index_ranges(&[0, 1, 2]), "0-2");
         assert_eq!(format_index_ranges(&[0, 1, 2, 5]), "0-2,5");
-        assert_eq!(format_index_ranges(&[0, 2, 3, 4, 7, 8]), "0,2-4,7-8");
+        assert_eq!(format_index_ranges(&[0, 2, 3, 4, 7, 8]), "0,2-4,7,8");
+        // `orderedIntervals.String` (indexed_job_utils.go:167): an interval of
+        // two is a list, not a range.
+        assert_eq!(format_index_ranges(&[0, 1]), "0,1");
+    }
+
+    /// Scaling an Indexed Job down drops the indexes beyond `completions` from
+    /// the status (`parseIndexesFromString`, indexed_job_utils.go:204).
+    #[tokio::test]
+    async fn test_scale_down_clips_the_status_indexes() {
+        let storage = Arc::new(MemoryStorage::new());
+        let mut job = make_job("elastic", "default", 3, 3);
+        job.spec.completion_mode = Some("Indexed".to_string());
+        job.spec.backoff_limit_per_index = Some(1);
+        job.status = Some(
+            serde_json::from_value(serde_json::json!({
+                "startTime": "2026-01-01T00:00:00Z",
+                "completedIndexes": "0-1,4",
+                "failedIndexes": "3,5",
+                "succeeded": 3,
+            }))
+            .unwrap(),
+        );
+        let job_key = "/registry/jobs/default/elastic";
+        storage.create(job_key, &job).await.unwrap();
+
+        let controller = JobController::new(storage.clone());
+        let mut job: Job = storage.get(job_key).await.unwrap();
+        controller.reconcile(&mut job).await.unwrap();
+
+        let status = storage.get::<Job>(job_key).await.unwrap().status.unwrap();
+        assert_eq!(status.completed_indexes.as_deref(), Some("0,1"));
+        assert_eq!(status.failed_indexes.as_deref(), None);
+        assert_eq!(status.succeeded, Some(2));
     }
 
     /// A failing Job must reach `Failed` the way upstream stages it, or the

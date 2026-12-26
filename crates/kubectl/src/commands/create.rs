@@ -5,6 +5,7 @@ use crate::commands::create_common::{
 };
 pub use crate::commands::create_sources::parse_file_source;
 use crate::commands::create_sources::{self, go_marshal, DataSources};
+use crate::commands::describe::typed::status_message;
 use crate::commands::patch::print_object;
 use crate::discovery::RestMapper;
 use crate::record::Recorder;
@@ -272,20 +273,26 @@ pub async fn execute_subcommand(
                 bound_object_name.as_deref(),
                 bound_object_uid.as_deref(),
             )?;
+            // `TokenOptions.Run` (create_token.go).
             let response: Value = client
                 .post(
                     &format!("/api/v1/namespaces/{}/serviceaccounts/{}/token", ns, name),
                     &body,
                 )
-                .await?;
+                .await
+                .map_err(|err| {
+                    let message = status_message(&format!("{err:#}"));
+                    anyhow::anyhow!("failed to create token: {message}")
+                })?;
             if let Some(token) = response
                 .get("status")
                 .and_then(|s| s.get("token"))
                 .and_then(|t| t.as_str())
+                .filter(|t| !t.is_empty())
             {
                 println!("{}", token);
             } else {
-                anyhow::bail!("No token in server response");
+                anyhow::bail!("failed to create token: no token in server response");
             }
         }
         CreateCommands::Namespace { flags, name } => {

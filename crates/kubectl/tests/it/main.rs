@@ -156,5 +156,6 @@ mod verbosity;
 mod version_command;
 mod wait_filenames;
 mod wait_tests;
+mod wait_watch;
 mod warnings_as_errors;
 mod yaml_printers;

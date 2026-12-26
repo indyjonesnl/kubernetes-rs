@@ -623,7 +623,7 @@ async fn force_replace(
         for (info, uid) in &deleted {
             // Also done when the object was recreated under another UID.
             match wait_for_deletion_until(client, &info.path(), uid.as_deref(), deadline).await {
-                Ok(()) => {}
+                Ok(_) => {}
                 // delete.go `DeleteResult`: a client that may not watch does
                 // not wait.
                 Err(e)

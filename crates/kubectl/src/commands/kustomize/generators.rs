@@ -201,15 +201,15 @@ impl Generators {
 }
 
 /// `FileLoader.Load` for a local file (api/internal/loader/fileloader.go).
-struct Loader<'a> {
-    root: &'a Path,
-    root_only: bool,
+pub(super) struct Loader<'a> {
+    pub(super) root: &'a Path,
+    pub(super) root_only: bool,
 }
 
 impl Loader<'_> {
-    fn load(&self, path: &str) -> Result<Vec<u8>> {
+    pub(super) fn load(&self, path: &str) -> Result<Vec<u8>> {
         if path.contains("://") {
-            bail!("remote generator source {path:?} is not supported");
+            bail!("remote file {path:?} is not supported");
         }
         // `filepath.Join` cleans lexically: `a/` and `missing/../a` are `a`.
         let joined = PathBuf::from(go_clean(&self.root.join(path).to_string_lossy()));

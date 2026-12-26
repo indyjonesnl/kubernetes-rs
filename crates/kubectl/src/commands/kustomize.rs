@@ -7,6 +7,7 @@ mod generators;
 mod nameref;
 mod namespace;
 mod output;
+mod replacements;
 mod transformers;
 
 /// `konfig.RecognizedKustomizationFileNames()`
@@ -57,9 +58,10 @@ const KNOWN_KUSTOMIZATION_FIELDS: [&str; 33] = [
 /// `secretGenerator` add to them, its `components` add to and transform the
 /// result, and `namespace`,
 /// `namePrefix`, `nameSuffix`, `labels`, `commonLabels`, `commonAnnotations`,
-/// `replicas` and `images` transform what it accumulated, and the root then
+/// `replicas`, `images` and `replacements` transform what it accumulated, and the
+/// root then
 /// appends the content hashes and fixes the name references. Any other field
-/// (`patches`, `replacements`, ...) is rejected instead of being silently ignored, because
+/// (`patches`, ...) is rejected instead of being silently ignored, because
 /// applying a half-transformed result would be wrong; use an external
 /// `kustomize` for those.
 pub fn build(dir: &Path) -> Result<Vec<Value>> {
@@ -258,6 +260,7 @@ fn build_at(
             "apiVersion" | "kind" | "metadata" | "resources" | "bases" | "sortOptions"
             | "components" => {}
             _ if transformers::FIELDS.contains(&key) => {}
+            "replacements" => {}
             _ if generators::FIELDS.contains(&key) => {}
             _ if KNOWN_KUSTOMIZATION_FIELDS.contains(&key) => {
                 if !val.is_null() {
@@ -286,6 +289,7 @@ fn build_at(
         && !present("metadata")
         && !present("sortOptions")
         && !present("components")
+        && !present("replacements")
         && !transforms.non_empty
         && !generators.non_empty
     {
@@ -417,7 +421,12 @@ fn build_at(
         out = r.docs;
         histories = r.histories;
     }
+    let loader = generators::Loader { root, root_only };
+    let replacements =
+        replacements::configure(replacements::decode(map.get("replacements"))?, &loader)?;
     transforms.apply(&mut out, &mut histories)?;
+    // `ReplacementTransformer` is the last of `configureBuiltinTransformers`.
+    replacements::apply(&replacements, &mut out, &histories)?;
     Ok(Accumulated {
         docs: out,
         histories,

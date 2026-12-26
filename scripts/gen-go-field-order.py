@@ -112,16 +112,22 @@ for name, d in sorted(defs.items()):
         api_version = f'{g["group"]}/{g["version"]}' if g["group"] else g["version"]
         gvks[f'{api_version}/{g["kind"]}'] = name
 
+def add_unpublished(prefix, path):
+    """Types that are not in swagger.json: every field's struct from the file."""
+    structs = {}
+    parse((k8s / "staging/src/k8s.io" / path).read_text(), prefix, structs)
+    for type_name in structs:
+        out[f"{prefix}.{type_name}"] = [
+            [f, f"{prefix}.{bare}" if (bare := t.lstrip("[]*")) in structs else ""]
+            for f, t in fields(structs, type_name, prefix)
+        ]
+
+
 # `kubectl config view` prints clientcmd's v1 Config.
-clientcmd = {}
-source = k8s / "staging/src/k8s.io/client-go/tools/clientcmd/api/v1/types.go"
-parse(source.read_text(), "clientcmd", clientcmd)
-for type_name in clientcmd:
-    out[f"clientcmd.{type_name}"] = [
-        [f, f"clientcmd.{bare}" if (bare := t.lstrip("[]*")) in clientcmd else ""]
-        for f, t in fields(clientcmd, type_name, "clientcmd")
-    ]
+add_unpublished("clientcmd", "client-go/tools/clientcmd/api/v1/types.go")
 gvks["v1/Config"] = "clientcmd.Config"
+# `kubectl alpha kuberc view` prints this whatever type the file names.
+add_unpublished("kuberc", "kubectl/pkg/config/v1beta1/types.go")
 
 with open(dst, "w") as fh:
     json.dump({"gvk": gvks, "defs": out}, fh, separators=(",", ":"), sort_keys=True)

@@ -28,6 +28,7 @@ pub mod lifecycle;
 pub mod lifecycle_predicate;
 pub mod managed_hosts;
 pub mod memory_qos;
+pub mod node_container_manager;
 pub mod node_ip;
 pub mod pod_util;
 pub mod preemption;

@@ -36,6 +36,7 @@ pub mod qos_container_manager;
 pub mod qos_policy;
 pub mod runtime_state;
 pub mod server_metrics_endpoints;
+pub mod started_metrics;
 pub mod static_pods;
 pub mod swap_util;
 pub mod userns;

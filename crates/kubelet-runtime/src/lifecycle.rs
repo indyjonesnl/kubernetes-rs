@@ -713,6 +713,19 @@ impl PodGracePeriods {
         self.terminating.notify_waiters();
     }
 
+    /// `podWorkers.IsPodTerminationRequested` (pod_workers.go:673-682), as a
+    /// running sync sees it: termination of pod `uid` was requested since an
+    /// open [`SyncInterrupt`] was registered, or a kill has stored its period.
+    pub fn is_termination_requested(&self, uid: &str) -> bool {
+        self.current(uid).is_some()
+            || self
+                .syncing
+                .lock()
+                .unwrap()
+                .values()
+                .any(|uids| uids.contains(uid))
+    }
+
     fn current(&self, uid: &str) -> Option<i64> {
         self.periods.lock().unwrap().get(uid).copied()
     }

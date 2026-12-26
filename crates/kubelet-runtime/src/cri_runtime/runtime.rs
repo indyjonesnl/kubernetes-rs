@@ -222,6 +222,43 @@ impl std::error::Error for CreateContainerFailed {
     }
 }
 
+/// A failed `StartContainer` RPC (`ErrRunContainer`,
+/// `kuberuntime_container.go:297-303`). Reads as the CRI error it wraps.
+struct RunContainerFailed(CriError);
+
+impl std::fmt::Display for RunContainerFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(&self.0, f)
+    }
+}
+
+impl std::fmt::Debug for RunContainerFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Debug::fmt(&self.0, f)
+    }
+}
+
+impl std::error::Error for RunContainerFailed {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.0)
+    }
+}
+
+/// `err.Error()` of `startContainer`'s error: the `code` label of
+/// `started_containers_errors_total`. A failure this does not recognise
+/// happened while preparing the container config.
+fn start_error_code(err: &anyhow::Error) -> &'static str {
+    if err.downcast_ref::<CreateContainerFailed>().is_some() {
+        "CreateContainerError"
+    } else if err.downcast_ref::<RunContainerFailed>().is_some() {
+        "RunContainerError"
+    } else if err.to_string().starts_with("PostStartHookError:") {
+        "PostStartHookError"
+    } else {
+        crate::lifecycle::reason_from_anyhow(err).unwrap_or("CreateContainerConfigError")
+    }
+}
+
 /// The kill message of `computePodActions`
 /// (kuberuntime_manager.go:1299-1320) and, for sidecars,
 /// `computeInitContainerActions` (kuberuntime_container.go:1141,1184).
@@ -1226,6 +1263,7 @@ impl CriContainerRuntime {
         // `metrics.Register` (`metrics.go:1300-1304`), gated on ImageVolume.
         image_volume_metrics::register_image_volume_metrics();
         crate::image_manager::image_pull_metrics::register_image_manager_metrics();
+        crate::started_metrics::register_started_metrics();
         Ok(Self {
             cri,
             static_pods: None,
@@ -2788,6 +2826,19 @@ impl CriContainerRuntime {
             )
             .await;
         }
+        // `metrics.StartedContainersTotal` (`kuberuntime_manager.go:1678`):
+        // counted before the image volumes are looked at.
+        let container_type = crate::started_metrics::container_type(pod, &container.name);
+        crate::started_metrics::STARTED_CONTAINERS_TOTAL
+            .with_label_values(&[container_type])
+            .inc();
+        let count_error = |e: &anyhow::Error| {
+            crate::started_metrics::STARTED_CONTAINERS_ERRORS_TOTAL
+                .with_label_values(&[container_type, start_error_code(e)])
+                .inc();
+        };
+        // An image volume that fails here returns before `startContainer`, so
+        // it is not a start error (`:1685-1688`).
         let image_volumes = to_kube_container_image_volumes(image_volume_pulls, container)?;
         let res = self
             .start_container_with_image_volumes(
@@ -2799,7 +2850,9 @@ impl CriContainerRuntime {
                 host_paths,
                 &image_volumes,
             )
-            .await;
+            .await
+            // `StartedContainersErrorsTotal` (`:1696`).
+            .inspect_err(count_error);
         // `incrementImageVolumeMetrics(err, msg, ...)` (`:1659`).
         let (is_create_err, msg) = match &res {
             Err(e) => match e.downcast_ref::<CreateContainerFailed>() {
@@ -3215,7 +3268,9 @@ impl CriContainerRuntime {
             &format!("Created container {}", container.name),
         )
         .await;
-        cri.start_container(&container_id).await?;
+        cri.start_container(&container_id)
+            .await
+            .map_err(RunContainerFailed)?;
         // Emit Started event after the container successfully starts — mirrors upstream
         // `startContainer` in `pkg/kubelet/kuberuntime/kuberuntime_container.go:298`:
         //   m.recordContainerEvent(…, events.StartedContainer, "Container started")
@@ -3553,12 +3608,24 @@ impl CriContainerRuntime {
             // Drop any stale (not-ready) sandbox for THIS pod first.
             let _ = self.stop_and_remove_pod_for(pod).await;
         }
+        // `metrics.StartedPodsTotal` (`kuberuntime_manager.go:1532`).
+        if creating {
+            crate::started_metrics::STARTED_PODS_TOTAL.inc();
+        }
         let (sandbox_cfg, sandbox_id) = match self.create_pod_sandbox(pod, ready).await {
             Ok(created) => created,
             Err(e) => {
                 // Any failure of `createPodSandbox`, from the sandbox config to
                 // the RPC (kuberuntime_manager.go:1578-1600).
-                if creating {
+                // The pod may have been deleted while its sandbox was being
+                // created, which is not an error: no count and no event
+                // (`podStateProvider.IsPodTerminationRequested`, `:1585-1590`).
+                if creating
+                    && !self
+                        .grace_periods
+                        .is_termination_requested(&pod.metadata.uid)
+                {
+                    crate::started_metrics::STARTED_PODS_ERRORS_TOTAL.inc();
                     let message = format!("Failed to create pod sandbox: {e}");
                     self.emit_warning(pod, "FailedCreatePodSandBox", &message)
                         .await;

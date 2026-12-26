@@ -184,6 +184,86 @@ mod tests {
         pod
     }
 
+    /// `getCompletionIndex` (`indexed_job_utils.go:394`) reads the annotation
+    /// only; a label, an env var or a negative value give no index.
+    #[test]
+    fn completion_index_is_read_from_the_annotation_only() {
+        let annotated = make_indexed_pod("p", "default", Phase::Running, "j", "u", 3);
+        assert_eq!(get_pod_index(&annotated), Some(3));
+
+        let mut label_only = annotated.clone();
+        label_only.metadata.annotations = None;
+        assert_eq!(get_pod_index(&label_only), None);
+
+        let mut env_only = make_pod("p", "default", Phase::Running, "j", "u");
+        env_only.spec.as_mut().unwrap().containers[0].env =
+            Some(vec![kubernetes_rs_common::resources::EnvVar {
+                name: "JOB_COMPLETION_INDEX".to_string(),
+                value: Some("3".to_string()),
+                value_from: None,
+            }]);
+        assert_eq!(get_pod_index(&env_only), None);
+
+        let negative = make_indexed_pod("p", "default", Phase::Running, "j", "u", -1);
+        assert_eq!(get_pod_index(&negative), None);
+    }
+
+    /// `checkIndexedJobPods` (`job_controller_test.go:1453`),
+    /// `checkJobCompletionEnvVariable` and `TestPodGenerateNameWithIndex`
+    /// (`indexed_job_utils_test.go:820`).
+    #[tokio::test]
+    async fn indexed_job_pods_carry_the_index_as_upstream() {
+        for (job_name, prefix) in [
+            ("indexed-job".to_string(), "indexed-job".to_string()),
+            (
+                "hhhhhooooo".repeat(7),
+                format!("{}hhhhh", "hhhhhooooo".repeat(5)),
+            ),
+        ] {
+            let storage = std::sync::Arc::new(MemoryStorage::new());
+            let mut job = make_job(&job_name, "default", 2, 2);
+            job.spec.completion_mode = Some("Indexed".to_string());
+            job.spec.template.spec.init_containers = Some(vec![test_container()]);
+            let key = build_key("jobs", Some("default"), &job_name);
+            storage.create(&key, &job).await.unwrap();
+
+            let controller = JobController::new(storage.clone());
+            controller.reconcile(&mut job).await.unwrap();
+
+            let mut pods: Vec<Pod> = storage
+                .list(&build_prefix("pods", Some("default")))
+                .await
+                .unwrap();
+            pods.sort_by_key(get_pod_index);
+            assert_eq!(pods.len(), 2);
+            for (index, pod) in pods.iter().enumerate() {
+                assert_eq!(get_pod_index(pod), Some(index as i32));
+                let generate_name = format!("{prefix}-{index}-");
+                let name = &pod.metadata.name;
+                assert!(
+                    name.starts_with(&generate_name) && name.len() == generate_name.len() + 5,
+                    "pod {name} is not named from {generate_name}"
+                );
+                let spec = pod.spec.as_ref().unwrap();
+                assert_eq!(spec.hostname, Some(format!("{job_name}-{index}")));
+                let init = spec.init_containers.iter().flatten();
+                for container in init.chain(&spec.containers) {
+                    let env = serde_json::to_value(&container.env).unwrap();
+                    assert_eq!(
+                        env,
+                        serde_json::json!([{
+                            "name": "JOB_COMPLETION_INDEX",
+                            "valueFrom": {"fieldRef": {
+                                "apiVersion": "v1",
+                                "fieldPath": "metadata.labels['batch.kubernetes.io/job-completion-index']",
+                            }},
+                        }])
+                    );
+                }
+            }
+        }
+    }
+
     fn make_failed_pod_with_exit_code(
         name: &str,
         namespace: &str,
@@ -2368,10 +2448,13 @@ mod tests {
         let job_uid = job.metadata.uid.clone();
 
         // Create one succeeded pod (index 0)
-        let mut pod = make_pod("sp-job-0", "default", Phase::Succeeded, "sp-job", &job_uid);
-        pod.metadata.labels.as_mut().unwrap().insert(
-            "batch.kubernetes.io/job-completion-index".to_string(),
-            "0".to_string(),
+        let pod = make_indexed_pod(
+            "sp-job-0",
+            "default",
+            Phase::Succeeded,
+            "sp-job",
+            &job_uid,
+            0,
         );
         storage
             .create("/registry/pods/default/sp-job-0", &pod)
@@ -2379,11 +2462,7 @@ mod tests {
             .unwrap();
 
         // Create one running pod (index 1) that will need termination
-        let mut pod1 = make_pod("sp-job-1", "default", Phase::Running, "sp-job", &job_uid);
-        pod1.metadata.labels.as_mut().unwrap().insert(
-            "batch.kubernetes.io/job-completion-index".to_string(),
-            "1".to_string(),
-        );
+        let pod1 = make_indexed_pod("sp-job-1", "default", Phase::Running, "sp-job", &job_uid, 1);
         storage
             .create("/registry/pods/default/sp-job-1", &pod1)
             .await

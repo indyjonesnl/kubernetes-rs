@@ -18,6 +18,7 @@ use crate::job_metrics::{
     JOB_PODS_CREATION_TOTAL, JOB_PODS_FINISHED_TOTAL, JOB_SYNCS_TOTAL, JOB_SYNC_DURATION_SECONDS,
     POD_FAILURES_HANDLED_BY_FAILURE_POLICY_TOTAL, TERMINATED_PODS_TRACKING_FINALIZER_TOTAL,
 };
+use crate::pod_failure_policy::match_pod_failure_policy;
 use kubernetes_rs_controller_support::controller_utils::{is_pod_ready, sort_active_pods};
 use kubernetes_rs_controller_support::expectations::ControllerExpectations;
 use kubernetes_rs_controller_support::job_tracking::{
@@ -1945,101 +1946,34 @@ impl<S: Storage + 'static> JobController<S> {
         let mut ignored_pods: HashSet<String> = HashSet::new();
         // The action of the rule each pod matched, by pod name.
         let mut matched_actions: HashMap<String, String> = HashMap::new();
+        let only_replace_failed_pods = job.spec.pod_replacement_policy.as_deref() == Some("Failed");
         if let Some(ref policy) = job.spec.pod_failure_policy {
-            if !policy.rules.as_deref().unwrap_or(&[]).is_empty() {
-                for pod in job_pods.iter() {
-                    let phase = pod.status.as_ref().and_then(|s| s.phase.as_ref());
-                    // Check ALL terminated pods (Failed AND Succeeded with non-zero exit).
-                    // K8s podFailurePolicy evaluates against any pod with terminated containers,
-                    // not just Failed phase pods. A pod can be Succeeded but have containers
-                    // that exited with non-zero codes (if other containers succeeded).
-                    if !matches!(phase, Some(Phase::Failed) | Some(Phase::Succeeded)) {
-                        continue;
-                    }
-                    // Get container exit codes
-                    let exit_codes: Vec<i32> = pod
-                        .status
-                        .as_ref()
-                        .and_then(|s| s.container_statuses.as_ref())
-                        .map(|cs| {
-                            cs.iter()
-                                .filter_map(|c| match &c.state {
-                                    Some(kubernetes_rs_common::resources::ContainerState {
-                                        terminated:
-                                            Some(kubernetes_rs_common::resources::ContainerStateTerminated {
-                                                exit_code,
-                                                ..
-                                            }),
-                                        ..
-                                    }) => Some(*exit_code),
-                                    _ => None,
-                                })
-                                .collect()
-                        })
-                        .unwrap_or_default();
-
-                    for rule in policy.rules.iter().flatten() {
-                        let action = rule.action.as_str();
-
-                        let mut rule_matched = false;
-
-                        // Check onExitCodes
-                        if let Some(ref on_exit) = rule.on_exit_codes {
-                            let operator = on_exit.operator.as_str();
-                            let values = on_exit.values.as_deref().unwrap_or(&[]);
-                            rule_matched = exit_codes.iter().any(|code| match operator {
-                                "In" => values.contains(code),
-                                "NotIn" => !values.contains(code),
-                                _ => false,
-                            });
-                        }
-
-                        // Check onPodConditions
-                        let on_pod_conditions = rule.on_pod_conditions.as_deref().unwrap_or(&[]);
-                        if !rule_matched && !on_pod_conditions.is_empty() {
-                            let pod_conditions =
-                                pod.status.as_ref().and_then(|s| s.conditions.as_ref());
-                            rule_matched = on_pod_conditions.iter().any(|cond| {
-                                let ctype = cond.condition_type.as_str();
-                                let cstatus = cond.status.as_deref().unwrap_or("True");
-                                pod_conditions
-                                    .map(|pcs| {
-                                        pcs.iter().any(|pc| {
-                                            pc.condition_type == ctype && pc.status == cstatus
-                                        })
-                                    })
-                                    .unwrap_or(false)
-                            });
-                        }
-
-                        if rule_matched {
-                            matched_actions.insert(pod.metadata.name.clone(), action.to_string());
-                            match action {
-                                "FailJob" => {
-                                    pod_failure_policy_triggered = true;
-                                    pod_failure_message =
-                                        "Pod failed with exit code matching FailJob rule"
-                                            .to_string();
-                                    break;
-                                }
-                                "FailIndex" => {
-                                    if is_indexed {
-                                        if let Some(idx) = get_pod_index(pod) {
-                                            fail_index_set.insert(idx);
-                                        }
-                                    }
-                                    break;
-                                }
-                                "Ignore" => {
-                                    ignored_pods.insert(pod.metadata.name.clone());
-                                    break;
-                                }
-                                _ => {
-                                    // "Count" and other actions: count normally against backoff
-                                    break;
-                                }
-                            }
-                        }
+            for pod in job_pods.iter() {
+                let phase = pod.status.as_ref().and_then(|s| s.phase.as_ref());
+                if matches!(phase, Some(Phase::Succeeded)) {
+                    continue;
+                }
+                // A pod still running is matched too: a finished Job counts it
+                // as failed (`trackJobStatusAndRemoveFinalizers`).
+                let matched = match_pod_failure_policy(Some(policy), pod);
+                if let Some(action) = matched.action {
+                    matched_actions.insert(pod.metadata.name.clone(), action.to_string());
+                }
+                if !matched.count_failed {
+                    ignored_pods.insert(pod.metadata.name.clone());
+                }
+                // Only a failed pod fails its index or the Job
+                // (`isIndexFailed`, `getFailJobMessage`).
+                if !is_pod_failed(pod, only_replace_failed_pods) {
+                    continue;
+                }
+                if matched.action == Some("FailIndex") && is_indexed {
+                    fail_index_set.extend(get_pod_index(pod));
+                }
+                if let Some(message) = matched.fail_job_message {
+                    if !pod_failure_policy_triggered {
+                        pod_failure_policy_triggered = true;
+                        pod_failure_message = message;
                     }
                 }
             }
@@ -2120,8 +2054,6 @@ impl<S: Storage + 'static> JobController<S> {
         // recount of whichever pods happen to still exist — they are the
         // persisted counters plus the terminal pods this pass is claiming
         // (#1959). See `job_tracking` for the protocol.
-        let only_replace_failed_pods = job.spec.pod_replacement_policy.as_deref() == Some("Failed");
-
         // backoffLimitPerIndex: which indexes are exhausted, and which failed
         // pods must be held back as the carrier of an index's failure count.
         // Computed BEFORE tracking because `canRemoveFinalizer` consumes it.

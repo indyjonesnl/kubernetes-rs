@@ -2132,7 +2132,7 @@ impl<S: Storage + 'static> JobController<S> {
         if is_indexed {
             if let Some(per_index_limit) = backoff_limit_per_index {
                 backoff_failed_index_set =
-                    indexes_over_backoff_limit(job_pods.iter(), per_index_limit);
+                    indexes_over_backoff_limit(job_pods.iter(), per_index_limit, &ignored_pods);
                 if let Some(prev) = job
                     .status
                     .as_ref()
@@ -2819,6 +2819,7 @@ impl<S: Storage + 'static> JobController<S> {
                         exhausted_indexes.extend(indexes_over_backoff_limit(
                             fresh_job_pods.iter().copied(),
                             per_index_limit,
+                            &ignored_pods,
                         ));
                     }
                     // `firstPendingIndexes` (`job_controller.go:1743`): the
@@ -3500,7 +3501,11 @@ pub fn get_pod_index(pod: &Pod) -> Option<i32> {
 /// Shared by the status computation and the pod-creation gate on purpose: those
 /// two used to derive it from different pod lists. See
 /// `indexes_over_backoff_limit` at the creation site for what that cost.
-fn indexes_over_backoff_limit<'a, I>(pods: I, per_index_limit: i32) -> HashSet<i32>
+fn indexes_over_backoff_limit<'a, I>(
+    pods: I,
+    per_index_limit: i32,
+    ignored_pods: &HashSet<String>,
+) -> HashSet<i32>
 where
     I: IntoIterator<Item = &'a Pod>,
 {
@@ -3513,10 +3518,13 @@ where
     let mut failures_per_index: HashMap<i32, i32> = HashMap::new();
     let mut annotated_per_index: HashMap<i32, i32> = HashMap::new();
     for pod in pods {
+        // `isIndexFailed` also skips a failure the podFailurePolicy does not
+        // count (an `Ignore` match).
         if matches!(
             pod.status.as_ref().and_then(|s| s.phase.as_ref()),
             Some(Phase::Failed)
-        ) {
+        ) && !ignored_pods.contains(&pod.metadata.name)
+        {
             if let Some(index) = get_pod_index(pod) {
                 *failures_per_index.entry(index).or_insert(0) += 1;
                 let total = parse_count_annotation(pod, JOB_INDEX_FAILURE_COUNT_ANNOTATION) + 1;

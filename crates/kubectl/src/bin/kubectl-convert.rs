@@ -1,5 +1,8 @@
 //! `kubectl-convert`: the standalone binary of `cmd/kubectl-convert`.
 
+#[path = "../sigpipe.rs"]
+mod sigpipe;
+
 use clap::Parser;
 use kubernetes_rs_kubectl::commands::apply::collect_files;
 use kubernetes_rs_kubectl::commands::convert::{convert_all, flatten};

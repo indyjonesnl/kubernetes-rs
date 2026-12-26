@@ -5,6 +5,8 @@
 #[global_allocator]
 static GLOBAL_ALLOC: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
+mod sigpipe;
+
 use kubernetes_rs_kubectl::record::{parse_command_arguments, Recorder};
 use kubernetes_rs_kubectl::{commands, log_flags, types};
 

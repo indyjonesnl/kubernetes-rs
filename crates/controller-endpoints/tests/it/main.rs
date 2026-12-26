@@ -2,6 +2,7 @@
 #![allow(non_snake_case)]
 mod address_types;
 mod endpoints;
+mod endpoints_run;
 mod endpoints_tracker;
 mod endpointslice;
 mod endpointslice_tracker;

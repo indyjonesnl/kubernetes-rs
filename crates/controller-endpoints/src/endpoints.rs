@@ -1,5 +1,9 @@
 use crate::address_type::{get_endpoint_addresses, ADDRESS_TYPE_IPV4, ADDRESS_TYPE_IPV6};
 use crate::endpoints_tracker::StaleEndpointsTracker;
+use crate::endpointslice::{
+    get_pod_update_projection_key, get_services_to_update, PodProjectionKey,
+};
+use crate::endpointslicemirroring::utils::LEADER_ELECTION_ANNOTATION;
 use crate::events::record_warning;
 use crate::pod_endpoints::{find_port, should_pod_be_in_endpoints, should_set_hostname};
 use crate::repack::repack_subsets;
@@ -9,15 +13,19 @@ use futures::StreamExt;
 use kubernetes_rs_common::resources::service::IPFamily;
 use kubernetes_rs_common::resources::PodIP;
 use kubernetes_rs_common::resources::{
-    EndpointAddress, EndpointPort, EndpointReference, EndpointSubset, Endpoints, Pod, Service,
+    EndpointAddress, EndpointPort, EndpointReference, EndpointSubset, Endpoints, Pod, PodSpec,
+    PodStatus, Service,
 };
+use kubernetes_rs_common::types::ObjectMeta;
+use kubernetes_rs_controller_core::resync_period;
 use kubernetes_rs_controller_core::worker_pool::spawn_workers;
 use kubernetes_rs_controller_support::pod_creation::is_namespace_terminating_rejection;
 use kubernetes_rs_storage::{
-    build_key, build_prefix, extract_key, EventRecorder, Storage, WorkQueue,
+    build_key, build_prefix, extract_key, EventRecorder, Storage, WatchEvent, WatchStream,
+    WorkQueue,
 };
 use kubernetes_rs_validation_base::ip::parse_ip_sloppy;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use tracing::{debug, error};
 
@@ -142,6 +150,75 @@ fn truncate_endpoint_subsets(subsets: &mut [EndpointSubset], cap: usize) -> bool
     true
 }
 
+/// `maxRetries` (pkg/controller/endpoint/endpoints_controller.go:60).
+const MAX_RETRIES: u32 = 15;
+
+fn service_key(service: &Service) -> String {
+    format!(
+        "services/{}/{}",
+        service.metadata.namespace.as_deref().unwrap_or(""),
+        service.metadata.name
+    )
+}
+
+/// The Service key of an Endpoints key: they share namespace and name.
+fn service_key_of_endpoints(endpoints_key: &str) -> String {
+    endpoints_key.replacen("endpoints/", "services/", 1)
+}
+
+/// The fields of `pod` that `GetPodUpdateProjectionKey` compares; only these
+/// are kept in the pod store.
+fn pod_seen(pod: Pod) -> Pod {
+    Pod {
+        type_meta: pod.type_meta,
+        metadata: ObjectMeta {
+            annotations: None,
+            managed_fields: None,
+            owner_references: None,
+            ..pod.metadata
+        },
+        spec: pod.spec.map(|spec| PodSpec {
+            hostname: spec.hostname,
+            subdomain: spec.subdomain,
+            ..Default::default()
+        }),
+        status: pod.status.map(|status| PodStatus {
+            conditions: status.conditions,
+            pod_i_ps: status.pod_i_ps,
+            ..Default::default()
+        }),
+    }
+}
+
+/// `onPodUpdate` (endpoints_controller.go:521-527): the projection key of one
+/// pod event, updating the pod store as the informer would.
+fn pod_event_projection(
+    pods: &mut HashMap<String, Pod>,
+    event: &WatchEvent,
+) -> Option<PodProjectionKey> {
+    let (WatchEvent::Added(key, value)
+    | WatchEvent::Modified(key, value)
+    | WatchEvent::Deleted(key, value)) = event;
+    let pod = serde_json::from_str::<Pod>(value).ok().map(pod_seen);
+    if matches!(event, WatchEvent::Deleted(..)) {
+        let seen = pods.remove(key);
+        get_pod_update_projection_key(pod.or(seen).as_ref(), None)
+    } else {
+        let pod = pod?;
+        let old = pods.insert(key.clone(), pod.clone());
+        get_pod_update_projection_key(old.as_ref(), Some(&pod))
+    }
+}
+
+/// `e.podQueue.Add(key)`: equal keys are queued once.
+async fn add_pod_key(pod_queue: &WorkQueue, key: &PodProjectionKey) {
+    // Through `Value`, whose maps are ordered.
+    match serde_json::to_value(key) {
+        Ok(value) => pod_queue.add(value.to_string()).await,
+        Err(e) => error!("Failed to encode a pod key: {}", e),
+    }
+}
+
 /// `EndpointControllerConfiguration`; the defaults are
 /// pkg/controller/endpoint/config/v1alpha1/defaults.go:33-34.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -196,54 +273,79 @@ impl<S: Storage + 'static> EndpointsController<S> {
     }
 
     /// The service-not-found arm of `syncService`
-    /// (endpoints_controller.go:360-361): forget the deleted Service.
-    fn forget_service(&self, namespace: &str, name: &str) {
+    /// (endpoints_controller.go:346-362): delete the Endpoints and forget the
+    /// Service.
+    async fn sync_deleted_service(
+        &self,
+        namespace: &str,
+        name: &str,
+    ) -> kubernetes_rs_common::Result<()> {
+        let key = build_key("endpoints", Some(namespace), name);
+        match self.storage.delete(&key).await {
+            Ok(()) | Err(kubernetes_rs_common::Error::NotFound(_)) => {}
+            Err(e) => return Err(e),
+        }
         self.trigger_time_tracker.delete_service(namespace, name);
         self.stale_endpoints_tracker.delete(namespace, name);
+        Ok(())
     }
 
-    /// Watch-based run loop. Watches services AND pods as primary resources.
-    /// When a pod changes, we find services whose selector matches the pod
-    /// and enqueue them for reconciliation.
+    /// The handlers of `NewEndpointController`
+    /// (endpoints_controller.go:96-118) over the storage watches.
     pub async fn run(self: Arc<Self>) -> Result<()> {
         let queue = WorkQueue::named("endpoint");
+        let pod_queue = WorkQueue::new();
 
-        // Upstream launches `ConcurrentEndpointSyncs` workers over one shared queue
-        // (`for i := 0; i < workers; i++ { go wait.UntilWithContext(ctx, worker, time.Second) }`);
-        // a key in flight is never handed to a second worker.
+        // `Run` starts `workers` of both `worker` and `podWorker`
+        // (endpoints_controller.go:207-214); a key in flight is never handed
+        // to a second worker.
         spawn_workers(self.options.concurrent_syncs, &queue, |worker_queue| {
             let worker_self = Arc::clone(&self);
             async move {
                 worker_self.worker(worker_queue).await;
             }
         });
+        spawn_workers(self.options.concurrent_syncs, &pod_queue, |worker_queue| {
+            let worker_self = Arc::clone(&self);
+            let service_queue = queue.clone();
+            async move {
+                worker_self.pod_worker(worker_queue, service_queue).await;
+            }
+        });
 
+        // Keys of the Services seen, to notice those deleted while the watch
+        // was down (`DeletedFinalStateUnknown`).
+        let mut known_services = HashSet::new();
+        let mut checked_leftovers = false;
         loop {
-            self.enqueue_all(&queue).await;
-
-            let svc_prefix = build_prefix("services", None);
-            let pod_prefix = build_prefix("pods", None);
-
-            let svc_watch = match self.storage.watch(&svc_prefix).await {
-                Ok(w) => w,
+            let (mut svc_watch, mut pod_watch, mut endpoints_watch) = match self.watches().await {
+                Ok(watches) => watches,
                 Err(e) => {
-                    tracing::error!("Failed to establish service watch: {}, retrying", e);
+                    error!("Failed to establish watches: {}, retrying", e);
                     tokio::time::sleep(std::time::Duration::from_secs(5)).await;
                     continue;
                 }
             };
-            let pod_watch = match self.storage.watch(&pod_prefix).await {
-                Ok(w) => w,
+            // Listed once the watches are established, so nothing written in
+            // between is missed.
+            let mut pods = match self.list_pods_seen().await {
+                Ok(pods) => pods,
                 Err(e) => {
-                    tracing::error!("Failed to establish pod watch: {}, retrying", e);
+                    error!("Failed to list pods: {}, retrying", e);
                     tokio::time::sleep(std::time::Duration::from_secs(5)).await;
                     continue;
                 }
             };
+            self.relist_services(&queue, &mut known_services).await;
+            if !checked_leftovers {
+                self.check_leftover_endpoints(&queue).await;
+                checked_leftovers = true;
+            }
 
-            let mut svc_watch = svc_watch;
-            let mut pod_watch = pod_watch;
-            let mut resync = tokio::time::interval(std::time::Duration::from_secs(5));
+            // Informer resync (`ResyncPeriod`,
+            // cmd/kube-controller-manager/app/controllermanager.go): only the
+            // Service handler acts on it.
+            let mut resync = tokio::time::interval(resync_period());
             resync.tick().await;
 
             let mut watch_broken = false;
@@ -253,6 +355,11 @@ impl<S: Storage + 'static> EndpointsController<S> {
                         match event {
                             Some(Ok(ev)) => {
                                 let key = extract_key(&ev);
+                                if matches!(ev, WatchEvent::Deleted(..)) {
+                                    known_services.remove(&key);
+                                } else {
+                                    known_services.insert(key.clone());
+                                }
                                 queue.add(key).await;
                             }
                             Some(Err(e)) => {
@@ -268,7 +375,9 @@ impl<S: Storage + 'static> EndpointsController<S> {
                     event = pod_watch.next() => {
                         match event {
                             Some(Ok(ev)) => {
-                                self.enqueue_services_for_pod(&queue, &ev).await;
+                                if let Some(key) = pod_event_projection(&mut pods, &ev) {
+                                    add_pod_key(&pod_queue, &key).await;
+                                }
                             }
                             Some(Err(e)) => {
                                 tracing::warn!("Pod watch error: {}, reconnecting", e);
@@ -276,6 +385,23 @@ impl<S: Storage + 'static> EndpointsController<S> {
                             }
                             None => {
                                 tracing::warn!("Pod watch stream ended, reconnecting");
+                                watch_broken = true;
+                            }
+                        }
+                    }
+                    event = endpoints_watch.next() => {
+                        match event {
+                            // `onEndpointsDelete`.
+                            Some(Ok(ev @ WatchEvent::Deleted(..))) => {
+                                queue.add(service_key_of_endpoints(&extract_key(&ev))).await;
+                            }
+                            Some(Ok(_)) => {}
+                            Some(Err(e)) => {
+                                tracing::warn!("Endpoints watch error: {}, reconnecting", e);
+                                watch_broken = true;
+                            }
+                            None => {
+                                tracing::warn!("Endpoints watch stream ended, reconnecting");
                                 watch_broken = true;
                             }
                         }
@@ -288,58 +414,112 @@ impl<S: Storage + 'static> EndpointsController<S> {
         }
     }
 
-    /// When a pod changes, find services in the same namespace whose selector
-    /// matches the pod and enqueue them for reconciliation.
-    async fn enqueue_services_for_pod(
+    async fn watches(
         &self,
-        queue: &WorkQueue,
-        event: &kubernetes_rs_storage::WatchEvent,
-    ) {
-        let pod_key = extract_key(event);
-        // Parse pod key: "pods/{namespace}/{name}"
-        let parts: Vec<&str> = pod_key.splitn(3, '/').collect();
-        let ns = match parts.get(1) {
-            Some(ns) => *ns,
-            None => return,
-        };
+    ) -> kubernetes_rs_common::Result<(WatchStream, WatchStream, WatchStream)> {
+        Ok((
+            self.storage.watch(&build_prefix("services", None)).await?,
+            self.storage.watch(&build_prefix("pods", None)).await?,
+            self.storage.watch(&build_prefix("endpoints", None)).await?,
+        ))
+    }
 
-        // Get the pod to check its labels
-        let storage_key = format!("/registry/{}", pod_key);
-        let pod: Option<Pod> = self.storage.get(&storage_key).await.ok();
+    /// The pod informer's store, by storage key.
+    async fn list_pods_seen(&self) -> kubernetes_rs_common::Result<HashMap<String, Pod>> {
+        let pods: Vec<Pod> = self.storage.list(&build_prefix("pods", None)).await?;
+        Ok(pods
+            .into_iter()
+            .map(|pod| {
+                let key = build_key(
+                    "pods",
+                    pod.metadata.namespace.as_deref(),
+                    &pod.metadata.name,
+                );
+                (key, pod_seen(pod))
+            })
+            .collect())
+    }
 
-        // List services in this namespace and find matches
-        if let Ok(services) = self
-            .storage
-            .list::<Service>(&build_prefix("services", Some(ns)))
-            .await
+    /// Enqueue every Service, and every one that is gone since the last list.
+    async fn relist_services(&self, queue: &WorkQueue, known: &mut HashSet<String>) {
+        let services: Vec<Service> = match self.storage.list(&build_prefix("services", None)).await
         {
-            match pod {
-                Some(ref pod) => {
-                    for svc in &services {
-                        if let Some(ref selector) = svc.spec.selector {
-                            if Self::labels_match(selector, &pod.metadata.labels) {
-                                self.enqueue_after_pod_change(
-                                    queue,
-                                    format!("services/{}/{}", ns, svc.metadata.name),
-                                )
-                                .await;
-                            }
-                        }
-                    }
+            Ok(services) => services,
+            Err(e) => {
+                error!("Failed to list services for enqueue: {}", e);
+                return;
+            }
+        };
+        let listed: HashSet<String> = services.iter().map(service_key).collect();
+        for key in listed.union(known) {
+            queue.add(key.clone()).await;
+        }
+        *known = listed;
+    }
+
+    /// `checkLeftoverEndpoints` (endpoints_controller.go:612-642): sync the
+    /// Service of every Endpoints once, so those of a Service deleted while
+    /// the controller was down are removed.
+    async fn check_leftover_endpoints(&self, queue: &WorkQueue) {
+        let all: Vec<Endpoints> = match self.storage.list(&build_prefix("endpoints", None)).await {
+            Ok(all) => all,
+            Err(e) => {
+                error!(
+                    "Unable to list endpoints, orphans are not cleaned up: {}",
+                    e
+                );
+                return;
+            }
+        };
+        for endpoints in all {
+            // Leader election records are Endpoints without a Service.
+            if endpoints
+                .metadata
+                .annotations
+                .as_ref()
+                .is_some_and(|a| a.contains_key(LEADER_ELECTION_ANNOTATION))
+            {
+                continue;
+            }
+            queue
+                .add(format!(
+                    "services/{}/{}",
+                    endpoints.metadata.namespace.as_deref().unwrap_or(""),
+                    endpoints.metadata.name
+                ))
+                .await;
+        }
+    }
+
+    /// `podWorker` / `handlePodErr` (endpoints_controller.go:556-591).
+    async fn pod_worker(&self, pod_queue: WorkQueue, service_queue: WorkQueue) {
+        while let Some(item) = pod_queue.get().await {
+            match self.sync_pod(&item, &service_queue).await {
+                Ok(()) => pod_queue.forget(&item).await,
+                Err(e) if pod_queue.num_requeues(&item).await < MAX_RETRIES => {
+                    debug!("Error syncing pod, retrying: {}", e);
+                    pod_queue.requeue_rate_limited(item.clone()).await;
                 }
-                None => {
-                    // Pod was deleted -- enqueue all services in this namespace
-                    // since we don't know which ones matched
-                    for svc in &services {
-                        self.enqueue_after_pod_change(
-                            queue,
-                            format!("services/{}/{}", ns, svc.metadata.name),
-                        )
-                        .await;
-                    }
+                Err(e) => {
+                    error!("Dropping pod out of the queue: {}", e);
+                    pod_queue.forget(&item).await;
                 }
             }
+            pod_queue.done(&item).await;
         }
+    }
+
+    /// `syncPod` (endpoints_controller.go:593-610).
+    async fn sync_pod(&self, item: &str, queue: &WorkQueue) -> Result<()> {
+        let key: PodProjectionKey = serde_json::from_str(item)?;
+        let services: Vec<Service> = self
+            .storage
+            .list(&build_prefix("services", Some(&key.namespace)))
+            .await?;
+        for service in get_services_to_update(&services, &key) {
+            self.enqueue_after_pod_change(queue, service).await;
+        }
+        Ok(())
     }
 
     /// `e.queue.AddAfter(service, e.endpointUpdatesBatchPeriod)`
@@ -350,18 +530,6 @@ impl<S: Storage + 'static> EndpointsController<S> {
         } else {
             queue.add_after(key, self.options.batch_period).await;
         }
-    }
-
-    /// Check if all selector key-value pairs exist in the pod's labels.
-    fn labels_match(
-        selector: &HashMap<String, String>,
-        labels: &Option<HashMap<String, String>>,
-    ) -> bool {
-        let labels = match labels {
-            Some(l) => l,
-            None => return selector.is_empty(),
-        };
-        selector.iter().all(|(k, v)| labels.get(k) == Some(v))
     }
 
     /// Main reconciliation loop - syncs all services with their endpoints
@@ -385,8 +553,13 @@ impl<S: Storage + 'static> EndpointsController<S> {
                     }
                 },
                 Err(kubernetes_rs_common::Error::NotFound(_)) => {
-                    self.forget_service(ns, name);
-                    queue.forget(&key).await;
+                    match self.sync_deleted_service(ns, name).await {
+                        Ok(()) => queue.forget(&key).await,
+                        Err(e) => {
+                            error!("Failed to delete the endpoints of {}: {}", key, e);
+                            queue.requeue_rate_limited(key.clone()).await;
+                        }
+                    }
                 }
                 // `endpoints_controller.go syncService`: only NotFound means deleted; any other
                 // read error is returned and the key requeued.

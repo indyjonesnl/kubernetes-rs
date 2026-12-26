@@ -9,6 +9,7 @@ mod daemonset_util;
 mod deployment;
 mod deployment_claim;
 mod deployment_events;
+mod deployment_handle_err;
 mod deployment_rollback;
 mod deployment_sync;
 mod deployment_util;

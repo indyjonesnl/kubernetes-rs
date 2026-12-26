@@ -19,6 +19,7 @@ use crate::job_metrics::{
     POD_FAILURES_HANDLED_BY_FAILURE_POLICY_TOTAL, TERMINATED_PODS_TRACKING_FINALIZER_TOTAL,
 };
 use crate::pod_failure_policy::match_pod_failure_policy;
+use kubernetes_rs_common::resources::workloads::PodFailurePolicy;
 use kubernetes_rs_controller_support::controller_utils::{is_pod_ready, sort_active_pods};
 use kubernetes_rs_controller_support::expectations::ControllerExpectations;
 use kubernetes_rs_controller_support::job_tracking::{
@@ -2065,8 +2066,12 @@ impl<S: Storage + 'static> JobController<S> {
         let mut delayed_deletion: HashMap<i32, Pod> = HashMap::new();
         if is_indexed {
             if let Some(per_index_limit) = backoff_limit_per_index {
-                backoff_failed_index_set =
-                    indexes_over_backoff_limit(job_pods.iter(), per_index_limit, &ignored_pods);
+                backoff_failed_index_set = indexes_over_backoff_limit(
+                    job_pods.iter(),
+                    per_index_limit,
+                    job.spec.pod_failure_policy.as_ref(),
+                    only_replace_failed_pods,
+                );
                 if let Some(prev) = job
                     .status
                     .as_ref()
@@ -2746,14 +2751,14 @@ impl<S: Storage + 'static> JobController<S> {
                     // `[sig-apps] Job should execute all indexes despite some
                     // failing when using backoffLimitPerIndex` failed on
                     // `Expected <int32>: 5 to equal <int32>: 4` (#1821). Union, never
-                    // replace: a fresher view can only ADD exhausted indexes, and the
-                    // FailIndex half of the set has no fresh equivalent here.
+                    // replace: a fresher view can only ADD exhausted indexes.
                     let mut exhausted_indexes = all_failed_index_set.clone();
                     if let Some(per_index_limit) = backoff_limit_per_index {
                         exhausted_indexes.extend(indexes_over_backoff_limit(
                             fresh_job_pods.iter().copied(),
                             per_index_limit,
-                            &ignored_pods,
+                            job.spec.pod_failure_policy.as_ref(),
+                            only_replace_failed_pods,
                         ));
                     }
                     // `firstPendingIndexes` (`job_controller.go:1743`): the
@@ -3397,13 +3402,18 @@ pub fn get_pod_index(pod: &Pod) -> Option<i32> {
 /// (`pkg/controller/job/indexed_job_utils.go`, `calculateFailedIndexes`), so
 /// `backoffLimitPerIndex: 1` allows exactly two pods per failing index.
 ///
+/// As upstream's `isIndexFailed` (`indexed_job_utils.go:98`), the
+/// podFailurePolicy is matched on each pod of the list given: a `FailIndex`
+/// match fails the index at once, and an `Ignore`d failure does not count.
+///
 /// Shared by the status computation and the pod-creation gate on purpose: those
 /// two used to derive it from different pod lists. See
 /// `indexes_over_backoff_limit` at the creation site for what that cost.
 fn indexes_over_backoff_limit<'a, I>(
     pods: I,
     per_index_limit: i32,
-    ignored_pods: &HashSet<String>,
+    policy: Option<&PodFailurePolicy>,
+    only_replace_failed_pods: bool,
 ) -> HashSet<i32>
 where
     I: IntoIterator<Item = &'a Pod>,
@@ -3416,13 +3426,16 @@ where
     // other bound for pods that predate the annotation.
     let mut failures_per_index: HashMap<i32, i32> = HashMap::new();
     let mut annotated_per_index: HashMap<i32, i32> = HashMap::new();
+    let mut failed_by_policy: HashSet<i32> = HashSet::new();
     for pod in pods {
-        // `isIndexFailed` also skips a failure the podFailurePolicy does not
-        // count (an `Ignore` match).
+        let matched = match_pod_failure_policy(policy, pod);
+        if matched.action == Some("FailIndex") && is_pod_failed(pod, only_replace_failed_pods) {
+            failed_by_policy.extend(get_pod_index(pod));
+        }
         if matches!(
             pod.status.as_ref().and_then(|s| s.phase.as_ref()),
             Some(Phase::Failed)
-        ) && !ignored_pods.contains(&pod.metadata.name)
+        ) && matched.count_failed
         {
             if let Some(index) = get_pod_index(pod) {
                 *failures_per_index.entry(index).or_insert(0) += 1;
@@ -3442,6 +3455,7 @@ where
         })
         .filter(|(_, count)| *count > per_index_limit)
         .map(|(idx, _)| idx)
+        .chain(failed_by_policy)
         .collect()
 }
 

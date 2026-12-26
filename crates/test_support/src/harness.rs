@@ -42,8 +42,8 @@ pub struct TestApiServer {
     client_credentials: bool,
 }
 
-/// The loopback bearer token of the test client.
-const CLIENT_TOKEN: &str = "test-apiserver-loopback-client-token";
+/// The bearer token of requests that name none.
+pub const CLIENT_TOKEN: &str = "test-apiserver-loopback-client-token";
 
 impl TestApiServer {
     /// Build a fresh api-server with empty in-memory storage and an allow-all authorizer.

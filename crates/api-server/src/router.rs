@@ -718,6 +718,9 @@ async fn custom_resource_fallback_inner(
     {
         return Ok(refused);
     }
+    if let Some(refused) = crate::negotiate_input::refusal(&req, true) {
+        return Ok(refused);
+    }
 
     // Route to the appropriate custom resource handler based on method and path
     let response = match (method.clone(), name, subresource) {
@@ -1507,6 +1510,10 @@ pub fn build_router_with_lifecycle(
     // the fallback, aggregated APIs in their own server).
     protected_routes = protected_routes.route_layer(axum_middleware::from_fn(
         crate::negotiate_output::builtin_resources,
+    ));
+    // `NegotiateInputSerializer`, likewise for the built-in routes only.
+    protected_routes = protected_routes.route_layer(axum_middleware::from_fn(
+        crate::negotiate_input::builtin_resources,
     ));
     protected_routes = protected_routes.layer(axum_middleware::from_fn(runtime_config_gate));
     // Disabled resources are also absent from the per-version resource lists.

@@ -27,6 +27,7 @@ mod authorization_allow_reason_test;
 mod authz_attribute_equality_test;
 mod authz_query_first_value_test;
 mod autoscaling_decode_when_absent_test;
+mod cbor_request_gate_test;
 mod chunking_podtemplate_ordering_test;
 mod cli_flags;
 mod cluster_authentication_trust_test;

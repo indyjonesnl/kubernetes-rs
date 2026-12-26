@@ -223,6 +223,25 @@ pub fn app_container_waiting_reason(
     }
 }
 
+/// True while a container waits on an error that the last start published.
+fn waits_on_start_error(status: &PodStatus) -> bool {
+    [&status.container_statuses, &status.init_container_statuses]
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|c| c.state.as_ref()?.waiting.as_ref()?.reason.as_deref())
+        .any(|reason| {
+            matches!(
+                reason,
+                "CreateContainerError"
+                    | "CreateContainerConfigError"
+                    | "ErrImagePull"
+                    | "ErrImageNeverPull"
+                    | "ImagePullBackOff"
+            )
+        })
+}
+
 pub fn init_container_failed_terminally(
     pod: &Pod,
     init_statuses: Option<&[ContainerStatus]>,
@@ -4784,12 +4803,6 @@ impl Kubelet {
                             }
                             Ok(Err(e)) => {
                                 let err_str = e.to_string();
-                                if err_str.contains("Failed to create container")
-                                    || err_str.contains("Failed to pull image")
-                                    || err_str.contains("FailedToStart")
-                                {
-                                    let _ = kubelet.update_pod_status_error(&pod, &err_str).await;
-                                }
                                 // K8s ref: completeWork default case (lines 1512-1533):
                                 //   backOffPeriod = 10s with jitter, capped at resyncInterval.
                                 // Set `backoff_until` so the next loop iteration waits
@@ -5482,17 +5495,7 @@ impl Kubelet {
         // For ErrImagePull, skip retry for this sync cycle to prevent
         // blocking the sync loop with repeated pull failures.
         // K8s uses exponential backoff for image pulls.
-        let already_has_error = pod
-            .status
-            .as_ref()
-            .and_then(|s| s.reason.as_deref())
-            .is_some_and(|r| {
-                r == "CreateContainerError"
-                    || r == "CreateContainerConfigError"
-                    || r == "ErrImagePull"
-                    || r == "ErrImageNeverPull"
-                    || r == "ImagePullBackOff"
-            });
+        let already_has_error = pod.status.as_ref().is_some_and(waits_on_start_error);
 
         if !already_has_error {
             let has_init_containers = pod
@@ -5518,12 +5521,7 @@ impl Kubelet {
             }
 
             info!("Starting pod: {}/{}", namespace, pod_name);
-            let reason = if has_init_containers && !sandbox_exists {
-                "PodInitializing"
-            } else {
-                "ContainerCreating"
-            };
-            self.update_pod_status(pod, Phase::Pending, Some(reason), None)
+            self.update_pod_status(pod, Phase::Pending, None, None)
                 .await?;
         } else {
             debug!(
@@ -5681,14 +5679,8 @@ impl Kubelet {
             }
             let qos = Self::compute_qos_class(&p);
             p.status = Some(
-                self.init_failure_status(
-                    &p,
-                    init_statuses,
-                    Phase::Pending,
-                    "PodInitializing",
-                    Some(qos),
-                )
-                .await,
+                self.init_failure_status(&p, init_statuses, Phase::Pending, Some(qos))
+                    .await,
             );
             let _ = self.storage.update_status(&key, &p).await;
         }
@@ -5804,14 +5796,8 @@ impl Kubelet {
                 if init_container_failed_terminally(&p, init_statuses.as_deref()) {
                     let qos = Self::compute_qos_class(&p);
                     p.status = Some(
-                        self.init_failure_status(
-                            &p,
-                            init_statuses,
-                            Phase::Failed,
-                            "FailedToStart",
-                            Some(qos),
-                        )
-                        .await,
+                        self.init_failure_status(&p, init_statuses, Phase::Failed, Some(qos))
+                            .await,
                     );
                     let _ = self.storage.update_status(&key, &p).await;
                 } else if has_startup_gated_sidecar(&p) {
@@ -5961,8 +5947,6 @@ impl Kubelet {
             let qos = Self::compute_qos_class(&new_pod);
             new_pod.status = Some(self.create_error_pod_status(
                 &new_pod,
-                reason,
-                err_msg,
                 container_statuses,
                 init_container_statuses,
                 qos,
@@ -6028,7 +6012,6 @@ impl Kubelet {
                         &new_pod,
                         init_container_statuses,
                         Phase::Failed,
-                        "FailedToStart",
                         Some(qos),
                     )
                     .await,
@@ -6332,8 +6315,6 @@ impl Kubelet {
 
             // Use non-fatal update: if the write fails (e.g., concurrency conflict),
             // the next sync will retry via the Pending+is_running path.
-            // Do NOT propagate the error — that causes update_pod_status_error to
-            // set the pod to Failed, which is unrecoverable.
             if let Err(e) = self.storage.update_status(&key, &new_pod).await {
                 warn!(
                     "Failed to update pod {}/{} to Running (will retry): {}",
@@ -7392,25 +7373,6 @@ impl Kubelet {
         terminal_finalize_backoff(*count).checked_sub(last.elapsed())
     }
 
-    fn incomplete_init_container_names(
-        pod: &Pod,
-        init_statuses: Option<&[ContainerStatus]>,
-    ) -> Vec<String> {
-        pod.spec
-            .as_ref()
-            .and_then(|s| s.init_containers.as_ref())
-            .map(|init_containers| {
-                init_containers
-                    .iter()
-                    .filter(|container| {
-                        !init_container_completed_successfully(init_statuses, &container.name)
-                    })
-                    .map(|container| container.name.clone())
-                    .collect()
-            })
-            .unwrap_or_default()
-    }
-
     fn pod_initializing_container_statuses(pod: &Pod) -> Option<Vec<ContainerStatus>> {
         pod.spec.as_ref().map(|spec| {
             spec.containers
@@ -7468,15 +7430,13 @@ impl Kubelet {
         self.generate_api_pod_status(pod, input)
     }
 
-    /// Pending status for a container creation/config error (typed CRI
-    /// reason), generated through `generate_api_pod_status`
+    /// Pending status for a container creation/config error, whose reason is
+    /// in the container's waiting state, generated through `generate_api_pod_status`
     /// (pkg/kubelet/kubelet_pods.go:1889 generateAPIPodStatus). The caller
     /// applies the host-IP block afterwards.
     pub fn create_error_pod_status(
         &self,
         pod: &Pod,
-        reason: String,
-        err_msg: String,
         container_statuses: Option<Vec<ContainerStatus>>,
         init_container_statuses: Option<Vec<ContainerStatus>>,
         qos: String,
@@ -7491,8 +7451,8 @@ impl Kubelet {
             crate::pod_status::ApiPodStatusInput {
                 resize_conditions: Vec::new(),
                 phase: Phase::Pending,
-                message: Some(err_msg),
-                reason: Some(reason),
+                message: None,
+                reason: None,
                 host_ip,
                 host_ips,
                 pod_ip: None,
@@ -7575,8 +7535,8 @@ impl Kubelet {
         let input = crate::pod_status::ApiPodStatusInput {
             resize_conditions: Vec::new(),
             phase,
-            message: Some(err_msg.to_string()),
-            reason: Some("FailedToStart".to_string()),
+            message: None,
+            reason: None,
             host_ip: prior.and_then(|s| s.host_ip.clone()).or(host_ip),
             host_ips: prior.and_then(|s| s.host_i_ps.clone()).or(host_ips),
             pod_ip: prior.and_then(|s| s.pod_ip.clone()),
@@ -7626,10 +7586,9 @@ impl Kubelet {
         let _ = self.storage.update_status(key, &pod).await;
     }
 
-    /// Init-container start-path status write: the `Phase::Pending` +
-    /// reason `PodInitializing` status this path used to publish in place
-    /// (re-published init-container statuses + the `PodInitializing` reason,
-    /// everything else carried over). Now built through the single generator
+    /// Init-container start-path status write: the `Phase::Pending` status
+    /// with re-published init-container statuses, everything else carried
+    /// over. Built through the single generator
     /// (kubelet_pods.go:1889 generateAPIPodStatus) and followed by the host-IP
     /// block (kubelet_pods.go:2005-2040), so a hostNetwork pod's status inherits
     /// the node IPs as PodIPs too.
@@ -7648,7 +7607,7 @@ impl Kubelet {
         let mut input = crate::pod_status::ApiPodStatusInput::from_prior(
             pod,
             Phase::Pending,
-            Some("PodInitializing".to_string()),
+            None,
             None,
             self.host_ip_fields(),
             chrono::Utc::now(),
@@ -7668,17 +7627,10 @@ impl Kubelet {
         pod: &Pod,
         init_statuses: Option<Vec<ContainerStatus>>,
         phase: Phase,
-        reason: &str,
         qos: Option<String>,
     ) -> PodStatus {
-        let status = Self::build_init_failure_status(
-            pod,
-            self.host_ip_fields(),
-            init_statuses,
-            phase,
-            reason,
-            qos,
-        );
+        let status =
+            Self::build_init_failure_status(pod, self.host_ip_fields(), init_statuses, phase, qos);
         let mut scratch = pod.clone();
         scratch.status = Some(status);
         self.apply_host_ips_to_pod(&mut scratch).await;
@@ -7690,18 +7642,8 @@ impl Kubelet {
         (host_ip, host_i_ps): HostIpFields,
         init_statuses: Option<Vec<ContainerStatus>>,
         phase: Phase,
-        reason: &str,
         qos: Option<String>,
     ) -> PodStatus {
-        let incomplete_inits = Self::incomplete_init_container_names(pod, init_statuses.as_deref());
-        let message = if !incomplete_inits.is_empty() {
-            format!(
-                "containers with incomplete status: [{}]",
-                incomplete_inits.join(" ")
-            )
-        } else {
-            "Init container failed".to_string()
-        };
         let prior_status = pod.status.as_ref();
 
         // generateAPIPodStatus (kubelet_pods.go:1889), see pod_status.rs.
@@ -7710,8 +7652,8 @@ impl Kubelet {
             crate::pod_status::ApiPodStatusInput {
                 resize_conditions: Vec::new(),
                 phase,
-                message: Some(message),
-                reason: Some(reason.to_string()),
+                message: None,
+                reason: None,
                 host_ip: prior_status
                     .and_then(|status| status.host_ip.clone())
                     .or(host_ip),
@@ -8593,11 +8535,6 @@ impl Kubelet {
             ),
             None => (None, None),
         }
-    }
-
-    async fn update_pod_status_error(&self, pod: &Pod, error: &str) -> Result<()> {
-        self.update_pod_status(pod, Phase::Failed, Some("Error"), Some(error))
-            .await
     }
 
     /// `makeSignalObservations` for the node: nodefs/memory/pids from the

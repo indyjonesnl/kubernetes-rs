@@ -2252,14 +2252,7 @@ mod tests {
             }]),
             ..Default::default()
         });
-        let st = k.create_error_pod_status(
-            &pod,
-            "CreateContainerError".into(),
-            "boom".into(),
-            None,
-            None,
-            "BestEffort".into(),
-        );
+        let st = k.create_error_pod_status(&pod, None, None, "BestEffort".into());
         assert_eq!(st.start_time, Some(t0), "startTime must not reset");
         assert!(st
             .conditions
@@ -2267,17 +2260,10 @@ mod tests {
             .unwrap_or_default()
             .iter()
             .any(|c| c.condition_type == "DisruptionTarget"));
-        assert_eq!(st.reason.as_deref(), Some("CreateContainerError"));
+        assert_eq!((st.reason.as_deref(), st.message.as_deref()), (None, None));
 
         pod.status.as_mut().unwrap().phase = Some(Phase::Failed);
-        let st = k.create_error_pod_status(
-            &pod,
-            "CreateContainerError".into(),
-            "boom".into(),
-            None,
-            None,
-            "BestEffort".into(),
-        );
+        let st = k.create_error_pod_status(&pod, None, None, "BestEffort".into());
         assert_eq!(st.phase, Some(Phase::Failed), "terminal phase is sticky");
     }
 
@@ -2420,9 +2406,8 @@ mod tests {
             }),
             status: None,
         };
-        let st = k
-            .init_failure_status(&pod, None, Phase::Failed, "FailedToStart", None)
-            .await;
+        let st = k.init_failure_status(&pod, None, Phase::Failed, None).await;
+        assert_eq!((st.reason.as_deref(), st.message.as_deref()), (None, None));
         assert_eq!(st.host_ip.as_deref(), Some("10.1.1.1"));
         assert_eq!(st.pod_ip.as_deref(), Some("10.1.1.1"));
         assert_eq!(st.pod_i_ps.unwrap()[0].ip, "10.1.1.1");
@@ -2463,13 +2448,13 @@ mod tests {
         }
     }
 
-    /// The init-start write publishes the FRESH init-container statuses and the
-    /// PodInitializing reason through `generate_api_pod_status`, while
+    /// The init-start write publishes the FRESH init-container statuses
+    /// through `generate_api_pod_status`, with no reason of its own, while
     /// preserving the prior phase/message, kubelet AND non-kubelet
     /// conditions (e.g. DisruptionTarget), QoS and startTime.
     #[tokio::test]
     #[serial_test::serial]
-    async fn init_start_pending_status_publishes_fresh_statuses_and_reason() {
+    async fn init_start_pending_status_publishes_fresh_statuses_without_a_reason() {
         use kubernetes_rs_storage::StorageBackend;
         let dir = tempfile::tempdir().unwrap();
         let storage = std::sync::Arc::new(StorageBackend::new_memory());
@@ -2507,7 +2492,7 @@ mod tests {
 
         let st = pod.status.unwrap();
         assert_eq!(st.phase, Some(Phase::Pending));
-        assert_eq!(st.reason.as_deref(), Some("PodInitializing"));
+        assert_eq!(st.reason, None);
         assert_eq!(
             st.message.as_deref(),
             Some("previous message"),
@@ -2569,7 +2554,7 @@ mod tests {
         assert_eq!(st.host_ip.as_deref(), Some("10.1.1.1"));
         assert_eq!(st.pod_ip.as_deref(), Some("10.1.1.1"));
         assert_eq!(st.pod_i_ps.as_ref().unwrap()[0].ip, "10.1.1.1");
-        assert_eq!(st.reason.as_deref(), Some("PodInitializing"));
+        assert_eq!(st.reason, None);
     }
 
     fn host_network_pod_for_3687(name: &str) -> Pod {
@@ -2605,7 +2590,7 @@ mod tests {
         k.apply_app_start_error_status(&mut pod, None, "boom", false, "BestEffort".to_string())
             .await;
         let st = pod.status.unwrap();
-        assert_eq!(st.reason.as_deref(), Some("FailedToStart"));
+        assert_eq!((st.reason.as_deref(), st.message.as_deref()), (None, None));
         assert_eq!(st.host_ip.as_deref(), Some("10.1.1.1"));
         assert_eq!(st.pod_ip.as_deref(), Some("10.1.1.1"));
         assert_eq!(st.pod_i_ps.unwrap()[0].ip, "10.1.1.1");
@@ -2733,15 +2718,14 @@ mod tests {
             ),
             init_statuses,
             Phase::Pending,
-            "PodInitializing",
             Some("Burstable".to_string()),
         );
 
         assert_eq!(status.phase, Some(Phase::Pending));
-        assert_eq!(status.reason.as_deref(), Some("PodInitializing"));
+        // The detail is in the `Initialized` condition, not the pod.
         assert_eq!(
-            status.message.as_deref(),
-            Some("containers with incomplete status: [init1 init2]")
+            (status.reason.as_deref(), status.message.as_deref()),
+            (None, None)
         );
         let initialized = status
             .conditions
@@ -5837,6 +5821,65 @@ mod sync_pod_fake_cri_tests {
             );
             assert_ne!(status("early").await.phase, Some(Phase::Failed));
             assert_eq!(status("running").await.phase, Some(Phase::Failed));
+        });
+    }
+
+    // ---- Start errors write no pod-level reason or message (#6744) ----
+
+    /// `generateAPIPodStatus` (kubelet_pods.go:1926-1936) copies the previous
+    /// reason/message and writes none of its own: the detail of a start error
+    /// is in the container's waiting state.
+    #[test]
+    #[serial_test::serial]
+    fn image_pull_error_status_has_no_pod_level_reason() {
+        on_big_stack(|| async {
+            let t = new_test_kubelet().await;
+            t.fake.fail_pull_image("no such image");
+            let p = pod("default", "web-0", "uid-1");
+            store(&t, &p).await;
+
+            Box::pin(t.kubelet.sync_pod(&p)).await.unwrap();
+
+            let stored: Pod = t.storage.get("/registry/pods/default/web-0").await.unwrap();
+            let status = stored.status.clone().unwrap();
+            assert_eq!(status.phase, Some(Phase::Pending));
+            assert_eq!(status.reason, None, "{status:?}");
+            assert_eq!(status.message, None, "{status:?}");
+            let waiting = |status: &kubernetes_rs_common::resources::PodStatus| {
+                status.container_statuses.as_ref().unwrap()[0]
+                    .state
+                    .as_ref()
+                    .and_then(|s| s.waiting.clone())
+                    .and_then(|w| w.reason)
+            };
+            assert_eq!(waiting(&status).as_deref(), Some("ErrImagePull"));
+
+            // The next sync sees the start error in the waiting state and
+            // does not reset it before retrying.
+            Box::pin(t.kubelet.sync_pod(&stored)).await.unwrap();
+            let stored: Pod = t.storage.get("/registry/pods/default/web-0").await.unwrap();
+            let status = stored.status.unwrap();
+            assert_eq!(status.reason, None, "{status:?}");
+            assert_eq!(waiting(&status).as_deref(), Some("ImagePullBackOff"));
+        });
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn sandbox_error_status_has_no_pod_level_reason() {
+        on_big_stack(|| async {
+            let t = new_test_kubelet().await;
+            t.fake.fail_run_pod_sandbox("no sandbox for you");
+            let p = pod("default", "web-0", "uid-1");
+            store(&t, &p).await;
+
+            Box::pin(t.kubelet.sync_pod(&p)).await.unwrap();
+
+            let stored: Pod = t.storage.get("/registry/pods/default/web-0").await.unwrap();
+            let status = stored.status.unwrap();
+            assert_eq!(status.phase, Some(Phase::Pending));
+            assert_eq!(status.reason, None, "{status:?}");
+            assert_eq!(status.message, None, "{status:?}");
         });
     }
 

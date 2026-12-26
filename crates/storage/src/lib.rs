@@ -147,6 +147,20 @@ pub trait Storage: Send + Sync {
         Ok(None)
     }
 
+    /// `mapper.RESTMapping(gk, version)` against the api-server's discovery:
+    /// the plural serving `kind` in `group`/`version`, and whether it is
+    /// namespaced. `None` when it serves no such kind, and for the backends
+    /// that have no discovery.
+    async fn kind_mapping(
+        &self,
+        group: &str,
+        version: &str,
+        kind: &str,
+    ) -> Result<Option<(String, bool)>> {
+        let _ = (group, version, kind);
+        Ok(None)
+    }
+
     /// `mapper.RESTMappings(targetGK)`: the resources serving `group`/`kind`.
     async fn scale_mappings(&self, group: &str, kind: &str) -> Result<Vec<ScaleResource>> {
         scale::mappings(self, group, kind).await
@@ -1398,6 +1412,15 @@ impl<S: Storage> Storage for std::sync::Arc<S> {
         (**self).server_preferred_resources().await
     }
 
+    async fn kind_mapping(
+        &self,
+        group: &str,
+        version: &str,
+        kind: &str,
+    ) -> Result<Option<(String, bool)>> {
+        (**self).kind_mapping(group, version, kind).await
+    }
+
     async fn scale_mappings(&self, group: &str, kind: &str) -> Result<Vec<ScaleResource>> {
         (**self).scale_mappings(group, kind).await
     }
@@ -2290,6 +2313,20 @@ impl Storage for StorageBackend {
         if let StorageBackend::Api(s) = self {
             return Storage::server_preferred_resources(s).await;
         }
+        Ok(None)
+    }
+
+    async fn kind_mapping(
+        &self,
+        group: &str,
+        version: &str,
+        kind: &str,
+    ) -> Result<Option<(String, bool)>> {
+        #[cfg(feature = "api-client")]
+        if let StorageBackend::Api(s) = self {
+            return Storage::kind_mapping(s, group, version, kind).await;
+        }
+        let _ = (group, version, kind);
         Ok(None)
     }
 

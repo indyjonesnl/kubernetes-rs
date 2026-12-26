@@ -9,10 +9,11 @@
 use crate::gc_api::StorageGcApi;
 use crate::gc_monitors::{default_ignored_resources, GroupResource};
 use crate::gc_workers::{ApiError, GcApi};
+use crate::resource_quota_monitor::storage_segment;
 use kubernetes_rs_common::types::{DeletionPropagation, ObjectMeta};
 use kubernetes_rs_discovery::restmapper::deletable_resources;
 use kubernetes_rs_storage::preconditions::Preconditions as DeletePreconditions;
-use kubernetes_rs_storage::Storage;
+use kubernetes_rs_storage::{ServerResources, Storage};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -230,6 +231,64 @@ async fn gc_delete<S: Storage>(
     }
 }
 
+/// How often the monitors follow discovery
+/// (`cmd/kube-controller-manager/app/core.go`, `garbageCollector.Sync(ctx,
+/// discoveryClient, 30*time.Second)`).
+const MONITOR_SYNC_PERIOD: Duration = Duration::from_secs(30);
+
+/// A resource the api-server's discovery reported, as monitored.
+#[derive(Clone)]
+struct DiscoveredMonitor {
+    group: String,
+    version: String,
+    /// The storage key segment the resource is stored under.
+    segment: String,
+}
+
+/// What discovery last answered, and when it was asked.
+struct DiscoveredMonitors {
+    at: tokio::time::Instant,
+    monitors: Vec<DiscoveredMonitor>,
+}
+
+/// `GetDeletableResources` (`garbagecollector.go:786-817`) less the ignored
+/// resources, and the partial-failure half of `Sync` (`:203-211`): what is
+/// monitored in a group/version that could not be read stays monitored.
+fn deletable_monitors(
+    found: ServerResources,
+    previous: &[DiscoveredMonitor],
+) -> Vec<DiscoveredMonitor> {
+    let ignored = default_ignored_resources();
+    let mut monitors: Vec<DiscoveredMonitor> = previous
+        .iter()
+        .filter(|m| {
+            found
+                .failed_group_versions
+                .iter()
+                .any(|f| f.0 == m.group && f.1 == m.version)
+        })
+        .cloned()
+        .collect();
+    let mut seen: HashSet<String> = monitors.iter().map(|m| m.segment.clone()).collect();
+    for r in found.resources {
+        let deletable = ["delete", "list", "watch"]
+            .iter()
+            .all(|verb| r.verbs.iter().any(|v| v == verb));
+        if !deletable || ignored.contains(&GroupResource::new(&r.group, &r.name)) {
+            continue;
+        }
+        let segment = storage_segment(&r.group, &r.name);
+        if seen.insert(segment.clone()) {
+            monitors.push(DiscoveredMonitor {
+                group: r.group,
+                version: r.version,
+                segment,
+            });
+        }
+    }
+    monitors
+}
+
 /// Garbage collector controller
 pub struct GarbageCollector<S: Storage> {
     storage: Arc<S>,
@@ -260,6 +319,8 @@ pub struct GarbageCollector<S: Storage> {
     dependent_ops_peak: Arc<std::sync::atomic::AtomicUsize>,
     /// Workers draining the queue (`--concurrent-*-syncs`).
     workers: usize,
+    /// The monitors over an api-server, as of the last discovery.
+    discovered: tokio::sync::Mutex<Option<DiscoveredMonitors>>,
 }
 
 impl<S: Storage> GarbageCollector<S> {
@@ -281,6 +342,7 @@ impl<S: Storage + 'static> GarbageCollector<S> {
             list_passes: std::sync::atomic::AtomicUsize::new(0),
             dependent_ops_inflight: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             dependent_ops_peak: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            discovered: Default::default(),
         }
     }
 
@@ -606,11 +668,56 @@ impl<S: Storage + 'static> GarbageCollector<S> {
             .load(std::sync::atomic::Ordering::SeqCst)
     }
 
-    /// The storage segment of every resource the collector scans and watches:
-    /// the deletable resources of discovery, built-in and custom, less
-    /// `DefaultIgnoredResources` (`graph_builder.go:411-420`). A failure to
-    /// read the CRDs leaves the built-ins.
+    /// The storage segment of every resource the collector scans and watches,
+    /// less `DefaultIgnoredResources` (`graph_builder.go:411-420`). Over an
+    /// api-server these are the deletable resources of its discovery,
+    /// aggregated APIs included.
     async fn collected_resources(&self) -> Vec<String> {
+        match self.discovered_resources().await {
+            Some(segments) => segments,
+            None => self.local_resources().await,
+        }
+    }
+
+    /// The monitors discovery reports, re-read every [`MONITOR_SYNC_PERIOD`].
+    /// A failed discovery keeps what is monitored (`Sync`,
+    /// `garbagecollector.go:196-202`). `None` when there is no discovery to
+    /// ask, or none has answered yet.
+    async fn discovered_resources(&self) -> Option<Vec<String>> {
+        let mut discovered = self.discovered.lock().await;
+        let due = discovered
+            .as_ref()
+            .is_none_or(|d| d.at.elapsed() >= MONITOR_SYNC_PERIOD);
+        if due {
+            let previous = discovered
+                .as_ref()
+                .map(|d| d.monitors.clone())
+                .unwrap_or_default();
+            let monitors = match self.storage.server_preferred_resources().await {
+                Ok(Some(found)) => deletable_monitors(found, &previous),
+                Ok(None) => return None,
+                Err(e) => {
+                    warn!("GC: discovery failed: {}", e);
+                    Vec::new()
+                }
+            };
+            *discovered = Some(DiscoveredMonitors {
+                at: tokio::time::Instant::now(),
+                // "no resources reported by discovery, skipping"
+                monitors: if monitors.is_empty() {
+                    previous
+                } else {
+                    monitors
+                },
+            });
+        }
+        let monitors = &discovered.as_ref()?.monitors;
+        (!monitors.is_empty()).then(|| monitors.iter().map(|m| m.segment.clone()).collect())
+    }
+
+    /// The monitors of a storage backend: the built-in resources and the
+    /// custom ones. A failure to read the CRDs leaves the built-ins.
+    async fn local_resources(&self) -> Vec<String> {
         let crds: Vec<Value> = self
             .storage
             .list("/registry/customresourcedefinitions/")

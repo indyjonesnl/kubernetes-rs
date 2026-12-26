@@ -32,12 +32,10 @@ pub const DESIRED_STATE_OF_WORLD_POPULATOR_LOOP_SLEEP_PERIOD: Duration = Duratio
 /// `podAttachAndMountRetryInterval` (`volume_manager.go:80`).
 pub const POD_ATTACH_AND_MOUNT_RETRY_INTERVAL: Duration = Duration::from_millis(300);
 
-/// `podAttachAndMountTimeout` (`volume_manager.go:76`) is 2m3s. The kubelet
-/// bounds each `sync_pod` at 120s (`kubelet.rs` `timeout_secs`), a limit
-/// upstream has not, so the wait must give up well before it: its error is
-/// what puts the pod in `ContainerCreating` and the next sync retries, which
-/// is what the upstream constant's comment relies on too.
-pub const POD_ATTACH_AND_MOUNT_TIMEOUT: Duration = Duration::from_secs(30);
+/// `podAttachAndMountTimeout` (`volume_manager.go`): how long one sync waits
+/// for its volumes before the pod shows `ContainerCreating` and the next sync
+/// retries.
+pub const POD_ATTACH_AND_MOUNT_TIMEOUT: Duration = Duration::from_secs(2 * 60 + 3);
 
 /// Port of `volumeManager` (`volume_manager.go`), so far owning the two caches
 /// and the populator that fills the desired state.

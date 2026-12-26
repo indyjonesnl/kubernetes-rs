@@ -66,10 +66,11 @@ mod tests {
     }
 
     #[test]
-    fn empty_diagnosis_is_bare() {
+    fn empty_diagnosis_keeps_the_colon() {
+        // `FitError.Error()` (types.go:809): the prefix always ends in ':'.
         assert_eq!(
             fit_error_message(2, &Diagnosis::default()),
-            "0/2 nodes are available."
+            "0/2 nodes are available:"
         );
     }
 

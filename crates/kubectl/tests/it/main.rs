@@ -134,6 +134,7 @@ mod plugin_handler;
 mod port_forward_address;
 mod printers;
 mod proxy_listen;
+mod proxy_transport;
 mod proxy_www;
 mod record_create;
 mod record_edit;

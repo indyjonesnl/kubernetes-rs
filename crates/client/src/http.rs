@@ -1828,6 +1828,17 @@ impl ApiClient {
         request: reqwest::RequestBuilder,
         timeout: Option<std::time::Duration>,
     ) -> Result<reqwest::Response> {
+        self.round_trip_following(request, timeout, true).await
+    }
+
+    /// [`Self::round_trip`]; `follow` is false for a bare transport, which
+    /// has no `http.Client` to follow redirects.
+    async fn round_trip_following(
+        &self,
+        request: reqwest::RequestBuilder,
+        timeout: Option<std::time::Duration>,
+        follow: bool,
+    ) -> Result<reqwest::Response> {
         let Some(debugger) = &self.debugger else {
             return Ok(request.send().await?);
         };
@@ -1852,6 +1863,9 @@ impl ApiClient {
                 .headers()
                 .get(reqwest::header::LOCATION)
                 .and_then(|l| l.to_str().ok());
+            if !follow {
+                return Ok(response);
+            }
             let next = redirects
                 .next(response.status().as_u16(), location, &method, &url)
                 .map_err(|e| anyhow::anyhow!("{method} {url:?}: {e}"))?;
@@ -3325,6 +3339,73 @@ impl ApiClient {
         c.limiter = Arc::clone(&self.limiter);
         c.discovery_limiter = Arc::clone(&self.discovery_limiter);
         c
+    }
+
+    /// A client for [`Self::forward`], as `rest.TransportFor` (and no
+    /// `http.Client`) gives a reverse proxy: redirects are answered to the
+    /// caller, not followed, and `Config.Timeout` does not apply.
+    pub fn into_forwarding(mut self) -> Result<Self> {
+        let tls = self.base_tls.presenting(
+            self.base_tls.identity.clone(),
+            self.base_tls.client_cert.clone(),
+        )?;
+        tls.manual_redirects
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        self.stream_timeout = None;
+        self.stream_client = build_reqwest_client(&tls, tls.identity.as_ref(), None)?;
+        self.base_tls = Arc::new(tls);
+        self.exec_identity = Default::default();
+        Ok(self)
+    }
+
+    /// Send another client's request to `url`, a URL of this client's server,
+    /// adding what the transport's round trippers add: credentials, the client
+    /// certificate, impersonation and `User-Agent`. Each leaves alone a
+    /// request that already has its header (`bearerAuthRoundTripper`,
+    /// `basicAuthRoundTripper`, `impersonatingRoundTripper`,
+    /// `userAgentRoundTripper`, client-go transport/round_trippers.go). The
+    /// request is sent once, without the REST retry loop or rate limiter.
+    /// Call on the client of [`Self::into_forwarding`].
+    pub async fn forward(
+        &self,
+        method: reqwest::Method,
+        url: &str,
+        headers: reqwest::header::HeaderMap,
+        body: Vec<u8>,
+    ) -> Result<reqwest::Response> {
+        let authorization = reqwest::header::AUTHORIZATION;
+        let has_auth = headers.contains_key(&authorization);
+        let has_user_agent = headers.contains_key(reqwest::header::USER_AGENT);
+        let impersonates = headers.contains_key("impersonate-user");
+        let mut request = self.stream_client.request(method, url).headers(headers);
+        if !body.is_empty() {
+            request = request.body(body);
+        }
+        if !has_user_agent {
+            request = self.with_user_agent(request);
+        }
+        if !has_auth {
+            let token = match &self.async_token_source {
+                Some(source) => Some(source.token().await.map_err(|e| anyhow::anyhow!(e))?),
+                None => self.current_token(),
+            };
+            if let Some(token) = token {
+                request = request.header(authorization, format!("Bearer {token}"));
+            } else if let Some((user, password)) = &self.basic_auth {
+                request = request.basic_auth(user, Some(password));
+            }
+        }
+        for (k, v) in &self.extra_headers {
+            if !(impersonates && k.to_ascii_lowercase().starts_with("impersonate-")) {
+                request = request.header(k.as_str(), v.as_str());
+            }
+        }
+        let (request, creds) = self.with_exec_creds_on(request, ClientKind::Stream).await?;
+        let sent = std::time::Instant::now();
+        let response = self.round_trip_following(request, None, false).await?;
+        self.auth_after_response(&creds, response.status(), sent)
+            .await;
+        Ok(response)
     }
 
     /// GET a path with a custom `Accept` header, returning the parsed JSON.

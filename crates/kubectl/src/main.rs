@@ -1668,8 +1668,63 @@ enum Commands {
         target: String,
 
         /// Container image to use for debug container
-        #[arg(long)]
+        #[arg(long, default_value = "")]
         image: String,
+
+        /// Create a copy of the target Pod with this name
+        #[arg(long, default_value = "")]
+        copy_to: String,
+
+        /// When used with '--copy-to', delete the original Pod
+        #[arg(long)]
+        replace: bool,
+
+        /// When used with '--copy-to', schedule the copy on the same node
+        #[arg(long)]
+        same_node: bool,
+
+        /// When used with '--copy-to', name=image pairs for changing container
+        /// images
+        #[arg(long, action = clap::ArgAction::Append)]
+        set_image: Vec<String>,
+
+        /// When used with '--copy-to', enable process namespace sharing
+        #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
+        share_processes: Option<bool>,
+
+        /// "legacy", "general", "baseline", "netadmin", "restricted" or
+        /// "sysadmin"
+        #[arg(long, default_value = "legacy")]
+        profile: String,
+
+        /// Keep the original pod labels (with '--copy-to')
+        #[arg(long)]
+        keep_labels: bool,
+
+        /// Keep the original pod annotations (with '--copy-to')
+        #[arg(long)]
+        keep_annotations: bool,
+
+        /// Keep the original pod liveness probes (with '--copy-to')
+        #[arg(long)]
+        keep_liveness: bool,
+
+        /// Keep the original pod readiness probes (with '--copy-to')
+        #[arg(long)]
+        keep_readiness: bool,
+
+        /// Keep the original startup probes (with '--copy-to')
+        #[arg(long)]
+        keep_startup: bool,
+
+        /// Run the init containers of the pod (with '--copy-to')
+        #[arg(long, default_value_t = true, action = clap::ArgAction::Set,
+              num_args = 0..=1, require_equals = true, default_missing_value = "true")]
+        keep_init_containers: bool,
+
+        /// Suppress informational messages
+        #[arg(short = 'q', long)]
+        quiet: bool,
 
         /// Container name to use for debug container
         #[arg(short = 'c', long)]
@@ -1684,7 +1739,7 @@ enum Commands {
         tty: bool,
 
         /// When using an ephemeral container, target processes in this container name
-        #[arg(long)]
+        #[arg(long = "target", alias = "target-container")]
         target_container: Option<String>,
 
         /// Namespace
@@ -3555,6 +3610,19 @@ async fn main() -> Result<()> {
             env,
             image_pull_policy,
             command,
+            copy_to,
+            replace,
+            same_node,
+            set_image,
+            share_processes,
+            profile,
+            keep_labels,
+            keep_annotations,
+            keep_liveness,
+            keep_readiness,
+            keep_startup,
+            keep_init_containers,
+            quiet,
         } => {
             commands::debug::execute_with(
                 &client,
@@ -3570,6 +3638,22 @@ async fn main() -> Result<()> {
                     args_only: arguments_only,
                     env,
                     pull_policy: image_pull_policy,
+                    container: String::new(),
+                    copy_to,
+                    replace,
+                    same_node,
+                    set_images: set_image,
+                    share_processes,
+                    profile,
+                    keep: Some(commands::debug::profiles::KeepFlags {
+                        labels: keep_labels,
+                        annotations: keep_annotations,
+                        liveness: keep_liveness,
+                        readiness: keep_readiness,
+                        startup: keep_startup,
+                        init_containers: keep_init_containers,
+                    }),
+                    quiet,
                 },
             )
             .await?;

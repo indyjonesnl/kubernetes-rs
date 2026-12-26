@@ -263,7 +263,11 @@ pub async fn execute_with_options(client: &ApiClient, options: &ApplyOptions) ->
             dry_run_client: dry_run_is_client(options.dry_run.as_deref()),
             dry_run_server: options.dry_run.as_deref() == Some("server"),
         };
-        for (mapping, mut object) in pruner.prune_all(&prune_resources).await? {
+        let mut pruned = Vec::new();
+        // `pruner.prune` prints each object as it deletes it, so what went
+        // before a failure is still reported.
+        let result = pruner.prune_all(&prune_resources, &mut pruned).await;
+        for (mapping, mut object) in pruned {
             // Items of a list carry no apiVersion/kind.
             object["apiVersion"] = Value::from(if mapping.group.is_empty() {
                 mapping.version.clone()
@@ -285,6 +289,7 @@ pub async fn execute_with_options(client: &ApiClient, options: &ApplyOptions) ->
                 options,
             )?;
         }
+        result?;
     }
 
     Ok(())

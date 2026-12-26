@@ -99,14 +99,56 @@ pub(crate) fn serve_with(
     (url, seen)
 }
 
+/// ConfigMap, and the other kinds of the default prune allowlist.
 fn discovery(core: bool) -> Value {
+    let resource = |group: &str, kind: &str, plural: &str, scope: &str| {
+        json!({"resource": plural, "scope": scope,
+            "responseKind": {"group": group, "version": "v1", "kind": kind},
+            "singularResource": kind.to_lowercase(), "verbs": ["get", "patch"]})
+    };
+    let group = |name: &str, resources: Vec<Value>| {
+        json!({"metadata": {"name": name}, "versions": [
+            {"version": "v1", "freshness": "Current", "resources": resources}]})
+    };
+    let namespaced = |g: &str, kind: &str, plural: &str| resource(g, kind, plural, "Namespaced");
     let items = if core {
-        json!([{"metadata": {"name": ""}, "versions": [{"version": "v1", "freshness": "Current",
-            "resources": [{"resource": "configmaps", "scope": "Namespaced",
-                "responseKind": {"group": "", "version": "v1", "kind": "ConfigMap"},
-                "singularResource": "configmap", "verbs": ["get", "patch"]}]}]}])
+        vec![group(
+            "",
+            vec![
+                namespaced("", "ConfigMap", "configmaps"),
+                namespaced("", "Endpoints", "endpoints"),
+                namespaced("", "PersistentVolumeClaim", "persistentvolumeclaims"),
+                namespaced("", "Pod", "pods"),
+                namespaced("", "ReplicationController", "replicationcontrollers"),
+                namespaced("", "Secret", "secrets"),
+                namespaced("", "Service", "services"),
+                resource("", "Namespace", "namespaces", "Cluster"),
+                resource("", "PersistentVolume", "persistentvolumes", "Cluster"),
+            ],
+        )]
     } else {
-        json!([])
+        vec![
+            group(
+                "apps",
+                vec![
+                    namespaced("apps", "DaemonSet", "daemonsets"),
+                    namespaced("apps", "Deployment", "deployments"),
+                    namespaced("apps", "ReplicaSet", "replicasets"),
+                    namespaced("apps", "StatefulSet", "statefulsets"),
+                ],
+            ),
+            group(
+                "batch",
+                vec![
+                    namespaced("batch", "Job", "jobs"),
+                    namespaced("batch", "CronJob", "cronjobs"),
+                ],
+            ),
+            group(
+                "networking.k8s.io",
+                vec![namespaced("networking.k8s.io", "Ingress", "ingresses")],
+            ),
+        ]
     };
     json!({"apiVersion": "apidiscovery.k8s.io/v2", "kind": "APIGroupDiscoveryList", "items": items})
 }

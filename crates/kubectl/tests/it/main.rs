@@ -85,6 +85,7 @@ mod describe_tests;
 mod describe_wiring;
 mod describe_workloads;
 mod diff_patch;
+mod diff_prune;
 mod drain_tests;
 mod edit_command;
 mod edit_editor_tests;

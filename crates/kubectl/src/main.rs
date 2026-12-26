@@ -1519,6 +1519,27 @@ enum Commands {
         #[arg(short = 'f', long = "filename")]
         file: Vec<String>,
 
+        /// Process a kustomization directory. This flag can't be used
+        /// together with -f or -R.
+        #[arg(short = 'k', long)]
+        kustomize: Option<String>,
+
+        /// Selector (label query) to filter on.
+        #[arg(short = 'l', long)]
+        selector: Option<String>,
+
+        /// Include resources that would be deleted by pruning
+        #[arg(long)]
+        prune: bool,
+
+        /// Overwrite the default allowlist with <group/version/kind> for --prune
+        #[arg(long)]
+        prune_allowlist: Vec<String>,
+
+        /// Number of objects to diff in parallel
+        #[arg(long, default_value_t = 1, allow_hyphen_values = true)]
+        concurrency: i64,
+
         /// Process the directory used in -f, --filename recursively
         #[arg(short = 'R', long)]
         recursive: bool,
@@ -3504,7 +3525,12 @@ async fn main() -> Result<()> {
             .await?;
         }
         Commands::Diff {
-            file,
+            mut file,
+            kustomize,
+            selector,
+            prune,
+            prune_allowlist,
+            concurrency,
             recursive,
             server_side,
             force_conflicts,
@@ -3512,6 +3538,24 @@ async fn main() -> Result<()> {
             show_managed_fields,
             namespace,
         } => {
+            let failed = |err: anyhow::Error| -> ! {
+                eprintln!("error: {err}");
+                std::process::exit(2);
+            };
+            // `-k` (builder.go): diff the built kustomization.
+            let mut _kustomized = None;
+            if let Some(dir) = kustomize.as_deref() {
+                if !file.is_empty() || recursive {
+                    failed(anyhow::anyhow!("only one of -f or -k can be specified"));
+                }
+                match commands::diff::build_kustomization(std::path::Path::new(dir)) {
+                    Ok(built) => {
+                        file.push(built.path().to_string_lossy().into_owned());
+                        _kustomized = Some(built);
+                    }
+                    Err(e) => failed(e),
+                }
+            }
             let opts = commands::diff::DiffOptions {
                 files: file,
                 recursive,
@@ -3522,6 +3566,10 @@ async fn main() -> Result<()> {
                 ),
                 force_conflicts,
                 show_managed_fields,
+                selector,
+                prune,
+                prune_allowlist,
+                concurrency: usize::try_from(concurrency).unwrap_or(0),
             };
             let mut program = commands::diff::DiffProgram {
                 out: Box::new(std::io::stdout()),

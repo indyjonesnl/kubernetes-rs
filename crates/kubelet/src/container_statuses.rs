@@ -177,7 +177,7 @@ fn convert_container_status(cs: &RuntimeStatus, old: Option<&ContainerStatus>) -
             // The container was running and its status is gone: it terminated
             // (:2305-2325). The restart count is bumped by hand since the CRI
             // did not return a status.
-            status.restart_count = old.map_or(0, |o| o.restart_count) + 1;
+            status.restart_count = old.map_or(0, |o| o.restart_count).wrapping_add(1);
             ContainerState {
                 terminated: Some(ContainerStateTerminated {
                     exit_code: 137,
@@ -429,7 +429,7 @@ pub fn convert_to_api_container_statuses(
         status.last_state = Some(last);
         // If the pod was not deleted, then it has been restarted.
         if pod.metadata.deletion_timestamp.is_none() {
-            status.restart_count += 1;
+            status.restart_count = status.restart_count.wrapping_add(1);
         }
     }
 

@@ -115,7 +115,11 @@ mod tests {
         use kubernetes_rs_scheduler::profile::Profile;
         use kubernetes_rs_scheduler::queue::hints::build_queueing_hint_map_per_profile;
         let profile = Profile::named("default-scheduler");
-        let map = build_queueing_hint_map_per_profile([&profile], &Default::default());
+        let map = build_queueing_hint_map_per_profile(
+            [&profile],
+            &Default::default(),
+            &Default::default(),
+        );
         let got = unioned_gvks(&map);
         assert!(got[&EventResource::CsiNode].contains(ActionType::ADD | ActionType::UPDATE));
         assert!(got[&EventResource::PersistentVolumeClaim].contains(ActionType::ADD));

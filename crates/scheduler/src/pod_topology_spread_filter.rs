@@ -146,7 +146,7 @@ impl PreFilterState {
 
 /// `getConstraints` (plugin.go:273-294): the pod's hard constraints, or the
 /// hard default constraints when it has none.
-fn get_constraints(
+pub(crate) fn get_constraints(
     pod: &Pod,
     args: &Args,
     default_selector: Option<&Selector>,

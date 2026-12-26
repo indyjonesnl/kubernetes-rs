@@ -73,6 +73,7 @@ mod tests {
                 queueing_hint_map: build_queueing_hint_map_per_profile(
                     [&profile],
                     &Default::default(),
+                    &Default::default(),
                 ),
                 pre_enqueue_plugin_map: build_pre_enqueue_plugin_map([&profile]),
                 ..Default::default()
@@ -108,7 +109,11 @@ mod tests {
         let queue = PriorityQueue::new(
             priority_sort_less(),
             PriorityQueueOptions {
-                queueing_hint_map: build_queueing_hint_map_per_profile([&profile], &claims),
+                queueing_hint_map: build_queueing_hint_map_per_profile(
+                    [&profile],
+                    &claims,
+                    &Default::default(),
+                ),
                 pre_enqueue_plugin_map: build_pre_enqueue_plugin_map_with_state(
                     [&profile],
                     None,
@@ -167,7 +172,11 @@ mod tests {
         let queue = PriorityQueue::new(
             priority_sort_less(),
             PriorityQueueOptions {
-                queueing_hint_map: build_queueing_hint_map_per_profile([&profile], &claims),
+                queueing_hint_map: build_queueing_hint_map_per_profile(
+                    [&profile],
+                    &claims,
+                    &Default::default(),
+                ),
                 pre_enqueue_plugin_map: build_pre_enqueue_plugin_map_with_state(
                     [&profile],
                     None,

@@ -16,14 +16,16 @@
 //! `NodeInclusionPolicyInPodTopologySpread` and
 //! `MatchLabelKeysInPodTopologySpread` are all on.
 //!
-//! Not ported: `buildDefaultConstraints` for a Pod without its own
-//! constraints under `defaultingType: List` (needs the Service / RC / RS /
-//! StatefulSet listers behind `helper.DefaultSelector`). The default
-//! `System` constraints are all `ScheduleAnyway`, and `getConstraints` only
-//! wants `DoNotSchedule`, so they contribute no constraints — which is what
-//! this returns.
+//! `buildDefaultConstraints` reads the Service / RC / RS / StatefulSet
+//! listers through [`DefaultSelectorListers`].
 
 use super::events::*;
+use crate::default_selector_listers::DefaultSelectorListers;
+use crate::pod_topology_spread_filter::get_constraints;
+use crate::pod_topology_spread_score::{
+    default_selector, needs_default_selector_for, node_labels_match_spread_constraints, Args,
+    Constraint,
+};
 use kubernetes_rs_common::resources::{Node, Pod};
 use kubernetes_rs_common::types::{
     label_selector_as_selector, LabelSelector, LabelSelectorRequirement, Selector,
@@ -37,14 +39,6 @@ fn pod_name(pod: &Pod) -> String {
         pod.metadata.namespace.as_deref().unwrap_or(""),
         pod.metadata.name
     )
-}
-
-/// `topologySpreadConstraint` (`common.go:32-39`), reduced to the fields the
-/// hints read.
-struct SpreadConstraint {
-    topology_key: String,
-    selector: Selector,
-    node_taints_honor: bool,
 }
 
 /// `mergeLabelSetWithSelector` (`common.go:132-146`): the selector built from
@@ -78,63 +72,16 @@ pub fn merge_label_set_with_selector(
     label_selector_as_selector(Some(&merged))
 }
 
-/// `filterTopologySpreadConstraints` (`common.go:92-130`) for
-/// `action == DoNotSchedule`.
-fn filter_topology_spread_constraints(pod: &Pod) -> Result<Vec<SpreadConstraint>, String> {
-    let mut result = Vec::new();
-    let Some(constraints) = pod
-        .spec
-        .as_ref()
-        .and_then(|s| s.topology_spread_constraints.as_ref())
-    else {
-        return Ok(result);
-    };
-    for c in constraints {
-        if c.when_unsatisfiable != "DoNotSchedule" {
-            continue;
-        }
-        let mut selector = label_selector_as_selector(c.label_selector.as_ref())?;
-        if let Some(keys) = c.match_label_keys.as_ref().filter(|k| !k.is_empty()) {
-            let pod_labels = pod.metadata.labels.as_ref();
-            let match_labels: HashMap<String, String> = keys
-                .iter()
-                .filter_map(|k| {
-                    pod_labels
-                        .and_then(|l| l.get(k))
-                        .map(|v| (k.clone(), v.clone()))
-                })
-                .collect();
-            if !match_labels.is_empty() {
-                selector = merge_label_set_with_selector(
-                    match_labels,
-                    c.label_selector.as_ref(),
-                    selector,
-                )?;
-            }
-        }
-        result.push(SpreadConstraint {
-            topology_key: c.topology_key.clone(),
-            selector,
-            // NodeTaintsPolicy defaults to Ignore.
-            node_taints_honor: c.node_taints_policy.as_deref() == Some("Honor"),
-        });
-    }
-    Ok(result)
-}
-
-/// `getConstraints` (`plugin.go:254-275`).
-fn get_constraints(pod: &Pod) -> Result<Vec<SpreadConstraint>, String> {
-    let has_own = pod
-        .spec
-        .as_ref()
-        .and_then(|s| s.topology_spread_constraints.as_ref())
-        .is_some_and(|c| !c.is_empty());
-    if has_own {
-        return filter_topology_spread_constraints(pod)
-            .map_err(|e| format!("obtaining pod's hard topology spread constraints: {e}"));
-    }
-    // `buildDefaultConstraints`: see the module doc.
-    Ok(Vec::new())
+/// `getConstraints` (`plugin.go:254-275`): the pod's hard constraints, or the
+/// hard default constraints when it has none, built from the listers.
+fn hint_constraints(
+    pod: &Pod,
+    args: &Args,
+    listers: &DefaultSelectorListers,
+) -> Result<Vec<Constraint>, String> {
+    let selector = needs_default_selector_for(pod, args, "DoNotSchedule")
+        .then(|| default_selector(pod, &listers.inputs(pod)));
+    get_constraints(pod, args, selector.as_ref())
 }
 
 fn node_name(pod: &Pod) -> &str {
@@ -153,28 +100,17 @@ fn involved_in_topology_spreading(incoming: &Pod, with_spreading: &Pod) -> bool 
 
 /// `podLabelsMatchSpreadConstraints` (`common.go`).
 fn pod_labels_match_spread_constraints(
-    constraints: &[SpreadConstraint],
+    constraints: &[Constraint],
     labels: Option<&HashMap<String, String>>,
 ) -> bool {
     constraints.iter().any(|c| c.selector.matches(labels))
-}
-
-/// `nodeLabelsMatchSpreadConstraints` (`common.go`): ALL topology keys are
-/// present in the node labels.
-fn node_labels_match_spread_constraints(
-    node_labels: Option<&HashMap<String, String>>,
-    constraints: &[SpreadConstraint],
-) -> bool {
-    constraints
-        .iter()
-        .all(|c| node_labels.is_some_and(|l| l.contains_key(&c.topology_key)))
 }
 
 /// `checkTopologyKeyLabelsChanged` (`plugin.go:347-356`).
 fn check_topology_key_labels_changed(
     original: Option<&HashMap<String, String>>,
     modified: Option<&HashMap<String, String>>,
-    constraints: &[SpreadConstraint],
+    constraints: &[Constraint],
 ) -> bool {
     constraints.iter().any(|c| {
         original.and_then(|l| l.get(&c.topology_key))
@@ -200,6 +136,8 @@ fn tolerations_json(pod: &Pod) -> serde_json::Value {
 
 /// `isSchedulableAfterPodChange` (`plugin.go:174-252`).
 pub fn is_schedulable_after_pod_change(
+    args: &Args,
+    listers: &DefaultSelectorListers,
     pod: &Pod,
     old_obj: Option<&EventObject>,
     new_obj: Option<&EventObject>,
@@ -213,7 +151,7 @@ pub fn is_schedulable_after_pod_change(
         return Ok(QueueingHint::QueueSkip);
     }
 
-    let constraints = get_constraints(pod)?;
+    let constraints = hint_constraints(pod, args, listers)?;
 
     // Pod is modified. Return Queue when the label(s) matching topologySpread's selector is added, changed, or deleted.
     if let (Some(modified), Some(original)) = (modified_pod, original_pod) {
@@ -281,19 +219,19 @@ fn taints_json(node: &Node) -> serde_json::Value {
 /// has every constraint's topologyKey in its labels (and, on update, that
 /// matching, a topologyKey value, or the taints changed), else QueueSkip.
 pub fn is_schedulable_after_node_change(
+    args: &Args,
+    listers: &DefaultSelectorListers,
     pod: &Pod,
     old_obj: Option<&EventObject>,
     new_obj: Option<&EventObject>,
 ) -> Result<QueueingHint, String> {
     let (original_node, modified_node) = as_typed::<Node>(old_obj, new_obj)?;
-    let constraints = get_constraints(pod)?;
+    let constraints = hint_constraints(pod, args, listers)?;
 
-    let original_matching = original_node.is_some_and(|n| {
-        node_labels_match_spread_constraints(n.metadata.labels.as_ref(), &constraints)
-    });
-    let modified_matching = modified_node.is_some_and(|n| {
-        node_labels_match_spread_constraints(n.metadata.labels.as_ref(), &constraints)
-    });
+    let original_matching =
+        original_node.is_some_and(|n| node_labels_match_spread_constraints(n, &constraints));
+    let modified_matching =
+        modified_node.is_some_and(|n| node_labels_match_spread_constraints(n, &constraints));
 
     // We return Queue in the following cases:
     // 1. Node/UpdateNodeLabel: matching flipped, or matching with a different value for any topologyKey.

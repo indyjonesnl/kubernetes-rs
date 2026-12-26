@@ -32,6 +32,7 @@
 
 use super::events::*;
 use super::scheduling_queue::{QueueingHintFunction, QueueingHintMap, QueueingHintMapPerProfile};
+use crate::default_selector_listers::DefaultSelectorListers;
 use crate::framework_runtime::names;
 use crate::profile::Profile;
 use kubernetes_rs_common::feature_gates::{self, Feature};
@@ -115,6 +116,7 @@ pub fn build_queueing_hint_map(plugins: &[(String, Vec<ClusterEventWithHint>)]) 
 pub fn build_queueing_hint_map_per_profile<'a>(
     profiles: impl IntoIterator<Item = &'a Profile>,
     claims: &super::dra_hints::ResourceClaimCache,
+    listers: &DefaultSelectorListers,
 ) -> QueueingHintMapPerProfile {
     profiles
         .into_iter()
@@ -123,7 +125,12 @@ pub fn build_queueing_hint_map_per_profile<'a>(
                 .framework
                 .enqueue_extension_plugins()
                 .iter()
-                .map(|name| (name.to_string(), events_to_register(name, p, claims)))
+                .map(|name| {
+                    (
+                        name.to_string(),
+                        events_to_register(name, p, claims, listers),
+                    )
+                })
                 .collect();
             (p.scheduler_name.clone(), build_queueing_hint_map(&plugins))
         })
@@ -137,6 +144,7 @@ pub fn events_to_register(
     plugin_name: &str,
     profile: &Profile,
     claims: &super::dra_hints::ResourceClaimCache,
+    listers: &DefaultSelectorListers,
 ) -> Vec<ClusterEventWithHint> {
     use ActionType as A;
     use EventResource as R;
@@ -225,22 +233,32 @@ pub fn events_to_register(
             ),
         ],
         // podtopologyspread/plugin.go:138-156
-        names::POD_TOPOLOGY_SPREAD => vec![
-            ClusterEventWithHint::with_hint(
-                ClusterEvent::new(
-                    R::Pod,
-                    A::ADD | A::UPDATE_POD_LABEL | A::UPDATE_POD_TOLERATION | A::DELETE,
+        names::POD_TOPOLOGY_SPREAD => {
+            use super::topology_spread_hints as pts;
+            let args = Arc::new(profile.pod_topology_spread.clone());
+            let (pod_args, pod_listers) = (Arc::clone(&args), listers.clone());
+            let listers = listers.clone();
+            vec![
+                ClusterEventWithHint::with_hint(
+                    ClusterEvent::new(
+                        R::Pod,
+                        A::ADD | A::UPDATE_POD_LABEL | A::UPDATE_POD_TOLERATION | A::DELETE,
+                    ),
+                    Arc::new(move |pod, old, new| {
+                        pts::is_schedulable_after_pod_change(&pod_args, &pod_listers, pod, old, new)
+                    }),
                 ),
-                Arc::new(super::topology_spread_hints::is_schedulable_after_pod_change),
-            ),
-            ClusterEventWithHint::with_hint(
-                ClusterEvent::new(
-                    R::Node,
-                    A::ADD | A::DELETE | A::UPDATE_NODE_LABEL | A::UPDATE_NODE_TAINT,
+                ClusterEventWithHint::with_hint(
+                    ClusterEvent::new(
+                        R::Node,
+                        A::ADD | A::DELETE | A::UPDATE_NODE_LABEL | A::UPDATE_NODE_TAINT,
+                    ),
+                    Arc::new(move |pod, old, new| {
+                        pts::is_schedulable_after_node_change(&args, &listers, pod, old, new)
+                    }),
                 ),
-                Arc::new(super::topology_spread_hints::is_schedulable_after_node_change),
-            ),
-        ],
+            ]
+        }
         // volumebinding/volume_binding.go:105-141
         names::VOLUME_BINDING => {
             use super::volume_binding_hints as vb;

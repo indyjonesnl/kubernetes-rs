@@ -2656,6 +2656,47 @@ mod tests {
         job
     }
 
+    /// `isIndexFailed` (`indexed_job_utils.go:98`): a failure an `Ignore` rule
+    /// matched does not count against `backoffLimitPerIndex`.
+    #[tokio::test]
+    async fn an_ignored_failure_does_not_fail_its_index() {
+        let storage = Arc::new(MemoryStorage::new());
+        let mut job = per_index_job(&storage, 0).await;
+        job.spec.pod_failure_policy = Some(
+            serde_json::from_value(serde_json::json!({"rules": [
+                {"action": "Ignore",
+                 "onPodConditions": [{"type": "DisruptionTarget", "status": "True"}]}
+            ]}))
+            .unwrap(),
+        );
+        let mut disrupted = failed_pod_with_count("idx-0-failed", 0, 0, 3600);
+        disrupted.status.as_mut().unwrap().conditions = Some(vec![PodCondition {
+            condition_type: "DisruptionTarget".to_string(),
+            status: "True".to_string(),
+            reason: None,
+            message: None,
+            last_probe_time: None,
+            last_transition_time: None,
+            observed_generation: None,
+        }]);
+        storage
+            .create("/registry/pods/default/idx-0-failed", &disrupted)
+            .await
+            .unwrap();
+
+        let controller = JobController::new(storage.clone());
+        controller.reconcile(&mut job).await.unwrap();
+
+        let updated: Job = storage.get("/registry/jobs/default/idx-job").await.unwrap();
+        assert_eq!(updated.status.unwrap().failed_indexes, None);
+        let pods: Vec<Pod> = storage.list("/registry/pods/default/").await.unwrap();
+        assert!(
+            pods.iter()
+                .any(|p| p.metadata.name != "idx-0-failed" && get_pod_index(p) == Some(0)),
+            "index 0 is retried"
+        );
+    }
+
     /// Port of `getPodsWithDelayedDeletionPerIndex`
     /// (`indexed_job_utils.go:323`) and `addIndexFailureCountAnnotation`
     /// (`indexed_job_utils.go:350`): the replacement for an index whose failed

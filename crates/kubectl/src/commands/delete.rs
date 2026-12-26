@@ -769,7 +769,7 @@ pub async fn run_with_prompt(
         let deadline = std::time::Instant::now() + timeout;
         for (path, uid) in &deleted {
             match wait_for_deletion_until(client, path, uid.as_deref(), deadline).await {
-                Ok(()) => {}
+                Ok(_) => {}
                 Err(e)
                     if kubernetes_rs_client::api_status::is_forbidden(&e)
                         || kubernetes_rs_client::api_status::is_method_not_supported(&e) =>
@@ -848,22 +848,22 @@ async fn delete_one(
 /// is gone (NotFound) or its UID differs from the deleted one (it was
 /// replaced); otherwise watch it with `UntilWithSync` until it is deleted.
 /// The error text at `deadline` is `wait.ErrorInterrupted` extended with the
-/// resource.
+/// resource. Returns the object the first GET found, `None` when it was gone.
 pub(crate) async fn wait_for_deletion_until(
     client: &ApiClient,
     api_path: &str,
     uid: Option<&str>,
     deadline: std::time::Instant,
-) -> Result<()> {
+) -> Result<Option<serde_json::Value>> {
     let obj = match client.get::<serde_json::Value>(api_path).await {
-        Err(GetError::NotFound(_)) => return Ok(()),
+        Err(GetError::NotFound(_)) => return Ok(None),
         Err(GetError::Other(e)) => return Err(e),
         Ok(obj) => obj,
     };
     let current = obj.pointer("/metadata/uid").and_then(|u| u.as_str());
     if let (Some(want), Some(got)) = (uid, current) {
         if want != got {
-            return Ok(());
+            return Ok(Some(obj));
         }
     }
 
@@ -899,7 +899,7 @@ pub(crate) async fn wait_for_deletion_until(
     )
     .await;
     match result {
-        Ok(()) => Ok(()),
+        Ok(()) => Ok(Some(obj)),
         Err(UntilError::Interrupted) => Err(timed_out()),
         Err(e) => Err(e.into()),
     }

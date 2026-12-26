@@ -19,11 +19,22 @@ fn manifest(name: &str, extra: &str) -> String {
     format!("apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: {name}\n{extra}")
 }
 
+/// Objects by name, and the list `wait` selects by `metadata.name`.
 fn server() -> (String, Arc<Mutex<Vec<Sent>>>) {
     serve(|_, sent| {
         let path = sent.target.split('?').next().unwrap();
         match path.rsplit('/').next().unwrap() {
-            "configmaps" => ("200 OK", json!({"items": [object("a")]})),
+            "configmaps" => {
+                let name = sent
+                    .target
+                    .split_once("metadata.name%3D")
+                    .map_or("a", |(_, rest)| rest.split('&').next().unwrap());
+                (
+                    "200 OK",
+                    json!({"apiVersion": "v1", "kind": "ConfigMapList",
+                        "metadata": {"resourceVersion": "5"}, "items": [object(name)]}),
+                )
+            }
             name => ("200 OK", object(name)),
         }
     })

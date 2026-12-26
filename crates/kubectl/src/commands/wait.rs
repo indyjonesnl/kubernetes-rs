@@ -1,16 +1,22 @@
+use crate::commands::get::urlencoding;
 use crate::discovery::RestMapper;
 use crate::ops::{build_path, resource_label};
 use crate::printers::custom_columns::relaxed_json_path_expression;
 use crate::printers::jsonpath::JsonPath;
 use crate::resource_builder::{aggregate, build_targets, Selection, Target};
 use anyhow::Result;
+use kubernetes_rs_client::api_status::ApiStatusError;
 use kubernetes_rs_client::http::{ApiClient, GetError};
+use kubernetes_rs_client::reflector::{ApiListWatch, Store};
+use kubernetes_rs_client::watch::WatchEvent;
+use kubernetes_rs_client::watch_until::{
+    until_with_sync, Context as WaitContext, UntilError, WatchItem,
+};
 use serde_json::Value;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-/// Seconds-resolution poll interval. Upstream waits on a field-selected
-/// list+watch (`getObjAndCheckCondition`, `IsDeleted`); we poll GET at the
-/// cadence the `create` branch of `RunWait` itself uses (500ms).
+/// The poll of the `create` branch of `RunWait` (wait.go).
 const POLL_INTERVAL: Duration = Duration::from_millis(500);
 
 /// A parsed `--for` expression (`conditionFuncFor`, wait.go:193).
@@ -268,7 +274,6 @@ pub async fn execute(client: &ApiClient, args: &WaitArgs<'_>) -> Result<()> {
     let cond = parse_for(args.for_condition)?;
     let timeout = parse_duration(args.timeout)?;
     let deadline = Instant::now() + timeout;
-    let overall_deadline = deadline;
     let mut mapper = RestMapper::from_server(client).await?;
     // `LabelSelectorParam` trims and ignores an empty selector (builder.go:494-497).
     let selector = args.selector.map(str::trim).filter(|s| !s.is_empty());
@@ -309,88 +314,37 @@ pub async fn execute(client: &ApiClient, args: &WaitArgs<'_>) -> Result<()> {
         anyhow::bail!("no matching resources found");
     }
 
-    let jp = match &cond {
-        WaitFor::JsonPath { expr, .. } => Some(new_jsonpath_parser(expr)?),
-        _ => None,
-    };
-
-    for t in &targets {
-        let label = resource_label(&t.mapping, &t.name);
-        let timed_out = || {
-            anyhow::anyhow!(
-                "timed out waiting for the condition on {}/{}",
-                t.mapping.plural,
-                t.name
-            )
-        };
-        let mut first = true;
-        // `RunWait` creates ONE `ContextWithOptionalTimeout(o.Timeout)` that
-        // bounds every condition func (the per-object `endTime` in
-        // condition.go/delete.go is always later than it): one overall
-        // deadline for all targets.
-        let deadline = overall_deadline;
-        // The watch in `IsDeleted` (delete.go) is on the object that existed
-        // at the start and ends on its Deleted event; a same-name replacement
-        // is a different UID. Polling emulates that by pinning the first UID.
-        let mut seen_uid: Option<String> = None;
-        let mut last_obj: Option<Value> = None;
-        loop {
-            let got = fetch(client, t).await;
-            if let Ok(o) = &got {
-                last_obj = Some(o.clone());
-            }
-            if matches!(cond, WaitFor::Delete) {
-                if let Ok(o) = &got {
-                    let uid = o.pointer("/metadata/uid").and_then(Value::as_str);
-                    match (&seen_uid, uid) {
-                        (None, Some(u)) => seen_uid = Some(u.to_string()),
-                        (Some(old), Some(u)) if old != u => break,
-                        _ => {}
-                    }
+    // `create` polls the whole finder until every object is there, then
+    // visits (wait.go `RunWait`).
+    if matches!(cond, WaitFor::Create) {
+        for t in &targets {
+            while let Err(e) = fetch(client, t).await {
+                if let GetError::Other(e) = e {
+                    return Err(e);
                 }
-            }
-            match (&cond, got) {
-                (WaitFor::Delete, Err(GetError::NotFound(_))) => break,
-                (WaitFor::Delete, Err(GetError::Other(e))) => return Err(e),
-                (WaitFor::Delete, Ok(_)) => {}
-                (WaitFor::Create, Ok(_)) => break,
-                (WaitFor::Create, Err(GetError::NotFound(_))) => {}
-                (_, Err(GetError::NotFound(status))) => {
-                    // preconditionFunc: the object disappeared. Render the
-                    // server's Status message (#4756) via `map_get_error`.
-                    return Err(crate::ops::map_get_error(GetError::NotFound(status)));
+                if Instant::now() >= deadline {
+                    anyhow::bail!("timed out waiting for the condition");
                 }
-                (_, Err(GetError::Other(e))) => return Err(e),
-                (WaitFor::Condition { name, status }, Ok(o)) => {
-                    if check_named_condition(&o, name, status) {
-                        break;
-                    }
-                }
-                (WaitFor::JsonPath { value, .. }, Ok(o)) => {
-                    let j = jp.as_ref().expect("jsonpath parsed above");
-                    if check_jsonpath(j, &o, value.as_deref())? {
-                        break;
-                    }
-                }
+                tokio::time::sleep(
+                    POLL_INTERVAL.min(deadline.saturating_duration_since(Instant::now())),
+                )
+                .await;
             }
-            if first && timeout.is_zero() {
-                anyhow::bail!("condition not met for {label}");
-            }
-            first = false;
-            if Instant::now() >= deadline {
-                return Err(timed_out());
-            }
-            tokio::time::sleep(
-                POLL_INTERVAL.min(deadline.saturating_duration_since(Instant::now())),
-            )
-            .await;
         }
-        match (&last_obj, args.output.is_empty()) {
-            (Some(o), false) => print!(
+    }
+
+    let mut errs = errs;
+    for t in &targets {
+        // `RunWait` creates ONE `ContextWithOptionalTimeout(o.Timeout)` that
+        // bounds every condition func: one overall deadline for all targets.
+        match wait_for_target(client, t, &cond, timeout, deadline).await {
+            Ok(Some(o)) if !args.output.is_empty() => print!(
                 "{}",
-                super::create_common::print_obj_with_operation(o, args.output, "condition met")?
+                super::create_common::print_obj_with_operation(&o, args.output, "condition met")?
             ),
-            _ => println!("{label} condition met"),
+            Ok(Some(_)) => println!("{} condition met", resource_label(&t.mapping, &t.name)),
+            Ok(None) => {}
+            Err(e) => errs.push(e),
         }
     }
     // `ContinueOnError`.
@@ -400,6 +354,155 @@ pub async fn execute(client: &ApiClient, args: &WaitArgs<'_>) -> Result<()> {
 async fn fetch(client: &ApiClient, t: &Target) -> Result<Value, GetError> {
     let path = build_path(&t.mapping, Some(&t.namespace), Some(&t.name));
     client.get::<Value>(&path).await
+}
+
+/// One visit of `RunWait`: the builder's latest GET (`WithLatest`), then the
+/// condition func. `Ok(None)` prints nothing.
+async fn wait_for_target(
+    client: &ApiClient,
+    t: &Target,
+    cond: &WaitFor,
+    timeout: Duration,
+    deadline: Instant,
+) -> Result<Option<Value>> {
+    let latest = match fetch(client, t).await {
+        Ok(o) => o,
+        // `visitor.IgnoreErrors(apierrors.IsNotFound)` for `delete`.
+        Err(GetError::NotFound(_)) if matches!(cond, WaitFor::Delete) => return Ok(None),
+        Err(e) => return Err(crate::ops::map_get_error(e)),
+    };
+    // `info.ObjectName()` (cli-runtime resource/visitor.go).
+    let object_name = format!("{}/{}", t.mapping.plural, t.name);
+    match cond {
+        // `IsCreated` (create.go).
+        WaitFor::Create => Ok(Some(latest)),
+        // `IsDeleted` (delete.go); `wait` has no UIDMap.
+        WaitFor::Delete if timeout.is_zero() => match fetch(client, t).await {
+            Err(GetError::NotFound(_)) => Ok(Some(latest)),
+            Err(GetError::Other(e)) => Err(e),
+            Ok(_) => anyhow::bail!("condition not met for {object_name}"),
+        },
+        WaitFor::Delete => {
+            let path = build_path(&t.mapping, Some(&t.namespace), Some(&t.name));
+            let found =
+                super::delete::wait_for_deletion_until(client, &path, None, deadline).await?;
+            Ok(Some(found.unwrap_or(latest)))
+        }
+        WaitFor::Condition { name, status } => {
+            let (name, status) = (name.clone(), status.clone());
+            let check = move |o: &Value| Ok(check_named_condition(o, &name, &status));
+            get_obj_and_check(client, t, check, timeout, deadline)
+                .await
+                .map(Some)
+        }
+        WaitFor::JsonPath { expr, value } => {
+            let j = new_jsonpath_parser(expr)?;
+            let value = value.clone();
+            let check = move |o: &Value| check_jsonpath(&j, o, value.as_deref());
+            get_obj_and_check(client, t, check, timeout, deadline)
+                .await
+                .map(Some)
+        }
+    }
+}
+
+/// `getObjAndCheckCondition` (condition.go): list the object by name, then
+/// watch it until `check` holds. A zero timeout GETs and checks once.
+async fn get_obj_and_check(
+    client: &ApiClient,
+    t: &Target,
+    check: impl Fn(&Value) -> Result<bool> + Send + 'static,
+    timeout: Duration,
+    deadline: Instant,
+) -> Result<Value> {
+    let object_name = format!("{}/{}", t.mapping.plural, t.name);
+    if timeout.is_zero() {
+        let o = fetch(client, t).await.map_err(crate::ops::map_get_error)?;
+        if !check(&o)? {
+            anyhow::bail!("condition not met for {object_name}");
+        }
+        return Ok(o);
+    }
+    let timed_out = || anyhow::anyhow!("timed out waiting for the condition on {object_name}");
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        return Err(timed_out());
+    }
+
+    // `fields.OneTermEqualSelector("metadata.name", info.Name)` on list and watch.
+    let lw = ApiListWatch::new(
+        Arc::new(client.shared()),
+        format!(
+            "{}?fieldSelector=metadata.name%3D{}",
+            build_path(&t.mapping, Some(&t.namespace), None),
+            urlencoding::encode(&t.name)
+        ),
+    );
+    // `preconditionFunc`: the object may have gone since the builder's GET.
+    let group_resource = if t.mapping.group.is_empty() {
+        t.mapping.plural.clone()
+    } else {
+        format!("{}.{}", t.mapping.plural, t.mapping.group)
+    };
+    let gone = crate::ops::map_get_error(GetError::NotFound(ApiStatusError {
+        code: 404,
+        reason: "NotFound".to_string(),
+        message: format!(
+            "Error from server (NotFound): {group_resource} \"{}\" not found",
+            t.name
+        ),
+        retry_after_seconds: None,
+        causes: Vec::new(),
+        cause_messages: Vec::new(),
+        cause_fields: None,
+    }));
+    let wanted = t.name.clone();
+    let precondition = Box::new(move |store: &Store<Value>| {
+        if store.get_arc(&wanted).is_none() {
+            return Err(gone);
+        }
+        Ok(false)
+    });
+    let met = Arc::new(Mutex::new(None));
+    let found = Arc::clone(&met);
+    // `isConditionMet`: a Deleted event keeps waiting.
+    let condition = Box::new(move |item: &WatchItem<Value>| match item {
+        Ok(WatchEvent::Added(o) | WatchEvent::Modified(o)) => {
+            let ok = check(o)?;
+            if ok {
+                *found.lock().unwrap() = Some(o.clone());
+            }
+            Ok(ok)
+        }
+        _ => Ok(false),
+    });
+    let (_, result) = until_with_sync(
+        WaitContext::background().with_timeout(remaining),
+        Arc::new(lw),
+        // One namespace and one name are listed, so the name is the key.
+        |o: &Value| crate::ops::value_name(o).unwrap_or_default(),
+        Some(precondition),
+        vec![condition],
+    )
+    .await;
+    match result {
+        Ok(()) => {}
+        Err(UntilError::Interrupted) => return Err(timed_out()),
+        Err(UntilError::Condition(e)) => return Err(e),
+        Err(e) => return Err(e.into()),
+    }
+    let mut o = met.lock().unwrap().take().unwrap_or_default();
+    // The dynamic client's list items carry their type; the server omits it.
+    if let Some(map) = o.as_object_mut() {
+        let api_version = if t.mapping.group.is_empty() {
+            t.mapping.version.clone()
+        } else {
+            format!("{}/{}", t.mapping.group, t.mapping.version)
+        };
+        map.entry("apiVersion").or_insert(api_version.into());
+        map.entry("kind").or_insert(t.mapping.kind.clone().into());
+    }
+    Ok(o)
 }
 
 pub fn parse_resource_type(resource_type: &str) -> Result<(&str, &str)> {

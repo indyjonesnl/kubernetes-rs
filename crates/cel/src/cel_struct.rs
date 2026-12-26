@@ -211,6 +211,7 @@ fn base_env() -> Env {
     crate::cel_string_format::register(&mut env);
     crate::cel_net::register(&mut env);
     crate::cel_two_var::register(&mut env);
+    crate::cel_conversions::register(&mut env);
     env
 }
 
@@ -896,6 +897,7 @@ fn rewrite(
             if c.func_name == "format" && c.target.is_some() && c.args.len() == 1 {
                 c.func_name = crate::cel_string_format::STRING_FORMAT_FN.to_string();
             }
+            crate::cel_conversions::guard_argument(c);
             if let Some(t) = c.target.as_mut() {
                 rewrite(t, None, types)?;
             }

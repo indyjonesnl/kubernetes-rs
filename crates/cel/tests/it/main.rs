@@ -1,6 +1,7 @@
 //! Single integration-test binary for this crate (one link step instead of one per file; see
 //! `kubernetes-rs-common`'s `tests/it/main.rs`). Add a test as `tests/it/<name>.rs` plus a `mod <name>;` line.
 mod cel_checker_shadow;
+mod cel_conversions;
 mod cel_crd_cost;
 mod cel_crd_cost_goldens;
 mod cel_ext_runtime;

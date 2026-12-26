@@ -16,10 +16,11 @@ static DISABLED: LazyLock<RwLock<BTreeSet<String>>> = LazyLock::new(Default::def
 /// the version that deprecated them: 1.27 (endpoints/metrics/metrics.go:116-122),
 /// 1.30 and 1.31 (util/flowcontrol/metrics/metrics.go:234-274). The STABLE
 /// `apiserver_storage_objects`, deprecated in 1.34, stays until 1.37.
-const HIDDEN_DEPRECATED: [&str; 3] = [
+const HIDDEN_DEPRECATED: [&str; 4] = [
     "apiserver_flowcontrol_request_concurrency_in_use",
     "apiserver_flowcontrol_request_concurrency_limit",
     "apiserver_request_slo_duration_seconds",
+    "apiserver_storage_db_total_size_in_bytes",
 ];
 
 /// `showHidden` (registry.go:40), set by `SetShowHidden`.
@@ -145,6 +146,7 @@ mod tests {
         let families = [
             counter_family("apiserver_flowcontrol_request_concurrency_limit"),
             counter_family("apiserver_storage_objects"),
+            counter_family("apiserver_storage_db_total_size_in_bytes"),
         ];
         let names = || {
             enabled_families(&families)
@@ -158,7 +160,7 @@ mod tests {
             ..Default::default()
         }
         .apply();
-        assert_eq!(names().len(), 2);
+        assert_eq!(names().len(), 3);
     }
 
     /// `validateShowHiddenMetricsVersion`: only the previous minor.

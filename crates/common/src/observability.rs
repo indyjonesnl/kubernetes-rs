@@ -413,7 +413,17 @@ impl MetricsRegistry {
 
     /// This registry and the process-global one, as one `legacyregistry`.
     pub fn families(&self) -> Vec<prometheus::proto::MetricFamily> {
+        self.families_with(Vec::new())
+    }
+
+    /// [`Self::families`] plus the ones a custom collector built for this
+    /// scrape alone (`StableCollector`, component-base/metrics/collector.go).
+    fn families_with(
+        &self,
+        collected: Vec<prometheus::proto::MetricFamily>,
+    ) -> Vec<prometheus::proto::MetricFamily> {
         let mut metric_families = self.registry.gather();
+        metric_families.extend(collected);
         // `prometheus::default_registry()` is this port's `legacyregistry`
         // (k8s.io/component-base/metrics/legacyregistry): the process-global
         // registry components such as the kubelet's volume manager register
@@ -425,11 +435,16 @@ impl MetricsRegistry {
 
     /// Get metrics in Prometheus text format
     pub fn gather(&self) -> String {
+        self.gather_with(Vec::new())
+    }
+
+    /// [`Self::gather`] with this scrape's own families.
+    pub fn gather_with(&self, collected: Vec<prometheus::proto::MetricFamily>) -> String {
         use prometheus::Encoder;
         let encoder = prometheus::TextEncoder::new();
         let mut buffer = Vec::new();
         // `--disabled-metrics` applies to every registry.
-        let families = self.families();
+        let families = self.families_with(collected);
         let families = crate::metrics_options::enabled_families(&families);
         encoder.encode(&families, &mut buffer).unwrap();
         String::from_utf8(buffer).unwrap()

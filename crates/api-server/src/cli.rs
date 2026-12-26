@@ -101,6 +101,17 @@ pub struct Args {
     )]
     pub etcd_count_metric_poll_period: i64,
 
+    /// `--etcd-db-metric-poll-interval` (server/options/etcd.go:199): how
+    /// often the database size of each etcd endpoint is polled; `0` disables
+    /// the poll.
+    #[arg(
+        long,
+        default_value = "30s",
+        allow_hyphen_values = true,
+        value_parser = kubernetes_rs_common::go_duration::parse_go_duration
+    )]
+    pub etcd_db_metric_poll_interval: i64,
+
     /// `--etcd-healthcheck-timeout` (server/options/etcd.go:202): the timeout
     /// of the `etcd` check on `/healthz` and `/livez`; `0` keeps the 2s default.
     #[arg(
@@ -1304,6 +1315,12 @@ pub async fn run_cli() -> Result<()> {
         ),
         stop_rx,
     ));
+
+    // `startDBSizeMonitorPerEndpoint` (factory/etcd3.go:441).
+    kubernetes_rs_storage::db_size_monitor::start_db_size_monitors(
+        &storage,
+        args.etcd_db_metric_poll_interval,
+    );
 
     // Create shared state with CA certificate and Prometheus client
     // `generic.Plugin.ValidateInitialization` starts the MutatingAdmissionPolicy

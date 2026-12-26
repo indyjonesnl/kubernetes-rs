@@ -130,4 +130,6 @@ async-trait.workspace = true
 protox-parse = "0.7"
 prost-types = "0.13"
 serial_test = { workspace = true }
+# A live etcd for the `/metrics` scrape of its database size.
+testcontainers = "0.28"
 rcgen.workspace = true

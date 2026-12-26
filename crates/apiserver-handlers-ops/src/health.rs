@@ -408,7 +408,10 @@ async fn check_storage(
 
 /// Metrics endpoint - returns Prometheus metrics
 pub async fn metrics(State(state): State<Arc<ApiServerState>>) -> String {
-    state.metrics.gather()
+    // `apiserver_storage_size_bytes` is collected at scrape time.
+    let collected =
+        kubernetes_rs_storage::db_size_monitor::collect_storage_size(&state.storage).await;
+    state.metrics.gather_with(collected)
 }
 
 /// `DELETE /metrics` (only routed with `--profiling`): upstream

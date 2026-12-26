@@ -402,8 +402,6 @@ pub struct IptablesManager {
     /// `lockfilePath14x` / `lockfilePath16x`, taken around a restore that has
     /// no `--wait`.
     lock_paths: (String, String),
-    /// Track per-endpoint chains (KUBE-SEP-*) so we can clean them up on flush
-    sep_chains: std::sync::Mutex<Vec<String>>,
     /// `proxier.largeClusterMode` (iptables/proxier.go:188-191).
     large_cluster_mode: AtomicBool,
     /// `proxier.syncPeriod` (`--iptables-sync-period`).
@@ -641,7 +639,6 @@ impl IptablesManager {
                     .display()
                     .to_string(),
             ),
-            sep_chains: std::sync::Mutex::new(Vec::new()),
             large_cluster_mode: AtomicBool::new(false),
             sync_period: DEFAULT_SYNC_PERIOD,
             last_cleanup: std::sync::Mutex::new(None),
@@ -730,7 +727,6 @@ impl IptablesManager {
                 crate::iptables_wait::LOCKFILE_PATH_14X.to_string(),
                 crate::iptables_wait::LOCKFILE_PATH_16X.to_string(),
             ),
-            sep_chains: std::sync::Mutex::new(Vec::new()),
             large_cluster_mode: AtomicBool::new(false),
             sync_period: DEFAULT_SYNC_PERIOD,
             last_cleanup: std::sync::Mutex::new(None),
@@ -1064,535 +1060,6 @@ impl IptablesManager {
         }
 
         debug!("Added jump rule from {} to {}", from_chain, to_chain);
-        Ok(())
-    }
-
-    /// Flush all rules in our custom chains and clean up per-endpoint chains
-    pub fn flush_rules(&self) -> Result<()> {
-        debug!("Flushing kube-proxy iptables rules");
-
-        self.flush_chain("nat", &self.services_chain)?;
-        self.flush_chain("nat", &self.nodeports_chain)?;
-        // KUBE-FORWARD must be flushed too — without this, cleanup()'s
-        // the chain deletion in cleanup() fails because the chain
-        // still has rules.
-        self.flush_chain("filter", "KUBE-FORWARD")?;
-        self.flush_chain("filter", &self.services_chain)?;
-        self.flush_chain("filter", &self.external_services_chain())?;
-        self.flush_chain("filter", &self.nodeports_chain)?;
-        self.flush_chain("filter", &self.firewall_chain())?;
-
-        // Clean up all per-endpoint (SEP) chains from previous sync.
-        // These must be flushed and deleted, otherwise on resync:
-        // - iptables -N fails (chain already exists)
-        // - iptables -A appends duplicate rules to the existing chain
-        // This causes stale/duplicate DNAT rules that break routing.
-        let chains = {
-            let mut guard = self.sep_chains.lock().unwrap();
-            std::mem::take(&mut *guard)
-        };
-        for chain in &chains {
-            let _ = iptables_command(&self.iptables_cmd)
-                .args(["-t", "nat", "-F", chain.as_str()])
-                .output();
-            let _ = iptables_command(&self.iptables_cmd)
-                .args(["-t", "nat", "-X", chain.as_str()])
-                .output();
-            debug!("Cleaned up SEP chain {}", chain);
-        }
-
-        // Also clean up any leftover KUBE-SEP / KUBE-NP-SEP chains that might
-        // exist from a previous run (e.g., after a crash or restart).
-        if let Ok(output) = iptables_command(&self.iptables_cmd)
-            .args(["-t", "nat", "-L", "-n"])
-            .output()
-        {
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            for line in stdout.lines() {
-                if let Some(rest) = line
-                    .strip_prefix("Chain KUBE-SEP-")
-                    .or_else(|| line.strip_prefix("Chain KUBE-NP-SEP-"))
-                {
-                    // Extract chain name: "Chain KUBE-SEP-xxx (N references)"
-                    let full_line = if line.starts_with("Chain KUBE-NP-SEP-") {
-                        format!(
-                            "KUBE-NP-SEP-{}",
-                            rest.split_whitespace().next().unwrap_or("")
-                        )
-                    } else {
-                        format!("KUBE-SEP-{}", rest.split_whitespace().next().unwrap_or(""))
-                    };
-                    let _ = iptables_command(&self.iptables_cmd)
-                        .args(["-t", "nat", "-F", full_line.as_str()])
-                        .output();
-                    let _ = iptables_command(&self.iptables_cmd)
-                        .args(["-t", "nat", "-X", full_line.as_str()])
-                        .output();
-                    debug!("Cleaned up leftover chain {}", full_line);
-                }
-            }
-        }
-
-        // KUBE-SVC-/KUBE-EXT- chains are not tracked; none is active on flush.
-        self.delete_stale_service_chains("");
-
-        Ok(())
-    }
-
-    /// Flush all rules in a specific chain
-    fn flush_chain(&self, table: &str, chain: &str) -> Result<()> {
-        // Waits for the xtables lock rather than failing under
-        // contention (see apply_nat_rules_atomic). This runs on the fallback
-        // rebuild path, so a lock failure here would widen the no-rules gap.
-        let output = iptables_command(&self.iptables_cmd)
-            .args(["-t", table, "-F", chain])
-            .output()
-            .context(format!("Failed to flush chain {}", chain))?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            warn!("Failed to flush chain {}: {}", chain, stderr);
-        } else {
-            debug!("Flushed chain {}", chain);
-        }
-
-        Ok(())
-    }
-
-    /// Run an iptables command with error logging instead of silently discarding errors
-    fn run_iptables_logged(&self, args: &[&str], description: &str) -> bool {
-        match iptables_command(&self.iptables_cmd).args(args).output() {
-            Ok(output) if output.status.success() => {
-                debug!("iptables {}: success", description);
-                true
-            }
-            Ok(output) => {
-                let stderr = String::from_utf8_lossy(&output.stderr);
-                // "Chain already exists" is expected for -N on existing chains
-                if !stderr.contains("Chain already exists") {
-                    warn!("iptables {} failed: {}", description, stderr.trim());
-                }
-                false
-            }
-            Err(e) => {
-                error!("Failed to execute iptables for {}: {}", description, e);
-                false
-            }
-        }
-    }
-
-    /// Track a SEP chain name so it can be cleaned up during flush
-    fn track_sep_chain(&self, chain: &str) {
-        let mut guard = self.sep_chains.lock().unwrap();
-        guard.push(chain.to_string());
-    }
-
-    /// Add rules for a ClusterIP service.
-    ///
-    /// Session affinity implementation:
-    /// - When `recent_available` is true, uses xt_recent module to track client IPs.
-    ///   Each endpoint gets a per-endpoint chain (KUBE-SEP-*) with two separate rules:
-    ///     1. `recent --set` to mark the source IP (always matches, does NOT terminate)
-    ///     2. `DNAT` to redirect traffic (terminates)
-    ///        The main chain has recent-check rules first (sticky routing), then
-    ///        probability-based fallback rules for new connections.
-    /// - When `recent_available` is false, falls back to direct DNAT rules without
-    ///   session affinity (service is still reachable, just not sticky).
-    ///
-    /// Probability calculation uses the Kubernetes approach: rule i has probability
-    /// 1/(N-i) so each endpoint gets an equal share of traffic.
-    pub fn add_clusterip_rules(
-        &self,
-        service_ip: &str,
-        port: u16,
-        endpoints: &[(String, u16)],
-        protocol: &str,
-        session_affinity: bool,
-        affinity_timeout: i32,
-    ) -> Result<()> {
-        if endpoints.is_empty() {
-            debug!(
-                "No endpoints for service {}:{}, skipping rules",
-                service_ip, port
-            );
-            return Ok(());
-        }
-
-        debug!(
-            "Adding ClusterIP rules for {}:{} ({}) with {} endpoints (affinity={})",
-            service_ip,
-            port,
-            protocol,
-            endpoints.len(),
-            session_affinity
-        );
-
-        let proto = protocol.to_lowercase();
-        let n = endpoints.len();
-
-        if session_affinity && self.recent_available {
-            // Session affinity with xt_recent module available.
-            // Combine recent --set with DNAT in a single rule (K8s pattern) so
-            // --set only fires when the rule actually matches (correct protocol
-            // and port) rather than every packet that traverses the chain.
-            // K8s ref: pkg/proxy/iptables/proxier.go writeServiceToEndpointRules.
-            let timeout_str = affinity_timeout.to_string();
-            for (idx, (endpoint_ip, endpoint_port)) in endpoints.iter().enumerate() {
-                let sep_chain =
-                    format!("KUBE-SEP-{}-{}-{}", service_ip.replace('.', ""), port, idx);
-                let recent_name =
-                    format!("AFFINITY-{}-{}-{}", service_ip.replace('.', ""), port, idx);
-                let dnat_target = format!("{}:{}", endpoint_ip, endpoint_port);
-
-                // Create the per-endpoint chain
-                self.run_iptables_logged(
-                    &["-t", "nat", "-N", &sep_chain],
-                    &format!("create SEP chain {}", sep_chain),
-                );
-                self.track_sep_chain(&sep_chain);
-
-                // Single SEP rule: recent --set + DNAT in one shot.
-                self.run_iptables_logged(
-                    &[
-                        "-t",
-                        "nat",
-                        "-A",
-                        &sep_chain,
-                        "-p",
-                        &proto,
-                        "-m",
-                        "recent",
-                        "--name",
-                        &recent_name,
-                        "--set",
-                        "-j",
-                        "DNAT",
-                        "--to-destination",
-                        &dnat_target,
-                    ],
-                    &format!("SEP {} recent-set + DNAT -> {}", sep_chain, dnat_target),
-                );
-
-                // In the main services chain: check if source was recently seen
-                // for this endpoint -> jump to its SEP chain (sticky routing)
-                let port_str = port.to_string();
-                self.run_iptables_logged(
-                    &[
-                        "-t",
-                        "nat",
-                        "-A",
-                        &self.services_chain,
-                        "-d",
-                        service_ip,
-                        "-p",
-                        &proto,
-                        "--dport",
-                        &port_str,
-                        "-m",
-                        "recent",
-                        "--name",
-                        &recent_name,
-                        "--rcheck",
-                        "--seconds",
-                        &timeout_str,
-                        "--reap",
-                        "-j",
-                        &sep_chain,
-                    ],
-                    &format!("affinity recent check for {}", sep_chain),
-                );
-            }
-
-            // Add probability-based fallback rules for new connections
-            // (sources not yet tracked by recent module)
-            let port_str = port.to_string();
-            for (idx, _) in endpoints.iter().enumerate() {
-                let is_last = idx == n - 1;
-                let sep_chain =
-                    format!("KUBE-SEP-{}-{}-{}", service_ip.replace('.', ""), port, idx);
-                let mut args = vec![
-                    "-t",
-                    "nat",
-                    "-A",
-                    &self.services_chain,
-                    "-d",
-                    service_ip,
-                    "-p",
-                    &proto,
-                    "--dport",
-                    &port_str,
-                ];
-                let prob_str;
-                if !is_last {
-                    // Kubernetes probability: 1/(N-idx) for uniform distribution
-                    let prob = 1.0 / (n - idx) as f64;
-                    prob_str = format!("{:.10}", prob);
-                    args.extend_from_slice(&[
-                        "-m",
-                        "statistic",
-                        "--mode",
-                        "random",
-                        "--probability",
-                        &prob_str,
-                    ]);
-                }
-                args.extend_from_slice(&["-j", &sep_chain]);
-                self.run_iptables_logged(
-                    &args,
-                    &format!("affinity probability fallback for {}", sep_chain),
-                );
-            }
-        } else {
-            // No session affinity, or single endpoint, or recent module unavailable.
-            // Use direct DNAT rules with proper probability distribution.
-            let port_str = port.to_string();
-            for (idx, (endpoint_ip, endpoint_port)) in endpoints.iter().enumerate() {
-                let is_last = idx == n - 1;
-                let dnat_target = format!("{}:{}", endpoint_ip, endpoint_port);
-
-                let mut args = vec![
-                    "-t",
-                    "nat",
-                    "-A",
-                    &self.services_chain,
-                    "-d",
-                    service_ip,
-                    "-p",
-                    &proto,
-                    "--dport",
-                    &port_str,
-                ];
-                let prob_str;
-                if !is_last {
-                    // Kubernetes probability: 1/(N-idx)
-                    let prob = 1.0 / (n - idx) as f64;
-                    prob_str = format!("{:.10}", prob);
-                    args.extend_from_slice(&[
-                        "-m",
-                        "statistic",
-                        "--mode",
-                        "random",
-                        "--probability",
-                        &prob_str,
-                    ]);
-                }
-                let comment = format!("kubernetes-rs service {}:{}", service_ip, port);
-                args.extend_from_slice(&[
-                    "-j",
-                    "DNAT",
-                    "--to-destination",
-                    &dnat_target,
-                    "-m",
-                    "comment",
-                    "--comment",
-                    &comment,
-                ]);
-                let output = iptables_command(&self.iptables_cmd)
-                    .args(&args)
-                    .output()
-                    .context("Failed to add iptables DNAT rule")?;
-                if !output.status.success() {
-                    let stderr = String::from_utf8_lossy(&output.stderr);
-                    error!("Failed to add DNAT rule for {}: {}", endpoint_ip, stderr);
-                } else {
-                    debug!("Added DNAT rule: {} -> {}", service_ip, dnat_target);
-                }
-            }
-        }
-
-        Ok(())
-    }
-
-    /// Add rules for a NodePort service.
-    ///
-    /// Supports session affinity using the same xt_recent approach as ClusterIP rules.
-    /// Each endpoint gets a per-endpoint chain (KUBE-NP-SEP-*) with recent-set + DNAT.
-    pub fn add_nodeport_rules(
-        &self,
-        node_port: u16,
-        endpoints: &[(String, u16)],
-        protocol: &str,
-        session_affinity: bool,
-        affinity_timeout: i32,
-    ) -> Result<()> {
-        if endpoints.is_empty() {
-            debug!("No endpoints for NodePort {}, skipping rules", node_port);
-            return Ok(());
-        }
-
-        debug!(
-            "Adding NodePort rules for port {} ({}) with {} endpoints (affinity={})",
-            node_port,
-            protocol,
-            endpoints.len(),
-            session_affinity
-        );
-
-        let proto = protocol.to_lowercase();
-        let n = endpoints.len();
-
-        if session_affinity && self.recent_available {
-            // Session affinity for NodePort with xt_recent module.
-            // Combine --set + DNAT so --set only fires for matching packets.
-            let timeout_str = affinity_timeout.to_string();
-            for (idx, (endpoint_ip, endpoint_port)) in endpoints.iter().enumerate() {
-                let sep_chain = format!("KUBE-NP-SEP-{}-{}", node_port, idx);
-                let recent_name = format!("NP-AFFINITY-{}-{}", node_port, idx);
-                let dnat_target = format!("{}:{}", endpoint_ip, endpoint_port);
-
-                // Create per-endpoint chain
-                self.run_iptables_logged(
-                    &["-t", "nat", "-N", &sep_chain],
-                    &format!("create NP SEP chain {}", sep_chain),
-                );
-                self.track_sep_chain(&sep_chain);
-
-                // Single rule: recent --set + DNAT
-                self.run_iptables_logged(
-                    &[
-                        "-t",
-                        "nat",
-                        "-A",
-                        &sep_chain,
-                        "-p",
-                        &proto,
-                        "-m",
-                        "recent",
-                        "--name",
-                        &recent_name,
-                        "--set",
-                        "-j",
-                        "DNAT",
-                        "--to-destination",
-                        &dnat_target,
-                    ],
-                    &format!("NP SEP {} recent-set + DNAT -> {}", sep_chain, dnat_target),
-                );
-
-                // Recent check in main nodeports chain
-                let node_port_str = node_port.to_string();
-                self.run_iptables_logged(
-                    &[
-                        "-t",
-                        "nat",
-                        "-A",
-                        &self.nodeports_chain,
-                        "-p",
-                        &proto,
-                        "--dport",
-                        &node_port_str,
-                        "-m",
-                        "recent",
-                        "--name",
-                        &recent_name,
-                        "--rcheck",
-                        "--seconds",
-                        &timeout_str,
-                        "--reap",
-                        "-j",
-                        &sep_chain,
-                    ],
-                    &format!("NP affinity recent check for {}", sep_chain),
-                );
-            }
-
-            // Probability-based fallback for new connections
-            let node_port_str = node_port.to_string();
-            for (idx, _) in endpoints.iter().enumerate() {
-                let is_last = idx == n - 1;
-                let sep_chain = format!("KUBE-NP-SEP-{}-{}", node_port, idx);
-                let mut args = vec![
-                    "-t",
-                    "nat",
-                    "-A",
-                    &self.nodeports_chain,
-                    "-p",
-                    &proto,
-                    "--dport",
-                    &node_port_str,
-                ];
-                let prob_str;
-                if !is_last {
-                    let prob = 1.0 / (n - idx) as f64;
-                    prob_str = format!("{:.10}", prob);
-                    args.extend_from_slice(&[
-                        "-m",
-                        "statistic",
-                        "--mode",
-                        "random",
-                        "--probability",
-                        &prob_str,
-                    ]);
-                }
-                args.extend_from_slice(&["-j", &sep_chain]);
-                self.run_iptables_logged(
-                    &args,
-                    &format!("NP affinity probability fallback for {}", sep_chain),
-                );
-            }
-        } else {
-            // No session affinity or single endpoint — direct DNAT rules
-            for (idx, (endpoint_ip, endpoint_port)) in endpoints.iter().enumerate() {
-                let is_last = idx == n - 1;
-
-                let node_port_str = node_port.to_string();
-                let mut args = vec![
-                    "-t",
-                    "nat",
-                    "-A",
-                    &self.nodeports_chain,
-                    "-p",
-                    &proto,
-                    "--dport",
-                    &node_port_str,
-                ];
-
-                // Kubernetes probability: 1/(N-idx)
-                let prob_str;
-                if !is_last {
-                    let prob = 1.0 / (n - idx) as f64;
-                    prob_str = format!("{:.10}", prob);
-                    args.extend_from_slice(&[
-                        "-m",
-                        "statistic",
-                        "--mode",
-                        "random",
-                        "--probability",
-                        &prob_str,
-                    ]);
-                }
-
-                // Add DNAT to endpoint
-                let dnat_target = format!("{}:{}", endpoint_ip, endpoint_port);
-                let comment = format!("kubernetes-rs nodeport {}", node_port);
-                args.extend_from_slice(&[
-                    "-j",
-                    "DNAT",
-                    "--to-destination",
-                    &dnat_target,
-                    "-m",
-                    "comment",
-                    "--comment",
-                    &comment,
-                ]);
-
-                let output = iptables_command(&self.iptables_cmd)
-                    .args(&args)
-                    .output()
-                    .context("Failed to add iptables DNAT rule for NodePort")?;
-
-                if !output.status.success() {
-                    let stderr = String::from_utf8_lossy(&output.stderr);
-                    error!(
-                        "Failed to add NodePort DNAT rule for {}: {}",
-                        endpoint_ip, stderr
-                    );
-                } else {
-                    debug!("Added NodePort DNAT rule: {} -> {}", node_port, dnat_target);
-                }
-            }
-        }
-
         Ok(())
     }
 
@@ -2103,12 +1570,6 @@ impl IptablesManager {
         KUBE_EXTERNAL_SERVICES_CHAIN.to_string()
     }
 
-    /// Atomically apply the `filter` rules of [`Self::build_filter_rules`]
-    /// with `iptables-restore --noflush` (`RestoreAll`, proxier.go:1495).
-    pub fn apply_filter_rules_atomic(&self, rules: &str) -> Result<()> {
-        self.restore_noflush(rules)
-    }
-
     /// The `KUBE-FORWARD` rules of `syncProxyRules` (proxier.go:1429-1469).
     fn forward_chain_rules(&self) -> String {
         let mut rules = String::new();
@@ -2226,19 +1687,6 @@ impl IptablesManager {
         }
     }
 
-    /// `RestoreAll` of the `filter` and `nat` tables in ONE `iptables-restore`
-    /// (pkg/proxy/iptables/proxier.go:1478-1505): the filter table first, then
-    /// nat, in a single input. Two separate restores let a nat success followed
-    /// by a filter failure leave a new `KUBE-FW-*` chain without its
-    /// `KUBE-PROXY-FIREWALL` DROP rule, i.e. a `loadBalancerSourceRanges`
-    /// policy that admits traffic it should reject. Each table is still
-    /// committed on its own by iptables-restore, so as upstream this narrows
-    /// the window rather than making the two tables atomic together.
-    pub fn apply_all_rules_atomic(&self, nat_rules: &str, filter_rules: &str) -> Result<()> {
-        self.apply_restore_input(nat_rules, filter_rules, "")
-    }
-
-    /// [`Self::apply_all_rules_atomic`] for a partial sync:
     /// `skipped_nat_chains` are not restored but stay active
     /// (`activeNATChains`, proxier.go:1360-1376).
     pub(crate) fn apply_restore_input(
@@ -2252,49 +1700,22 @@ impl IptablesManager {
             nat_rules.len(),
             filter_rules.len()
         );
-        let old_sep_chains = {
-            let mut guard = self.sep_chains.lock().unwrap();
-            std::mem::take(&mut *guard)
-        };
-        if let Err(e) = self.restore_noflush(&combine_restore_input(filter_rules, nat_rules)) {
-            // The old chains are still referenced by the live rules: keep
-            // them for the next successful restore.
-            self.sep_chains.lock().unwrap().extend(old_sep_chains);
-            return Err(e);
-        }
+        self.restore_noflush(&combine_restore_input(filter_rules, nat_rules))?;
         if skipped_nat_chains.is_empty() {
-            self.cleanup_after_nat_restore(&old_sep_chains, nat_rules);
+            self.cleanup_after_nat_restore(nat_rules);
         } else {
             let active = [nat_rules, skipped_nat_chains].concat();
-            self.cleanup_after_nat_restore(&old_sep_chains, &active);
+            self.cleanup_after_nat_restore(&active);
         }
         Ok(())
     }
 
-    /// Delete the SEP and service chains the just-restored nat rules no longer
-    /// reference (they are unreferenced only after a successful restore).
-    fn cleanup_after_nat_restore(&self, old_sep_chains: &[String], nat_rules: &str) {
-        if !self.stale_chain_cleanup_due() {
-            // Still unreferenced next time: keep them for that cleanup.
-            self.sep_chains
-                .lock()
-                .unwrap()
-                .extend_from_slice(old_sep_chains);
-            return;
+    /// Delete the service chains the just-restored nat rules no longer
+    /// declare (they are unreferenced only after a successful restore).
+    fn cleanup_after_nat_restore(&self, nat_rules: &str) {
+        if self.stale_chain_cleanup_due() {
+            self.delete_stale_service_chains(nat_rules);
         }
-        for chain in old_sep_chains {
-            // Endpoint chain names are stable, so a tracked chain may be live.
-            if nat_rules.contains(&format!(":{chain} ")) {
-                continue;
-            }
-            let _ = iptables_command(&self.iptables_cmd)
-                .args(["-t", "nat", "-F", chain.as_str()])
-                .output();
-            let _ = iptables_command(&self.iptables_cmd)
-                .args(["-t", "nat", "-X", chain.as_str()])
-                .output();
-        }
-        self.delete_stale_service_chains(nat_rules);
     }
 
     /// "Delete chains no longer in use" (iptables/proxier.go:1360-1364):
@@ -2307,35 +1728,6 @@ impl IptablesManager {
                 .lock()
                 .unwrap()
                 .is_none_or(|at| at.elapsed() > self.sync_period)
-    }
-
-    /// Atomically apply NAT rules using iptables-restore --noflush.
-    /// This replaces our chain rules without any gap.
-    pub fn apply_nat_rules_atomic(&self, rules: &str) -> Result<()> {
-        debug!(
-            "Applying {} bytes of NAT rules via iptables-restore",
-            rules.len()
-        );
-
-        // DO NOT flush chains before iptables-restore.
-        // iptables-restore --noflush with ":CHAIN - [0:0]" atomically
-        // resets chain counters and replaces rules within the restore
-        // transaction. Manual flush + restore creates a gap where
-        // no rules exist (the original kube-proxy bug).
-        //
-        // Clean up old SEP chains AFTER restore (they're no longer referenced).
-        let old_sep_chains = {
-            let mut guard = self.sep_chains.lock().unwrap();
-            std::mem::take(&mut *guard)
-        };
-
-        self.restore_noflush(rules)?;
-
-        // Clean up old SEP chains AFTER successful restore.
-        // These chains are no longer referenced by the new rules.
-        self.cleanup_after_nat_restore(&old_sep_chains, rules);
-
-        Ok(())
     }
 }
 
@@ -3220,128 +2612,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    #[test]
-    fn test_probability_calculation_uniform() {
-        // Verify that the Kubernetes probability formula 1/(N-idx) produces
-        // uniform distribution across all endpoints
-        let n = 4;
-        let mut remaining = 1.0_f64;
-        let mut shares = Vec::new();
-        for idx in 0..n {
-            let is_last = idx == n - 1;
-            if is_last {
-                shares.push(remaining);
-            } else {
-                let prob = 1.0 / (n - idx) as f64;
-                let share = remaining * prob;
-                shares.push(share);
-                remaining -= share;
-            }
-        }
-        // Each endpoint should get ~0.25 (1/4)
-        for share in &shares {
-            assert!(
-                (*share - 0.25).abs() < 1e-10,
-                "Expected ~0.25, got {}",
-                share
-            );
-        }
-    }
-
-    #[test]
-    fn test_probability_calculation_two_endpoints() {
-        let n = 2;
-        let mut remaining = 1.0_f64;
-        let mut shares = Vec::new();
-        for idx in 0..n {
-            let is_last = idx == n - 1;
-            if is_last {
-                shares.push(remaining);
-            } else {
-                let prob = 1.0 / (n - idx) as f64;
-                let share = remaining * prob;
-                shares.push(share);
-                remaining -= share;
-            }
-        }
-        assert!((shares[0] - 0.5).abs() < 1e-10);
-        assert!((shares[1] - 0.5).abs() < 1e-10);
-    }
-
-    #[test]
-    fn test_probability_calculation_three_endpoints() {
-        let n = 3;
-        let mut remaining = 1.0_f64;
-        let mut shares = Vec::new();
-        for idx in 0..n {
-            let is_last = idx == n - 1;
-            if is_last {
-                shares.push(remaining);
-            } else {
-                let prob = 1.0 / (n - idx) as f64;
-                let share = remaining * prob;
-                shares.push(share);
-                remaining -= share;
-            }
-        }
-        let expected = 1.0 / 3.0;
-        for (i, share) in shares.iter().enumerate() {
-            assert!(
-                (*share - expected).abs() < 1e-10,
-                "Endpoint {}: expected ~{}, got {}",
-                i,
-                expected,
-                share
-            );
-        }
-    }
-
-    #[test]
-    fn test_probability_single_endpoint() {
-        // With a single endpoint, no probability module is needed (is_last=true immediately)
-        let n = 1;
-        let idx = 0;
-        let is_last = idx == n - 1;
-        assert!(is_last, "Single endpoint should be the last");
-    }
-
-    #[test]
-    fn test_sep_chain_tracking() {
-        // Verify that SEP chains are tracked and can be retrieved
-        let chains: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
-        {
-            let mut guard = chains.lock().unwrap();
-            guard.push("KUBE-SEP-10960001-80-0".to_string());
-            guard.push("KUBE-SEP-10960001-80-1".to_string());
-        }
-        let taken = {
-            let mut guard = chains.lock().unwrap();
-            std::mem::take(&mut *guard)
-        };
-        assert_eq!(taken.len(), 2);
-        assert_eq!(taken[0], "KUBE-SEP-10960001-80-0");
-        assert_eq!(taken[1], "KUBE-SEP-10960001-80-1");
-
-        // After take, the vec should be empty
-        let guard = chains.lock().unwrap();
-        assert!(guard.is_empty());
-    }
-
-    #[test]
-    fn test_sep_chain_name_format() {
-        // Verify chain name format for ClusterIP
-        let service_ip = "10.96.0.1";
-        let port: u16 = 80;
-        let idx = 0;
-        let chain = format!("KUBE-SEP-{}-{}-{}", service_ip.replace('.', ""), port, idx);
-        assert_eq!(chain, "KUBE-SEP-109601-80-0");
-
-        // Verify chain name format for NodePort
-        let node_port: u16 = 30080;
-        let np_chain = format!("KUBE-NP-SEP-{}-{}", node_port, idx);
-        assert_eq!(np_chain, "KUBE-NP-SEP-30080-0");
-    }
-
     use super::IptablesManager;
     use kubernetes_rs_common::resources::service::{ClientIPConfig, SessionAffinityConfig};
     use kubernetes_rs_common::resources::{Service, ServicePort, ServiceSpec, ServiceType};
@@ -3863,6 +3133,29 @@ mod stale_chain_cleanup_tests {
     use super::*;
 
     #[test]
+    fn a_stale_chain_is_deleted_and_a_declared_one_kept() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("log");
+        let script = dir.path().join("iptables");
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\necho \"$@\" >> {}\nprintf -- '-N KUBE-SEP-LIVE\\n-N KUBE-SEP-GONE\\n'\n",
+                log.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut manager = IptablesManager::for_testing(true);
+        manager.iptables_cmd = script.display().to_string();
+        manager.cleanup_after_nat_restore("*nat\n:KUBE-SEP-LIVE - [0:0]\nCOMMIT\n");
+        let calls = std::fs::read_to_string(&log).unwrap();
+        assert!(calls.contains("-X KUBE-SEP-GONE"), "{calls}");
+        assert!(!calls.contains("KUBE-SEP-LIVE"), "{calls}");
+    }
+
+    #[test]
     fn large_clusters_clean_up_once_per_sync_period() {
         let manager = IptablesManager::for_testing(true);
         assert!(manager.stale_chain_cleanup_due());
@@ -3873,26 +3166,5 @@ mod stale_chain_cleanup_tests {
         *manager.last_cleanup.lock().unwrap() =
             Instant::now().checked_sub(DEFAULT_SYNC_PERIOD + Duration::from_secs(1));
         assert!(manager.stale_chain_cleanup_due());
-    }
-
-    #[test]
-    fn a_tracked_chain_the_restore_declared_is_kept() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::tempdir().unwrap();
-        let log = dir.path().join("log");
-        let script = dir.path().join("iptables");
-        std::fs::write(
-            &script,
-            format!("#!/bin/sh\necho \"$@\" >> {}\n", log.display()),
-        )
-        .unwrap();
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let mut manager = IptablesManager::for_testing(true);
-        manager.iptables_cmd = script.display().to_string();
-        let tracked = ["KUBE-SEP-LIVE".to_string(), "KUBE-SEP-GONE".to_string()];
-        manager.cleanup_after_nat_restore(&tracked, "*nat\n:KUBE-SEP-LIVE - [0:0]\nCOMMIT\n");
-        let calls = std::fs::read_to_string(&log).unwrap();
-        assert!(calls.contains("-X KUBE-SEP-GONE"), "{calls}");
-        assert!(!calls.contains("KUBE-SEP-LIVE"), "{calls}");
     }
 }

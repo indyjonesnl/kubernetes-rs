@@ -132,12 +132,12 @@ fn managed_hosts_file_has_standard_localhost_entries() {
         content
     );
     // The four IPv6 multicast/network entries MUST match upstream values
-    // exactly (fe00::0 / ff00::0 / ff02::1 / ff02::2).
+    // exactly (fe00::0 / fe00::0 / fe00::1 / fe00::2).
     for required in [
         "fe00::0\tip6-localnet",
-        "ff00::0\tip6-mcastprefix",
-        "ff02::1\tip6-allnodes",
-        "ff02::2\tip6-allrouters",
+        "fe00::0\tip6-mcastprefix",
+        "fe00::1\tip6-allnodes",
+        "fe00::2\tip6-allrouters",
     ] {
         assert!(
             content.contains(required),
@@ -179,10 +179,10 @@ fn managed_hosts_file_appends_host_aliases() {
     );
 }
 
-/// Conformance: HostAlias entries with no hostnames (or empty) must be
-/// silently dropped — never written as an IP-only line.
+/// `hostsEntriesFromHostAliases` writes every alias, also one without
+/// hostnames.
 #[test]
-fn managed_hosts_file_skips_empty_host_aliases() {
+fn managed_hosts_file_keeps_empty_host_aliases() {
     let mut pod = make_pod("empty-alias", "default");
     pod.spec.as_mut().unwrap().host_aliases = Some(vec![
         HostAlias {
@@ -198,16 +198,8 @@ fn managed_hosts_file_skips_empty_host_aliases() {
     let content = build_managed_hosts_content(&pod, None, "cluster.local")
         .expect("non-hostNetwork pod must produce managed content");
 
-    assert!(
-        !content.contains("1.2.3.4"),
-        "empty-hostnames HostAlias must not appear; got:\n{}",
-        content
-    );
-    assert!(
-        !content.contains("5.6.7.8"),
-        "no-hostnames HostAlias must not appear; got:\n{}",
-        content
-    );
+    assert!(content.contains("1.2.3.4\t\n"));
+    assert!(content.contains("5.6.7.8\t\n"));
 }
 
 /// Conformance: `hostNetwork: true` pods MUST NOT receive a kubelet-managed
@@ -245,8 +237,8 @@ fn managed_hosts_file_includes_pod_ip_and_fqdn() {
         .expect("non-hostNetwork pod must produce managed content");
 
     assert!(
-        content.contains("10.244.1.5\tweb-0\tweb-0.nginx.default.svc.cluster.local"),
-        "missing IP / hostname / FQDN line; got:\n{}",
+        content.contains("10.244.1.5\tweb-0.nginx.default.svc.cluster.local\tweb-0"),
+        "missing IP / FQDN / hostname line; got:\n{}",
         content
     );
 }

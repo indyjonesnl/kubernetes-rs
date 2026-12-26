@@ -2022,6 +2022,7 @@ impl CriContainerRuntime {
         )
         .map_err(|e| anyhow::anyhow!("sandbox cgroup parent for pod {}: {e}", pod.metadata.name))?;
         cfg.dns_config = Some(self.pod_dns(pod).await?);
+        self.configure_sandbox_hostname(pod, &mut cfg)?;
         self.configure_sandbox_resources(pod, &mut cfg);
         self.apply_sandbox_user_namespace(pod, &mut cfg).await?;
         Ok(cfg)
@@ -2686,6 +2687,7 @@ impl CriContainerRuntime {
         )
         .map_err(|e| anyhow::anyhow!("sandbox cgroup parent for pod {}: {e}", pod.metadata.name))?;
         sandbox_cfg.dns_config = Some(boxed(|| self.pod_dns(pod)).await?);
+        self.configure_sandbox_hostname(pod, &mut sandbox_cfg)?;
         self.configure_sandbox_resources(pod, &mut sandbox_cfg);
         boxed(|| self.apply_sandbox_user_namespace(pod, &mut sandbox_cfg)).await?;
         let mut cri = self.cri.clone();
@@ -3340,38 +3342,28 @@ impl CriContainerRuntime {
             .iter()
             .flatten()
             .any(|m| Path::new(&m.mount_path) == Path::new("/etc/hosts"));
-        let host_network = pod
-            .spec
-            .as_ref()
-            .and_then(|s| s.host_network)
-            .unwrap_or(false);
-        let hosts_content = if container_mounts_etc_hosts {
-            None
-        } else if host_network {
-            let mut c = std::fs::read_to_string("/etc/hosts").unwrap_or_default();
-            for alias in pod
-                .spec
-                .iter()
-                .flat_map(|s| s.host_aliases.iter().flatten())
-            {
-                match alias.hostnames.as_deref() {
-                    Some(h) if !h.is_empty() => {
-                        c.push_str(&format!("{}\t{}\n", alias.ip, h.join("\t")));
-                    }
-                    _ => {}
-                }
-            }
-            Some(c)
-        } else {
+        if let Some(hosts_path) = self
+            .etc_hosts_path(pod)
+            .filter(|_| !container_mounts_etc_hosts)
+        {
+            // A failure is `ErrCreateContainerConfig`: `makeMounts` returns it
+            // to `startContainer`.
             let pod_ip = pod.status.as_ref().and_then(|s| s.pod_ip.as_deref());
-            crate::managed_hosts::build_managed_hosts_content(pod, pod_ip, &self.cluster_domain)
-        };
-        if let Some((content, hosts_path)) = hosts_content.zip(self.etc_hosts_path(pod)) {
-            if let Some(parent) = hosts_path.parent() {
-                let _ = std::fs::create_dir_all(parent);
-            }
-            match std::fs::write(&hosts_path, content) {
-                Ok(()) => cfg.mounts.push(v1::Mount {
+            let mount = crate::managed_hosts::ensure_hosts_file(
+                &hosts_path,
+                Path::new("/etc/hosts"),
+                pod,
+                pod_ip,
+                &self.cluster_domain,
+            )
+            .map_err(|e| {
+                anyhow::anyhow!(
+                    "CreateContainerConfigError: container {}: {e}",
+                    container.name
+                )
+            })?;
+            if mount {
+                cfg.mounts.push(v1::Mount {
                     container_path: "/etc/hosts".to_string(),
                     host_path: hosts_path.to_string_lossy().into_owned(),
                     readonly: false,
@@ -3382,11 +3374,7 @@ impl CriContainerRuntime {
                         crate::go_selinux::get_enabled(),
                     ),
                     ..Default::default()
-                }),
-                Err(e) => warn!(
-                    "container {}: managed /etc/hosts setup failed: {e}",
-                    container.name
-                ),
+                });
             }
         }
 
@@ -3689,6 +3677,7 @@ impl CriContainerRuntime {
         )
         .map_err(|e| anyhow::anyhow!("sandbox cgroup parent for pod {}: {e}", pod.metadata.name))?;
         sandbox_cfg.dns_config = Some(self.pod_dns(pod).await?);
+        self.configure_sandbox_hostname(pod, &mut sandbox_cfg)?;
         self.configure_sandbox_resources(pod, &mut sandbox_cfg);
         self.apply_sandbox_user_namespace(pod, &mut sandbox_cfg)
             .await?;
@@ -5801,6 +5790,29 @@ impl CriContainerRuntime {
                 .unified
                 .insert("memory.oom.group".to_string(), "1".to_string());
         }
+    }
+
+    /// `generatePodSandboxConfig`'s hostname (kuberuntime_sandbox.go:101-112):
+    /// none with `hostNetwork`, the FQDN with `setHostnameAsFQDN`.
+    fn configure_sandbox_hostname(
+        &self,
+        pod: &Pod,
+        config: &mut v1::PodSandboxConfig,
+    ) -> anyhow::Result<()> {
+        let spec = pod.spec.as_ref();
+        if spec.and_then(|s| s.host_network) == Some(true) {
+            return Ok(());
+        }
+        let (hostname, domain) =
+            crate::managed_hosts::pod_host_name_and_domain(pod, &self.cluster_domain)
+                .map_err(anyhow::Error::msg)?;
+        config.hostname = crate::managed_hosts::nodename_for_kernel(
+            &hostname,
+            &domain,
+            spec.and_then(|s| s.set_hostname_as_fqdn),
+        )
+        .map_err(anyhow::Error::msg)?;
+        Ok(())
     }
 
     /// The CFS settings and `memory.oom.group` for the sandbox and its

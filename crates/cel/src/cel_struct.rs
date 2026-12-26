@@ -90,6 +90,11 @@ pub(crate) const STRING_ARG_FN: &str = "__stringArg";
 /// dotted name.
 const JSON_PATCH_ESCAPE_KEY_FN: &str = "jsonpatch.escapeKey";
 
+/// `optional.ofNonZeroValue` ([`optional_of_non_zero_value`]), which cel 0.15
+/// does not allow to be replaced under its own name. Not spellable in CEL, and
+/// charged like any call.
+const OF_NON_ZERO_VALUE_FN: &str = "@ofNonZeroValue";
+
 /// A compiled CEL expression whose struct names have been collected.
 pub struct CompiledExpression {
     expr: IdedExpr,
@@ -246,6 +251,13 @@ fn context_with(struct_types: &BTreeSet<String>) -> Context<'static, 'static> {
         string_arg,
     )
     .unwrap_or_else(|e| panic!("cannot declare CEL function {STRING_ARG_FN}: {e}"));
+    env.add_overload(
+        OF_NON_ZERO_VALUE_FN,
+        "of_non_zero_value",
+        vec![cel::common::types::DYN_TYPE],
+        optional_of_non_zero_value,
+    )
+    .unwrap_or_else(|e| panic!("cannot declare CEL function {OF_NON_ZERO_VALUE_FN}: {e}"));
     let mut ctx = Context::with_env(Arc::new(env));
     // jsonpatch.go:76-80 `jsonPatchReplacer` ("/" -> "~1", "~" -> "~0"; the
     // replacer is a single pass, so "~" is not re-escaped after "/").
@@ -435,7 +447,7 @@ fn is_optional_chain(e: &IdedExpr) -> bool {
         "of" | "ofNonZeroValue" | "none" => {
             matches!(c.target.as_deref().map(|t| &t.expr), Some(Expr::Ident(n)) if n == "optional")
         }
-        "optional.of" | "optional.ofNonZeroValue" | "optional.none" => true,
+        "optional.of" | "optional.ofNonZeroValue" | "optional.none" | OF_NON_ZERO_VALUE_FN => true,
         _ => false,
     }
 }
@@ -541,6 +553,30 @@ fn go_rfc3339_nano(t: &chrono::DateTime<chrono::FixedOffset>) -> String {
         _ => out.push_str(&t.format("%:z").to_string()),
     }
     out
+}
+
+/// `optional.ofNonZeroValue` (cel-go `cel/library.go`): empty for the zero
+/// value of the type. A timestamp's is `time.Time.IsZero`, year 1
+/// (`common/types/timestamp.go:132-134`), where cel 0.15 has the Unix epoch.
+fn optional_of_non_zero_value<'b, 'v>(
+    mut args: Vec<cel::common::value::CowVal<'b, 'v>>,
+) -> Result<cel::common::value::CowVal<'b, 'v>, ExecutionError> {
+    use cel::common::traits::Zeroer;
+    use cel::common::types::{CelOptional, CelTimestamp};
+    use cel::common::value::{CowVal, Val};
+    /// The Unix time of `0001-01-01T00:00:00Z`.
+    const YEAR_ONE: i64 = -62_135_596_800;
+    let arg = args.remove(0);
+    let val: &dyn Val = arg.as_ref();
+    let zero = match val.downcast_ref::<CelTimestamp>() {
+        Some(t) => t.inner().timestamp() == YEAR_ONE && t.inner().timestamp_subsec_nanos() == 0,
+        None => val.as_zeroer().is_some_and(Zeroer::is_zero_value),
+    };
+    let optional = match zero {
+        true => CelOptional::none(),
+        false => CelOptional::of(arg.into_owned()),
+    };
+    Ok(CowVal::Owned(Box::new(optional)))
 }
 
 fn check_string_keys(v: &Value) -> Result<(), ExecutionError> {
@@ -846,6 +882,16 @@ fn rewrite(
             Ok(())
         }
         Expr::Call(c) => {
+            if c.func_name == "ofNonZeroValue"
+                && c.args.len() == 1
+                && matches!(
+                    c.target.as_deref().map(|t| &t.expr),
+                    Some(Expr::Ident(n)) if n == "optional"
+                )
+            {
+                c.target = None;
+                c.func_name = OF_NON_ZERO_VALUE_FN.to_string();
+            }
             if c.func_name == "escapeKey"
                 && c.args.len() == 1
                 && matches!(

@@ -12,6 +12,7 @@ mod cel_lists;
 mod cel_mutation_types;
 mod cel_net;
 mod cel_openapi_resolver;
+mod cel_optional_zero;
 mod cel_output_types;
 mod cel_policy_types;
 mod cel_quantity;

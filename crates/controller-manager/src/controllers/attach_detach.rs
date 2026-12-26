@@ -114,6 +114,24 @@ use tracing::{debug, info, warn};
 /// poll over an informer cache; this one lists storage, so it is coarser).
 const RESYNC: Duration = Duration::from_secs(5);
 
+/// `csiTimeout` (`csi_plugin.go:56`): how long `Attach` waits for the
+/// external-attacher.
+const CSI_TIMEOUT: Duration = Duration::from_secs(2 * 60);
+/// `initialDurationBeforeRetry` / `maxDurationBeforeRetry`
+/// (`pkg/util/goroutinemap/exponentialbackoff/exponential_backoff.go:31,37`).
+const INITIAL_DURATION_BEFORE_RETRY: Duration = Duration::from_millis(500);
+const MAX_DURATION_BEFORE_RETRY: Duration = Duration::from_secs(2 * 60 + 2);
+
+/// The attach operation of a VolumeAttachment the driver has not confirmed.
+struct PendingAttach {
+    /// Start of the running `Attach` wait.
+    started: std::time::Instant,
+    /// No new operation before this instant, after a failed one.
+    retry_at: Option<std::time::Instant>,
+    /// `durationBeforeRetry`; zero before the first failure.
+    backoff: Duration,
+}
+
 /// `ForceDetachMetricCounter`
 /// (`pkg/controller/volume/attachdetach/metrics/metrics.go`).
 static FORCED_DETACHES: LazyLock<IntCounterVec> = LazyLock::new(|| {
@@ -313,6 +331,12 @@ pub struct AttachDetachController<S: Storage> {
     /// Attachments `MarkVolumeAsDetached` dropped from the actual state of
     /// world, by VolumeAttachment name.
     marked_detached: Mutex<HashSet<String>>,
+    /// Attachments whose attach is confirmed (`attachedConfirmed`), by
+    /// VolumeAttachment name. The others are attaching or uncertain, and are
+    /// not reported in `node.status.volumesAttached`.
+    attach_confirmed: Mutex<HashSet<String>>,
+    /// Running attach operations, by VolumeAttachment name.
+    pending_attach: Mutex<HashMap<String, PendingAttach>>,
 }
 
 /// `ReconcilerSyncLoopPeriod` default (`config/v1alpha1/defaults.go:38`).
@@ -346,6 +370,8 @@ impl<S: Storage + 'static> AttachDetachController<S> {
             sync_period: DEFAULT_RECONCILER_SYNC_PERIOD,
             disable_reconciliation_sync: false,
             time_of_last_sync: Mutex::new(None),
+            attach_confirmed: Mutex::default(),
+            pending_attach: Mutex::default(),
             marked_detached: Mutex::new(HashSet::new()),
         }
     }
@@ -689,6 +715,92 @@ impl<S: Storage + 'static> AttachDetachController<S> {
         );
     }
 
+    /// The attach operation of `va`, the VolumeAttachment of `w`
+    /// (`GenerateAttachVolumeFunc`, `operation_generator.go:248-320`): `Attach`
+    /// waits for `status.attached` and fails on `status.attachError` or after
+    /// `csiTimeout` (`csi_attacher.go` `verifyAttachmentStatus`), with the
+    /// pod events of both outcomes. True once attached.
+    async fn attach_operation(&self, w: &Wanted, va: &VolumeAttachment) -> bool {
+        let name = &va.metadata.name;
+        let status = va.status.as_ref();
+        if status.is_some_and(|s| s.attached) && va.metadata.deletion_timestamp.is_none() {
+            self.pending_attach.lock().unwrap().remove(name);
+            // "Successful attach event is useful for user debugging" (:293).
+            // The trailing space is upstream's empty message suffix.
+            let msg = format!(
+                "AttachVolume.Attach succeeded for volume \"{}\" ",
+                w.spec_name
+            );
+            self.pod_events(w, EventType::Normal, "SuccessfulAttachVolume", &msg)
+                .await;
+            return true;
+        }
+        let error = if va.metadata.deletion_timestamp.is_some() {
+            Some("volume attachment is being deleted".to_string())
+        } else {
+            status
+                .and_then(|s| s.attach_error.as_ref())
+                .map(|e| e.message.clone().unwrap_or_default())
+        };
+        let failure = {
+            let now = std::time::Instant::now();
+            let mut pending = self.pending_attach.lock().unwrap();
+            let op = pending.entry(name.clone()).or_insert(PendingAttach {
+                started: now,
+                retry_at: None,
+                backoff: Duration::ZERO,
+            });
+            if op.retry_at.is_some_and(|t| now < t) {
+                None
+            } else {
+                if op.retry_at.take().is_some() {
+                    op.started = now;
+                }
+                let failure = error.or_else(|| {
+                    (now.duration_since(op.started) >= CSI_TIMEOUT).then(|| {
+                        format!(
+                            "timed out waiting for external-attacher of {} CSI driver to attach volume {}",
+                            w.driver, w.handle
+                        )
+                    })
+                });
+                if failure.is_some() {
+                    op.backoff = (op.backoff * 2)
+                        .clamp(INITIAL_DURATION_BEFORE_RETRY, MAX_DURATION_BEFORE_RETRY);
+                    op.retry_at = Some(now + op.backoff);
+                }
+                failure
+            }
+        };
+        if let Some(failure) = failure {
+            let msg = format!(
+                "AttachVolume.Attach failed for volume \"{}\" : {failure}",
+                w.spec_name
+            );
+            warn!("{msg}");
+            self.pod_events(w, EventType::Warning, "FailedAttachVolume", &msg)
+                .await;
+        }
+        false
+    }
+
+    /// `msg` on every pod waiting for `w`.
+    async fn pod_events(&self, w: &Wanted, event_type: EventType, reason: &str, msg: &str) {
+        let source = EventSource {
+            component: "attachdetach-controller".to_string(),
+            host: None,
+        };
+        for pod in &w.scheduled_pods {
+            if let Err(e) = self
+                .recorder
+                .event(pod, &source, event_type.clone(), reason, msg)
+                .await
+            {
+                warn!("Failed to record {reason} event: {e}");
+            }
+        }
+    }
+
     /// The CSI source an existing VolumeAttachment points at.
     /// `populateActualStateOfWorld` (`attach_detach_controller.go:700-736`):
     /// the PV is looked up by `source.persistentVolumeName`, and a PV whose
@@ -809,9 +921,28 @@ impl<S: Storage + 'static> AttachDetachController<S> {
             m.retain(|n| vas.iter().any(|v| &v.metadata.name == n));
             m.clone()
         };
+        // `populateActualStateOfWorld`: what the node status already lists is
+        // attached (`attach_detach_controller.go:423`).
+        let confirmed: HashSet<String> = {
+            let mut confirmed = self.attach_confirmed.lock().unwrap();
+            confirmed.retain(|n| vas.iter().any(|v| &v.metadata.name == n));
+            for (va, r) in &attached {
+                let unique = unique_volume_name(&r.driver, &r.handle);
+                let listed = node_list
+                    .iter()
+                    .find(|n| n.metadata.name == va.spec.node_name)
+                    .and_then(|n| n.status.as_ref())
+                    .and_then(|s| s.volumes_attached.as_ref())
+                    .is_some_and(|v| v.iter().any(|v| v.name == unique));
+                if listed && !marked.contains(&va.metadata.name) {
+                    confirmed.insert(va.metadata.name.clone());
+                }
+            }
+            confirmed.clone()
+        };
         let mut report: HashMap<String, BTreeSet<String>> = HashMap::new();
         for (va, r) in &attached {
-            if va.metadata.deletion_timestamp.is_none() && !marked.contains(&va.metadata.name) {
+            if va.metadata.deletion_timestamp.is_none() && confirmed.contains(&va.metadata.name) {
                 report
                     .entry(va.spec.node_name.clone())
                     .or_default()
@@ -942,7 +1073,6 @@ impl<S: Storage + 'static> AttachDetachController<S> {
         }
 
         // attachDesiredVolumes (reconciler.go:319).
-        let existing: HashSet<&str> = vas.iter().map(|v| v.metadata.name.as_str()).collect();
         let mut attached_on: HashMap<String, Vec<&str>> = HashMap::new();
         for (va, r) in &attached {
             attached_on
@@ -950,6 +1080,10 @@ impl<S: Storage + 'static> AttachDetachController<S> {
                 .or_default()
                 .push(va.spec.node_name.as_str());
         }
+        self.pending_attach
+            .lock()
+            .unwrap()
+            .retain(|n, _| desired.contains_key(n));
         // The flag lives on the DSW entry upstream: it goes when the volume does.
         self.multi_attach_reported
             .lock()
@@ -959,25 +1093,19 @@ impl<S: Storage + 'static> AttachDetachController<S> {
         names.sort();
         for name in names {
             let w = &desired[name];
-            if existing.contains(name.as_str()) {
+            if let Some(va) = vas.iter().find(|v| &v.metadata.name == name) {
                 // AttachStateAttached: "touch it to reset detachRequestedTime"
                 // (reconciler.go:342-346).
                 self.detach_requested.lock().unwrap().remove(name);
-                // A marked-detached attachment is attached again once the
-                // driver confirms it: `Attach` waits for `status.attached`
-                // and then `MarkVolumeAsAttached` (`csi_attacher.go:120`).
-                if marked.contains(name) {
-                    let confirmed = vas
-                        .iter()
-                        .find(|v| &v.metadata.name == name)
-                        .is_some_and(|v| v.status.as_ref().is_some_and(|s| s.attached));
-                    if confirmed {
-                        self.marked_detached.lock().unwrap().remove(name);
-                        report
-                            .entry(w.node.clone())
-                            .or_default()
-                            .insert(unique_volume_name(&w.driver, &w.handle));
-                    }
+                // Attaching, uncertain or marked detached: `attachDesiredVolumes`
+                // runs `Attach`, then `MarkVolumeAsAttached`.
+                if !confirmed.contains(name) && self.attach_operation(w, va).await {
+                    self.marked_detached.lock().unwrap().remove(name);
+                    self.attach_confirmed.lock().unwrap().insert(name.clone());
+                    report
+                        .entry(w.node.clone())
+                        .or_default()
+                        .insert(unique_volume_name(&w.driver, &w.handle));
                 }
                 continue;
             }
@@ -1033,11 +1161,15 @@ impl<S: Storage + 'static> AttachDetachController<S> {
                 Err(Error::AlreadyExists(_)) => {}
                 Err(e) => return Err(e.into()),
             }
-            // MarkVolumeAsAttached once Attach() returned.
-            report
-                .entry(w.node.clone())
-                .or_default()
-                .insert(unique_volume_name(&w.driver, &w.handle));
+            // `Attach` now waits for the external-attacher.
+            self.pending_attach.lock().unwrap().insert(
+                name.clone(),
+                PendingAttach {
+                    started: std::time::Instant::now(),
+                    retry_at: None,
+                    backoff: Duration::ZERO,
+                },
+            );
         }
 
         // UpdateNodeStatuses: every node we report for, plus any node still
@@ -1108,6 +1240,11 @@ impl<S: Storage + 'static> AttachDetachController<S> {
                 continue;
             }
             if !volume_is_attached(drivers.get(&r.driver), Some(va))
+                && self
+                    .attach_confirmed
+                    .lock()
+                    .unwrap()
+                    .remove(&va.metadata.name)
                 && marked.insert(va.metadata.name.clone())
             {
                 info!(

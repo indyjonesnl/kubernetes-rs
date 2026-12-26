@@ -338,6 +338,8 @@ async fn reports_attached_volume_on_node_status() {
     seed_pod_p(&s).await;
 
     controller(&s).reconcile_all().await.unwrap();
+    set_va_attached(&s, true).await;
+    controller(&s).reconcile_all().await.unwrap();
     assert_eq!(node_attached(&s, "node-1").await, vec![unique()]);
 
     // Idempotent.
@@ -365,6 +367,8 @@ async fn volume_still_mounted_stays_reported_attached() {
     seed_node(&s, "node-1", None).await;
     seed_volume(&s, json!(["ReadWriteOnce"])).await;
     seed_pod_p(&s).await;
+    controller(&s).reconcile_all().await.unwrap();
+    set_va_attached(&s, true).await;
     controller(&s).reconcile_all().await.unwrap();
     // Kubelet reports the volume mounted, then the pod goes away.
     let key = build_key("nodes", None, "node-1");
@@ -523,6 +527,84 @@ async fn forced_detach_of_out_of_service_node_is_counted() {
     let before = forced_detaches("out-of-service");
     c.reconcile_all().await.unwrap();
     assert!(forced_detaches("out-of-service") > before);
+}
+
+// ---- attach operation (operation_generator.go:248-320
+// `GenerateAttachVolumeFunc`, csi_attacher.go `Attach` /
+// `verifyAttachmentStatus`) ----
+
+async fn set_va_attach_error(s: &MemoryStorage, message: &str) {
+    let key = build_key(
+        "volumeattachments",
+        None,
+        &attachment_name("vol-1", DRIVER, "node-1"),
+    );
+    let mut va: VolumeAttachment = s.get(&key).await.unwrap();
+    va.status = Some(
+        serde_json::from_value(json!({"attached": false, "attachError": {"message": message}}))
+            .unwrap(),
+    );
+    s.update(&key, &va).await.unwrap();
+}
+
+async fn p_setup() -> (Arc<MemoryStorage>, AttachDetachController<MemoryStorage>) {
+    let s = Arc::new(MemoryStorage::new());
+    seed_node(&s, "node-1", None).await;
+    seed_volume(&s, json!(["ReadWriteOnce"])).await;
+    seed_pod_p(&s).await;
+    (s.clone(), controller(&s))
+}
+
+#[tokio::test]
+async fn volume_is_reported_only_once_the_attacher_confirms() {
+    let (s, c) = p_setup().await;
+    for _ in 0..2 {
+        c.reconcile_all().await.unwrap();
+    }
+    assert!(node_attached(&s, "node-1").await.is_empty());
+    assert!(pod_events(&s, "p").await.is_empty());
+
+    set_va_attached(&s, true).await;
+    for _ in 0..2 {
+        c.reconcile_all().await.unwrap();
+    }
+    assert_eq!(node_attached(&s, "node-1").await, vec![unique()]);
+    assert_eq!(
+        pod_events(&s, "p").await,
+        vec![(
+            "Normal".to_string(),
+            "SuccessfulAttachVolume".to_string(),
+            "AttachVolume.Attach succeeded for volume \"pv1\" ".to_string()
+        )]
+    );
+    // A restarted controller reads the volume off the node status.
+    controller(&s).reconcile_all().await.unwrap();
+    assert_eq!(pod_events(&s, "p").await.len(), 1);
+}
+
+#[tokio::test]
+async fn attach_error_is_recorded_on_the_pod() {
+    let (s, c) = p_setup().await;
+    c.reconcile_all().await.unwrap();
+    set_va_attach_error(&s, "boom").await;
+    // The second pass is inside the 500ms backoff of the failed operation.
+    for _ in 0..2 {
+        c.reconcile_all().await.unwrap();
+    }
+    assert!(node_attached(&s, "node-1").await.is_empty());
+    assert_eq!(
+        pod_events(&s, "p").await,
+        vec![(
+            "Warning".to_string(),
+            "FailedAttachVolume".to_string(),
+            "AttachVolume.Attach failed for volume \"pv1\" : boom".to_string()
+        )]
+    );
+    let events: Vec<kubernetes_rs_common::resources::Event> = s
+        .list(&kubernetes_rs_storage::build_prefix("events", Some("ns")))
+        .await
+        .unwrap();
+    assert_eq!(events[0].count, 1);
 }
 
 // ---- reportMultiAttachError (reconciler.go:376, Test_ReportMultiAttachError
@@ -860,6 +942,14 @@ async fn attached_setup() -> (Arc<MemoryStorage>, AttachDetachController<MemoryS
         .reconcile_all()
         .await
         .unwrap();
+    // Attached once, then lost: the node status still lists the volume.
+    set_va_attached(&s, true).await;
+    controller(&s)
+        .with_disable_reconciliation_sync(true)
+        .reconcile_all()
+        .await
+        .unwrap();
+    set_va_attached(&s, false).await;
     (s.clone(), controller(&s))
 }
 
@@ -901,6 +991,10 @@ async fn sync_disabled_or_under_one_second_keeps_unattached_volume_reported() {
         seed_volume(&s, json!(["ReadWriteOnce"])).await;
         seed_pod_p(&s).await;
         let c = c(&s);
+        c.reconcile_all().await.unwrap();
+        set_va_attached(&s, true).await;
+        c.reconcile_all().await.unwrap();
+        set_va_attached(&s, false).await;
         for _ in 0..3 {
             c.reconcile_all().await.unwrap();
         }
@@ -919,6 +1013,13 @@ async fn sync_waits_for_the_period_between_probes() {
         .reconcile_all()
         .await
         .unwrap();
+    set_va_attached(&s, true).await;
+    controller(&s)
+        .with_disable_reconciliation_sync(true)
+        .reconcile_all()
+        .await
+        .unwrap();
+    set_va_attached(&s, false).await;
     let c = controller(&s).with_reconciler_sync_period(std::time::Duration::from_secs(3600));
     c.reconcile_all().await.unwrap(); // first sync (zero time) marks the VA
     c.reconcile_all().await.unwrap();

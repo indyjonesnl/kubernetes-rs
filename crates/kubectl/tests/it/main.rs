@@ -113,6 +113,7 @@ mod go_template;
 mod info_commands_tests;
 mod kc_unit;
 mod kuberc;
+mod kustomize_components;
 mod kustomize_flags;
 mod kustomize_generators;
 mod kustomize_names;

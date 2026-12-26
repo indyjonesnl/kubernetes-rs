@@ -54,11 +54,12 @@ const KNOWN_KUSTOMIZATION_FIELDS: [&str; 33] = [
 /// Native `kustomize build` for a subset of `krusty.Kustomizer.Run`
 /// (vendor/sigs.k8s.io/kustomize/api/krusty): files and nested kustomization
 /// directories are loaded in order, then each level's `configMapGenerator` and
-/// `secretGenerator` add to them, and `namespace`,
+/// `secretGenerator` add to them, its `components` add to and transform the
+/// result, and `namespace`,
 /// `namePrefix`, `nameSuffix`, `labels`, `commonLabels`, `commonAnnotations`,
 /// `replicas` and `images` transform what it accumulated, and the root then
 /// appends the content hashes and fixes the name references. Any other field
-/// (`patches`, `components`, ...) is rejected instead of being silently ignored, because
+/// (`patches`, `replacements`, ...) is rejected instead of being silently ignored, because
 /// applying a half-transformed result would be wrong; use an external
 /// `kustomize` for those.
 pub fn build(dir: &Path) -> Result<Vec<Value>> {
@@ -129,7 +130,13 @@ fn build_with(dir: &Path, options: &BuildOptions) -> Result<Vec<Value>> {
         mut docs,
         mut histories,
         sort_options,
-    } = build_at(&root, &mut vec![root.clone()], root_only)?;
+    } = build_at(
+        &root,
+        &mut vec![root.clone()],
+        root_only,
+        Target::Root,
+        Accumulated::default(),
+    )?;
     // `KustTarget.addHashesToNames`, for the root's accumulation.
     generators::add_hashes(&mut docs, &mut histories)?;
     // `ResAccumulator.FixBackReferences`, before `IgnoreLocal`.
@@ -152,6 +159,7 @@ fn build_with(dir: &Path, options: &BuildOptions) -> Result<Vec<Value>> {
 }
 
 /// What one kustomization root yields.
+#[derive(Default)]
 struct Accumulated {
     docs: Vec<Value>,
     /// Per object, what it was called before the transformers.
@@ -159,10 +167,25 @@ struct Accumulated {
     sort_options: Option<output::SortOptions>,
 }
 
-/// `KustTarget.accumulateResources` for one kustomization root.
+/// How a kustomization root was reached (`KustTarget.accumulateDirectory`).
+#[derive(Clone, Copy, PartialEq)]
+enum Target {
+    Root,
+    Resource,
+    Component,
+}
+
+/// `KustTarget.accumulateTarget` for one kustomization root, adding to
+/// `accumulated`: nothing, or for a component what its parent has so far.
 /// `visited` is the loader root history used by
 /// `FileLoader.errIfArgEqualOrHigher` (fileloader.go).
-fn build_at(root: &Path, visited: &mut Vec<PathBuf>, root_only: bool) -> Result<Accumulated> {
+fn build_at(
+    root: &Path,
+    visited: &mut Vec<PathBuf>,
+    root_only: bool,
+    target: Target,
+    accumulated: Accumulated,
+) -> Result<Accumulated> {
     let dir = root;
     // `LoadKustFile` (internal/target/kusttarget.go:100): exactly one.
     let found: Vec<PathBuf> = KUSTOMIZATION_FILE_NAMES
@@ -232,7 +255,8 @@ fn build_at(root: &Path, visited: &mut Vec<PathBuf>, root_only: bool) -> Result<
     for (key, val) in &map {
         let key = key.as_str().unwrap_or_default();
         match key {
-            "apiVersion" | "kind" | "metadata" | "resources" | "bases" | "sortOptions" => {}
+            "apiVersion" | "kind" | "metadata" | "resources" | "bases" | "sortOptions"
+            | "components" => {}
             _ if transformers::FIELDS.contains(&key) => {}
             _ if generators::FIELDS.contains(&key) => {}
             _ if KNOWN_KUSTOMIZATION_FIELDS.contains(&key) => {
@@ -261,6 +285,7 @@ fn build_at(root: &Path, visited: &mut Vec<PathBuf>, root_only: bool) -> Result<
         && !bases_non_empty
         && !present("metadata")
         && !present("sortOptions")
+        && !present("components")
         && !transforms.non_empty
         && !generators.non_empty
     {
@@ -287,27 +312,28 @@ fn build_at(root: &Path, visited: &mut Vec<PathBuf>, root_only: bool) -> Result<
         );
     }
     // `FixKustomization`: deprecated `bases` are appended to `resources`.
-    let mut resources: Vec<String> = Vec::new();
-    for field in ["resources", "bases"] {
-        match map.get(field) {
-            None | Some(Value::Null) => {}
-            Some(Value::Sequence(seq)) => {
-                for e in seq {
-                    match e {
-                        Value::String(s) => resources.push(s.clone()),
-                        _ => anyhow::bail!(
-                            "invalid Kustomization: cannot unmarshal non-string entry into Kustomization.{field} of type []string"
-                        ),
-                    }
-                }
+    let mut resources = string_list(&map, "resources")?;
+    resources.extend(string_list(&map, "bases")?);
+    let components = string_list(&map, "components")?;
+    if target == Target::Component && kind != "Component" {
+        anyhow::bail!(
+            "expected kind 'Component' for path '{}' but got '{}'",
+            dir.display(),
+            if kind.is_empty() {
+                "Kustomization"
+            } else {
+                &kind
             }
-            Some(_) => anyhow::bail!(
-                "invalid Kustomization: cannot unmarshal non-sequence into Kustomization.{field} of type []string"
-            ),
-        }
+        );
     }
-    let mut out = Vec::new();
-    let mut histories: Vec<nameref::History> = Vec::new();
+    if target == Target::Resource && kind == "Component" {
+        anyhow::bail!("expected kind != 'Component' for path '{}'", dir.display());
+    }
+    let Accumulated {
+        docs: mut out,
+        mut histories,
+        ..
+    } = accumulated;
     for rel in resources {
         let rel = rel.as_str();
         if rel.contains("://") {
@@ -323,19 +349,15 @@ fn build_at(root: &Path, visited: &mut Vec<PathBuf>, root_only: bool) -> Result<
         if let Some(p) = resolved.as_ref().ok().filter(|p| p.is_dir()) {
             // `KustTarget.accumulateResources`: not a file, so load as a base
             // via `FileLoader.New`.
-            if Path::new(rel).is_absolute() {
-                anyhow::bail!("new root '{rel}' cannot be absolute");
-            }
-            // errIfArgEqualOrHigher (fileloader.go:258)
-            if let Some(v) = visited.iter().find(|v| v.starts_with(p)) {
-                anyhow::bail!(
-                    "cycle detected: candidate root '{}' contains visited root '{}'",
-                    p.display(),
-                    v.display()
-                );
-            }
+            let p = new_root(rel, p, visited)?;
             visited.push(p.clone());
-            let r = build_at(p, visited, root_only);
+            let r = build_at(
+                &p,
+                visited,
+                root_only,
+                Target::Resource,
+                Accumulated::default(),
+            );
             visited.pop();
             let r = r?;
             out.extend(r.docs);
@@ -367,12 +389,75 @@ fn build_at(root: &Path, visited: &mut Vec<PathBuf>, root_only: bool) -> Result<
     }
     output::reject_duplicates(&out)?;
     generators.run(&mut out, &mut histories, root, root_only)?;
+    // `accumulateComponents`: each works on everything accumulated so far.
+    for rel in &components {
+        // Components are always directories.
+        let p = std::fs::canonicalize(root.join(rel))
+            .ok()
+            .filter(|p| p.is_dir())
+            .with_context(|| {
+                format!("accumulating components: loader.New \"'{rel}' is not a directory\"")
+            })?;
+        let p = new_root(rel, &p, visited)
+            .map_err(|e| anyhow::anyhow!("accumulating components: loader.New \"{e}\""))?;
+        visited.push(p.clone());
+        let r = build_at(
+            &p,
+            visited,
+            root_only,
+            Target::Component,
+            Accumulated {
+                docs: out,
+                histories,
+                sort_options: None,
+            },
+        );
+        visited.pop();
+        let r = r.context("accumulating components: accumulateDirectory")?;
+        out = r.docs;
+        histories = r.histories;
+    }
     transforms.apply(&mut out, &mut histories)?;
     Ok(Accumulated {
         docs: out,
         histories,
         sort_options,
     })
+}
+
+/// `FileLoader.New` (api/internal/loader/fileloader.go) for a directory.
+fn new_root(rel: &str, resolved: &Path, visited: &[PathBuf]) -> Result<PathBuf> {
+    if Path::new(rel).is_absolute() {
+        anyhow::bail!("new root '{rel}' cannot be absolute");
+    }
+    // errIfArgEqualOrHigher (fileloader.go:258)
+    if let Some(v) = visited.iter().find(|v| v.starts_with(resolved)) {
+        anyhow::bail!(
+            "cycle detected: candidate root '{}' contains visited root '{}'",
+            resolved.display(),
+            v.display()
+        );
+    }
+    Ok(resolved.to_path_buf())
+}
+
+/// A `[]string` field of the kustomization.
+fn string_list(map: &serde_yaml::Mapping, field: &str) -> Result<Vec<String>> {
+    let seq = match map.get(field) {
+        None | Some(Value::Null) => return Ok(Vec::new()),
+        Some(Value::Sequence(seq)) => seq,
+        Some(_) => anyhow::bail!(
+            "invalid Kustomization: cannot unmarshal non-sequence into Kustomization.{field} of type []string"
+        ),
+    };
+    seq.iter()
+        .map(|e| match e {
+            Value::String(s) => Ok(s.clone()),
+            _ => anyhow::bail!(
+                "invalid Kustomization: cannot unmarshal non-string entry into Kustomization.{field} of type []string"
+            ),
+        })
+        .collect()
 }
 
 /// `Factory.inlineAnyEmbeddedLists` (api/resource/factory.go): a `FooList`

@@ -24,5 +24,6 @@ tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+async-trait = { workspace = true }
 kubernetes-rs-controller-support = { path = "../controller-support" }
 tokio = { version = "1", features = ["test-util"] }

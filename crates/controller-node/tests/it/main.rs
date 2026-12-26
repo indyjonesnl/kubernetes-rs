@@ -7,6 +7,7 @@ mod node_events;
 mod node_ipam;
 mod node_lifecycle_queue;
 mod node_lifecycle_zone;
+mod node_run;
 mod podgc;
 mod taint_eviction;
 mod taint_eviction_timed_workers;

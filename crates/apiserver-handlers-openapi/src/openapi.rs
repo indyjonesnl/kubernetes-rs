@@ -306,6 +306,9 @@ fn local_root_paths(crds: &[serde_json::Value]) -> serde_json::Map<String, serde
         ("apps", "v1"),
         ("batch", "v1"),
         ("networking.k8s.io", "v1"),
+        // IPAddress, ServiceCIDR (storage_settings.go:110-134), dropped below
+        // unless `--runtime-config` enables the version.
+        ("networking.k8s.io", "v1beta1"),
         ("rbac.authorization.k8s.io", "v1"),
         ("storage.k8s.io", "v1"),
         // StorageVersionMigration (storage_storagemigration.go:54-70),
@@ -804,6 +807,9 @@ fn upstream_v3_paths(group: &str, version: &str) -> Option<serde_json::Value> {
         }
         ("networking.k8s.io", "v1") => {
             include_str!("../../api-server/openapi/upstream/v1.35/networking.k8s.io__v1.paths.json")
+        }
+        ("networking.k8s.io", "v1beta1") => {
+            include_str!("../../api-server/openapi/upstream/v1.35/networking.k8s.io__v1beta1.paths.json")
         }
         ("node.k8s.io", "v1") => {
             include_str!("../../api-server/openapi/upstream/v1.35/node.k8s.io__v1.paths.json")

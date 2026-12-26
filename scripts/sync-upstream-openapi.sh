@@ -38,6 +38,7 @@ GVS = [
     "apis__events.k8s.io__v1",
     "apis__flowcontrol.apiserver.k8s.io__v1",
     "apis__networking.k8s.io__v1",
+    "apis__networking.k8s.io__v1beta1",
     "apis__node.k8s.io__v1",
     "apis__policy__v1",
     "apis__rbac.authorization.k8s.io__v1",

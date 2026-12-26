@@ -12,7 +12,7 @@ use axum::{
     body::Bytes,
     extract::{Path, Query, State},
     http::HeaderMap,
-    response::{IntoResponse, Response},
+    response::Response,
     Extension,
 };
 use kubernetes_rs_apiserver_endpoints::endpoints::handlers::{self as endpoints, RequestScope};
@@ -29,7 +29,14 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use tracing::debug;
 
-fn scope(state: &ApiServerState, subresource: Option<&'static str>) -> RequestScope<ServiceCIDR> {
+use crate::versioned::{
+    encode_response, list_response, watch_cluster_scoped, ServedVersion, GROUP,
+};
+
+fn scope<V: ServedVersion>(
+    state: &ApiServerState,
+    subresource: Option<&'static str>,
+) -> RequestScope<ServiceCIDR> {
     let store: Box<dyn kubernetes_rs_apiserver_registry::rest::RestStorage<ServiceCIDR>> =
         match subresource {
             Some(_) => Box::new(
@@ -46,18 +53,18 @@ fn scope(state: &ApiServerState, subresource: Option<&'static str>) -> RequestSc
     RequestScope {
         kind: GroupVersionKind {
             group: "networking.k8s.io".to_string(),
-            version: "v1".to_string(),
+            version: V::VERSION.to_string(),
             kind: "ServiceCIDR".to_string(),
         },
         resource: GroupVersionResource {
             group: "networking.k8s.io".to_string(),
-            version: "v1".to_string(),
+            version: V::VERSION.to_string(),
             resource: "servicecidrs".to_string(),
         },
         subresource,
         store,
         apply: Some(kubernetes_rs_apiserver_registry::ssa::apply_legacy::<ServiceCIDR>),
-        convert_to_internal: None,
+        convert_to_internal: Some(V::convert_to_internal::<ServiceCIDR>),
         patch_conversion: None,
         forbid_create: false,
     }
@@ -71,60 +78,63 @@ fn patch_content_type(headers: &HeaderMap) -> &str {
         .unwrap_or("")
 }
 
-pub async fn create_servicecidr(
+pub async fn create_servicecidr<V: ServedVersion>(
     State(state): State<Arc<ApiServerState>>,
     Extension(auth_ctx): Extension<AuthContext>,
     Query(params): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Response> {
-    endpoints::create_resource(
+    let out = endpoints::create_resource(
         &state,
-        &scope(&state, None),
+        &scope::<V>(&state, None),
         &auth_ctx.user,
         None,
         &params,
         &body,
     )
-    .await
+    .await?;
+    encode_response::<V>(out).await
 }
 
-pub async fn get_servicecidr(
+pub async fn get_servicecidr<V: ServedVersion>(
     State(state): State<Arc<ApiServerState>>,
     Extension(auth_ctx): Extension<AuthContext>,
     Path(name): Path<String>,
     axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
 ) -> Result<Response> {
-    endpoints::get_resource(
+    let out = endpoints::get_resource(
         &state,
-        &scope(&state, None),
+        &scope::<V>(&state, None),
         &auth_ctx.user,
         None,
         &name,
         &params,
     )
-    .await
+    .await?;
+    encode_response::<V>(out).await
 }
 
-pub async fn update_servicecidr(
+pub async fn update_servicecidr<V: ServedVersion>(
     State(state): State<Arc<ApiServerState>>,
     Extension(auth_ctx): Extension<AuthContext>,
     Path(name): Path<String>,
     Query(params): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Response> {
-    endpoints::update_resource(
+    let out = endpoints::update_resource(
         &state,
-        &scope(&state, None),
+        &scope::<V>(&state, None),
         &auth_ctx.user,
         None,
         &name,
         &params,
         &body,
     )
-    .await
+    .await?;
+    encode_response::<V>(out).await
 }
 
-pub async fn patch_servicecidr(
+pub async fn patch_servicecidr<V: ServedVersion>(
     State(state): State<Arc<ApiServerState>>,
     Extension(auth_ctx): Extension<AuthContext>,
     Path(name): Path<String>,
@@ -132,9 +142,9 @@ pub async fn patch_servicecidr(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response> {
-    endpoints::patch_resource(
+    let out = endpoints::patch_resource(
         &state,
-        &scope(&state, None),
+        &scope::<V>(&state, None),
         &auth_ctx.user,
         None,
         &name,
@@ -142,85 +152,90 @@ pub async fn patch_servicecidr(
         patch_content_type(&headers),
         &body,
     )
-    .await
+    .await?;
+    encode_response::<V>(out).await
 }
 
-pub async fn delete_servicecidr(
+pub async fn delete_servicecidr<V: ServedVersion>(
     State(state): State<Arc<ApiServerState>>,
     Extension(auth_ctx): Extension<AuthContext>,
     Path(name): Path<String>,
     Query(params): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Response> {
-    endpoints::delete_resource(
+    let out = endpoints::delete_resource(
         &state,
-        &scope(&state, None),
+        &scope::<V>(&state, None),
         &auth_ctx.user,
         None,
         &name,
         &params,
         &body,
     )
-    .await
+    .await?;
+    encode_response::<V>(out).await
 }
 
-pub async fn deletecollection_servicecidrs(
+pub async fn deletecollection_servicecidrs<V: ServedVersion>(
     State(state): State<Arc<ApiServerState>>,
     Extension(auth_ctx): Extension<AuthContext>,
     Query(params): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Response> {
-    endpoints::delete_collection(
+    let out = endpoints::delete_collection(
         &state,
-        &scope(&state, None),
+        &scope::<V>(&state, None),
         &auth_ctx.user,
         None,
         &params,
         &body,
     )
-    .await
+    .await?;
+    encode_response::<V>(out).await
 }
 
 /// GET `/status`: `StatusREST.Get` is the store's `Get` (storage.go:83-85).
-pub async fn get_status(
+pub async fn get_status<V: ServedVersion>(
     State(state): State<Arc<ApiServerState>>,
     Extension(auth_ctx): Extension<AuthContext>,
     Path(name): Path<String>,
     axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
 ) -> Result<Response> {
-    endpoints::get_resource(
+    let out = endpoints::get_resource(
         &state,
-        &scope(&state, Some("status")),
+        &scope::<V>(&state, Some("status")),
         &auth_ctx.user,
         None,
         &name,
         &params,
     )
-    .await
+    .await?;
+    encode_response::<V>(out).await
 }
 
 /// PUT `/status`: `StatusREST.Update` (storage.go:88-92).
-pub async fn update_status(
+pub async fn update_status<V: ServedVersion>(
     State(state): State<Arc<ApiServerState>>,
     Extension(auth_ctx): Extension<AuthContext>,
     Path(name): Path<String>,
     Query(params): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Response> {
-    endpoints::update_resource(
+    let out = endpoints::update_resource(
         &state,
-        &scope(&state, Some("status")),
+        &scope::<V>(&state, Some("status")),
         &auth_ctx.user,
         None,
         &name,
         &params,
         &body,
     )
-    .await
+    .await?;
+    encode_response::<V>(out).await
 }
 
 /// PATCH `/status`: a patch into `StatusREST.Update`.
-pub async fn patch_status(
+pub async fn patch_status<V: ServedVersion>(
     State(state): State<Arc<ApiServerState>>,
     Extension(auth_ctx): Extension<AuthContext>,
     Path(name): Path<String>,
@@ -228,9 +243,9 @@ pub async fn patch_status(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response> {
-    endpoints::patch_resource(
+    let out = endpoints::patch_resource(
         &state,
-        &scope(&state, Some("status")),
+        &scope::<V>(&state, Some("status")),
         &auth_ctx.user,
         None,
         &name,
@@ -238,10 +253,11 @@ pub async fn patch_status(
         patch_content_type(&headers),
         &body,
     )
-    .await
+    .await?;
+    encode_response::<V>(out).await
 }
 
-pub async fn list_servicecidrs(
+pub async fn list_servicecidrs<V: ServedVersion>(
     State(state): State<Arc<ApiServerState>>,
     Extension(auth_ctx): Extension<AuthContext>,
     axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
@@ -250,19 +266,18 @@ pub async fn list_servicecidrs(
 
     // Honor `?watch=true` on the collection endpoint (informer/Lens path).
     if kubernetes_rs_apiserver_handlers_core::watch::is_watch_request(&params) {
-        return kubernetes_rs_apiserver_handlers_core::watch::watch_cluster_scoped::<ServiceCIDR>(
+        return watch_cluster_scoped::<V, ServiceCIDR>(
             state,
             auth_ctx,
             "servicecidrs",
-            "networking.k8s.io",
+            "ServiceCIDR",
             kubernetes_rs_apiserver_handlers_core::watch::watch_params_from_query(&params),
         )
         .await;
     }
 
     // Check authorization
-    let attrs = RequestAttributes::new(auth_ctx.user, "list", "servicecidrs")
-        .with_api_group("networking.k8s.io");
+    let attrs = RequestAttributes::new(auth_ctx.user, "list", "servicecidrs").with_api_group(GROUP);
 
     match state.authorizer.authorize(&attrs).await? {
         Decision::Allow => {}
@@ -282,7 +297,7 @@ pub async fn list_servicecidrs(
     )
     .await?;
 
-    let mut list = List::new("ServiceCIDRList", "networking.k8s.io/v1", servicecidrs);
+    let mut list = List::new("ServiceCIDRList", V::API_VERSION, servicecidrs);
     list.metadata.resource_version = Some(
         kubernetes_rs_apiserver_core::list_options::list_resource_version(
             &state.storage,
@@ -291,5 +306,5 @@ pub async fn list_servicecidrs(
         )
         .await,
     );
-    Ok(kubernetes_rs_apiserver_core::audit::json_response(list).into_response())
+    list_response::<V>(&list)
 }

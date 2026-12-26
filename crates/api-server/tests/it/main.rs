@@ -215,6 +215,7 @@ mod namespace_finalize_removal_test;
 mod namespace_generic_store_test;
 mod namespace_lifecycle_admission_test;
 mod networking_rbac_decode_when_absent_test;
+mod networking_v1beta1_test;
 mod networkpolicy_default_policytypes_test;
 mod networkpolicy_update_validation_test;
 mod node_generic_store_test;

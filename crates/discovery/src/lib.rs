@@ -857,6 +857,16 @@ pub async fn get_api_groups(
         }
     }
 
+    // networking.k8s.io/v1beta1 is served when `--runtime-config` enables it.
+    if group_v1beta1_served("networking.k8s.io") {
+        if let Some(group) = groups.iter_mut().find(|g| g.name == "networking.k8s.io") {
+            group.versions.push(GroupVersionForDiscovery {
+                group_version: "networking.k8s.io/v1beta1".to_string(),
+                version: "v1beta1".to_string(),
+            });
+        }
+    }
+
     // resource.k8s.io/v1alpha3 is served under the DRADeviceTaintRules gate.
     if resource_v1alpha3_served() {
         if let Some(group) = groups.iter_mut().find(|g| g.name == "resource.k8s.io") {
@@ -1123,6 +1133,16 @@ async fn crd_served_versions(
     versions
 }
 
+/// Whether `networking.k8s.io/v1beta1` is served: `ipaddresses` and
+/// `servicecidrs` (+ `/status`), installed by `v1beta1Storage`
+/// (pkg/registry/networking/rest/storage_settings.go:110-134) only while
+/// `--runtime-config` enables the version, which is off by default
+/// (`betaAPIGroupVersionsDisabledByDefault`, pkg/controlplane/instance.go).
+/// So, unlike [`runtime_config_serves_version`], no installed config means off.
+fn networking_v1beta1_served() -> bool {
+    runtime_config().is_some() && runtime_config_serves_version("networking.k8s.io", "v1beta1")
+}
+
 /// Whether `certificates.k8s.io/v1beta1` is served: its resources,
 /// `clustertrustbundles` and `podcertificaterequests`, are installed only
 /// under the `ClusterTrustBundle` / `PodCertificateRequest` feature gates
@@ -1254,10 +1274,21 @@ static RUNTIME_CONFIG_GENERATION: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(0);
 
 /// `APIResourceConfigSource` gate for `group/version` (genericapiserver.go
-/// `InstallAPIGroups` / controlplane `InstallAPIs` only install enabled
-/// versions). `true` when no `--runtime-config` was given.
+/// `InstallAPIGroups` only installs a group version with storage): the version
+/// is enabled, or one of its resources is. `true` when no `--runtime-config`
+/// was given.
 pub fn runtime_config_serves_version(group: &str, version: &str) -> bool {
-    runtime_config().is_none_or(|c| !c.version_disabled(group, version))
+    runtime_config().is_none_or(|c| {
+        if (group, version) == ("networking.k8s.io", "v1beta1") {
+            // Its storage map is known, so the version goes with the last of
+            // them (`len(storageMap) > 0`, storage_settings.go).
+            ["ipaddresses", "servicecidrs"]
+                .iter()
+                .any(|r| !c.resource_disabled(group, version, r))
+        } else {
+            c.serves_any_of_version(group, version)
+        }
+    })
 }
 
 /// Per-resource gate (`apiResourceConfigSource.ResourceEnabled` in each
@@ -1548,6 +1579,7 @@ fn group_v1beta1_gate(group: &str) -> bool {
     match group {
         "certificates.k8s.io" => certificates_v1beta1_served(),
         "admissionregistration.k8s.io" => admissionregistration_v1beta1_served(),
+        "networking.k8s.io" => networking_v1beta1_served(),
         _ => false,
     }
 }
@@ -1626,9 +1658,9 @@ pub fn delegate_listed_paths() -> Vec<String> {
 pub fn resolve_kind_to_resource(group: &str, version: &str, kind: &str) -> Option<String> {
     let served = match (group, version) {
         ("", "v1") | ("autoscaling", "v1") => true,
-        ("certificates.k8s.io", "v1beta1") | ("admissionregistration.k8s.io", "v1beta1") => {
-            group_v1beta1_served(group)
-        }
+        ("certificates.k8s.io", "v1beta1")
+        | ("admissionregistration.k8s.io", "v1beta1")
+        | ("networking.k8s.io", "v1beta1") => group_v1beta1_served(group),
         ("certificates.k8s.io", "v1alpha1") => group_v1alpha1_served(group),
         ("resource.k8s.io", "v1alpha3") => resource_v1alpha3_served(),
         ("storagemigration.k8s.io", "v1beta1") => storagemigration_v1beta1_served(),
@@ -2269,6 +2301,13 @@ fn get_aggregated_resources_for_group_unfiltered(
                 Some(vec!["cj"]),
             ),
         ],
+        // v1beta1Storage (storage_settings.go:110-134) is the first two
+        // resources of v1.
+        "networking.k8s.io" if version == "v1beta1" => {
+            let mut v = get_aggregated_resources_for_group_unfiltered(group, "v1");
+            v.retain(|r| matches!(r["resource"].as_str(), Some("ipaddresses" | "servicecidrs")));
+            v
+        }
         "networking.k8s.io" => vec![
             // pkg/registry/networking/{ipaddress,servicecidr}/storage/storage.go.
             res_with_short(
@@ -3187,6 +3226,22 @@ pub async fn get_certificates_v1_resources() -> (StatusCode, Json<APIResourceLis
         resources,
     };
 
+    (
+        StatusCode::OK,
+        Json(resource_list.with_storage_version_hashes()),
+    )
+}
+
+/// GET /apis/networking.k8s.io/v1beta1
+///
+/// The runtime-config gate 404s this path while the version is disabled.
+pub async fn get_networking_v1beta1_resources() -> (StatusCode, Json<APIResourceList>) {
+    let resource_list = APIResourceList {
+        kind: "APIResourceList".to_string(),
+        api_version: "v1".to_string(),
+        group_version: "networking.k8s.io/v1beta1".to_string(),
+        resources: typed_resources("networking.k8s.io", "v1beta1"),
+    };
     (
         StatusCode::OK,
         Json(resource_list.with_storage_version_hashes()),

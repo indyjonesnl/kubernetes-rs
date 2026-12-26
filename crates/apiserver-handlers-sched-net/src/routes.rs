@@ -5,6 +5,8 @@ use axum::{routing::get, Router};
 use kubernetes_rs_apiserver_endpoints::state::ApiServerState;
 use std::sync::Arc;
 
+use crate::versioned::{V1beta1, V1};
+
 /// The sched-net group's routes, not yet layered with auth or state.
 pub fn routes() -> Router<Arc<ApiServerState>> {
     Router::new()
@@ -208,44 +210,86 @@ pub fn routes() -> Router<Arc<ApiServerState>> {
         // Networking v1 API - ServiceCIDRs (cluster-scoped)
         .route(
             "/apis/networking.k8s.io/v1/servicecidrs",
-            get(crate::servicecidr::list_servicecidrs)
-                .post(crate::servicecidr::create_servicecidr)
-                .delete(crate::servicecidr::deletecollection_servicecidrs),
+            get(crate::servicecidr::list_servicecidrs::<V1>)
+                .post(crate::servicecidr::create_servicecidr::<V1>)
+                .delete(crate::servicecidr::deletecollection_servicecidrs::<V1>),
         )
         .route(
             "/apis/networking.k8s.io/v1/servicecidrs/:name",
-            get(crate::servicecidr::get_servicecidr)
-                .put(crate::servicecidr::update_servicecidr)
-                .patch(crate::servicecidr::patch_servicecidr)
-                .delete(crate::servicecidr::delete_servicecidr),
+            get(crate::servicecidr::get_servicecidr::<V1>)
+                .put(crate::servicecidr::update_servicecidr::<V1>)
+                .patch(crate::servicecidr::patch_servicecidr::<V1>)
+                .delete(crate::servicecidr::delete_servicecidr::<V1>),
         )
         .route(
             "/apis/networking.k8s.io/v1/watch/servicecidrs",
-            get(crate::watches::watch_servicecidrs),
+            get(crate::watches::watch_servicecidrs::<V1>),
         )
         .route(
             "/apis/networking.k8s.io/v1/servicecidrs/:name/status",
-            get(crate::servicecidr::get_status)
-                .put(crate::servicecidr::update_status)
-                .patch(crate::servicecidr::patch_status),
+            get(crate::servicecidr::get_status::<V1>)
+                .put(crate::servicecidr::update_status::<V1>)
+                .patch(crate::servicecidr::patch_status::<V1>),
         )
         // Networking v1 API - IPAddresses (cluster-scoped)
         .route(
             "/apis/networking.k8s.io/v1/ipaddresses",
-            get(crate::ipaddress::list_ipaddresses)
-                .post(crate::ipaddress::create_ipaddress)
-                .delete(crate::ipaddress::deletecollection_ipaddresses),
+            get(crate::ipaddress::list_ipaddresses::<V1>)
+                .post(crate::ipaddress::create_ipaddress::<V1>)
+                .delete(crate::ipaddress::deletecollection_ipaddresses::<V1>),
         )
         .route(
             "/apis/networking.k8s.io/v1/ipaddresses/:name",
-            get(crate::ipaddress::get_ipaddress)
-                .put(crate::ipaddress::update_ipaddress)
-                .patch(crate::ipaddress::patch_ipaddress)
-                .delete(crate::ipaddress::delete_ipaddress),
+            get(crate::ipaddress::get_ipaddress::<V1>)
+                .put(crate::ipaddress::update_ipaddress::<V1>)
+                .patch(crate::ipaddress::patch_ipaddress::<V1>)
+                .delete(crate::ipaddress::delete_ipaddress::<V1>),
         )
         .route(
             "/apis/networking.k8s.io/v1/watch/ipaddresses",
-            get(crate::watches::watch_ipaddresses),
+            get(crate::watches::watch_ipaddresses::<V1>),
+        )
+        // Networking v1beta1 API - ServiceCIDRs (cluster-scoped)
+        .route(
+            "/apis/networking.k8s.io/v1beta1/servicecidrs",
+            get(crate::servicecidr::list_servicecidrs::<V1beta1>)
+                .post(crate::servicecidr::create_servicecidr::<V1beta1>)
+                .delete(crate::servicecidr::deletecollection_servicecidrs::<V1beta1>),
+        )
+        .route(
+            "/apis/networking.k8s.io/v1beta1/servicecidrs/:name",
+            get(crate::servicecidr::get_servicecidr::<V1beta1>)
+                .put(crate::servicecidr::update_servicecidr::<V1beta1>)
+                .patch(crate::servicecidr::patch_servicecidr::<V1beta1>)
+                .delete(crate::servicecidr::delete_servicecidr::<V1beta1>),
+        )
+        .route(
+            "/apis/networking.k8s.io/v1beta1/watch/servicecidrs",
+            get(crate::watches::watch_servicecidrs::<V1beta1>),
+        )
+        .route(
+            "/apis/networking.k8s.io/v1beta1/servicecidrs/:name/status",
+            get(crate::servicecidr::get_status::<V1beta1>)
+                .put(crate::servicecidr::update_status::<V1beta1>)
+                .patch(crate::servicecidr::patch_status::<V1beta1>),
+        )
+        // Networking v1beta1 API - IPAddresses (cluster-scoped)
+        .route(
+            "/apis/networking.k8s.io/v1beta1/ipaddresses",
+            get(crate::ipaddress::list_ipaddresses::<V1beta1>)
+                .post(crate::ipaddress::create_ipaddress::<V1beta1>)
+                .delete(crate::ipaddress::deletecollection_ipaddresses::<V1beta1>),
+        )
+        .route(
+            "/apis/networking.k8s.io/v1beta1/ipaddresses/:name",
+            get(crate::ipaddress::get_ipaddress::<V1beta1>)
+                .put(crate::ipaddress::update_ipaddress::<V1beta1>)
+                .patch(crate::ipaddress::patch_ipaddress::<V1beta1>)
+                .delete(crate::ipaddress::delete_ipaddress::<V1beta1>),
+        )
+        .route(
+            "/apis/networking.k8s.io/v1beta1/watch/ipaddresses",
+            get(crate::watches::watch_ipaddresses::<V1beta1>),
         )
         // Networking v1 API - IngressClasses (cluster-scoped)
         .route(

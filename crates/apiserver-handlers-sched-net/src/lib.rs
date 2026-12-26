@@ -18,4 +18,5 @@ pub mod resourceslice;
 pub mod routes;
 pub mod runtimeclass;
 pub mod servicecidr;
+pub mod versioned;
 pub mod watches;

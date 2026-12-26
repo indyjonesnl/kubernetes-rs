@@ -3737,6 +3737,25 @@ impl CriContainerRuntime {
         Ok((sandbox_cfg, id))
     }
 
+    /// The status of the sandbox just run has to be readable before anything
+    /// starts in it (`SyncPod`, kuberuntime_manager.go:1604-1619).
+    async fn check_new_sandbox_status(&self, pod: &Pod, sandbox_id: &str) -> anyhow::Result<()> {
+        let mut cri = self.cri.clone();
+        let response = match cri.pod_sandbox_status(sandbox_id, false).await {
+            Ok(response) => response,
+            Err(e) => {
+                let message = format!("Unable to get pod sandbox status: {e}");
+                self.emit_warning(pod, "FailedPodSandBoxStatus", &message)
+                    .await;
+                return Err(e.into());
+            }
+        };
+        if response.status.is_none() {
+            anyhow::bail!("pod sandbox status is nil");
+        }
+        Ok(())
+    }
+
     async fn start_pod_unboxed(&self, pod: &Pod) -> anyhow::Result<()> {
         let Some(spec) = pod.spec.as_ref() else {
             return Ok(());
@@ -3803,6 +3822,9 @@ impl CriContainerRuntime {
                 return Err(e);
             }
         };
+        if creating {
+            boxed(|| self.check_new_sandbox_status(pod, &sandbox_id)).await?;
+        }
 
         let mut cri = self.cri.clone();
 

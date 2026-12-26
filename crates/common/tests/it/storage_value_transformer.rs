@@ -1,6 +1,6 @@
 //! Ports of the upstream tests for `k8s.io/apiserver/pkg/storage/value`:
-//! - `transformer_test.go` (`TestPrefixFrom`, `TestPrefixTo`; the metric and
-//!   log-format tests depend on unported request-info, deferred)
+//! - `transformer_test.go` (`TestPrefixFrom`, `TestPrefixTo`,
+//!   `TestPrefixFromMetrics`, `TestPrefixToMetrics`, `TestLogTransformErr`)
 //! - `metrics_test.go` (`TestTotals`, the non-gRPC cases)
 //! - `encrypt/aes/aes_test.go` (`TestGCMDataStable`, `TestGCMUnsafeNonceOverflow`,
 //!   `TestGCMUnsafeCompatibility`, `TestGCMLegacyDataCompatibility`,
@@ -17,6 +17,7 @@ use kubernetes_rs_common::storage_value::aes::{
 };
 use kubernetes_rs_common::storage_value::aes_extended_nonce::new_hkdf_extended_nonce_gcm_transformer;
 use kubernetes_rs_common::storage_value::identity::new_encrypt_check_transformer;
+use kubernetes_rs_common::storage_value::request_info::{with_request_info, RequestInfo};
 use kubernetes_rs_common::storage_value::{
     new_prefix_transformers, Context, DefaultContext, Error, PrefixTransformer, Read, Transformer,
     Write,
@@ -62,6 +63,7 @@ fn dctx(s: &str) -> DefaultContext {
 }
 
 #[test]
+#[serial_test::parallel(storage_value_metrics)]
 fn test_prefix_from() {
     let test_err = Error::new("test error");
     let transform_err = Error::new("transform error");
@@ -136,6 +138,7 @@ fn test_prefix_from() {
 }
 
 #[test]
+#[serial_test::parallel(storage_value_metrics)]
 fn test_prefix_to() {
     let test_err = Error::new("test error");
     let transform_err = Error::new("test error");
@@ -189,6 +192,7 @@ fn test_prefix_to() {
 }
 
 #[test]
+#[serial_test::parallel(storage_value_metrics)]
 fn test_prefix_default_error() {
     let p = new_prefix_transformers(None, vec![]);
     let e = p
@@ -203,6 +207,7 @@ fn test_prefix_default_error() {
 /// Upstream's identity-prefix comment: an identity transformer ahead of an
 /// encryption transformer must not stop the later transformer being tried.
 #[test]
+#[serial_test::parallel(storage_value_metrics)]
 fn test_prefix_identity_error_does_not_short_circuit() {
     let key = b"abcdefghijklmnopabcdefghijklmnop";
     let gcm = new_gcm_transformer(&new_cipher(key).unwrap()).unwrap();
@@ -475,6 +480,7 @@ fn test_gcm_nonce() {
 }
 
 #[test]
+#[serial_test::parallel(storage_value_metrics)]
 fn test_gcm_key_rotation() {
     for (name, f) in [
         ("gcm", gcm_plain as TransformerFunc),
@@ -517,6 +523,7 @@ fn test_gcm_key_rotation() {
 }
 
 #[test]
+#[serial_test::parallel(storage_value_metrics)]
 fn test_prefix_aggregates_multiple_errors() {
     // Two transformers sharing a prefix, both failing: errors.Reduce(NewAggregate)
     // yields "[a, b]" for distinct messages and the bare message when equal.
@@ -665,18 +672,6 @@ fn test_extended_nonce_gcm_short_data() {
     );
 }
 
-struct ResourceContext(&'static str);
-
-impl Context for ResourceContext {
-    fn authenticated_data(&self) -> &[u8] {
-        b""
-    }
-
-    fn group_resource(&self) -> &str {
-        self.0
-    }
-}
-
 /// The samples of the metric family `name` whose `label` is `value`, as
 /// (sorted `k=v` labels, counter value or histogram sample count).
 fn samples(name: &str, label: &str, value: &str) -> Vec<(String, u64)> {
@@ -706,8 +701,9 @@ fn samples(name: &str, label: &str, value: &str) -> Vec<(String, u64)> {
 
 /// `TestTotals` (metrics_test.go): both directions are counted with the
 /// resource, the prefix and the status; only successes are timed.
-#[test]
-fn test_totals() {
+#[tokio::test]
+#[serial_test::parallel(storage_value_metrics)]
+async fn test_totals() {
     for (prefix, err, status) in [
         ("k8s:enc:ok:v1:", None, "OK"),
         (
@@ -729,13 +725,20 @@ fn test_totals() {
                 }),
             }],
         );
-        let ctx = ResourceContext(resource);
-        assert_eq!(t.transform_to_storage(b"value", &ctx).is_err(), failed);
-        let stored = format!("{prefix}value");
-        assert_eq!(
-            t.transform_from_storage(stored.as_bytes(), &ctx).is_err(),
-            failed
-        );
+        let (group, name) = match resource.split_once('.') {
+            Some((name, group)) => (group, name),
+            None => ("", resource),
+        };
+        with_request_info(request(group, name), async {
+            let ctx = dctx("");
+            assert_eq!(t.transform_to_storage(b"value", &ctx).is_err(), failed);
+            let stored = format!("{prefix}value");
+            assert_eq!(
+                t.transform_from_storage(stored.as_bytes(), &ctx).is_err(),
+                failed
+            );
+        })
+        .await;
 
         let expected: Vec<(String, u64)> = ["from_storage", "to_storage"]
             .iter()
@@ -785,4 +788,215 @@ fn test_data_key_generation_metrics() {
     generate();
     assert!(generated() > before);
     assert_eq!(failures(), failed_before);
+}
+
+const TOTAL: &str = "apiserver_storage_transformation_operations_total";
+
+fn request(api_group: &str, resource: &str) -> RequestInfo {
+    RequestInfo {
+        api_group: api_group.to_string(),
+        resource: resource.to_string(),
+        ..Default::default()
+    }
+}
+
+fn prefixed(prefix: &str, err: Option<&str>) -> PrefixTransformer {
+    PrefixTransformer {
+        prefix: prefix.as_bytes().to_vec(),
+        transformer: Box::new(TestTransformer {
+            from: b"value1".to_vec(),
+            err: err.map(Error::new),
+            ..Default::default()
+        }),
+    }
+}
+
+/// Every `op` sample of the operations counter.
+///
+/// The counter is process-global, so a test that asserts on it is
+/// `#[serial_test::serial(storage_value_metrics)]` and every other test that
+/// records a transformation is `parallel` under the same key.
+fn totals(op: &str) -> Vec<(String, u64)> {
+    samples(TOTAL, "transformation_type", op)
+}
+
+/// The single counter sample incremented since `before`, by exactly one.
+/// Upstream resets `transformerOperationsTotal` instead; `reset_registered`
+/// would reset every other test's metrics too.
+fn one_total(op: &str, before: &[(String, u64)]) -> String {
+    let added: Vec<(String, u64)> = totals(op)
+        .into_iter()
+        .filter_map(|(labels, n)| {
+            let old = before.iter().find(|b| b.0 == labels).map_or(0, |b| b.1);
+            (n != old).then(|| (labels, n - old))
+        })
+        .collect();
+    assert_eq!(added.len(), 1, "{added:?}");
+    assert_eq!(added[0].1, 1, "{added:?}");
+    added[0].0.clone()
+}
+
+/// `TestPrefixFromMetrics` (transformer_test.go:115).
+#[tokio::test]
+#[serial_test::serial(storage_value_metrics)]
+async fn test_prefix_from_metrics() {
+    let test_err = || Some(Error::new("test error"));
+    for (desc, input, first, second, status, prefix) in [
+        ("identity prefix", "value", None, None, "OK", "identity"),
+        (
+            "other prefix (ok)",
+            "other:value",
+            Some("test error"),
+            None,
+            "OK",
+            "other:",
+        ),
+        (
+            "other prefix (error)",
+            "other:value",
+            Some("test error"),
+            Some("test error"),
+            "unknown-non-grpc",
+            "other:",
+        ),
+        (
+            "unknown prefix",
+            "foo:value",
+            Some("test error"),
+            None,
+            "unknown-non-grpc",
+            "unknown",
+        ),
+    ] {
+        let t = new_prefix_transformers(
+            test_err(),
+            vec![prefixed("", first), prefixed("other:", second)],
+        );
+        let before = totals("from_storage");
+        with_request_info(request("", "test"), async {
+            let result = t.transform_from_storage(input.as_bytes(), &dctx(""));
+            assert_eq!(result.is_err(), status != "OK", "{desc}");
+        })
+        .await;
+        assert_eq!(
+            one_total("from_storage", &before),
+            format!("resource=test,status={status},transformation_type=from_storage,transformer_prefix={prefix}"),
+            "{desc}"
+        );
+    }
+}
+
+/// `TestPrefixToMetrics` (transformer_test.go:206).
+#[tokio::test]
+#[serial_test::serial(storage_value_metrics)]
+async fn test_prefix_to_metrics() {
+    for (desc, info, err, resource, status) in [
+        ("ok", Some(request("", "test")), None, "test", "OK"),
+        ("missing request context", None, None, "", "OK"),
+        (
+            "request context with api group",
+            Some(request("testGroup", "test")),
+            None,
+            "test.testGroup",
+            "OK",
+        ),
+        (
+            "error",
+            Some(request("", "test")),
+            Some("test error"),
+            "test",
+            "unknown-non-grpc",
+        ),
+    ] {
+        let t = new_prefix_transformers(
+            Some(Error::new("test error")),
+            vec![prefixed("other:", err)],
+        );
+        let before = totals("to_storage");
+        let run = async {
+            let result = t.transform_to_storage(b"value", &dctx(""));
+            assert_eq!(result.is_err(), status != "OK", "{desc}");
+        };
+        match info {
+            Some(info) => with_request_info(info, run).await,
+            None => run.await,
+        }
+        assert_eq!(
+            one_total("to_storage", &before),
+            format!("resource={resource},status={status},transformation_type=to_storage,transformer_prefix=other:"),
+            "{desc}"
+        );
+    }
+}
+
+#[derive(Clone, Default)]
+struct LogBuffer(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for LogBuffer {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// What a failed write logs, one `LEVEL message fields` line per record.
+async fn failed_write_log(level: tracing::Level, info: Option<RequestInfo>) -> String {
+    let buffer = LogBuffer::default();
+    let writer = buffer.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(level)
+        .with_ansi(false)
+        .without_time()
+        .with_target(false)
+        .with_writer(move || writer.clone())
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+    let t = new_prefix_transformers(None, vec![prefixed("other:", Some("encryption failed"))]);
+    let run = async {
+        assert!(t.transform_to_storage(b"value", &dctx("")).is_err());
+    };
+    match info {
+        Some(info) => with_request_info(info, run).await,
+        None => run.await,
+    }
+    let log = buffer.0.lock().unwrap().clone();
+    String::from_utf8(log).unwrap()
+}
+
+/// `TestLogTransformErr` (transformer_test.go:299), at `-v=6`.
+#[tokio::test]
+// Serial, not parallel: another test hitting the same log callsite with no
+// subscriber while this one installs its own can leave the record uncaptured.
+#[serial_test::serial(storage_value_metrics)]
+async fn test_log_transform_err() {
+    let info = RequestInfo {
+        api_group: "awesome.bears.com".to_string(),
+        api_version: "v1".to_string(),
+        resource: "pandas".to_string(),
+        subresource: "status".to_string(),
+        namespace: "kube-system".to_string(),
+        name: "panda".to_string(),
+        verb: "update".to_string(),
+    };
+    assert_eq!(
+        failed_write_log(tracing::Level::TRACE, Some(info.clone())).await,
+        " INFO failed to encrypt data err=encryption failed group=\"awesome.bears.com\" version=\"v1\" resource=\"pandas\" subresource=\"status\" verb=\"update\" namespace=\"kube-system\" name=\"panda\"\n"
+    );
+
+    let log = failed_write_log(tracing::Level::TRACE, None).await;
+    assert!(log.contains("no request info on context"), "{log}");
+    assert!(
+        log.ends_with(" INFO failed to encrypt data err=encryption failed group=\"\" version=\"\" resource=\"\" subresource=\"\" verb=\"\" namespace=\"\" name=\"\"\n"),
+        "{log}"
+    );
+
+    // Below `-v=6` it is `klog.ErrorS`, without the request attributes.
+    assert_eq!(
+        failed_write_log(tracing::Level::INFO, Some(info)).await,
+        "ERROR failed to encrypt data err=encryption failed\n"
+    );
 }

@@ -956,6 +956,15 @@ impl IptablesManager {
             "kubernetes forwarding rules",
         )?;
 
+        // `iptablesKubeletJumpChains` (proxier.go:395-398, ensured with the
+        // others at :796-809): the jumps to `KUBE-FIREWALL`, whose rule is
+        // part of the restore. No comment, so that they are the rules kubelet
+        // creates; last, so that they are evaluated first.
+        self.ensure_chain("filter", KUBE_FIREWALL_CHAIN)?;
+        for from in ["INPUT", "OUTPUT"] {
+            self.ensure_prepended_rule("filter", from, &["-j", KUBE_FIREWALL_CHAIN])?;
+        }
+
         self.ensure_nfacct_counters();
 
         Ok(())
@@ -1277,27 +1286,28 @@ impl IptablesManager {
         comment: &str,
         matches: &[String],
     ) -> Result<()> {
-        let mut spec: Vec<String> = matches.to_vec();
-        spec.extend(
-            ["-j", to_chain, "-m", "comment", "--comment", comment]
-                .iter()
-                .map(|x| x.to_string()),
-        );
+        let mut spec: Vec<&str> = matches.iter().map(String::as_str).collect();
+        spec.extend(["-j", to_chain, "-m", "comment", "--comment", comment]);
+        self.ensure_prepended_rule(table, from_chain, &spec)
+    }
+
+    /// `EnsureRule(Prepend, ..)` (pkg/util/iptables/iptables.go).
+    fn ensure_prepended_rule(&self, table: &str, from_chain: &str, spec: &[&str]) -> Result<()> {
         let check = iptables_command(&self.iptables_cmd)
             .args(["-t", table, "-C", from_chain])
-            .args(&spec)
+            .args(spec)
             .output();
         if matches!(check, Ok(ref o) if o.status.success()) {
             return Ok(());
         }
         let out = iptables_command(&self.iptables_cmd)
             .args(["-t", table, "-I", from_chain, "1"])
-            .args(&spec)
+            .args(spec)
             .output()
             .context("failed to run iptables -I")?;
         if !out.status.success() {
             anyhow::bail!(
-                "failed to add jump rule {from_chain} -> {to_chain}: {}",
+                "failed to add rule {spec:?} to {from_chain}: {}",
                 String::from_utf8_lossy(&out.stderr)
             );
         }
@@ -1453,6 +1463,13 @@ impl IptablesManager {
             "KUBE-FORWARD",
         ] {
             filter.push_str(&format!(":{chain} - [0:0]\n"));
+        }
+        // The anti-martian rule that goes with `route_localnet=1`
+        // (kubernetes/kubernetes#90259), kubelet's rule in a chain of the same
+        // name (proxier.go:879-903).
+        if self.ip_family == IpFamily::V4 && self.localhost_nodeports() {
+            filter.push_str(&format!(":{KUBE_FIREWALL_CHAIN} - [0:0]\n"));
+            filter.push_str(KUBE_FIREWALL_DROP_RULE);
         }
         filter.push_str(&svc.filter_rules);
         filter.push_str(&self.forward_chain_rules());
@@ -1886,6 +1903,13 @@ pub(crate) fn combine_restore_input(filter_rules: &str, nat_rules: &str) -> Stri
     out
 }
 
+/// `kubeletFirewallChain` (proxier.go:79-82). Kubelet creates it too, so
+/// `cleanup` leaves it and its jumps alone, as upstream does.
+const KUBE_FIREWALL_CHAIN: &str = "KUBE-FIREWALL";
+
+/// The only rule of `KUBE-FIREWALL` (proxier.go:893-902), as restore input.
+const KUBE_FIREWALL_DROP_RULE: &str = "-A KUBE-FIREWALL -m comment --comment \"block incoming localnet connections\" -d 127.0.0.0/8 ! -s 127.0.0.0/8 -m conntrack ! --ctstate RELATED,ESTABLISHED,DNAT -j DROP\n";
+
 /// Jumps upstream's `iptablesJumpChains` installs (proxier.go:379-387), as
 /// `(table, source chain, destination chain)`.
 const UPSTREAM_JUMP_CHAINS: &[(&str, &str, &str)] = &[
@@ -2111,6 +2135,59 @@ mod tests {
         }
         std::fs::remove_dir_all(dir).unwrap();
         assert_eq!(results, [true, true, false]);
+    }
+
+    /// proxier.go:879-903, expected as in `TestOverallIPTablesRules`
+    /// (proxier_test.go:759): the anti-martian drop rule, for IPv4 with
+    /// localhost NodePorts only.
+    #[test]
+    fn kube_firewall_drops_martians_only_with_ipv4_localhost_nodeports() {
+        const RULE: &str = "-A KUBE-FIREWALL -m comment --comment \"block incoming localnet connections\" -d 127.0.0.0/8 ! -s 127.0.0.0/8 -m conntrack ! --ctstate RELATED,ESTABLISHED,DNAT -j DROP";
+        let v4 = IptablesManager::for_testing(false);
+        let filter = v4.build_filter_rules(&[], &Default::default());
+        assert!(filter.contains(":KUBE-FIREWALL - [0:0]\n"), "{filter}");
+        let rules: Vec<&str> = filter
+            .lines()
+            .filter(|l| l.starts_with("-A KUBE-FIREWALL "))
+            .collect();
+        assert_eq!(rules, [RULE]);
+
+        let mut disabled = IptablesManager::for_testing(false);
+        disabled.localhost_nodeports = false;
+        let mut v6 = IptablesManager::for_testing(false);
+        v6.ip_family = IpFamily::V6;
+        for m in [disabled, v6] {
+            let filter = m.build_filter_rules(&[], &Default::default());
+            assert!(!filter.contains("KUBE-FIREWALL"), "{filter}");
+        }
+    }
+
+    /// `iptablesKubeletJumpChains` (proxier.go:395-398, ensured at :796-809):
+    /// INPUT and OUTPUT jump to `KUBE-FIREWALL`, without a comment so that the
+    /// rule is the one kubelet creates.
+    #[test]
+    fn top_level_rules_jump_to_kube_firewall() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("log");
+        let script = dir.path().join("ipt");
+        let body = format!(
+            "#!/bin/sh\necho \"$@\" >> {}\ncase \" $* \" in *\" -C \"*) exit 1;; esac\nexit 0\n",
+            log.display()
+        );
+        std::fs::write(&script, body).unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut m = IptablesManager::for_testing(false);
+        m.iptables_cmd = script.display().to_string();
+        m.ensure_top_level_rules().unwrap();
+        let log = std::fs::read_to_string(log).unwrap();
+        for line in [
+            "-t filter -N KUBE-FIREWALL",
+            "-t filter -I INPUT 1 -j KUBE-FIREWALL",
+            "-t filter -I OUTPUT 1 -j KUBE-FIREWALL",
+        ] {
+            assert!(log.lines().any(|l| l == line), "missing {line}:\n{log}");
+        }
     }
 
     /// proxier.go:1429-1469, expected as in `TestOverallIPTablesRules`

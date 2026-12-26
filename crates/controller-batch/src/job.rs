@@ -1,9 +1,12 @@
 use anyhow::Result;
 use futures::StreamExt;
+use kubernetes_rs_common::resources::pod::{EnvVarSource, ObjectFieldSelector};
 use kubernetes_rs_common::resources::workloads::{
     Job, JobCondition, JobStatus, SuccessPolicy, UncountedTerminatedPods,
 };
-use kubernetes_rs_common::resources::{EventSource, EventType, ObjectReference, Pod, PodStatus};
+use kubernetes_rs_common::resources::{
+    EnvVar, EventSource, EventType, ObjectReference, Pod, PodSpec, PodStatus,
+};
 use kubernetes_rs_common::types::{OwnerReference, Phase};
 use kubernetes_rs_controller_core::worker_pool::spawn_workers;
 use kubernetes_rs_storage::{
@@ -839,8 +842,7 @@ impl<S: Storage + 'static> JobController<S> {
             } else {
                 None
             };
-            let valid_index =
-                !is_indexed || get_pod_index(pod).is_some_and(|i| i >= 0 && i < completions);
+            let valid_index = !is_indexed || get_pod_index(pod).is_some_and(|i| i < completions);
             match phase {
                 Some(Phase::Succeeded) => {
                     if valid_index && !uncounted_has_succeeded(&uncounted, uid) {
@@ -3097,7 +3099,12 @@ impl<S: Storage + 'static> JobController<S> {
         index_failure_counts: Option<(i32, i32)>,
     ) -> Result<String> {
         let job_name = &job.metadata.name;
-        let pod_name = generate_pod_name(job_name);
+        let name_base = if is_indexed {
+            pod_name_base_with_index(job_name, index)
+        } else {
+            job_name.clone()
+        };
+        let pod_name = generate_pod_name(&name_base);
 
         // Create pod from template
         let template = &job.spec.template;
@@ -3110,7 +3117,7 @@ impl<S: Storage + 'static> JobController<S> {
         labels.insert("controller-uid".to_string(), job.metadata.uid.clone());
         if is_indexed {
             labels.insert(
-                "batch.kubernetes.io/job-completion-index".to_string(),
+                JOB_COMPLETION_INDEX_ANNOTATION.to_string(),
                 index.to_string(),
             );
         }
@@ -3122,7 +3129,7 @@ impl<S: Storage + 'static> JobController<S> {
             .unwrap_or_default();
         if is_indexed {
             annotations.insert(
-                "batch.kubernetes.io/job-completion-index".to_string(),
+                JOB_COMPLETION_INDEX_ANNOTATION.to_string(),
                 index.to_string(),
             );
         }
@@ -3155,18 +3162,8 @@ impl<S: Storage + 'static> JobController<S> {
             spec.hostname = Some(format!("{}-{}", job_name, index));
         }
 
-        // For Indexed mode, inject JOB_COMPLETION_INDEX env var into all containers
         if is_indexed {
-            for container in &mut spec.containers {
-                let env = container.env.get_or_insert_with(Vec::new);
-                if !env.iter().any(|e| e.name == "JOB_COMPLETION_INDEX") {
-                    env.push(kubernetes_rs_common::resources::EnvVar {
-                        name: "JOB_COMPLETION_INDEX".to_string(),
-                        value: Some(index.to_string()),
-                        value_from: None,
-                    });
-                }
-            }
+            add_completion_index_env_variables(&mut spec);
         }
 
         // Propagate the SA's imagePullSecrets (#1084) — controllers bypass the
@@ -3254,7 +3251,7 @@ impl<S: Storage + 'static> JobController<S> {
                 Err(kubernetes_rs_common::Error::AlreadyExists(_))
                     if attempt + 1 < MAX_NAME_GENERATION_CREATE_ATTEMPTS =>
                 {
-                    attempt_name = generate_pod_name(job_name);
+                    attempt_name = generate_pod_name(&name_base);
                 }
                 Err(e) => return Err(e.into()),
             }
@@ -3364,18 +3361,6 @@ fn count_terminating_pods<'a>(pods: impl IntoIterator<Item = &'a Pod>) -> i32 {
         .count() as i32
 }
 
-/// `getCompletionIndex` (`indexed_job_utils.go:394`): the annotation only,
-/// `-1` (`unknownCompletionIndex`) when absent or invalid.
-fn completion_index_annotation(pod: &Pod) -> i32 {
-    pod.metadata
-        .annotations
-        .as_ref()
-        .and_then(|a| a.get("batch.kubernetes.io/job-completion-index"))
-        .and_then(|v| v.parse::<i32>().ok())
-        .filter(|i| *i >= 0)
-        .unwrap_or(-1)
-}
-
 /// `activePodsForRemoval` (`job_controller.go:1872`) with
 /// `appendDuplicatedIndexPodsForRemoval` /
 /// `appendPodsWithSameIndexForRemovalAndRemaining`
@@ -3412,12 +3397,12 @@ pub fn active_pods_for_removal<'a>(
         let completions = job.spec.completions.unwrap_or(1);
         left = Vec::new();
         let mut sorted: Vec<&Pod> = pods.to_vec();
-        sorted.sort_by_key(|p| completion_index_annotation(p)); // stable: byCompletionIndex
+        sorted.sort_by_key(|p| get_pod_index(p).unwrap_or(-1)); // stable: byCompletionIndex
         let mut group: Vec<&Pod> = Vec::new();
         let mut group_index = -1;
         let mut cut_off = false;
         for (i, p) in sorted.iter().enumerate() {
-            let ix = completion_index_annotation(p);
+            let ix = get_pod_index(p).unwrap_or(-1);
             if ix >= completions {
                 flush(&mut group, group_index, &mut rm, &mut left);
                 rm.extend_from_slice(&sorted[i..]);
@@ -3457,34 +3442,16 @@ fn active_job_pods<'a>(pods: impl IntoIterator<Item = &'a Pod>) -> Vec<&'a Pod> 
         .collect()
 }
 
-/// Extract the completion index from a pod owned by an Indexed Job.
-/// Looks for `batch.kubernetes.io/job-completion-index` on annotations,
-/// then labels, then the `JOB_COMPLETION_INDEX` env var on the first container.
+/// `getCompletionIndex` (`indexed_job_utils.go:394`): the completion index in
+/// the pod's annotation; `None` (`unknownCompletionIndex`) when it is absent,
+/// unparsable or negative.
 pub fn get_pod_index(pod: &Pod) -> Option<i32> {
     pod.metadata
         .annotations
         .as_ref()
-        .and_then(|a| a.get("batch.kubernetes.io/job-completion-index"))
+        .and_then(|a| a.get(JOB_COMPLETION_INDEX_ANNOTATION))
         .and_then(|v| v.parse::<i32>().ok())
-        .or_else(|| {
-            pod.metadata
-                .labels
-                .as_ref()
-                .and_then(|l| l.get("batch.kubernetes.io/job-completion-index"))
-                .and_then(|v| v.parse::<i32>().ok())
-        })
-        .or_else(|| {
-            pod.spec.as_ref().and_then(|s| {
-                s.containers.first().and_then(|c| {
-                    c.env.as_ref().and_then(|envs| {
-                        envs.iter()
-                            .find(|e| e.name == "JOB_COMPLETION_INDEX")
-                            .and_then(|e| e.value.as_ref())
-                            .and_then(|v| v.parse::<i32>().ok())
-                    })
-                })
-            })
-        })
+        .filter(|i| *i >= 0)
 }
 
 /// Collect the set of unique completion indexes whose pods are in the given
@@ -3536,6 +3503,55 @@ where
         .filter(|(_, count)| *count > per_index_limit)
         .map(|(idx, _)| idx)
         .collect()
+}
+
+/// `batch.JobCompletionIndexAnnotation`, also the key of the pod label.
+const JOB_COMPLETION_INDEX_ANNOTATION: &str = "batch.kubernetes.io/job-completion-index";
+/// `completionIndexEnvName` (`indexed_job_utils.go:34`).
+const JOB_COMPLETION_INDEX_ENV: &str = "JOB_COMPLETION_INDEX";
+/// `names.MaxGeneratedNameLength` (`apiserver/pkg/storage/names/generate.go:46`).
+const MAX_GENERATED_NAME_LENGTH: usize = 58;
+
+/// `addCompletionIndexEnvVariables` (`indexed_job_utils.go:459`): init
+/// containers and containers read the index from the pod label.
+fn add_completion_index_env_variables(spec: &mut PodSpec) {
+    let init = spec.init_containers.iter_mut().flatten();
+    for container in init.chain(&mut spec.containers) {
+        let env = container.env.get_or_insert_with(Vec::new);
+        if env.iter().any(|e| e.name == JOB_COMPLETION_INDEX_ENV) {
+            continue;
+        }
+        env.push(EnvVar {
+            name: JOB_COMPLETION_INDEX_ENV.to_string(),
+            value: None,
+            value_from: Some(EnvVarSource {
+                field_ref: Some(ObjectFieldSelector {
+                    field_path: format!("metadata.labels['{JOB_COMPLETION_INDEX_ANNOTATION}']"),
+                    // The api-server's default, set here because a
+                    // storage-backed controller bypasses it.
+                    api_version: Some("v1".to_string()),
+                }),
+                config_map_key_ref: None,
+                secret_key_ref: None,
+                resource_field_ref: None,
+                file_key_ref: None,
+            }),
+        });
+    }
+}
+
+/// `podGenerateNameWithIndex` (`indexed_job_utils.go:497`) without its final
+/// `-`, which [`generate_pod_name`] adds back.
+fn pod_name_base_with_index(job_name: &str, index: i32) -> String {
+    let append_index = format!("-{index}-");
+    let mut prefix = format!("{job_name}{append_index}");
+    if prefix.len() > MAX_GENERATED_NAME_LENGTH {
+        // Object names are ASCII, so any byte offset is a char boundary.
+        prefix.truncate(MAX_GENERATED_NAME_LENGTH - append_index.len());
+        prefix.push_str(&append_index);
+    }
+    prefix.pop();
+    prefix
 }
 
 /// `batch.JobIndexFailureCountAnnotation`

@@ -51,6 +51,7 @@
 //! `new_value` report the first bad field in alphabetical order.
 
 use crate::cel::ErrorValue;
+use crate::cel_cost::{eval_with_cost, CostOptions};
 use cel::common::ast::{CallExpr, EntryExpr, Expr, IdedExpr, LiteralValue};
 use cel::common::types::{CelString, CelStruct, Type};
 use cel::common::value::{CowVal, Val};
@@ -101,6 +102,40 @@ pub struct CompiledExpression {
     /// The struct types the expression constructs: registered on the
     /// evaluation environment by [`new_context_for`].
     struct_types: BTreeSet<String>,
+    /// Whether an optional can arise while evaluating ([`may_yield_optional`]).
+    optionals: bool,
+}
+
+/// Whether `expr` calls anything that returns an optional: cel-go
+/// `cel/library.go` `optionalLib` and apiserver `pkg/cel/library/format.go`,
+/// the only sources in `pkg/cel/environment/base.go` (cel-go's `ext.Regex`,
+/// with `regex.extract`, is not enabled there). Optionals known
+/// only at run time (a bound variable) then need the qualifiers of
+/// [`crate::cel_cost`], which look at the operand's value; the `cel` crate's
+/// interpreter does not (cel-go `interpreter/attributes.go`
+/// `applyQualifiers` / `refQualify`).
+fn may_yield_optional(expr: &IdedExpr) -> bool {
+    expr.references().functions().iter().any(|f| {
+        matches!(
+            *f,
+            OPT_SELECT_FN
+                | cel::common::ast::operators::OPT_INDEX
+                | OF_NON_ZERO_VALUE_FN
+                | "of"
+                | "ofNonZeroValue"
+                | "none"
+                | "optional.of"
+                | "optional.ofNonZeroValue"
+                | "optional.none"
+                | "first"
+                | "last"
+                // apiserver `pkg/cel/library/format.go`; `named` is
+                // `format.named`, parsed as a member call
+                | "named"
+                | "format.named"
+                | "validate"
+        )
+    })
 }
 
 impl CompiledExpression {
@@ -677,15 +712,31 @@ pub fn compile(source: &str) -> Result<CompiledExpression, String> {
     crate::cel_two_var::lower(&mut expr);
     let mut struct_types = BTreeSet::new();
     rewrite(&mut expr, None, &mut struct_types)?;
-    Ok(CompiledExpression { expr, struct_types })
+    let optionals = may_yield_optional(&expr);
+    Ok(CompiledExpression {
+        expr,
+        struct_types,
+        optionals,
+    })
 }
 
 /// Evaluate with a context from [`new_context_for`], keeping the struct
 /// values (for values that are bound back into another evaluation). Never
 /// panics.
 pub fn execute_raw(expr: &CompiledExpression, ctx: &Context) -> Result<Value, String> {
-    match catch_unwind(AssertUnwindSafe(|| ctx.resolve(&expr.expr))) {
-        Ok(r) => r.map_err(|e| e.to_string()),
+    let resolve = || {
+        if !expr.optionals {
+            return ctx.resolve(&expr.expr).map_err(|e| e.to_string());
+        }
+        let unlimited = CostOptions {
+            limit: None,
+            ..CostOptions::default()
+        };
+        let (result, _cost) = eval_with_cost(&expr.expr, ctx, unlimited);
+        result.map_err(|e| e.to_string())
+    };
+    match catch_unwind(AssertUnwindSafe(resolve)) {
+        Ok(r) => r,
         Err(_) => Err("CEL evaluation failed unexpectedly".to_string()),
     }
 }

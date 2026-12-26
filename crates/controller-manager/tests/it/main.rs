@@ -38,6 +38,7 @@ mod deployment_controller_test;
 mod deployment_extended_test;
 mod deployment_idempotency_test;
 mod deployment_proportional_test;
+mod deployment_recreate_test;
 mod deployment_scaling_test;
 mod dynamic_provisioner_test;
 mod e2e_workflow_test;

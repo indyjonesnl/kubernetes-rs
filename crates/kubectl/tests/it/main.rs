@@ -46,6 +46,7 @@ mod apply_prune;
 mod apply_server_side;
 mod apply_tests;
 mod apply_validation;
+mod auth_access_list;
 mod auth_reconcile;
 mod auth_tests;
 mod autoscale_builder;

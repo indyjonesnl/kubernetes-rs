@@ -1,6 +1,12 @@
+use crate::commands::describe::rbac_hpa::{
+    breakdown_rule, combine_resource_group, compact_rules, policy_rules, PolicyRule,
+};
+use crate::commands::get::OutputFormat;
 use crate::discovery::RestMapper;
+use crate::printers::table::tab_format;
 use crate::types::AuthCommands;
-use anyhow::{Context, Result};
+use anyhow::Result;
+use kubernetes_rs_client::api_status::{is_forbidden, is_not_found};
 use kubernetes_rs_client::http::ApiClient;
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -305,6 +311,138 @@ pub fn format_access_result(status: &Value) -> String {
     out
 }
 
+/// `printStatus` (cani.go): the rules of a `SubjectRulesReviewStatus` as
+/// `convertToPolicyRule`, `BreakdownRule`, `CompactRules` and
+/// `SortableRuleSlice` leave them, under `printAccessHeaders`.
+fn format_rules(status: &Value, no_headers: bool) -> String {
+    // The two rule kinds share the field names of a `PolicyRule`.
+    let rules: Vec<&Value> = ["resourceRules", "nonResourceRules"]
+        .iter()
+        .filter_map(|key| status.get(key).and_then(Value::as_array))
+        .flatten()
+        .collect();
+    let breakdown: Vec<PolicyRule> = policy_rules(&json!({ "rules": rules }))
+        .iter()
+        .flat_map(breakdown_rule)
+        .collect();
+    let mut compact = compact_rules(&breakdown);
+    compact.sort_by_cached_key(PolicyRule::sort_key);
+    let mut out = String::new();
+    if !no_headers {
+        out.push_str("Resources\tNon-Resource URLs\tResource Names\tVerbs\n");
+    }
+    for r in compact {
+        out.push_str(&format!(
+            "{}\t[{}]\t[{}]\t[{}]\n",
+            combine_resource_group(&r.resources, &r.api_groups),
+            r.non_resource_urls.join(" "),
+            r.resource_names.join(" "),
+            r.verbs.join(" "),
+        ));
+    }
+    tab_format(&out)
+}
+
+/// `RunAccessList` (cani.go).
+async fn run_access_list(client: &ApiClient, o: &CanIOptions) -> Result<()> {
+    let mut spec = serde_json::Map::new();
+    if !o.namespace.is_empty() {
+        spec.insert("namespace".into(), json!(o.namespace));
+    }
+    let response: Value = client
+        .post(
+            "/apis/authorization.k8s.io/v1/selfsubjectrulesreviews",
+            &json!({
+                "apiVersion": "authorization.k8s.io/v1",
+                "kind": "SelfSubjectRulesReview",
+                "spec": spec,
+            }),
+        )
+        .await?;
+    let status = response.get("status").cloned().unwrap_or(Value::Null);
+    if status.get("incomplete").and_then(Value::as_bool) == Some(true) {
+        let error = status.get("evaluationError").and_then(Value::as_str);
+        eprintln!(
+            "Warning: the list may be incomplete: {}",
+            error.unwrap_or_default()
+        );
+    }
+    print!("{}", format_rules(&status, o.no_headers));
+    Ok(())
+}
+
+/// `WhoAmIOptions.Run` (whoami.go): `v1`, then the older versions while the
+/// server does not have the newer one.
+async fn self_subject_review(client: &ApiClient) -> Result<Value> {
+    let create = |version: &'static str| async move {
+        client
+            .post::<_, Value>(
+                &format!("/apis/authentication.k8s.io/{version}/selfsubjectreviews"),
+                &json!({
+                    "apiVersion": format!("authentication.k8s.io/{version}"),
+                    "kind": "SelfSubjectReview",
+                }),
+            )
+            .await
+    };
+    let mut result = create("v1").await;
+    for version in ["v1beta1", "v1alpha1"] {
+        if !result.as_ref().is_err_and(is_not_found) {
+            break;
+        }
+        result = create(version).await;
+    }
+    result.map_err(|e| {
+        if is_forbidden(&e) {
+            anyhow::anyhow!("the selfsubjectreviews API is not enabled in the cluster or you do not have permission to call it")
+        } else if is_not_found(&e) {
+            anyhow::anyhow!("the selfsubjectreviews API is not enabled in the cluster")
+        } else {
+            e
+        }
+    })
+}
+
+/// `printTableSelfSubjectAccessReview` (whoami.go).
+fn format_user_info(review: &Value) -> String {
+    let user = review.pointer("/status/userInfo");
+    let text = |key: &str| {
+        user.and_then(|u| u.get(key))
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+    };
+    // Go's `%v` of a `[]string`.
+    let list = |v: &Value| {
+        let items: Vec<&str> = v
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        format!("[{}]", items.join(" "))
+    };
+    let mut out = String::from("ATTRIBUTE\tVALUE\n");
+    for (label, key) in [("Username", "username"), ("UID", "uid")] {
+        if !text(key).is_empty() {
+            out.push_str(&format!("{label}\t{}\n", text(key)));
+        }
+    }
+    if let Some(groups) = user
+        .and_then(|u| u.get("groups"))
+        .filter(|g| g.as_array().is_some_and(|g| !g.is_empty()))
+    {
+        out.push_str(&format!("Groups\t{}\n", list(groups)));
+    }
+    if let Some(extra) = user.and_then(|u| u.get("extra")).and_then(Value::as_object) {
+        let mut keys: Vec<&String> = extra.keys().collect();
+        keys.sort();
+        for key in keys {
+            out.push_str(&format!("Extra: {key}\t{}\n", list(&extra[key])));
+        }
+    }
+    tab_format(&out)
+}
+
 /// Execute auth commands
 pub async fn execute(
     client: &ApiClient,
@@ -357,15 +495,14 @@ pub async fn execute(
                 eprintln!("Warning: {w}");
             }
             if o.list {
-                anyhow::bail!("--list is not supported yet");
+                return run_access_list(client, &o).await;
             }
             let response: Value = client
                 .post(
                     "/apis/authorization.k8s.io/v1/selfsubjectaccessreviews",
                     &o.access_review(),
                 )
-                .await
-                .context("Failed to check authorization")?;
+                .await?;
             let status = response.get("status").cloned().unwrap_or(Value::Null);
             if !o.quiet {
                 print!("{}", format_access_result(&status));
@@ -379,45 +516,30 @@ pub async fn execute(
             }
         }
         AuthCommands::Whoami { output } => {
-            // Use SelfSubjectReview (k8s 1.27+) or fallback to token review
-            let result: Value = client
-                .post(
-                    "/apis/authentication.k8s.io/v1/selfsubjectreviews",
-                    &json!({
-                        "apiVersion": "authentication.k8s.io/v1",
-                        "kind": "SelfSubjectReview",
-                    }),
-                )
-                .await
-                .context("Failed to get user identity")?;
-
-            if let Some(fmt) = output {
-                match super::get::canonical_format(fmt.as_str()).as_str() {
-                    "json" => println!("{}", serde_json::to_string_pretty(&result)?),
-                    "yaml" => print!("{}", crate::printers::go_yaml::marshal(&result)?),
-                    // A template that cannot be parsed fails the command
-                    // (`ToPrinter` in whoami.go `Complete`).
-                    o if (o == "kyaml" && super::get::kyaml_enabled())
-                        || super::get::is_template_format(o) =>
-                    {
-                        let format = super::get::OutputFormat::from_str(o)?.typed();
-                        super::get::format_output(&result, &format)?
+            // `PrintFlags.ToPrinter` runs before the request; the flags are
+            // those of `NewPrintFlags`, without the human-readable printers.
+            let format = output
+                .as_deref()
+                .map(|o| {
+                    let format = OutputFormat::from_str(o)?.typed();
+                    if matches!(
+                        format,
+                        OutputFormat::Table
+                            | OutputFormat::Wide
+                            | OutputFormat::CustomColumns(_)
+                            | OutputFormat::CustomColumnsFile(_)
+                    ) {
+                        anyhow::bail!(
+                            "unable to match a printer suitable for the output format \"{o}\", allowed formats are: go-template,go-template-file,json,jsonpath,jsonpath-as-json,jsonpath-file,kyaml,name,template,templatefile,yaml"
+                        );
                     }
-                    _ => println!("{}", serde_json::to_string_pretty(&result)?),
-                }
-            } else {
-                // Extract user info for simple output
-                if let Some(user_info) = result.get("status").and_then(|s| s.get("userInfo")) {
-                    if let Some(username) = user_info.get("username") {
-                        println!("Username: {}", username);
-                    }
-                    if let Some(uid) = user_info.get("uid") {
-                        println!("UID: {}", uid);
-                    }
-                    if let Some(groups) = user_info.get("groups") {
-                        println!("Groups: {}", groups);
-                    }
-                }
+                    Ok(format)
+                })
+                .transpose()?;
+            let review = self_subject_review(client).await?;
+            match format {
+                Some(format) => super::get::format_output(&review, &format)?,
+                None => print!("{}", format_user_info(&review)),
             }
         }
         AuthCommands::Reconcile(a) => {

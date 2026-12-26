@@ -20,6 +20,7 @@
 //! - `google/cadvisor/fs/fs.go::GetFsInfoForPath` — filesystem stats via `statfs`.
 
 use crate::lifecycle_predicate::PodAdmitResult;
+use crate::pidlimit::RlimitStats;
 use anyhow::{anyhow, Result};
 use kubernetes_rs_common::feature_gates::gate_enabled;
 use kubernetes_rs_common::qos::get_pod_qos;
@@ -174,10 +175,9 @@ pub struct NodeStats {
     pub nodefs_inodes_free: u64,
     /// Total inodes (nodefs)
     pub nodefs_inodes_total: u64,
-    /// Available PIDs
-    pub pid_available: u64,
-    /// Total PIDs
-    pub pid_total: u64,
+    /// `(pid.available, capacity)` from the node rlimit, `None` without both a
+    /// task limit and a task count. Signed: the count can exceed the limit.
+    pub pid: Option<(i64, i64)>,
     /// The dedicated image filesystem, `None` when the image filesystem shares
     /// the node filesystem's device (upstream `hasImageFs == false`: the
     /// `imagefs.*` signals then read the same numbers as `nodefs.*`).
@@ -432,14 +432,12 @@ impl EvictionManager {
         let Some((available, capacity)) = Self::observation(signal, stats) else {
             return false;
         };
-        // `makeSignalObservations`: Go's `int64(*uint64)`, which wraps.
-        let int64 = |v: u64| v as i64;
-        let threshold = value.threshold_quantity(int64(capacity));
+        let threshold = value.threshold_quantity(capacity);
         // `quantity.Add`; an i128 overflow is beyond any observation.
         threshold
-            .add(&reclaim.threshold_quantity(int64(capacity)))
+            .add(&reclaim.threshold_quantity(capacity))
             .is_none_or(|sum| {
-                Quantity::from_value(int64(available), Format::BinarySI)
+                Quantity::from_value(available, Format::BinarySI)
                     .cmp_value(&sum)
                     .is_lt()
             })
@@ -747,13 +745,23 @@ impl EvictionManager {
     /// The signal's `(available, capacity)` observation.
     /// `None` when the signal was not observed: `thresholdsMet` skips such a
     /// threshold (helpers.go).
-    fn observation(signal: EvictionSignal, stats: &NodeStats) -> Option<(u64, u64)> {
-        if signal == EvictionSignal::AllocatableMemoryAvailable {
-            return stats.allocatable_memory;
+    fn observation(signal: EvictionSignal, stats: &NodeStats) -> Option<(i64, i64)> {
+        // `makeSignalObservations`: Go's `int64(*uint64)`, which wraps.
+        let int64 = |v: u64| v as i64;
+        match signal {
+            EvictionSignal::AllocatableMemoryAvailable => {
+                return stats
+                    .allocatable_memory
+                    .map(|(available, capacity)| (int64(available), int64(capacity)))
+            }
+            EvictionSignal::PidAvailable => return stats.pid,
+            _ => {}
         }
         let current = match signal {
             EvictionSignal::MemoryAvailable => stats.memory_available_bytes,
-            EvictionSignal::AllocatableMemoryAvailable => unreachable!("returned above"),
+            EvictionSignal::AllocatableMemoryAvailable | EvictionSignal::PidAvailable => {
+                unreachable!("returned above")
+            }
             EvictionSignal::NodeFsAvailable => stats.nodefs_available_bytes,
             EvictionSignal::NodeFsInodesFree => stats.nodefs_inodes_free,
             EvictionSignal::ImageFsAvailable => stats
@@ -762,11 +770,12 @@ impl EvictionManager {
             EvictionSignal::ImageFsInodesFree => stats
                 .imagefs
                 .map_or(stats.nodefs_inodes_free, |f| f.inodes_free),
-            EvictionSignal::PidAvailable => stats.pid_available,
         };
         let total = match signal {
             EvictionSignal::MemoryAvailable => stats.memory_total_bytes,
-            EvictionSignal::AllocatableMemoryAvailable => unreachable!("returned above"),
+            EvictionSignal::AllocatableMemoryAvailable | EvictionSignal::PidAvailable => {
+                unreachable!("returned above")
+            }
             EvictionSignal::NodeFsAvailable => stats.nodefs_total_bytes,
             EvictionSignal::ImageFsAvailable => stats
                 .imagefs
@@ -775,10 +784,9 @@ impl EvictionManager {
             EvictionSignal::ImageFsInodesFree => stats
                 .imagefs
                 .map_or(stats.nodefs_inodes_total, |f| f.inodes_total),
-            EvictionSignal::PidAvailable => stats.pid_total,
         };
 
-        Some((current, total))
+        Some((int64(current), int64(total)))
     }
 
     /// Compare current value against threshold. Returns true iff the signal is exceeded
@@ -793,10 +801,8 @@ impl EvictionManager {
         };
 
         // `thresholdsMet`: the available quantity `Cmp` the threshold quantity.
-        // `makeSignalObservations`: Go's `int64(*uint64)`, which wraps.
-        let int64 = |v: u64| v as i64;
-        Quantity::from_value(int64(current), Format::BinarySI)
-            .cmp_value(&threshold.threshold_quantity(int64(total)))
+        Quantity::from_value(current, Format::BinarySI)
+            .cmp_value(&threshold.threshold_quantity(total))
             .is_lt()
     }
 
@@ -833,11 +839,10 @@ impl EvictionManager {
                 "inodes" | "pids" => Format::DecimalSI,
                 _ => Format::BinarySI,
             };
-            let int64 = |v: u64| v as i64;
             message.push_str(&format!(
                 "Threshold quantity: {}, available: {}. ",
-                value.threshold_quantity(int64(capacity)),
-                Quantity::from_value(int64(available), format),
+                value.threshold_quantity(capacity),
+                Quantity::from_value(available, format),
             ));
         }
 
@@ -1453,7 +1458,7 @@ fn candidate_paths(root_dir: &Path) -> Vec<PathBuf> {
 /// Get node resource statistics.
 ///
 /// Queries memory via sysinfo and disk via `statvfs` on the kubelet root dir
-/// (upstream-parity behavior). PID stats are read from /proc on Linux.
+/// (upstream-parity behavior). PID stats are the node rlimit (`pidlimit`).
 pub fn get_node_stats(root_dir: &Path) -> NodeStats {
     use sysinfo::System;
 
@@ -1483,8 +1488,6 @@ pub fn get_node_stats(root_dir: &Path) -> NodeStats {
             }
         };
 
-    let (pid_available, pid_total) = get_pid_stats();
-
     NodeStats {
         memory_available_bytes,
         memory_total_bytes,
@@ -1492,8 +1495,7 @@ pub fn get_node_stats(root_dir: &Path) -> NodeStats {
         nodefs_total_bytes,
         nodefs_inodes_free,
         nodefs_inodes_total,
-        pid_available,
-        pid_total,
+        pid: pid_observation(&crate::pidlimit::stats(Path::new("/proc"))),
         imagefs: None,
         allocatable_memory: None,
     }
@@ -1523,45 +1525,12 @@ pub fn log_statvfs_path(root_dir: &Path) {
     }
 }
 
-/// Get PID statistics
-#[cfg(target_os = "linux")]
-fn get_pid_stats() -> (u64, u64) {
-    let pid_max = std::fs::read_to_string("/proc/sys/kernel/pid_max")
-        .ok()
-        .and_then(|s| s.trim().parse::<u64>().ok())
-        .unwrap_or(32768);
-
-    let pid_used = std::fs::read_dir("/proc")
-        .map(|entries| {
-            entries
-                .filter_map(|e| e.ok())
-                .filter(|e| {
-                    e.file_name()
-                        .to_str()
-                        .and_then(|s| s.parse::<u32>().ok())
-                        .is_some()
-                })
-                .count() as u64
-        })
-        .unwrap_or(100);
-
-    let pid_available = pid_max.saturating_sub(pid_used);
-
-    (pid_available, pid_max)
-}
-
-#[cfg(not(target_os = "linux"))]
-fn get_pid_stats() -> (u64, u64) {
-    use sysinfo::System;
-
-    let mut sys = System::new();
-    sys.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
-
-    let pid_used = sys.processes().len() as u64;
-    let pid_max: u64 = 32768;
-    let pid_available = pid_max.saturating_sub(pid_used);
-
-    (pid_available, pid_max)
+/// The `pid.available` observation, `(available, capacity)`, from the node
+/// rlimit (`makeSignalObservations`, pkg/kubelet/eviction/helpers.go): none
+/// without both a task limit and a task count.
+pub fn pid_observation(rlimit: &RlimitStats) -> Option<(i64, i64)> {
+    let (max, running) = (rlimit.max_pid?, rlimit.running_processes?);
+    Some((max - running, max))
 }
 
 /// What `localStorageEviction` reads from a pod's stats.

@@ -55,9 +55,9 @@ pub mod watchdog;
 pub use kubernetes_rs_kubelet_runtime::{
     cgroup_name, config, container_log_manager, cpuset, credentialprovider,
     credentialprovider_plugin, cri_runtime, eviction, flowcontrol, image_gc, image_manager, labels,
-    lifecycle, lifecycle_predicate, managed_hosts, memory_qos, node_ip, pod_util, preemption,
-    qos_policy, runtime_state, server_metrics_endpoints, static_pods, swap_util, userns,
-    volume_manager, volumes,
+    lifecycle, lifecycle_predicate, managed_hosts, memory_qos, node_ip, pidlimit, pod_util,
+    preemption, qos_policy, runtime_state, server_metrics_endpoints, static_pods, swap_util,
+    userns, volume_manager, volumes,
 };
 
 // The leaf modules live in `kubernetes-rs-kubelet-core`; re-exported so

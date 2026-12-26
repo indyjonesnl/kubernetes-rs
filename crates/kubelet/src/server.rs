@@ -15,6 +15,7 @@
 //! from storage here therefore returns the same picture `sync_pod` is
 //! about to act on.
 
+use crate::pidlimit;
 use axum::{
     extract::{Request, State},
     http::{header, Method, StatusCode},
@@ -388,11 +389,20 @@ async fn handle_stats_summary(State(state): State<ServerState>, req: Request) ->
     // below.
     // A legitimate CRI failure (anything but `Unimplemented`) fails the request
     // (`summary.go:106-108`: "failed to list pod stats").
-    let node = json!({
+    let mut node = json!({
         "nodeName": state.node_name,
         "cpu": { "usageNanoCores": 0u64 },
         "memory": { "workingSetBytes": 0u64 },
     });
+    // `summaryProviderImpl.Get` (`server/stats/summary.go`): the boot time and
+    // the rlimit. `GetCPUAndMemoryStats` has no rlimit.
+    if !only_cpu_and_memory {
+        let proc = std::path::Path::new("/proc");
+        if let Some(boot) = pidlimit::boot_time(proc) {
+            node["startTime"] = json!(boot.to_rfc3339_opts(chrono::SecondsFormat::Secs, true));
+        }
+        node["rlimit"] = json!(pidlimit::stats(proc));
+    }
     match cri_pod_summaries(&state, only_cpu_and_memory).await {
         Ok(Some(summary)) => {
             return Json(json!({ "node": node, "pods": summary })).into_response();

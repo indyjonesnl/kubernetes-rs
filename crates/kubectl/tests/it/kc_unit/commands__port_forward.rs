@@ -293,10 +293,101 @@ mod tests {
         assert_eq!(split_port("a"), ("a".to_string(), "a".to_string()));
     }
 
+    fn ipv4() -> Vec<ListenAddress> {
+        parse_addresses(&v(&["127.0.0.1"])).unwrap()
+    }
+
+    /// portforward_test.go `TestParsePortsAndNew`, the address cases.
+    #[test]
+    fn test_parse_addresses() {
+        let parsed = |a: &[&str]| -> Vec<(String, bool)> {
+            parse_addresses(&v(a))
+                .unwrap()
+                .into_iter()
+                .map(|a| (a.address, a.loopback_default))
+                .collect()
+        };
+        let want = |a: &[(&str, bool)]| -> Vec<(String, bool)> {
+            a.iter().map(|(a, all)| (a.to_string(), *all)).collect()
+        };
+        assert_eq!(
+            parsed(&["localhost"]),
+            want(&[("127.0.0.1", true), ("::1", true)])
+        );
+        assert_eq!(
+            parsed(&["localhost", "127.0.0.1"]),
+            want(&[("127.0.0.1", false), ("::1", true)])
+        );
+        assert_eq!(
+            parsed(&["127.0.0.1", "::1", "localhost"]),
+            want(&[("127.0.0.1", false), ("::1", false)])
+        );
+        assert_eq!(
+            parsed(&["localhost", "127.0.0.1", "10.10.10.1"]),
+            want(&[("10.10.10.1", false), ("127.0.0.1", false), ("::1", true)])
+        );
+        for bad in ["127.0.0.257", "::g", "domain.invalid"] {
+            assert_eq!(
+                parse_addresses(&v(&[bad])).unwrap_err().to_string(),
+                format!("{bad} is not a valid IP")
+            );
+        }
+    }
+
+    /// `listenOnPort`: an explicit address that cannot be listened on fails
+    /// its port; one of the `localhost` pair does not.
+    #[tokio::test]
+    async fn test_bind_forwards_failure_modes() {
+        struct Port;
+        impl LocalPort for Port {
+            fn local_port(&self) -> u16 {
+                4000
+            }
+        }
+        let fail_v6 = |_, _, a: ListenAddress| async move {
+            anyhow::ensure!(a.address != "::1", "no v6");
+            Ok(Port)
+        };
+        let mut err = Vec::new();
+        let localhost = parse_addresses(&v(&["localhost"])).unwrap();
+        let bound = bind_forwards(&[(0, 80)], &localhost, &mut err, fail_v6)
+            .await
+            .unwrap();
+        assert_eq!((bound.len(), bound[0].0), (1, 4000));
+        assert!(err.is_empty());
+
+        let explicit = parse_addresses(&v(&["127.0.0.1", "::1"])).unwrap();
+        let e = bind_forwards(&[(0, 80)], &explicit, &mut err, fail_v6)
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(
+            e.to_string(),
+            "unable to listen on any of the requested ports: [{4000 80}]"
+        );
+        assert_eq!(
+            String::from_utf8(err).unwrap(),
+            "Unable to listen on port 4000: Listeners failed to create with the following \
+             errors: [no v6]\n"
+        );
+    }
+
+    /// `::` listens on IPv6 only, so `0.0.0.0` can take the same port.
+    #[tokio::test]
+    async fn test_bind_forwards_both_wildcards() {
+        let mut err = Vec::new();
+        let both = parse_addresses(&v(&["0.0.0.0", "::"])).unwrap();
+        let bound = bind_forwards(&[(0, 80)], &both, &mut err, bind)
+            .await
+            .unwrap();
+        assert_eq!(bound.len(), 2, "{}", String::from_utf8_lossy(&err));
+        assert_eq!(bound[0].0, bound[1].0);
+    }
+
     async fn bind(
         local: u16,
         remote: u16,
-        addr: String,
+        addr: ListenAddress,
     ) -> anyhow::Result<tokio::net::TcpListener> {
         websocket::bind_port_forward_listener(local, remote, &addr).await
     }
@@ -304,7 +395,7 @@ mod tests {
     #[tokio::test]
     async fn test_bind_forwards_independent_listeners() {
         let mut err = Vec::new();
-        let bound = bind_forwards(&[(0, 80), (0, 81)], "127.0.0.1", &mut err, bind)
+        let bound = bind_forwards(&[(0, 80), (0, 81)], &ipv4(), &mut err, bind)
             .await
             .unwrap();
         assert_eq!(bound.len(), 2);
@@ -315,7 +406,7 @@ mod tests {
     #[tokio::test]
     async fn test_bind_forwards_remote_only_reports_ephemeral_port() {
         let mut err = Vec::new();
-        let bound = bind_forwards(&[(0, 5001)], "127.0.0.1", &mut err, bind)
+        let bound = bind_forwards(&[(0, 5001)], &ipv4(), &mut err, bind)
             .await
             .unwrap();
         assert_ne!(bound[0].0, 0);
@@ -327,7 +418,7 @@ mod tests {
         let busy = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let busy_port = busy.local_addr().unwrap().port();
         let mut err = Vec::new();
-        let bound = bind_forwards(&[(busy_port, 80), (0, 81)], "127.0.0.1", &mut err, bind)
+        let bound = bind_forwards(&[(busy_port, 80), (0, 81)], &ipv4(), &mut err, bind)
             .await
             .unwrap();
         assert_eq!(bound.len(), 1);
@@ -347,7 +438,7 @@ mod tests {
         let port = probe.local_addr().unwrap().port();
         drop(probe);
         let mut err = Vec::new();
-        let bound = bind_forwards(&[(port, 80), (port, 81)], "127.0.0.1", &mut err, bind)
+        let bound = bind_forwards(&[(port, 80), (port, 81)], &ipv4(), &mut err, bind)
             .await
             .unwrap();
         assert_eq!(bound.len(), 1);
@@ -362,7 +453,7 @@ mod tests {
         let busy = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let p = busy.local_addr().unwrap().port();
         let mut err = Vec::new();
-        let e = bind_forwards(&[(p, 80)], "127.0.0.1", &mut err, bind)
+        let e = bind_forwards(&[(p, 80)], &ipv4(), &mut err, bind)
             .await
             .err()
             .unwrap();

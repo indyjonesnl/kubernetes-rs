@@ -11,7 +11,7 @@ pub async fn execute_target(
     target: &str,
     namespace: &str,
     ports: &[String],
-    address: &str,
+    address: &[String],
     pod_running_timeout: std::time::Duration,
 ) -> Result<()> {
     let (pod, ports) =
@@ -169,8 +169,10 @@ pub async fn execute(
     pod_name: &str,
     namespace: &str,
     ports: &[String],
-    address: &str,
+    address: &[String],
 ) -> Result<()> {
+    // `NewOnAddresses` parses the addresses before the ports.
+    let addresses = parse_addresses(address)?;
     if ports.is_empty() {
         anyhow::bail!("At least one port must be specified");
     }
@@ -181,7 +183,7 @@ pub async fn execute(
     let forwards = parse_ports(ports)?;
 
     let mut errout = std::io::stderr();
-    let bound = bind_forwards(&forwards, address, &mut errout, bind_one).await?;
+    let bound = bind_forwards(&forwards, &addresses, &mut errout, bind_one).await?;
 
     // Every listener serves independently; the command runs until they all
     // end (an accept failure ends only its own listener, as upstream
@@ -208,43 +210,111 @@ pub async fn execute(
 async fn bind_one(
     local_port: u16,
     remote_port: u16,
-    address: String,
+    address: ListenAddress,
 ) -> Result<tokio::net::TcpListener> {
     websocket::bind_port_forward_listener(local_port, remote_port, &address).await
 }
 
-/// `forward()` (client-go portforward.go:216-240): try to listen on every
-/// requested port, print `Unable to listen on port %d: %v` for each failure
-/// and carry on; error only when no listener could be created. Returns
-/// `(bound local port, remote port, listener)` for the successes.
+/// `listenAddress` (client-go tools/portforward/portforward.go).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListenAddress {
+    /// As given, or the loopback address `localhost` stands for.
+    pub address: String,
+    pub ip: IpAddr,
+    /// `failureMode: "all"`: one of the `localhost` addresses, which only
+    /// fail a port when none of them can be listened on. Every other address
+    /// fails it on its own.
+    pub loopback_default: bool,
+}
+
+/// `parseAddresses`: sorted by address, each once.
+pub fn parse_addresses(addresses: &[String]) -> Result<Vec<ListenAddress>> {
+    let mut parsed = BTreeMap::new();
+    for address in addresses {
+        if address == "localhost" {
+            for (loopback, ip) in [
+                ("127.0.0.1", IpAddr::from(Ipv4Addr::LOCALHOST)),
+                ("::1", IpAddr::from(Ipv6Addr::LOCALHOST)),
+            ] {
+                parsed.entry(loopback.to_string()).or_insert(ListenAddress {
+                    address: loopback.to_string(),
+                    ip,
+                    loopback_default: true,
+                });
+            }
+        } else if let Some(ip) = parse_ip_sloppy(address) {
+            parsed.insert(
+                address.clone(),
+                ListenAddress {
+                    address: address.clone(),
+                    // `To4()`: an IPv4-mapped address listens on `tcp4`.
+                    ip: ip.to_canonical(),
+                    loopback_default: false,
+                },
+            );
+        } else {
+            anyhow::bail!("{address} is not a valid IP");
+        }
+    }
+    if parsed.is_empty() {
+        anyhow::bail!("you must specify at least 1 address");
+    }
+    Ok(parsed.into_values().collect())
+}
+
+/// `forward()` and `listenOnPort` (client-go portforward.go): try every
+/// requested port on every address, print `Unable to listen on port %d: %v`
+/// for each port that failed and carry on; error only when no port could be
+/// listened on. Returns `(bound local port, remote port, listener)` for every
+/// listener, those of a failed port included, which keep serving.
 pub async fn bind_forwards<L, F, Fut>(
     forwards: &[(u16, u16)],
-    address: &str,
+    addresses: &[ListenAddress],
     errout: &mut impl std::io::Write,
     mut bind: F,
 ) -> Result<Vec<(u16, u16, L)>>
 where
-    F: FnMut(u16, u16, String) -> Fut,
+    F: FnMut(u16, u16, ListenAddress) -> Fut,
     Fut: std::future::Future<Output = Result<L>>,
     L: LocalPort,
 {
     let mut bound = Vec::new();
-    for &(local, remote) in forwards {
-        match bind(local, remote, address.to_string()).await {
-            Ok(l) => bound.push((l.local_port(), remote, l)),
-            Err(e) => {
-                let _ = writeln!(errout, "Unable to listen on port {}: {}", local, e);
+    let mut ports = Vec::new();
+    let mut success = false;
+    for &(mut local, remote) in forwards {
+        let mut errors = Vec::new();
+        let (mut loopback_ok, mut loopback_failed, mut other_failed) = (false, false, false);
+        for address in addresses {
+            match bind(local, remote, address.clone()).await {
+                Ok(l) => {
+                    // `:REMOTE`: the other addresses take the port picked.
+                    local = l.local_port();
+                    loopback_ok |= address.loopback_default;
+                    bound.push((local, remote, l));
+                }
+                Err(e) => {
+                    loopback_failed |= address.loopback_default;
+                    other_failed |= !address.loopback_default;
+                    errors.push(e.to_string());
+                }
             }
         }
+        if (!loopback_ok && loopback_failed) || other_failed {
+            let _ = writeln!(
+                errout,
+                "Unable to listen on port {local}: Listeners failed to create with the \
+                 following errors: [{}]",
+                errors.join(" ")
+            );
+        } else {
+            success = true;
+        }
+        ports.push(format!("{{{local} {remote}}}"));
     }
-    if bound.is_empty() {
-        let list: Vec<String> = forwards
-            .iter()
-            .map(|(l, r)| format!("{{{} {}}}", l, r))
-            .collect();
+    if !success {
         anyhow::bail!(
             "unable to listen on any of the requested ports: [{}]",
-            list.join(" ")
+            ports.join(" ")
         );
     }
     Ok(bound)
@@ -279,7 +349,9 @@ pub fn parse_port_mapping(port_spec: &str) -> Result<(u16, u16)> {
 // ---------------------------------------------------------------------------
 
 use kubernetes_rs_common::resources::{IntOrString, Pod, Service};
-use std::collections::BTreeSet;
+use kubernetes_rs_validation_base::sloppy::parse_ip_sloppy;
+use std::collections::{BTreeMap, BTreeSet};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 /// `splitPort` (kubectl/pkg/cmd/portforward/portforward.go:172).
 pub fn split_port(port: &str) -> (String, String) {

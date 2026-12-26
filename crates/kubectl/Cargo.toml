@@ -54,6 +54,8 @@ walkdir = "2.5"
 sha2 = "0.10"
 # `util/term`: raw mode and the terminal size.
 libc = "0.2"
+# `IPV6_V6ONLY` for port-forward listeners.
+socket2 = "0.6"
 percent-encoding = "2"
 
 [dev-dependencies]

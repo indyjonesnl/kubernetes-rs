@@ -120,6 +120,7 @@ mod patch_wiring;
 mod plugin_binary;
 mod plugin_completion;
 mod plugin_handler;
+mod port_forward_address;
 mod printers;
 mod proxy_listen;
 mod record_create;

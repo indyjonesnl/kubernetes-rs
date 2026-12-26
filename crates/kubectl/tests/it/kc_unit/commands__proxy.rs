@@ -26,6 +26,8 @@ mod tests {
             api_server: "https://localhost:6443".to_string(),
             token: Some("test-token".to_string()),
             skip_tls_verify: true,
+            api_prefix: "/".to_string(),
+            unix_socket: None,
         };
 
         let listener = bind_listener(&config).await.unwrap();
@@ -88,6 +90,8 @@ mod tests {
             api_server: "https://localhost:6443".to_string(),
             token: None,
             skip_tls_verify: false,
+            api_prefix: "/".to_string(),
+            unix_socket: None,
         };
         assert_eq!(config.address, "127.0.0.1");
         assert_eq!(config.port, 8001);
@@ -118,6 +122,8 @@ mod tests {
             api_server: "https://localhost:6443".to_string(),
             token: None,
             skip_tls_verify: false,
+            api_prefix: "/".to_string(),
+            unix_socket: None,
         };
         let listener = bind_listener(&config).await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -132,6 +138,8 @@ mod tests {
             api_server: "https://localhost:6443".to_string(),
             token: None,
             skip_tls_verify: false,
+            api_prefix: "/".to_string(),
+            unix_socket: None,
         };
         let result = bind_listener(&config).await;
         assert!(result.is_err());
@@ -156,6 +164,8 @@ mod tests {
             api_server: "https://localhost:6443".to_string(),
             token: Some("my-secret-token".to_string()),
             skip_tls_verify: true,
+            api_prefix: "/".to_string(),
+            unix_socket: None,
         };
         assert!(config.token.is_some());
         assert_eq!(config.token.unwrap(), "my-secret-token");
@@ -177,6 +187,8 @@ mod tests {
             api_server: "https://localhost:6443".to_string(),
             token: None,
             skip_tls_verify: false,
+            api_prefix: "/".to_string(),
+            unix_socket: None,
         };
         let listener1 = bind_listener(&config1).await.unwrap();
         let bound_port = listener1.local_addr().unwrap().port();
@@ -187,6 +199,8 @@ mod tests {
             api_server: "https://localhost:6443".to_string(),
             token: None,
             skip_tls_verify: false,
+            api_prefix: "/".to_string(),
+            unix_socket: None,
         };
         let result = bind_listener(&config2).await;
         assert!(
@@ -323,6 +337,8 @@ mod proxy_filter {
             api_server: "http://127.0.0.1:1".to_string(),
             token: None,
             skip_tls_verify: false,
+            api_prefix: "/".to_string(),
+            unix_socket: None,
         };
         let l = bind_listener(&cfg).await.unwrap();
         let addr = l.local_addr().unwrap();
@@ -425,6 +441,8 @@ mod proxy_flag_filters {
             api_server: "http://127.0.0.1:1".to_string(),
             token: None,
             skip_tls_verify: false,
+            api_prefix: "/".to_string(),
+            unix_socket: None,
         };
         let l = bind_listener(&cfg).await.unwrap();
         let addr = l.local_addr().unwrap();

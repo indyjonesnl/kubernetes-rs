@@ -1580,6 +1580,14 @@ enum Commands {
         /// If true, disable request filtering in the proxy. This is dangerous, and can leave you vulnerable to XSRF attacks, when used with an accessible port
         #[arg(long = "disable-filter")]
         disable_filter: bool,
+
+        /// Prefix to serve the proxied API under
+        #[arg(long = "api-prefix", default_value = commands::proxy::DEFAULT_API_PREFIX)]
+        api_prefix: String,
+
+        /// Unix socket on which to run the proxy
+        #[arg(short = 'u', long = "unix-socket")]
+        unix_socket: Option<String>,
     },
 
     /// Auto-scale a deployment, replica set, stateful set, or replication controller
@@ -3456,21 +3464,29 @@ async fn main() -> Result<()> {
             accept_hosts,
             reject_methods,
             disable_filter,
+            api_prefix,
+            unix_socket,
         } => {
+            commands::proxy::validate(port, unix_socket.as_deref())?;
+            let on_unix_socket = unix_socket.as_deref().is_some_and(|s| !s.is_empty());
             let proxy_config = commands::proxy::ProxyConfig {
                 address,
                 port,
                 api_server: client.get_base_url().to_string(),
                 token: client.get_token().cloned(),
                 skip_tls_verify: resolved.cluster.insecure_skip_tls_verify,
+                api_prefix,
+                unix_socket,
             };
             // proxy.go `Complete` (:166-182): --disable-filter drops the
             // filter (with a warning); otherwise it is built from the flags
             // (`MakeRegexpArrayOrDie`).
             let filter = if disable_filter {
-                eprintln!(
-                    "Request filter disabled, your proxy is vulnerable to XSRF attacks, please be cautious"
-                );
+                if !on_unix_socket {
+                    eprintln!(
+                        "Request filter disabled, your proxy is vulnerable to XSRF attacks, please be cautious"
+                    );
+                }
                 None
             } else {
                 Some(

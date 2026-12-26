@@ -9,14 +9,15 @@ use std::sync::Arc;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::{TcpListener, UnixListener};
 
-use hyper::body::Incoming;
+use hyper::body::{Body as _, Frame, Incoming};
 use hyper::header::{self, HeaderMap, HeaderValue};
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper::{Request, Response};
 use hyper_util::rt::TokioIo;
 
-use http_body_util::BodyExt;
+use futures::TryStreamExt;
+use http_body_util::{BodyExt, StreamBody};
 
 use super::file_server::{full, serve_file, FileRequest, ReplyBody};
 
@@ -627,23 +628,11 @@ async fn handle_request(
 
     let headers = outgoing_headers(req.headers(), client_ip);
 
-    // Read the request body
-    let body_bytes = match req.into_body().collect().await {
-        Ok(collected) => collected.to_bytes(),
-        Err(e) => {
-            let error_body = format!("Failed to read request body: {}", e);
-            let resp = Response::builder()
-                .status(502)
-                .body(full(error_body))
-                .unwrap();
-            return Ok(resp);
-        }
-    };
+    // Passed on as it arrives, as `httputil.ReverseProxy` does.
+    let body = (!req.body().is_end_stream()).then(|| reqwest::Body::wrap(req.into_body()));
 
     // Send the request to the API server
-    let sent = state
-        .client
-        .forward(method, &target_url, headers, body_bytes.to_vec());
+    let sent = state.client.forward(method, &target_url, headers, body);
     let upstream_response = match sent.await {
         Ok(resp) => resp,
         Err(e) => {
@@ -660,24 +649,22 @@ async fn handle_request(
     let status = upstream_response.status();
     let mut headers = upstream_response.headers().clone();
     remove_hop_headers(&mut headers);
-    let response_bytes = match upstream_response.bytes().await {
-        Ok(b) => b,
-        Err(e) => {
-            let error_body = format!("Failed to read upstream response: {}", e);
-            let resp = Response::builder()
-                .status(502)
-                .body(full(error_body))
-                .unwrap();
-            return Ok(resp);
-        }
-    };
-
     let mut response_builder = Response::builder().status(status);
     for (key, value) in headers.iter() {
         response_builder = response_builder.header(key, value);
     }
 
-    let response = response_builder.body(full(response_bytes)).unwrap();
+    // Each piece is written and flushed as it comes, so a watch or a followed
+    // log is delivered while it lasts (`FlushInterval`,
+    // apimachinery/pkg/util/proxy/upgradeaware.go). A failure part of the way
+    // ends the connection.
+    let frames = upstream_response
+        .bytes_stream()
+        .map_ok(Frame::data)
+        .map_err(std::io::Error::other);
+    let response = response_builder
+        .body(StreamBody::new(frames).boxed_unsync())
+        .unwrap();
 
     Ok(response)
 }

@@ -3371,16 +3371,13 @@ impl ApiClient {
         method: reqwest::Method,
         url: &str,
         headers: reqwest::header::HeaderMap,
-        body: Vec<u8>,
+        body: Option<reqwest::Body>,
     ) -> Result<reqwest::Response> {
         let authorization = reqwest::header::AUTHORIZATION;
         let has_auth = headers.contains_key(&authorization);
         let has_user_agent = headers.contains_key(reqwest::header::USER_AGENT);
         let impersonates = headers.contains_key("impersonate-user");
         let mut request = self.stream_client.request(method, url).headers(headers);
-        if !body.is_empty() {
-            request = request.body(body);
-        }
         if !has_user_agent {
             request = self.with_user_agent(request);
         }
@@ -3400,7 +3397,12 @@ impl ApiClient {
                 request = request.header(k.as_str(), v.as_str());
             }
         }
-        let (request, creds) = self.with_exec_creds_on(request, ClientKind::Stream).await?;
+        let (mut request, creds) = self.with_exec_creds_on(request, ClientKind::Stream).await?;
+        // Added last: a streamed body cannot be cloned, which looking at the
+        // headers of a request does.
+        if let Some(body) = body {
+            request = request.body(body);
+        }
         let sent = std::time::Instant::now();
         let response = self.round_trip_following(request, None, false).await?;
         self.auth_after_response(&creds, response.status(), sent)

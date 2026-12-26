@@ -255,22 +255,68 @@ pub fn check_bad_ip_config(
 
 const IF_INET6: &str = "/proc/net/if_inet6";
 
-/// The dual-stack answer of `platformCheckSupported`
-/// (server_linux.go:88-125): both iptables families work and the kernel has
-/// IPv6. Only the iptables branch: there is no other proxier to run.
-pub fn dual_stack_supported(present: impl Fn(&str) -> bool, if_inet6: &Path) -> bool {
-    present("iptables") && present("ip6tables") && if_inet6.exists()
+/// `platformCheckSupported`'s `(ipv4Supported, ipv6Supported)`
+/// (server_linux.go:88-125): each family's iptables works, and IPv6 needs the
+/// kernel's too. Only the iptables branch: there is no other proxier to run.
+pub fn platform_check_supported(present: impl Fn(&str) -> bool, if_inet6: &Path) -> (bool, bool) {
+    (
+        present("iptables"),
+        present("ip6tables") && if_inet6.exists(),
+    )
 }
 
-/// `utiliptables.Interface.Present` (iptables.go:756-761): the nat table's
-/// POSTROUTING chain can be listed.
-fn iptables_present(binary: &str) -> bool {
-    crate::iptables::resolve_binary(binary).is_some_and(|path| {
-        std::process::Command::new(path)
-            .args(["-t", "nat", "-S", "POSTROUTING"])
-            .output()
-            .is_ok_and(|out| out.status.success())
+/// `dualStackSupported`: both families.
+pub fn dual_stack_supported(present: impl Fn(&str) -> bool, if_inet6: &Path) -> bool {
+    platform_check_supported(present, if_inet6) == (true, true)
+}
+
+/// The proxiers `createProxier` builds (server_linux.go): one per family with
+/// dual-stack support, IPv4 first (`NewMetaProxier`), else the primary's.
+/// The errors are `newProxyServer`'s (server.go:258-263).
+pub(crate) fn proxier_families(
+    primary: IpFamily,
+    (ipv4, ipv6): (bool, bool),
+) -> Result<Vec<crate::iptables::IpFamily>, String> {
+    use crate::iptables::IpFamily as Proxier;
+    if !ipv4 && !ipv6 {
+        return Err("iptables is not available on this host".to_string());
+    }
+    let (primary_supported, proxier) = match primary {
+        IpFamily::IPv4 => (ipv4, Proxier::V4),
+        IpFamily::IPv6 => (ipv6, Proxier::V6),
+    };
+    if !primary_supported {
+        return Err(format!(
+            "no support for primary IP family \"{}\"",
+            name(primary)
+        ));
+    }
+    Ok(if ipv4 && ipv6 {
+        vec![Proxier::V4, Proxier::V6]
+    } else {
+        vec![proxier]
     })
+}
+
+/// `platformCheckSupported` on this host.
+pub(crate) fn host_families_supported() -> (bool, bool) {
+    platform_check_supported(iptables_present, Path::new(IF_INET6))
+}
+
+/// `utiliptables.Interface.Present` (iptables.go:756-761) of the backend the
+/// proxier will use: the nat table's POSTROUTING chain can be listed.
+fn iptables_present(name: &str) -> bool {
+    use crate::iptables::IpFamily as Proxier;
+    let family = if name == "ip6tables" {
+        Proxier::V6
+    } else {
+        Proxier::V4
+    };
+    let (binary, _) = crate::iptables::detect_iptables(family);
+    std::process::Command::new(binary)
+        .args(["-t", "nat", "-S", "POSTROUTING"])
+        .output()
+        .is_ok_and(|out| out.status.success())
 }
 
 /// The two checks as `newProxyServer` reports them.
@@ -279,6 +325,7 @@ pub(crate) fn check_startup_config(
     diagnostics: &DiagnosticsOptions,
     node_ips: &NodeIps,
     pod_cidrs: &[String],
+    dual_stack_supported: bool,
 ) -> anyhow::Result<()> {
     const INCOMPLETE: &str = "Kube-proxy configuration may be incomplete or incorrect";
     if let Err(e) = check_bad_config(
@@ -290,7 +337,6 @@ pub(crate) fn check_startup_config(
     ) {
         error!(error = %e, "{INCOMPLETE}");
     }
-    let dual_stack_supported = dual_stack_supported(iptables_present, Path::new(IF_INET6));
     let ip_config = IpConfig {
         detect_local_mode: &config.detect_local_mode,
         cluster_cidrs: &config.detect_local_cluster_cidrs,
@@ -306,4 +352,47 @@ pub(crate) fn check_startup_config(
         Ok(()) => {}
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod proxier_family_tests {
+    use super::{proxier_families, IpFamily};
+    use crate::iptables::IpFamily as Proxier;
+
+    /// `createProxier` (server_linux.go): both families with dual-stack
+    /// support, else the primary one.
+    #[test]
+    fn one_proxier_per_supported_family() {
+        for primary in [IpFamily::IPv4, IpFamily::IPv6] {
+            assert_eq!(
+                proxier_families(primary, (true, true)).unwrap(),
+                [Proxier::V4, Proxier::V6]
+            );
+        }
+        assert_eq!(
+            proxier_families(IpFamily::IPv4, (true, false)).unwrap(),
+            [Proxier::V4]
+        );
+        assert_eq!(
+            proxier_families(IpFamily::IPv6, (false, true)).unwrap(),
+            [Proxier::V6]
+        );
+    }
+
+    /// server.go:258-263.
+    #[test]
+    fn an_unsupported_primary_family_is_refused() {
+        assert_eq!(
+            proxier_families(IpFamily::IPv6, (true, false)).unwrap_err(),
+            "no support for primary IP family \"IPv6\""
+        );
+        assert_eq!(
+            proxier_families(IpFamily::IPv4, (false, true)).unwrap_err(),
+            "no support for primary IP family \"IPv4\""
+        );
+        assert_eq!(
+            proxier_families(IpFamily::IPv4, (false, false)).unwrap_err(),
+            "iptables is not available on this host"
+        );
+    }
 }

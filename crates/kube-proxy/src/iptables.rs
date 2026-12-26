@@ -209,6 +209,14 @@ pub enum IpFamily {
 }
 
 impl IpFamily {
+    /// `v1.IPFamily`'s value, the `ip_family` metric and healthz key.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::V4 => "IPv4",
+            Self::V6 => "IPv6",
+        }
+    }
+
     /// Family of an IP literal, `None` if it does not parse. Mirrors
     /// `netutils.IsIPv6String` as used by `proxyutil.GetClusterIPByFamily`
     /// (pkg/proxy/util/utils.go:190).
@@ -650,6 +658,17 @@ impl IptablesManager {
 
     pub fn new() -> Self {
         Self::new_for_family(IpFamily::V4)
+    }
+
+    /// `proxier.ipFamily` (iptables/proxier.go:136).
+    pub fn family(&self) -> IpFamily {
+        self.ip_family
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_family(mut self, family: IpFamily) -> Self {
+        self.ip_family = family;
+        self
     }
 
     /// Manager for one IP family; `ip6tables*` for IPv6.

@@ -12,6 +12,7 @@ pub mod ipvs;
 mod lifecycle_events;
 pub mod linebuffer;
 pub mod localdetector;
+mod metaproxier;
 pub mod nfacct;
 pub mod nftables;
 pub mod node_ips;
@@ -235,33 +236,39 @@ async fn run_proxy<S: Storage + Send + Sync + 'static>(
     let detected = node_ips::detect_node_ips(&raw_node_ips, &config.bind_address);
     config.nodeport_addresses =
         node_ips::resolve_node_port_addresses(&config.nodeport_addresses, &detected);
-    node_ips::check_startup_config(&config, &diagnostics, &detected, &node_pod_cidrs)?;
+    // newProxyServer (server.go:258-276): the primary family must be
+    // supported; createProxier builds one proxier per supported family.
+    let supported = tokio::task::spawn_blocking(node_ips::host_families_supported).await?;
+    let families = node_ips::proxier_families(detected.primary_family, supported)
+        .map_err(anyhow::Error::msg)?;
+    let dual_stack = families.len() == 2;
+    info!(
+        "kube-proxy running in {} mode, primary ipFamily {:?}",
+        if dual_stack {
+            "dual-stack"
+        } else {
+            "single-stack"
+        },
+        detected.primary_family
+    );
+    node_ips::check_startup_config(
+        &config,
+        &diagnostics,
+        &detected,
+        &node_pod_cidrs,
+        dual_stack,
+    )?;
 
     // options.go:374-381 / iptables/proxier.go:257-260: with --init-only, do
     // the privileged system setup (sysctls) and exit before any proxier runs.
     if config.init_only {
-        iptables::IptablesManager::new()
-            .with_nodeport_addresses(&config.nodeport_addresses, config.localhost_nodeports)
-            .init_only_sysctls()?;
+        for &family in &families {
+            iptables::IptablesManager::new_for_family(family)
+                .with_nodeport_addresses(&config.nodeport_addresses, config.localhost_nodeports)
+                .init_only_sysctls()?;
+        }
         info!("System initialized and --init-only specified");
         return Ok(());
-    }
-
-    // iptables invocation is blocking; offload to a worker thread so the runtime
-    // is not stalled even briefly during startup.
-    match tokio::task::spawn_blocking(check_iptables).await {
-        Ok(Ok(())) => {}
-        Ok(Err(e)) => {
-            warn!("iptables check failed: {}. Some features may not work.", e);
-            warn!("Kube-proxy requires iptables to be installed and accessible.");
-        }
-        Err(e) => {
-            warn!(
-                "iptables check task panicked: {}. Some features may not work.",
-                e
-            );
-            warn!("Kube-proxy requires iptables to be installed and accessible.");
-        }
     }
 
     // `NodeManager.OnNodeChange` (node.go:175-186): with `watchPodCIDRs`
@@ -281,33 +288,13 @@ async fn run_proxy<S: Storage + Send + Sync + 'static>(
             }),
         );
     }
-    let (local_detector_v4, _local_detector_v6) = iptables::get_local_detectors(
+    let (local_detector_v4, local_detector_v6) = iptables::get_local_detectors(
         &config.detect_local_mode,
         &config.detect_local_cluster_cidrs,
         &node_pod_cidrs,
         &config.pod_bridge_interface,
         &config.pod_interface_name_prefix,
     );
-
-    let kube_proxy = Arc::new(tokio::sync::Mutex::new(
-        KubeProxy::new_with_nodeport_addresses(
-            Arc::clone(&storage),
-            config.node_name.clone(),
-            &config.nodeport_addresses,
-            config.localhost_nodeports,
-        )?
-        .with_local_detector(local_detector_v4)
-        .with_masquerade_bit(config.masquerade_bit)
-        .with_masquerade_all(config.masquerade_all),
-    ));
-    kube_proxy
-        .lock()
-        .await
-        .set_sync_period(std::time::Duration::from_nanos(config.sync_period_ns));
-    kube_proxy
-        .lock()
-        .await
-        .set_bind_address(&config.bind_address);
 
     // newProxyServer's configz registration is fatal on duplicate names and
     // stores the effective component config (server.go:189-193). Serialize the
@@ -321,108 +308,35 @@ async fn run_proxy<S: Storage + Send + Sync + 'static>(
     effective_config["bindAddressHardFail"] = diagnostics.bind_address_hard_fail.into();
     configs.set(serve_metrics::CONFIG_GROUP, effective_config)?;
 
-    // server.go:244-245,558-561; the existing proxier programs IPv4 iptables.
+    // server.go:244-245,558-561: one health server, updated by each family.
     let health = serve_metrics::ProxyHealthServer::new(std::time::Duration::from_secs(
         config.sync_interval.saturating_mul(2),
     ));
     health.watch_node(Arc::clone(&storage), config.node_name.clone());
-    // SyncLoop reports its initial update before it begins (proxier.go:533-535).
-    health.updated("IPv4");
-    // SyncLoop synthesizes the "last change queued" time while the informers
-    // sync (iptables/proxier.go:537-539).
-    serve_metrics::set_to_current_time(
-        &serve_metrics::kube_proxy_metrics()
-            .sync_proxy_rules_last_queued_timestamp
-            .with_label_values(&["IPv4"]),
-    );
-    // `proxier.syncRunner` (iptables/proxier.go:313): governs calls to
-    // syncProxyRules. A failed sync is retried after `syncPeriod`; a full
-    // resync happens at least every `FullSyncPeriod` (proxyutil, 1h).
-    let sync_runner = {
-        let proxy = Arc::clone(&kube_proxy);
-        let health = health.clone();
-        let min = std::time::Duration::from_nanos(config.min_sync_period_ns);
-        let retry = std::time::Duration::from_nanos(config.sync_period_ns);
-        Arc::new(runner::BoundedFrequencyRunner::new(
-            "sync-runner",
-            move || {
-                let proxy = Arc::clone(&proxy);
-                let health = health.clone();
-                async move {
-                    let mut proxy = proxy.lock().await;
-                    match proxy.sync_proxy_rules().await {
-                        Ok(()) => {
-                            // Updated only after successful dataplane sync (proxier.go:1521-1522);
-                            // an uninitialized proxier syncs nothing (:752-756).
-                            if proxy.is_initialized() {
-                                health.updated("IPv4");
-                            }
-                            Ok(())
-                        }
-                        Err(e) => {
-                            tracing::error!("sync error: {}", e);
-                            Err(e.to_string())
-                        }
-                    }
-                }
-            },
-            min,
-            retry.max(min),
-            FULL_SYNC_PERIOD,
-        ))
-    };
-    // `SyncLoop` (proxier.go:532-541): synthesize the "last change queued"
-    // time while the watches are syncing, then run the runner.
-    queue_sync_metrics();
-    {
-        let sync_runner = Arc::clone(&sync_runner);
-        tokio::spawn(async move {
-            info!("Kube-proxy sync runner started");
-            sync_runner.loop_(std::future::pending()).await;
-        });
-    }
-    let run_now: Arc<dyn Fn() + Send + Sync> = {
-        let sync_runner = Arc::clone(&sync_runner);
-        Arc::new(move || sync_runner.run())
-    };
-
-    let _canary_guard = {
-        let force = kube_proxy.lock().await.force_sync_handle();
-        let ops = Arc::new(iptables::IptablesManager::new());
-        // proxier.go:315: Monitor(kubeProxyCanaryChain, [mangle, nat, filter],
-        // forceSyncProxyRules, syncPeriod).
-        let reload = canary::force_sync_reload(force, Arc::clone(&run_now));
-        canary::spawn_monitor(
-            ops,
-            reload,
-            std::time::Duration::from_nanos(config.sync_period_ns),
-        )
-    };
-
-    // iptables/proxier.go:267 NewServiceHealthServer(nodeName, recorder,
-    // nodePortAddresses, healthzServer). The recorder comes from the shared
-    // storage recorder (server.go:234-235 builds the upstream one from the
-    // broadcaster); the in-process convention (kubelet image_gc_cri.rs)
-    // stamps the node name as the event source host.
-    let health_node_ips = service_health::node_ips_for_health(
-        &nodeport_addresses::NodePortAddresses::new(
-            nodeport_addresses::IpFamily::IPv4,
-            &config.nodeport_addresses,
-        ),
-        &nodeport_addresses::ProcNetworkInterfacer,
-    );
     let event_recorder = Arc::new(service_health::StorageEventRecorder::new(
         Arc::clone(&storage),
         service_health::KUBE_PROXY_COMPONENT,
     ));
-    kube_proxy.lock().await.set_service_health_server(Arc::new(
-        service_health::new_std_service_health_server(
-            &config.node_name,
-            Some(Arc::clone(&event_recorder) as Arc<dyn service_health::EventRecorder>),
-            health_node_ips,
-            Arc::new(health.clone()),
-        ),
-    ));
+    let mut detectors = [Some(local_detector_v4), Some(local_detector_v6)];
+    let mut proxiers = Vec::new();
+    let mut canary_guards = Vec::new();
+    for family in families {
+        let detector = match family {
+            iptables::IpFamily::V4 => detectors[0].take(),
+            iptables::IpFamily::V6 => detectors[1].take(),
+        };
+        let (proxier, canary_guard) = start_proxier(
+            &storage,
+            &config,
+            family,
+            detector.expect("one proxier per family"),
+            &health,
+            &event_recorder,
+        )
+        .await?;
+        proxiers.push(proxier);
+        canary_guards.push(canary_guard);
+    }
     // One channel per listener: each has its own event reason.
     let (healthz_errors, healthz_failed) = tokio::sync::mpsc::unbounded_channel();
     let (metrics_errors, metrics_failed) = tokio::sync::mpsc::unbounded_channel();
@@ -445,20 +359,141 @@ async fn run_proxy<S: Storage + Send + Sync + 'static>(
     // not postpone BindAddressHardFail.
     let node_name = config.node_name.clone();
     tokio::select! {
-        result = run_loop(storage, api, kube_proxy, config, health, run_now) => result,
+        result = run_loop(storage, api, proxiers, config, health) => result,
         error = lifecycle_events::listener_failure(
             &event_recorder, &node_name, healthz_failed, metrics_failed,
         ) => Err(error),
     }
 }
 
+/// One family's `NewProxier` with its `syncRunner` and `SyncLoop`
+/// (iptables/proxier.go:217-340, 532-541). The second value keeps the iptables
+/// canary monitor alive.
+async fn start_proxier<S: Storage + Send + Sync + 'static>(
+    storage: &Arc<S>,
+    config: &KubeProxyConfig,
+    family: iptables::IpFamily,
+    local_detector: localdetector::DetectLocal,
+    health: &serve_metrics::ProxyHealthServer,
+    event_recorder: &Arc<service_health::StorageEventRecorder<S>>,
+) -> anyhow::Result<(metaproxier::FamilyProxier<S>, impl Sized)> {
+    let mut proxy = KubeProxy::new_for_family(
+        Arc::clone(storage),
+        config.node_name.clone(),
+        family,
+        &config.nodeport_addresses,
+        config.localhost_nodeports,
+    )?
+    .with_local_detector(local_detector)
+    .with_masquerade_bit(config.masquerade_bit)
+    .with_masquerade_all(config.masquerade_all);
+    proxy.set_sync_period(std::time::Duration::from_nanos(config.sync_period_ns));
+    proxy.set_bind_address(&config.bind_address);
+
+    // iptables/proxier.go:267 NewServiceHealthServer(nodeName, recorder,
+    // nodePortAddresses, healthzServer), one per family. The recorder comes from
+    // the shared storage recorder (server.go:234-235 builds the upstream one
+    // from the broadcaster); the in-process convention (kubelet
+    // image_gc_cri.rs) stamps the node name as the event source host.
+    let health_node_ips = service_health::node_ips_for_health(
+        &nodeport_addresses::NodePortAddresses::new(
+            match family {
+                iptables::IpFamily::V4 => nodeport_addresses::IpFamily::IPv4,
+                iptables::IpFamily::V6 => nodeport_addresses::IpFamily::IPv6,
+            },
+            &config.nodeport_addresses,
+        ),
+        &nodeport_addresses::ProcNetworkInterfacer,
+    );
+    proxy.set_service_health_server(Arc::new(service_health::new_std_service_health_server(
+        &config.node_name,
+        Some(Arc::clone(event_recorder) as Arc<dyn service_health::EventRecorder>),
+        health_node_ips,
+        Arc::new(health.clone()),
+    )));
+
+    let name = family.name();
+    // SyncLoop reports its initial update before it begins (proxier.go:533-535).
+    health.updated(name);
+    // SyncLoop synthesizes the "last change queued" time while the informers
+    // sync (iptables/proxier.go:537-539).
+    metaproxier::queue_sync_metrics(family);
+
+    let force = proxy.force_sync_handle();
+    let proxy = Arc::new(tokio::sync::Mutex::new(proxy));
+    // `proxier.syncRunner` (iptables/proxier.go:313): governs calls to
+    // syncProxyRules. A failed sync is retried after `syncPeriod`; a full
+    // resync happens at least every `FullSyncPeriod` (proxyutil, 1h).
+    let sync_runner = {
+        let proxy = Arc::clone(&proxy);
+        let health = health.clone();
+        let min = std::time::Duration::from_nanos(config.min_sync_period_ns);
+        let retry = std::time::Duration::from_nanos(config.sync_period_ns);
+        Arc::new(runner::BoundedFrequencyRunner::new(
+            "sync-runner",
+            move || {
+                let proxy = Arc::clone(&proxy);
+                let health = health.clone();
+                async move {
+                    let mut proxy = proxy.lock().await;
+                    match proxy.sync_proxy_rules().await {
+                        Ok(()) => {
+                            // Updated only after successful dataplane sync (proxier.go:1521-1522);
+                            // an uninitialized proxier syncs nothing (:752-756).
+                            if proxy.is_initialized() {
+                                health.updated(name);
+                            }
+                            Ok(())
+                        }
+                        Err(e) => {
+                            tracing::error!("sync error: {}", e);
+                            Err(e.to_string())
+                        }
+                    }
+                }
+            },
+            min,
+            retry.max(min),
+            FULL_SYNC_PERIOD,
+        ))
+    };
+    {
+        let sync_runner = Arc::clone(&sync_runner);
+        tokio::spawn(async move {
+            info!("Kube-proxy {name} sync runner started");
+            sync_runner.loop_(std::future::pending()).await;
+        });
+    }
+    let run_now: Arc<dyn Fn() + Send + Sync> = {
+        let sync_runner = Arc::clone(&sync_runner);
+        Arc::new(move || sync_runner.run())
+    };
+
+    // proxier.go:315: Monitor(kubeProxyCanaryChain, [mangle, nat, filter],
+    // forceSyncProxyRules, syncPeriod).
+    let canary_guard = canary::spawn_monitor(
+        Arc::new(iptables::IptablesManager::new_for_family(family)),
+        canary::force_sync_reload(force, Arc::clone(&run_now)),
+        std::time::Duration::from_nanos(config.sync_period_ns),
+    );
+
+    Ok((
+        metaproxier::FamilyProxier {
+            family,
+            proxy,
+            run_now,
+        },
+        canary_guard,
+    ))
+}
+
+/// The kube-proxy informers and node agent.
 async fn run_loop<S: Storage + Send + Sync + 'static>(
     storage: Arc<S>,
     api: Option<Arc<ApiClient>>,
-    kube_proxy: Arc<tokio::sync::Mutex<proxy::KubeProxy<S>>>,
+    proxiers: Vec<metaproxier::FamilyProxier<S>>,
     config: KubeProxyConfig,
     health: serve_metrics::ProxyHealthServer,
-    run_now: Arc<dyn Fn() + Send + Sync>,
 ) -> anyhow::Result<()> {
     info!("Kube-proxy initialized successfully");
     info!("Syncing services every {} seconds", config.sync_interval);
@@ -494,16 +529,7 @@ async fn run_loop<S: Storage + Send + Sync + 'static>(
         });
     }
 
-    // `Proxier.Sync` (proxier.go:523-529).
-    let request_sync = {
-        let run_now = Arc::clone(&run_now);
-        let health = health.clone();
-        move || {
-            health.queued_update("IPv4");
-            queue_sync_metrics();
-            run_now();
-        }
-    };
+    let handler = metaproxier::MetaProxier::new(proxiers, health);
 
     // SIGTERM is what `docker stop` (and Kubernetes pod termination) sends.
     // Without an explicit handler, tokio just lets the process get killed
@@ -515,7 +541,7 @@ async fn run_loop<S: Storage + Send + Sync + 'static>(
     // `NewNodeTopologyConfig` (cmd/kube-proxy/app/server.go:616) on the
     // `NodeManager`'s informer, which holds this Node only
     // (pkg/proxy/node.go:75-78).
-    let topology = node_topology::NodeTopologyHandler::new(request_sync.clone());
+    let topology = node_topology::NodeTopologyHandler::new(handler.sync_all());
     let nodes: Arc<dyn ListWatch<Node>> = match &api {
         Some(client) => Arc::new(ApiListWatch::new(
             Arc::clone(client),
@@ -525,11 +551,6 @@ async fn run_loop<S: Storage + Send + Sync + 'static>(
             Arc::clone(&storage),
             &config.node_name,
         )),
-    };
-    let handler = ProxierHandler {
-        proxy: kube_proxy,
-        request_sync,
-        run_now,
     };
     let services = informers::list_watch::<S, Service>(
         &storage,
@@ -556,88 +577,6 @@ async fn run_loop<S: Storage + Send + Sync + 'static>(
     Ok(())
 }
 
-/// The proxier as the informers' event handler.
-struct ProxierHandler<S: Storage, R: Fn() + Send + Sync> {
-    proxy: Arc<tokio::sync::Mutex<proxy::KubeProxy<S>>>,
-    /// `Proxier.Sync`.
-    request_sync: R,
-    run_now: Arc<dyn Fn() + Send + Sync>,
-}
-
-impl<S, R> informers::Handler<Service> for ProxierHandler<S, R>
-where
-    S: Storage + Send + Sync + 'static,
-    R: Fn() + Send + Sync,
-{
-    async fn on_change(&self, (old, new): informers::Change<Service>) {
-        if self
-            .proxy
-            .lock()
-            .await
-            .on_service(old.as_ref(), new.as_ref())
-        {
-            (self.request_sync)();
-        }
-    }
-
-    async fn on_synced(&self) {
-        self.proxy.lock().await.on_services_synced();
-        // `OnServiceSynced` syncs unconditionally (proxier.go:576-577).
-        (self.run_now)();
-    }
-}
-
-impl<S, R> informers::Handler<EndpointSlice> for ProxierHandler<S, R>
-where
-    S: Storage + Send + Sync + 'static,
-    R: Fn() + Send + Sync,
-{
-    async fn on_change(&self, (old, new): informers::Change<EndpointSlice>) {
-        if self
-            .proxy
-            .lock()
-            .await
-            .on_endpoint_slice(old.as_ref(), new.as_ref())
-        {
-            (self.request_sync)();
-        }
-    }
-
-    async fn on_synced(&self) {
-        self.proxy.lock().await.on_endpoint_slices_synced();
-        (self.run_now)();
-    }
-}
-
 /// `proxyutil.FullSyncPeriod` (pkg/proxy/util/utils.go): the longest a proxier
 /// goes without a full resync.
 const FULL_SYNC_PERIOD: std::time::Duration = std::time::Duration::from_secs(60 * 60);
-
-/// `metrics.SyncProxyRulesLastQueuedTimestamp...SetToCurrentTime()`
-/// (iptables/proxier.go:527,539).
-fn queue_sync_metrics() {
-    serve_metrics::set_to_current_time(
-        &serve_metrics::kube_proxy_metrics()
-            .sync_proxy_rules_last_queued_timestamp
-            .with_label_values(&["IPv4"]),
-    );
-}
-
-fn check_iptables() -> anyhow::Result<()> {
-    // Resolve via $PATH + sbin fallbacks like upstream's bare-name exec
-    // (pkg/util/iptables/iptables.go cmdIPTables); a hardcoded
-    // /usr/sbin/iptables-legacy fails with ENOENT on Alpine (#1581).
-    let bin = ["iptables", "iptables-nft", "iptables-legacy"]
-        .iter()
-        .find_map(|n| crate::iptables::resolve_binary(n))
-        .ok_or_else(|| anyhow::anyhow!("no iptables binary found"))?;
-    let output = std::process::Command::new(bin).arg("--version").output()?;
-
-    if output.status.success() {
-        let version = String::from_utf8_lossy(&output.stdout);
-        info!("iptables version: {}", version.trim());
-        Ok(())
-    } else {
-        Err(anyhow::anyhow!("iptables-legacy not available"))
-    }
-}

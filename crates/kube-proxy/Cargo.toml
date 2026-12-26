@@ -46,6 +46,8 @@ url = "2.5"
 futures = { workspace = true }
 # Raw nfnetlink socket for the conntrack backend (conntrack.rs).
 libc = "0.2"
+# IPV6_V6ONLY before bind: Go's dual-stack wildcard listener.
+socket2 = "0.6"
 # portProtoHash (proxier.go:643): sha256 -> base32 chain-name suffix.
 sha2 = "0.10"
 

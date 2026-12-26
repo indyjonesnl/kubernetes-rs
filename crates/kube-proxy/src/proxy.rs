@@ -13,11 +13,8 @@ use crate::conntrack::{
 };
 use crate::endpoints_map::UpdateEndpointsMapResult;
 use crate::endpointslice_cache::NamespacedName;
-use crate::iptables::IptablesManager;
+use crate::iptables::{IpFamily, IptablesManager};
 use crate::service_health::ServiceHealthServer;
-
-/// The `ip_family` label of the (IPv4-only) proxier.
-const IP_FAMILY_LABEL: &str = "IPv4";
 
 /// The deferred latency observations of `syncProxyRules`
 /// (iptables/proxier.go:752-758): made on drop, so every exit of a sync is
@@ -25,77 +22,81 @@ const IP_FAMILY_LABEL: &str = "IPv4";
 struct SyncLatency {
     start: std::time::Instant,
     full: bool,
+    family: IpFamily,
 }
 
 impl Drop for SyncLatency {
     fn drop(&mut self) {
         let m = crate::serve_metrics::kube_proxy_metrics();
         let secs = self.start.elapsed().as_secs_f64();
+        let family = self.family.name();
         m.sync_proxy_rules_latency
-            .with_label_values(&[IP_FAMILY_LABEL])
+            .with_label_values(&[family])
             .observe(secs);
         let kind = if self.full {
             &m.sync_full_proxy_rules_latency
         } else {
             &m.sync_partial_proxy_rules_latency
         };
-        kind.with_label_values(&[IP_FAMILY_LABEL]).observe(secs);
+        kind.with_label_values(&[family]).observe(secs);
     }
 }
 
 /// `IPTablesRestoreFailuresTotal` (proxier.go:1505).
-fn record_restore_failure() {
+fn record_restore_failure(family: IpFamily) {
     crate::serve_metrics::kube_proxy_metrics()
         .iptables_restore_failures_total
-        .with_label_values(&[IP_FAMILY_LABEL])
+        .with_label_values(&[family.name()])
         .inc();
 }
 
 /// `IPTablesPartialRestoreFailuresTotal` (proxier.go:771-773).
-fn record_partial_restore_failure() {
+fn record_partial_restore_failure(family: IpFamily) {
     crate::serve_metrics::kube_proxy_metrics()
         .iptables_partial_restore_failures_total
-        .with_label_values(&[IP_FAMILY_LABEL])
+        .with_label_values(&[family.name()])
         .inc();
 }
 
 /// `IPTablesRulesTotal` / `IPTablesRulesLastSync` (proxier.go:1470-1473):
 /// the total includes the nat rules a partial sync skipped, the last-sync
 /// count only those written.
-fn record_rule_counts(nat: &str, filter: &str, skipped_nat_rules: usize) {
+fn record_rule_counts(family: IpFamily, nat: &str, filter: &str, skipped_nat_rules: usize) {
+    let family = family.name();
     let m = crate::serve_metrics::kube_proxy_metrics();
     for (table, text, skipped) in [("filter", filter, 0), ("nat", nat, skipped_nat_rules)] {
         let rules = text.lines().filter(|l| l.starts_with("-A ")).count() as f64;
         m.iptables_rules_total
-            .with_label_values(&[table, IP_FAMILY_LABEL])
+            .with_label_values(&[table, family])
             .set(rules + skipped as f64);
         m.iptables_rules_last_sync
-            .with_label_values(&[table, IP_FAMILY_LABEL])
+            .with_label_values(&[table, family])
             .set(rules);
     }
 }
 
 /// proxier.go:1519-1524.
-fn record_sync_success(no_local: crate::proxier_rules::NoLocalEndpoints) {
+fn record_sync_success(family: IpFamily, no_local: crate::proxier_rules::NoLocalEndpoints) {
+    let family = family.name();
     let m = crate::serve_metrics::kube_proxy_metrics();
     m.sync_proxy_rules_no_local_endpoints_total
-        .with_label_values(&["internal", IP_FAMILY_LABEL])
+        .with_label_values(&["internal", family])
         .set(no_local.internal as f64);
     m.sync_proxy_rules_no_local_endpoints_total
-        .with_label_values(&["external", IP_FAMILY_LABEL])
+        .with_label_values(&["external", family])
         .set(no_local.external as f64);
     crate::serve_metrics::set_to_current_time(
         &m.sync_proxy_rules_last_timestamp
-            .with_label_values(&[IP_FAMILY_LABEL]),
+            .with_label_values(&[family]),
     );
 }
 
 /// `NetworkProgrammingLatency` for every trigger time of the applied changes
 /// (iptables/proxier.go:1509-1516).
-fn observe_network_programming(result: &UpdateEndpointsMapResult) {
+fn observe_network_programming(family: IpFamily, result: &UpdateEndpointsMapResult) {
     let latency = crate::serve_metrics::kube_proxy_metrics()
         .network_programming_latency
-        .with_label_values(&[IP_FAMILY_LABEL]);
+        .with_label_values(&[family.name()]);
     let now = chrono::Utc::now();
     for time in result.last_change_trigger_times.values().flatten() {
         latency.observe((now - *time).num_microseconds().unwrap_or(i64::MAX) as f64 / 1e6);
@@ -115,6 +116,25 @@ fn full_sync_due(
     large_cluster_mode: bool,
 ) -> bool {
     since_last_full_sync.is_none_or(|elapsed| elapsed > FULL_SYNC_PERIOD && !large_cluster_mode)
+}
+
+fn is_family(ip: IpAddr, family: IpFamily) -> bool {
+    ip.is_ipv4() == (family == IpFamily::V4)
+}
+
+/// `proxier.nodeIP` (`s.NodeIPs[family]`, iptables/proxier.go:114).
+fn internal_ip_of(
+    node: &kubernetes_rs_common::resources::Node,
+    family: IpFamily,
+) -> Option<IpAddr> {
+    node.status
+        .as_ref()?
+        .addresses
+        .iter()
+        .flatten()
+        .filter(|a| a.address_type == "InternalIP")
+        .filter_map(|a| crate::service_map::parse_ip_sloppy(&a.address))
+        .find(|ip| is_family(*ip, family))
 }
 
 /// `topologyLabels`: the only Node label kube-proxy reads
@@ -179,14 +199,31 @@ impl<S: Storage> KubeProxy<S> {
         nodeport_addresses: &[String],
         localhost_nodeports: bool,
     ) -> Result<Self> {
-        let iptables =
-            IptablesManager::new().with_nodeport_addresses(nodeport_addresses, localhost_nodeports);
+        Self::new_for_family(
+            storage,
+            node_name,
+            IpFamily::V4,
+            nodeport_addresses,
+            localhost_nodeports,
+        )
+    }
+
+    /// `NewProxier` (iptables/proxier.go:217): the proxier of one IP family.
+    pub fn new_for_family(
+        storage: Arc<S>,
+        node_name: String,
+        family: IpFamily,
+        nodeport_addresses: &[String],
+        localhost_nodeports: bool,
+    ) -> Result<Self> {
+        let iptables = IptablesManager::new_for_family(family)
+            .with_nodeport_addresses(nodeport_addresses, localhost_nodeports);
         iptables.initialize();
 
         Ok(Self {
             storage,
             iptables,
-            changes: ProxyChanges::new(&node_name),
+            changes: ProxyChanges::new_for_family(&node_name, family),
             node_name,
             last_sync_hash: 0,
             force_sync: Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -199,7 +236,11 @@ impl<S: Storage> KubeProxy<S> {
         })
     }
 
-    /// Install the local-traffic detector for this proxier's (IPv4) family.
+    pub fn family(&self) -> IpFamily {
+        self.iptables.family()
+    }
+
+    /// Install the local-traffic detector for this proxier's family.
     pub fn with_local_detector(mut self, detector: crate::localdetector::DetectLocal) -> Self {
         self.iptables.set_local_detector(detector);
         self
@@ -229,15 +270,19 @@ impl<S: Storage> KubeProxy<S> {
         let Some(ct) = self.conntrack.clone() else {
             return;
         };
+        let family = match self.family() {
+            IpFamily::V4 => ConntrackFamily::IPv4,
+            IpFamily::V6 => ConntrackFamily::IPv6,
+        };
         let infos = service_conntrack_infos(
             &self.changes.service_map,
             &self.changes.endpoints_map,
-            ConntrackFamily::IPv4,
+            family,
         );
         let run = move |infos: Vec<ServiceConntrackInfo>| {
             // A poisoned lock only means an earlier cleanup panicked.
             let mut ct = ct.lock().unwrap_or_else(|e| e.into_inner());
-            clean_stale_entries(ct.as_mut(), ConntrackFamily::IPv4, &infos)
+            clean_stale_entries(ct.as_mut(), family, &infos)
         };
         // The netlink round trips block; keep them off the async workers.
         if let Err(e) = tokio::task::spawn_blocking(move || run(infos)).await {
@@ -246,11 +291,11 @@ impl<S: Storage> KubeProxy<S> {
     }
 
     /// `--bind-address`: a specified address is the node's primary IP
-    /// (`detectNodeIPs`, cmd/kube-proxy/app/server.go). The proxier is IPv4
-    /// only.
+    /// (`detectNodeIPs`, cmd/kube-proxy/app/server.go) of its own family.
     pub fn set_bind_address(&mut self, address: &str) {
+        let family = self.family();
         self.bind_ip = crate::service_map::parse_ip_sloppy(address)
-            .filter(|ip| ip.is_ipv4() && !ip.is_unspecified());
+            .filter(|ip| is_family(*ip, family) && !ip.is_unspecified());
     }
 
     /// Flag the canary monitor sets to force a full rewrite on the next sync.
@@ -352,8 +397,10 @@ impl<S: Storage> KubeProxy<S> {
             self.last_full_sync = None;
         }
         // proxier.go:740-742, decided before anything can fail.
+        let family = self.family();
         let mut latency = SyncLatency {
             start,
+            family,
             full: full_sync_due(
                 self.last_full_sync.map(|t| t.elapsed()),
                 self.large_cluster_mode,
@@ -385,12 +432,9 @@ impl<S: Storage> KubeProxy<S> {
             .and_then(|n| n.metadata.labels.clone())
             .map(|l| l.into_iter().collect())
             .unwrap_or_default();
-        let node_ip = self.bind_ip.or_else(|| {
-            node.as_ref()
-                .and_then(crate::node_net::internal_ip_for)
-                .and_then(crate::service_map::parse_ip_sloppy)
-                .filter(|ip| ip.is_ipv4())
-        });
+        let node_ip = self
+            .bind_ip
+            .or_else(|| node.as_ref().and_then(|n| internal_ip_of(n, family)));
         self.iptables.set_node_ip(node_ip);
         {
             let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -417,7 +461,7 @@ impl<S: Storage> KubeProxy<S> {
             debug!("Kube-proxy: state unchanged, skipping sync");
             // The previous sync succeeded; upstream still observes the
             // changes and reports health state (iptables/proxier.go:1509-1539).
-            observe_network_programming(&endpoint_update);
+            observe_network_programming(family, &endpoint_update);
             self.sync_service_health();
             if endpoint_update.conntrack_cleanup_required {
                 self.reconcile_conntrack().await;
@@ -439,7 +483,7 @@ impl<S: Storage> KubeProxy<S> {
             error!("Failed to sync node port jump rules: {}", e);
             self.last_full_sync = None;
             if !do_full_sync {
-                record_partial_restore_failure();
+                record_partial_restore_failure(family);
             }
             return Err(e);
         }
@@ -489,7 +533,7 @@ impl<S: Storage> KubeProxy<S> {
             updated.as_ref(),
         );
         info!("Kube-proxy built {} bytes of NAT rules", input.nat.len());
-        record_rule_counts(&input.nat, &input.filter, input.skipped_nat_rules);
+        record_rule_counts(family, &input.nat, &input.filter, input.skipped_nat_rules);
 
         // Apply both tables in ONE iptables-restore --noflush, filter first
         // (RestoreAll, proxier.go:1478-1505), so a failure cannot leave the nat
@@ -509,10 +553,10 @@ impl<S: Storage> KubeProxy<S> {
             );
             // Upstream returns on RestoreAll failure before Healthz.Updated
             // (iptables/proxier.go:1497-1506,1521-1522).
-            record_restore_failure();
+            record_restore_failure(family);
             // The next sync is a full one (proxier.go:769-779).
             if !do_full_sync {
-                record_partial_restore_failure();
+                record_partial_restore_failure(family);
             }
             self.last_full_sync = None;
             return Err(e);
@@ -530,8 +574,8 @@ impl<S: Storage> KubeProxy<S> {
 
         // iptables/proxier.go:1519-1524: the no-local-endpoints gauges and the
         // last-sync timestamp are only updated after a successful restore.
-        observe_network_programming(&endpoint_update);
-        record_sync_success(input.no_local);
+        observe_network_programming(family, &endpoint_update);
+        record_sync_success(family, input.no_local);
 
         // iptables/proxier.go:1527-1535, after Healthz.Updated.
         self.sync_service_health();
@@ -596,6 +640,80 @@ mod tests {
         assert!(!super::full_sync_due(Some(after), true));
     }
 
+    /// The IPv6 proxier (`NewDualStackProxier`, iptables/proxier.go:94-131)
+    /// programs its family's addresses only.
+    #[tokio::test]
+    async fn the_ipv6_proxier_programs_ipv6_rules_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("restore.log");
+        let restore = dir.path().join("restore");
+        std::fs::write(&restore, format!("#!/bin/sh\ncat >> {}\n", log.display())).unwrap();
+        std::fs::set_permissions(
+            &restore,
+            std::os::unix::fs::PermissionsExt::from_mode(0o755),
+        )
+        .unwrap();
+        let mut proxy = super::KubeProxy::for_testing(
+            std::sync::Arc::new(kubernetes_rs_storage::memory::MemoryStorage::new()),
+            "n",
+            IpFamily::V6,
+        );
+        proxy.iptables = crate::iptables::IptablesManager::for_testing(false)
+            .with_family(IpFamily::V6)
+            .with_iptables_command("/bin/true")
+            .with_restore_command(restore.to_str().unwrap());
+        let service = serde_json::from_value(serde_json::json!({
+            "apiVersion": "v1", "kind": "Service", "metadata": {"name": "s", "namespace": "d"},
+            "spec": {"clusterIP": "10.96.0.1", "clusterIPs": ["10.96.0.1", "fd00:96::1"],
+                "ipFamilies": ["IPv4", "IPv6"], "ports": [{"port": 80}]}
+        }))
+        .unwrap();
+        proxy.on_service(None, Some(&service));
+        for (name, address_type, address) in [("v4", "IPv4", "10.0.0.5"), ("v6", "IPv6", "fd00::5")]
+        {
+            let slice = serde_json::from_value(serde_json::json!({
+                "apiVersion": "discovery.k8s.io/v1", "kind": "EndpointSlice",
+                "addressType": address_type,
+                "metadata": {"name": name, "namespace": "d",
+                    "labels": {"kubernetes.io/service-name": "s"}},
+                "ports": [{"name": "", "port": 8080, "protocol": "TCP"}],
+                "endpoints": [{"addresses": [address]}]
+            }))
+            .unwrap();
+            proxy.on_endpoint_slice(None, Some(&slice));
+        }
+        proxy.on_services_synced();
+        proxy.on_endpoint_slices_synced();
+        proxy.sync_proxy_rules().await.unwrap();
+
+        let rules = std::fs::read_to_string(&log).unwrap();
+        assert!(rules.contains("-d fd00:96::1"), "{rules}");
+        assert!(rules.contains("--to-destination [fd00::5]:8080"), "{rules}");
+        assert!(!rules.contains("10.96.0.1"), "{rules}");
+        assert!(!rules.contains("10.0.0.5"), "{rules}");
+    }
+
+    /// `s.NodeIPs[family]`: each proxier's node IP is of its own family.
+    #[test]
+    fn the_node_ip_is_of_the_proxiers_family() {
+        let node = serde_json::from_value(serde_json::json!({
+            "apiVersion": "v1", "kind": "Node", "metadata": {"name": "n"},
+            "status": {"addresses": [
+                {"type": "InternalIP", "address": "192.0.2.1"},
+                {"type": "InternalIP", "address": "2001:db8::1"}
+            ]}
+        }))
+        .unwrap();
+        assert_eq!(
+            super::internal_ip_of(&node, IpFamily::V4),
+            Some("192.0.2.1".parse().unwrap())
+        );
+        assert_eq!(
+            super::internal_ip_of(&node, IpFamily::V6),
+            Some("2001:db8::1".parse().unwrap())
+        );
+    }
+
     /// `detectNodeIPs`: a specified IPv4 `--bind-address` is the node IP.
     #[test]
     fn a_specified_bind_address_overrides_the_node_ip() {
@@ -621,7 +739,8 @@ mod tests {
         assert_eq!(proxy.bind_ip, Some("192.0.2.7".parse().unwrap()));
     }
 
-    use super::{record_restore_failure, record_rule_counts, record_sync_success, IP_FAMILY_LABEL};
+    use super::{record_restore_failure, record_rule_counts, record_sync_success, IpFamily};
+    const IP_FAMILY_LABEL: &str = "IPv4";
 
     /// The recording hooks of `syncProxyRules` land in the kube-proxy
     /// collectors (pkg/proxy/metrics/metrics.go).
@@ -629,6 +748,7 @@ mod tests {
     fn sync_metrics_are_recorded() {
         let m = crate::serve_metrics::kube_proxy_metrics();
         record_rule_counts(
+            IpFamily::V4,
             "*nat\n:A - [0:0]\n-A A -j B\n-A A -j C\nCOMMIT\n",
             "*filter\n-A X -j DROP\nCOMMIT\n",
             3,
@@ -645,10 +765,13 @@ mod tests {
                 .get(),
             1.0
         );
-        record_sync_success(crate::proxier_rules::NoLocalEndpoints {
-            internal: 3,
-            external: 4,
-        });
+        record_sync_success(
+            IpFamily::V4,
+            crate::proxier_rules::NoLocalEndpoints {
+                internal: 3,
+                external: 4,
+            },
+        );
         assert_eq!(
             m.sync_proxy_rules_no_local_endpoints_total
                 .with_label_values(&["external", IP_FAMILY_LABEL])
@@ -665,13 +788,40 @@ mod tests {
             .iptables_restore_failures_total
             .with_label_values(&[IP_FAMILY_LABEL])
             .get();
-        record_restore_failure();
+        record_restore_failure(IpFamily::V4);
         assert_eq!(
             m.iptables_restore_failures_total
                 .with_label_values(&[IP_FAMILY_LABEL])
                 .get(),
             before + 1
         );
+    }
+}
+
+#[cfg(test)]
+impl<S: Storage> KubeProxy<S> {
+    /// A proxier of one family that runs no command.
+    pub(crate) fn for_testing(storage: Arc<S>, node_name: &str, family: IpFamily) -> Self {
+        Self {
+            storage,
+            iptables: IptablesManager::for_testing(false).with_family(family),
+            changes: ProxyChanges::new_for_family(node_name, family),
+            node_name: node_name.into(),
+            last_sync_hash: 0,
+            force_sync: Default::default(),
+            last_full_sync: None,
+            large_cluster_mode: false,
+            last_synced: None,
+            bind_ip: None,
+            service_health_server: None,
+            conntrack: None,
+        }
+    }
+
+    /// The map update and healthcheck tail of a sync, without the dataplane.
+    pub(crate) fn apply_and_sync_service_health(&mut self) {
+        self.changes.apply();
+        self.sync_service_health();
     }
 }
 

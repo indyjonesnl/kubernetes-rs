@@ -48,10 +48,19 @@ pub(crate) struct ProxyChanges {
 }
 
 impl ProxyChanges {
+    #[cfg(test)]
     pub(crate) fn new(node_name: &str) -> Self {
+        Self::new_for_family(node_name, IpFamily::V4)
+    }
+
+    pub(crate) fn new_for_family(node_name: &str, family: IpFamily) -> Self {
+        let endpoints_family = match family {
+            IpFamily::V4 => EndpointsFamily::IPv4,
+            IpFamily::V6 => EndpointsFamily::IPv6,
+        };
         Self {
-            service_changes: ServiceChangeTracker::new(IpFamily::V4, None),
-            endpoints_changes: EndpointsChangeTracker::new(EndpointsFamily::IPv4, node_name, None),
+            service_changes: ServiceChangeTracker::new(family, None),
+            endpoints_changes: EndpointsChangeTracker::new(endpoints_family, node_name, None),
             service_map: ServicePortMap::new(),
             endpoints_map: EndpointsMap::new(),
             services_synced: false,

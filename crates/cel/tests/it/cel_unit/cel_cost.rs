@@ -613,4 +613,144 @@ mod tests {
         }
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
+
+    /// Values and costs recorded from cel-go v0.26.0, `StoredExpressions`
+    /// (`OptOptimize`, `OptTrackCost`). `refQualify` with `presenceTest`
+    /// (interpreter/attributes.go): an optional qualification or `has()` of
+    /// a value that is no map, list or object finds nothing; a list still
+    /// rejects a key that is no index (common/types/util.go `IndexOrError`).
+    #[test]
+    fn presence_qualification_of_non_containers() {
+        let mut c = CELContext::new();
+        c.add_json_variable("m", &json!({"a": 1, "l": [1]}))
+            .unwrap();
+        c.add_json_variable("l", &json!([1])).unwrap();
+        c.add_json_variable("n", &serde_json::Value::Null).unwrap();
+        let mut wrong = vec![];
+        let table = [
+            (r#"dyn(1).?a"#, r#"none"#, 1),
+            (r#"m.?a.b"#, r#"none"#, 2),
+            (r#"m.?a["b"]"#, r#"none"#, 2),
+            (r#"m.?a[0]"#, r#"none"#, 2),
+            (r#"m.?a.b.c"#, r#"none"#, 2),
+            (r#"n.?a"#, r#"none"#, 1),
+            (r#"dyn("s").?a"#, r#"none"#, 1),
+            (r#"dyn(true).?a"#, r#"none"#, 1),
+            (r#"dyn(1u).?a"#, r#"none"#, 1),
+            (r#"dyn(1.5).?a"#, r#"none"#, 1),
+            (r#"dyn(b"x").?a"#, r#"none"#, 1),
+            (r#"dyn(optional.of(1)).?a"#, r#"none"#, 3),
+            (r#"dyn(1)[?0]"#, r#"none"#, 1),
+            (r#"dyn(1)[?"a"]"#, r#"none"#, 1),
+            (r#"n[?0]"#, r#"none"#, 1),
+            (r#"dyn("s")[?0]"#, r#"none"#, 1),
+            (r#"l.?a"#, r#"unsupported index type 'string' in list"#, 1),
+            (
+                r#"l[?"a"]"#,
+                r#"unsupported index type 'string' in list"#,
+                1,
+            ),
+            (r#"l[?5]"#, r#"none"#, 1),
+            (r#"l[?0]"#, r#"some(1)"#, 2),
+            (r#"l[?1.5]"#, r#"unsupported index value 1.5 in list"#, 1),
+            (r#"l[?1.0]"#, r#"none"#, 1),
+            (r#"l[?0u]"#, r#"some(1)"#, 2),
+            (r#"m[?0]"#, r#"none"#, 1),
+            (r#"optional.of(m).a"#, r#"some(1)"#, 4),
+            (r#"optional.of(m).z"#, r#"none"#, 3),
+            (r#"optional.of(l)[5]"#, r#"none"#, 3),
+            (
+                r#"optional.of(l).a"#,
+                r#"unsupported index type 'string' in list"#,
+                3,
+            ),
+            (
+                r#"optional.of(l)["a"]"#,
+                r#"unsupported index type 'string' in list"#,
+                3,
+            ),
+            (r#"m.?l.a"#, r#"unsupported index type 'string' in list"#, 2),
+            (r#"m.?l[5]"#, r#"none"#, 2),
+            (
+                r#"m.?l["a"]"#,
+                r#"unsupported index type 'string' in list"#,
+                2,
+            ),
+            (r#"has(dyn(1).a)"#, r#"false"#, 1),
+            (r#"has(n.a)"#, r#"false"#, 1),
+            (
+                r#"has(l.a)"#,
+                r#"unsupported index type 'string' in list"#,
+                1,
+            ),
+            (r#"has(m.a.b)"#, r#"false"#, 2),
+            (r#"has(m.?a.b)"#, r#"false"#, 1),
+            (r#"has(m.?z.b)"#, r#"false"#, 0),
+            (
+                r#"has(optional.of(l).a)"#,
+                r#"unsupported index type 'string' in list"#,
+                2,
+            ),
+            (r#"m.?a.b.orValue(7)"#, r#"7"#, 2),
+            (r#"has(dyn(m.?a).b)"#, r#"false"#, 3),
+            (r#"dyn(optional.of(1)).a"#, r#"none"#, 3),
+            (r#"dyn(optional.of(m)).a"#, r#"some(1)"#, 5),
+            (r#"m.?a.hasValue()"#, r#"true"#, 3),
+            (r#"m[?"a"].b"#, r#"none"#, 2),
+            (r#"m[?"a"][?"b"]"#, r#"none"#, 2),
+            (r#"dyn(1).?a.b"#, r#"none"#, 1),
+            (r#"dyn(m.a).?b"#, r#"none"#, 4),
+            (r#"(true ? m.a : m).?b"#, r#"none"#, 1),
+        ];
+        for (expr, want, want_cost) in table {
+            let (result, cost) =
+                CELEvaluator::new().evaluate_with_cost(expr, &c, CostOptions::default());
+            let got = match result {
+                Ok(v) => show(&v),
+                Err(err) => err.to_string(),
+            };
+            let matches = if want.starts_with("unsupported") {
+                got.contains(want)
+            } else {
+                got == want
+            };
+            if !matches || cost != want_cost {
+                wrong.push(format!(
+                    "{expr}: got {got} ({cost}), cel-go {want} ({want_cost})"
+                ));
+            }
+        }
+        for (expr, want, _) in table {
+            // the `cel` crate's own `[?k]` swallows a list's key error
+            if want.starts_with("unsupported") && expr.contains('[') {
+                continue;
+            }
+            let got = match CELEvaluator::new().evaluate_to_value(expr, &c) {
+                Ok(v) => show(&v),
+                Err(err) => err.to_string(),
+            };
+            let matches = if want.starts_with("unsupported") {
+                got.contains(want)
+            } else {
+                got == want
+            };
+            if !matches {
+                wrong.push(format!("{expr} (uncosted): got {got}, cel-go {want}"));
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    fn show(v: &cel::Value) -> String {
+        if let Ok(opt) = <&cel::objects::OptionalValue>::try_from(v) {
+            return opt
+                .value()
+                .map_or("none".to_string(), |v| format!("some({})", show(v)));
+        }
+        match v {
+            cel::Value::Int(i) => i.to_string(),
+            cel::Value::Bool(b) => b.to_string(),
+            other => format!("{other:?}"),
+        }
+    }
 }

@@ -50,6 +50,7 @@
 //! absent key as `""`, as `jsonpatch.go` does); the string/map-key checks of
 //! `new_value` report the first bad field in alphabetical order.
 
+use crate::cel::ErrorValue;
 use cel::common::ast::{CallExpr, EntryExpr, Expr, IdedExpr, LiteralValue};
 use cel::common::types::{CelString, CelStruct, Type};
 use cel::common::value::{CowVal, Val};
@@ -79,6 +80,8 @@ const OPTIONAL_FIELD_FN: &str = "__optionalField";
 const OMIT_FIELD: &str = "\u{1}omitField";
 /// Guard replacing the `_?._` optional-select operator ([`opt_select`]).
 pub(crate) const OPT_SELECT_FN: &str = "__optSelect";
+/// Guard on the operand of `has()` ([`presence_operand`]).
+pub(crate) const PRESENCE_OPERAND_FN: &str = "__presenceOperand";
 /// `jsonpatch.escapeKey` (apiserver `pkg/cel/library/jsonpatch.go:57-62`).
 /// The interpreter parses `jsonpatch.escapeKey(x)` as a member call on the
 /// identifier `jsonpatch`; [`rewrite`] turns it into a global call of this
@@ -223,6 +226,14 @@ fn context_with(struct_types: &BTreeSet<String>) -> Context<'static, 'static> {
         object_iterable,
     )
     .unwrap_or_else(|e| panic!("cannot declare CEL function {OBJECT_ITERABLE_FN}: {e}"));
+    // Raw too: a map or struct operand is passed through unconverted.
+    env.add_overload(
+        PRESENCE_OPERAND_FN,
+        "presence_operand",
+        vec![cel::common::types::DYN_TYPE],
+        presence_operand,
+    )
+    .unwrap_or_else(|e| panic!("cannot declare CEL function {PRESENCE_OPERAND_FN}: {e}"));
     let mut ctx = Context::with_env(Arc::new(env));
     // jsonpatch.go:76-80 `jsonPatchReplacer` ("/" -> "~1", "~" -> "~0"; the
     // replacer is a single pass, so "~" is not re-escaped after "/").
@@ -273,41 +284,147 @@ fn context_with(struct_types: &BTreeSet<String>) -> Context<'static, 'static> {
     ctx
 }
 
-/// Guard standing in for the `_?._` operator. The `cel` 0.13 interpreter
-/// (`objects.rs` `operators::OPT_SELECT`) errors with `No such key` for
-/// `map.?missing` when the receiver is a plain map, instead of yielding
-/// `optional.none()`. cel-go's `OptionalTypes()` library returns an optional
-/// for every receiver, and the apiextensions `optionalOldSelf` tests rely on
-/// it (`validation_test.go` `TestOptionalOldSelfCheckForNull`).
-fn opt_select(operand: Value, field: Value) -> Result<Value, ExecutionError> {
+/// What `refQualify` (cel-go `interpreter/attributes.go`) makes of an object
+/// qualified by the field name of a presence test or an optional select. K8s
+/// does not enable `errorOnBadPresenceTest`, so an object that is no map,
+/// list or struct has no members.
+enum Qualified<'a> {
+    Container,
+    NoMembers,
+    /// A field name is no list index (`IndexOrError`, common/types/util.go).
+    Error(ExecutionError),
+    Optional(Option<&'a Value>),
+}
+
+fn qualified(v: &Value) -> Qualified<'_> {
+    if let Ok(opt) = <&OptionalValue>::try_from(v) {
+        return Qualified::Optional(opt.value());
+    }
+    if let Some(err) = ErrorValue::of(v) {
+        return Qualified::Error(err.clone());
+    }
+    match v {
+        Value::Map(_) | Value::Struct(_) => Qualified::Container,
+        Value::List(_) => Qualified::Error(string_list_index()),
+        _ => Qualified::NoMembers,
+    }
+}
+
+fn string_list_index() -> ExecutionError {
+    ExecutionError::function_error("_?._", "unsupported index type 'string' in list")
+}
+
+/// The error of an optional index into a list with a key that is no index
+/// (`refQualify` / `IndexOrError`); an index out of range is just absent.
+pub(crate) fn list_index_error(operand: &Value, key: &Value) -> Option<ExecutionError> {
+    let operand = match <&OptionalValue>::try_from(operand) {
+        Ok(opt) => opt.value()?,
+        Err(_) => operand,
+    };
+    if !matches!(operand, Value::List(_)) {
+        return None;
+    }
+    let message = match key {
+        Value::Int(_) | Value::UInt(_) => return None,
+        Value::Float(f) if f.fract() == 0.0 => return None,
+        Value::Float(f) => format!("unsupported index value {f} in list"),
+        other => format!("unsupported index type '{}' in list", kind(other)),
+    };
+    Some(ExecutionError::function_error("_[?_]", message))
+}
+
+fn optional_value(v: Option<Value>) -> Value {
+    Value::Opaque(Arc::new(match v {
+        Some(v) => OptionalValue::of(v),
+        None => OptionalValue::none(),
+    }))
+}
+
+/// `QualifyIfPresent` with a field name: the member `field` of `v`, if it has
+/// one.
+fn member(v: &Value, field: &str) -> Result<Option<Value>, ExecutionError> {
+    match qualified(v) {
+        Qualified::Container => Ok(match v {
+            Value::Map(m) => m
+                .map
+                .get(&Key::String(Arc::new(field.to_string())))
+                .cloned(),
+            Value::Struct(s) => s.field_value(field).and_then(|v| Value::try_from(v).ok()),
+            _ => None,
+        }),
+        Qualified::Error(err) => Err(err),
+        // an optional inside an optional is an object without members
+        Qualified::NoMembers | Qualified::Optional(_) => Ok(None),
+    }
+}
+
+/// `.?field`, and `.field` once the chain is optional (`applyQualifiers`).
+/// The `cel` crate's own operator is stricter than the k8s environment.
+pub(crate) fn opt_select(operand: Value, field: Value) -> Result<Value, ExecutionError> {
     let Value::String(field) = field else {
         return Err(ExecutionError::function_error(
             "_?._",
             "field must be string",
         ));
     };
-    fn lookup(v: &Value, field: &str) -> Option<Value> {
-        match v {
-            Value::Map(m) => m
-                .map
-                .get(&Key::String(std::sync::Arc::new(field.to_string())))
-                .cloned(),
-            Value::Struct(s) => s.field_value(field).and_then(|v| Value::try_from(v).ok()),
-            _ => None,
+    let found = match qualified(&operand) {
+        Qualified::Optional(None) => None,
+        Qualified::Optional(Some(v)) => member(v, &field)?,
+        _ => member(&operand, &field)?,
+    };
+    Ok(optional_value(found))
+}
+
+/// The operand `has()` tests: an object without members becomes an empty map,
+/// which the `cel` crate answers `false` for where it would error.
+pub(crate) fn presence_value(v: Value) -> Result<Value, ExecutionError> {
+    let empty = || fields_to_map(Vec::new());
+    Ok(match qualified(&v) {
+        Qualified::Container | Qualified::Optional(None) => v,
+        Qualified::NoMembers => empty(),
+        Qualified::Error(err) => return Err(err),
+        Qualified::Optional(Some(inner)) => match qualified(inner) {
+            Qualified::Container => v,
+            Qualified::NoMembers | Qualified::Optional(_) => optional_value(Some(empty())),
+            Qualified::Error(err) => return Err(err),
+        },
+    })
+}
+
+/// [`presence_value`] over native values.
+fn presence_operand<'b, 'v>(
+    mut args: Vec<cel::common::value::CowVal<'b, 'v>>,
+) -> Result<cel::common::value::CowVal<'b, 'v>, ExecutionError> {
+    use cel::common::types::Kind;
+    let arg = args.remove(0);
+    match arg.get_type().kind() {
+        Kind::Map | Kind::Struct => Ok(arg),
+        Kind::List => Err(string_list_index()),
+        _ => {
+            let value = presence_value(Value::try_from(arg.as_ref())?)?;
+            Ok(cel::common::value::CowVal::Owned(Box::<
+                dyn cel::common::value::Val,
+            >::try_from(
+                value
+            )?))
         }
     }
-    let wrap = |v: Option<Value>| {
-        Value::Opaque(std::sync::Arc::new(match v {
-            Some(v) => OptionalValue::of(v),
-            None => OptionalValue::none(),
-        }))
+}
+
+/// Whether the planner keeps applying qualifiers to `e` as optional ones: a
+/// `.?` / `[?` chain or an `optional` constructor.
+fn is_optional_chain(e: &IdedExpr) -> bool {
+    let Expr::Call(c) = &e.expr else {
+        return false;
     };
-    if let Ok(opt) = <&OptionalValue>::try_from(&operand) {
-        return Ok(wrap(opt.value().and_then(|v| lookup(v, &field))));
-    }
-    match operand {
-        Value::Map(_) | Value::Struct(_) => Ok(wrap(lookup(&operand, &field))),
-        _ => Err(ExecutionError::no_such_overload("_?._", Vec::new())),
+    match c.func_name.as_str() {
+        OPT_SELECT_FN | cel::common::ast::operators::OPT_INDEX => true,
+        cel::common::ast::operators::INDEX | "dyn" => c.args.first().is_some_and(is_optional_chain),
+        "of" | "ofNonZeroValue" | "none" => {
+            matches!(c.target.as_deref().map(|t| &t.expr), Some(Expr::Ident(n)) if n == "optional")
+        }
+        "optional.of" | "optional.ofNonZeroValue" | "optional.none" => true,
+        _ => false,
     }
 }
 
@@ -654,7 +771,24 @@ fn rewrite(
                 );
                 return Ok(());
             }
-            rewrite(&mut s.operand, None, types)
+            rewrite(&mut s.operand, None, types)?;
+            if s.test {
+                // `variables` is a map, and the lazy evaluation looks for it
+                if !crate::cel_cost::is_variables_operand(&s.operand) {
+                    let operand = std::mem::take(&mut *s.operand);
+                    *s.operand = guard(PRESENCE_OPERAND_FN, operand);
+                }
+            } else if is_optional_chain(&s.operand) {
+                // `.b` after `.?a` is `.?b` (`applyQualifiers`)
+                let operand = std::mem::take(&mut *s.operand);
+                let args = vec![operand, str_lit(&s.field)];
+                e.expr = Expr::Call(CallExpr {
+                    func_name: OPT_SELECT_FN.to_string(),
+                    target: None,
+                    args,
+                });
+            }
+            Ok(())
         }
         Expr::Call(c) => {
             if c.func_name == "escapeKey"

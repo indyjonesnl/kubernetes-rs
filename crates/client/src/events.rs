@@ -685,7 +685,7 @@ mod tests {
                 retry_after_seconds: None,
                 causes: Vec::new(),
                 cause_messages: Vec::new(),
-                cause_fields: None,
+                details: None,
             })
         };
         let ae = typed(409, "AlreadyExists");
@@ -716,7 +716,7 @@ mod tests {
                 retry_after_seconds: None,
                 causes: Vec::new(),
                 cause_messages: Vec::new(),
-                cause_fields: None,
+                details: None,
             })
         };
         // 409 with an unknown reason and an opaque message is a Conflict.

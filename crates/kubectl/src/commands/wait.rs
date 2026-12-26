@@ -454,7 +454,7 @@ async fn get_obj_and_check(
         retry_after_seconds: None,
         causes: Vec::new(),
         cause_messages: Vec::new(),
-        cause_fields: None,
+        details: None,
     }));
     let wanted = t.name.clone();
     let precondition = Box::new(move |store: &Store<Value>| {

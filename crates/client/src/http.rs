@@ -1158,7 +1158,7 @@ pub(crate) fn content_type_internal_error(e: &str) -> anyhow::Error {
         retry_after_seconds: Some(0),
         causes: vec![String::new()],
         cause_messages: vec![e.to_string()],
-        cause_fields: None,
+        details: None,
     })
 }
 
@@ -1246,7 +1246,7 @@ fn format_status_error(
                 // `Status.Details.Causes[].Type` (JSON `reason`) and message.
                 causes,
                 cause_messages,
-                cause_fields: crate::api_status::parse_cause_fields(&v),
+                details: crate::api_status::parse_details(&v),
             });
         }
     }
@@ -1283,7 +1283,13 @@ fn format_status_error(
         // `isUnexpectedResponse`: the `UnexpectedServerResponse` cause.
         causes: vec!["UnexpectedServerResponse".to_string()],
         cause_messages: vec![server_message],
-        cause_fields: None,
+        details: (!target.resource.is_empty()).then(|| {
+            std::sync::Arc::new(crate::api_status::StatusDetails {
+                kind: target.resource.clone(),
+                name: target.name.clone(),
+                cause_fields: Vec::new(),
+            })
+        }),
     })
 }
 

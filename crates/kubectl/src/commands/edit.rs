@@ -537,9 +537,9 @@ impl Results {
             let mut reason = format!("{resource} \"{name}\" was not valid");
             if let Some(status) = error.downcast_ref::<ApiStatusError>() {
                 let causes: String = status
-                    .cause_fields
+                    .details
                     .iter()
-                    .flat_map(|fields| fields.iter())
+                    .flat_map(|details| details.cause_fields.iter())
                     .zip(&status.cause_messages)
                     .map(|(field, message)| format!("\n* {field}: {message}"))
                     .collect();

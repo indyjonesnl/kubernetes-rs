@@ -213,7 +213,7 @@ mod tests {
                 retry_after_seconds: None,
                 causes: Vec::new(),
                 cause_messages: Vec::new(),
-                cause_fields: None,
+                details: None,
             })
         };
         assert!(is_expired_error(&typed(
@@ -243,7 +243,7 @@ mod tests {
             retry_after_seconds: None,
             causes: Vec::new(),
             cause_messages: Vec::new(),
-            cause_fields: None,
+            details: None,
         });
         assert!(matches!(map_write_err(e), Error::UnsupportedMediaType(_)));
     }

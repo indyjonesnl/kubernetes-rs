@@ -2505,6 +2505,13 @@ impl KubeletConfiguration {
             );
         }
 
+        // validation.go:117-119.
+        if let Some(n) = self.node_status_max_images.filter(|n| *n < -1) {
+            errs.push(format!(
+                "invalid configuration: nodeStatusMaxImages (--node-status-max-images) {n} must be -1 or greater"
+            ));
+        }
+
         // validation.go:123-124 (maxPods) and :129-130 (podsPerCore).
         if let Some(v) = self.max_pods.filter(|v| *v < 0) {
             errs.push(format!(

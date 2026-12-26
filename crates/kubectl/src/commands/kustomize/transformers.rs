@@ -1,7 +1,8 @@
-//! The builtin transformers of `kustomize build` that rename nothing other
-//! objects refer to by name: `namespace`, `labels`, `commonLabels`,
-//! `commonAnnotations`, `replicas` and `images`. Paths below are under vendor/sigs.k8s.io/kustomize/.
+//! The builtin transformers of `kustomize build`: `namespace`, `namePrefix`,
+//! `nameSuffix`, `labels`, `commonLabels`, `commonAnnotations`, `replicas` and
+//! `images`. Paths below are under vendor/sigs.k8s.io/kustomize/.
 
+use super::nameref::History;
 use super::namespace;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Deserializer};
@@ -17,8 +18,10 @@ const DEPRECATED_FIELDS: [(&str, &str); 3] = [
 ];
 
 /// Kustomization fields this module implements.
-pub(super) const FIELDS: [&str; 7] = [
+pub(super) const FIELDS: [&str; 9] = [
     "namespace",
+    "namePrefix",
+    "nameSuffix",
     "commonLabels",
     "labels",
     "commonAnnotations",
@@ -96,6 +99,8 @@ where
 #[derive(Debug, Default)]
 pub(super) struct Transformers {
     namespace: String,
+    name_prefix: String,
+    name_suffix: String,
     common_labels: BTreeMap<String, Option<String>>,
     labels: Vec<Label>,
     common_annotations: BTreeMap<String, Option<String>>,
@@ -133,9 +138,16 @@ impl Transformers {
             || !image_tags.is_empty();
         images.extend(image_tags);
         let namespace: String = decode(map, "namespace")?;
-        let non_empty = non_empty || !namespace.is_empty();
+        let name_prefix: String = decode(map, "namePrefix")?;
+        let name_suffix: String = decode(map, "nameSuffix")?;
+        let non_empty = non_empty
+            || [&namespace, &name_prefix, &name_suffix]
+                .iter()
+                .any(|s| !s.is_empty());
         Ok(Self {
             namespace,
+            name_prefix,
+            name_suffix,
             common_labels: decode(map, "commonLabels")?,
             labels: decode(map, "labels")?,
             common_annotations: decode(map, "commonAnnotations")?,
@@ -147,11 +159,26 @@ impl Transformers {
 
     /// `KustTarget.runTransformers`, in the order of
     /// `configureBuiltinTransformers`
-    /// (api/internal/target/kusttarget_configplugin.go): namespace, labels,
-    /// annotations, replicas, images. Every transformer is configured before any runs.
-    pub(super) fn apply(&self, docs: &mut [Value]) -> Result<()> {
+    /// (api/internal/target/kusttarget_configplugin.go): namespace, prefix,
+    /// suffix, labels, annotations, replicas, images. Every transformer is
+    /// configured before any runs.
+    pub(super) fn apply(&self, docs: &mut [Value], histories: &mut [History]) -> Result<()> {
         let labels = self.label_transformers()?;
-        namespace::transform(docs, &self.namespace)?;
+        namespace::transform(docs, histories, &self.namespace)?;
+        add_affix(
+            docs,
+            histories,
+            &self.name_prefix,
+            History::add_prefix,
+            |n| format!("{}{n}", self.name_prefix),
+        )?;
+        add_affix(
+            docs,
+            histories,
+            &self.name_suffix,
+            History::add_suffix,
+            |n| format!("{n}{}", self.name_suffix),
+        )?;
         for (pairs, specs) in &labels {
             set_entries(docs, pairs, specs)?;
         }
@@ -159,7 +186,7 @@ impl Transformers {
             set_entries(docs, &self.common_annotations, &common_annotation_specs())?;
         }
         for replica in &self.replicas {
-            set_replicas(docs, replica)?;
+            set_replicas(docs, histories, replica)?;
         }
         for image in &self.images {
             set_image(docs, image)?;
@@ -493,9 +520,44 @@ fn set_entries(
     Ok(())
 }
 
+/// `PrefixTransformerPlugin.Transform` and `SuffixTransformerPlugin.Transform`
+/// (api/internal/builtins/) with their one field spec, `metadata/name`.
+fn add_affix(
+    docs: &mut [Value],
+    histories: &mut [History],
+    affix: &str,
+    record: fn(&mut History, &str),
+    rename: impl Fn(&str) -> String,
+) -> Result<()> {
+    if affix.is_empty() {
+        return Ok(());
+    }
+    // `prefixFieldSpecsToSkip` and `suffixFieldSpecsToSkip`.
+    let skip = [
+        spec("", "", "CustomResourceDefinition", "", false),
+        spec("apiregistration.k8s.io", "", "APIService", "", false),
+        spec("", "", "Namespace", "", false),
+    ];
+    let name = spec("", "", "", "metadata/name", false);
+    for (doc, history) in docs.iter_mut().zip(histories) {
+        if skip.iter().any(|s| matches_gvk(s, doc)) {
+            continue;
+        }
+        record(history, affix);
+        history.store_previous_id(doc);
+        apply_spec(doc, &name, CreateKind::Scalar, &mut |node| {
+            if let Value::String(s) = node {
+                *s = rename(s);
+            }
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
+
 /// `ReplicaCountTransformerPlugin.Transform` with `replicasFieldSpecs`
 /// (api/internal/builtins/ReplicaCountTransformer.go).
-fn set_replicas(docs: &mut [Value], replica: &Replica) -> Result<()> {
+fn set_replicas(docs: &mut [Value], histories: &[History], replica: &Replica) -> Result<()> {
     // Not the order of builtinpluginconsts/replicas.go: `TransformerConfig.sortFields`
     // (api/internal/plugins/builtinconfig/transformerconfig.go), run on load and
     // on Merge, sorts by `Gvk.IsLessThan` (kyaml/resid/gvk.go), and the no-match
@@ -509,9 +571,8 @@ fn set_replicas(docs: &mut [Value], replica: &Replica) -> Result<()> {
     let mut found = false;
     for kind in KINDS {
         let spec = spec("", "", kind, "spec/replicas", true);
-        for doc in docs.iter_mut() {
-            let name = doc.get("metadata").map_or("", |m| str_of(m, "name"));
-            if name != replica.name || !matches_gvk(&spec, doc) {
+        for (doc, history) in docs.iter_mut().zip(histories) {
+            if !history.any_name_is(doc, &replica.name) || !matches_gvk(&spec, doc) {
                 continue;
             }
             found = true;

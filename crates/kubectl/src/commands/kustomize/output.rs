@@ -198,6 +198,16 @@ impl Id<'_> {
         )
     }
 
+    /// `ResId.String`.
+    fn display(&self) -> String {
+        format!(
+            "{}/{}.{}",
+            self.gvk(),
+            or(&self.name, "[noName]"),
+            or(&self.namespace, "[noNs]")
+        )
+    }
+
     /// `ResId.EffectiveNamespace`. A type the table does not know is namespaced,
     /// also when its CRD is among the resources: upstream learns other scopes
     /// only from the `openapi` field, which the native build rejects.
@@ -220,6 +230,11 @@ pub(super) fn namespace_of(doc: &Value) -> Option<String> {
 /// `Gvk.IsClusterScoped`.
 pub(super) fn is_cluster_scoped(doc: &Value) -> bool {
     namespace_of(doc).is_none()
+}
+
+/// `CurId().String()`.
+pub(super) fn id_string(doc: &Value) -> String {
+    id(doc).display()
 }
 
 /// `ResId.Equals` (kyaml/resid/resid.go).
@@ -249,10 +264,8 @@ pub(super) fn reject_duplicates(docs: &[Value]) -> Result<()> {
         let namespace = id.effective_namespace().to_string();
         if !seen.insert((id.gvk(), id.name.clone(), namespace)) {
             bail!(
-                "may not add resource with an already registered id: {}/{}.{}",
-                id.gvk(),
-                or(&id.name, "[noName]"),
-                or(&id.namespace, "[noNs]")
+                "may not add resource with an already registered id: {}",
+                id.display()
             );
         }
     }

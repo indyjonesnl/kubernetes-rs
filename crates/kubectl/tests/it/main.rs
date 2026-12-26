@@ -71,6 +71,7 @@ mod go_template;
 mod info_commands_tests;
 mod kc_unit;
 mod kuberc;
+mod kustomize_flags;
 mod kustomize_yaml;
 mod label_wiring;
 mod logs_tests;

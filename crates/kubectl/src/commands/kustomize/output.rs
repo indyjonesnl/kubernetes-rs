@@ -144,6 +144,9 @@ fn unknown_field(value: Option<&Value>, known: &[&str]) -> Result<()> {
     Ok(())
 }
 
+/// `resid.TotallyNotANamespace`.
+const NOT_A_NAMESPACE: &str = "_non_namespaceable_";
+
 /// The `group/version`, kind, name and namespace of an object.
 struct Id<'a> {
     api_version: &'a str,
@@ -202,7 +205,7 @@ impl Id<'_> {
     /// only from the `openapi` field, which the native build rejects.
     fn effective_namespace(&self) -> &str {
         if CLUSTER_SCOPED.contains(&(self.api_version, self.kind)) {
-            "_non_namespaceable_"
+            NOT_A_NAMESPACE
         } else {
             or(&self.namespace, "default")
         }
@@ -430,6 +433,33 @@ pub(super) fn sort(docs: &mut [Value], options: Option<&SortOptions>) -> Result<
     }
     sort_by_kind(docs, &first, &last);
     Ok(())
+}
+
+/// `Writer.WriteIndividualFiles` (kustomize/v5/commands/build/writer.go): the
+/// file name of every object, `[namespace_]group_version_kind_name.yaml`. The
+/// namespace is part of it when the namespaced objects have more than one.
+pub(super) fn individual_files(docs: &[Value]) -> Vec<(String, &Value)> {
+    // `TotallyNotANamespace` marks the cluster-scoped ones.
+    let namespaces: HashSet<String> = docs
+        .iter()
+        .map(|d| id(d).effective_namespace().to_string())
+        .filter(|n| n != NOT_A_NAMESPACE)
+        .collect();
+    docs.iter()
+        .map(|doc| {
+            let id = id(doc);
+            let namespace = id.effective_namespace();
+            let gvk: Vec<&str> = [id.group, id.version, id.kind]
+                .into_iter()
+                .filter(|s| !s.is_empty())
+                .collect();
+            let mut name = format!("{}_{}.yaml", gvk.join("_"), id.name).to_lowercase();
+            if namespaces.len() > 1 && namespace != NOT_A_NAMESPACE {
+                name = format!("{}_{name}", namespace.to_lowercase());
+            }
+            (name, doc)
+        })
+        .collect()
 }
 
 /// `legacyIDSorter`.

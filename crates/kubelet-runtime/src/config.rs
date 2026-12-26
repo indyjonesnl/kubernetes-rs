@@ -454,6 +454,15 @@ pub struct KubeletConfiguration {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enable_server: Option<bool>,
 
+    /// `makeIPTablesUtilChains` (types.go:360-363): ensure the kubelet's
+    /// iptables utility rules. Unset is true (v1beta1/defaults.go:245-247).
+    #[serde(
+        rename = "makeIPTablesUtilChains",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub make_iptables_util_chains: Option<bool>,
+
     /// `tlsCertFile` (types.go:159-172): serving certificate of the kubelet
     /// server; with `tlsPrivateKeyFile` empty too, a self-signed pair is used.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1502,6 +1511,7 @@ impl Default for KubeletConfiguration {
             authentication: None,
             authorization: None,
             enable_server: None,
+            make_iptables_util_chains: None,
             tls_cert_file: None,
             tls_private_key_file: None,
             tls_cipher_suites: None,

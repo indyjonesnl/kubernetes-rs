@@ -46,6 +46,8 @@ pub mod go_time;
 pub mod go_url;
 pub mod go_x509_csr;
 pub mod image_name;
+#[cfg(target_os = "linux")]
+pub mod iptables_wait;
 pub mod jsonpath;
 pub mod kube_version;
 pub mod label_selector;

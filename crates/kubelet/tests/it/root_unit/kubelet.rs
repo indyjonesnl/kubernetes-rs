@@ -2943,8 +2943,6 @@ mod tests {
     /// every Running-branch test asserts on the fields the helper sets.
     fn running_branch_input(
         container_statuses: Vec<ContainerStatus>,
-        containers_ready: bool,
-        all_ready: bool,
         pod_ip: Option<String>,
         pod_ips: Option<Vec<kubernetes_rs_common::resources::pod::PodIP>>,
     ) -> RunningBranchInput {
@@ -2952,8 +2950,6 @@ mod tests {
             container_statuses,
             init_container_statuses: None,
             ephemeral_container_statuses: None,
-            containers_ready,
-            all_ready,
             pod_ip,
             pod_ips,
             resize_conditions: Vec::new(),
@@ -2981,13 +2977,7 @@ mod tests {
         ]));
         let status = Kubelet::running_branch_api_status(
             &pod,
-            running_branch_input(
-                vec![make_running_container_status("app")],
-                true,
-                true,
-                None,
-                None,
-            ),
+            running_branch_input(vec![make_running_container_status("app")], None, None),
         );
         assert_eq!(status.phase, Some(Phase::Running));
         assert_eq!(status.host_ip.as_deref(), Some("10.0.0.1"));
@@ -3010,13 +3000,7 @@ mod tests {
         ]));
         let status = Kubelet::running_branch_api_status(
             &pod,
-            running_branch_input(
-                vec![make_running_container_status("app")],
-                true,
-                true,
-                None,
-                None,
-            ),
+            running_branch_input(vec![make_running_container_status("app")], None, None),
         );
         let conds = status.conditions.unwrap();
         let types: Vec<&str> = conds.iter().map(|c| c.condition_type.as_str()).collect();
@@ -3048,13 +3032,8 @@ mod tests {
             cond("PodResizePending", "True", stale),
             cond("Ready", "True", stale),
         ]));
-        let mut input = running_branch_input(
-            vec![make_running_container_status("app")],
-            true,
-            true,
-            None,
-            None,
-        );
+        let mut input =
+            running_branch_input(vec![make_running_container_status("app")], None, None);
         input.resize_conditions = vec![
             cond("PodResizeInProgress", "True", held),
             cond("PodResizePending", "True", held),
@@ -3069,13 +3048,7 @@ mod tests {
         // With nothing held by the lifecycle, none are published.
         let status = Kubelet::running_branch_api_status(
             &pod,
-            running_branch_input(
-                vec![make_running_container_status("app")],
-                true,
-                true,
-                None,
-                None,
-            ),
+            running_branch_input(vec![make_running_container_status("app")], None, None),
         );
         assert!(!status
             .conditions
@@ -3090,13 +3063,7 @@ mod tests {
         let pod = running_branch_pod(running_prior_status(vec![cond("Ready", "True", stale)]));
         let status = Kubelet::running_branch_api_status(
             &pod,
-            running_branch_input(
-                vec![make_running_container_status("app")],
-                true,
-                true,
-                None,
-                None,
-            ),
+            running_branch_input(vec![make_running_container_status("app")], None, None),
         );
         assert_eq!(status.pod_ip.as_deref(), Some("10.1.0.5"));
         assert_eq!(status.pod_i_ps.as_ref().unwrap()[0].ip, "10.1.0.5");
@@ -3109,8 +3076,6 @@ mod tests {
             &pod,
             running_branch_input(
                 vec![make_running_container_status("app")],
-                true,
-                true,
                 Some("10.9.9.9".to_string()),
                 Some(vec![kubernetes_rs_common::resources::pod::PodIP {
                     ip: "10.9.9.9".to_string(),
@@ -3121,25 +3086,18 @@ mod tests {
         assert_eq!(status.pod_i_ps.as_ref().unwrap()[0].ip, "10.9.9.9");
     }
 
+    /// `generateAPIPodStatus` copies the previous message while the phase is
+    /// unchanged (kubelet_pods.go:1926-1936).
     #[test]
-    fn running_branch_message_reflects_readiness() {
-        for (containers_ready, all_ready, expected) in [
-            (true, true, "All containers ready"),
-            (true, false, "Waiting on pod readiness gates"),
-            (false, false, "Some containers not ready"),
-        ] {
-            let pod = running_branch_pod(running_prior_status(vec![]));
+    fn running_branch_preserves_the_previous_message() {
+        for previous in [None, Some("set by someone else".to_string())] {
+            let mut prior = running_prior_status(vec![]);
+            prior.message = previous.clone();
             let status = Kubelet::running_branch_api_status(
-                &pod,
-                running_branch_input(
-                    vec![make_running_container_status("app")],
-                    containers_ready,
-                    all_ready,
-                    None,
-                    None,
-                ),
+                &running_branch_pod(prior),
+                running_branch_input(vec![make_running_container_status("app")], None, None),
             );
-            assert_eq!(status.message.as_deref(), Some(expected));
+            assert_eq!(status.message, previous);
         }
     }
 
@@ -3156,13 +3114,7 @@ mod tests {
         ]));
         let status = Kubelet::running_branch_api_status(
             &pod,
-            running_branch_input(
-                vec![make_running_container_status("app")],
-                true,
-                true,
-                None,
-                None,
-            ),
+            running_branch_input(vec![make_running_container_status("app")], None, None),
         );
         let conditions = status.conditions.as_ref().unwrap();
         for condition_type in ["Initialized", "PodScheduled", "ContainersReady", "Ready"] {
@@ -3186,13 +3138,7 @@ mod tests {
         pod.metadata.generation = Some(42);
         let status = Kubelet::running_branch_api_status(
             &pod,
-            running_branch_input(
-                vec![make_running_container_status("app")],
-                true,
-                true,
-                None,
-                None,
-            ),
+            running_branch_input(vec![make_running_container_status("app")], None, None),
         );
         let disruption = status
             .conditions
@@ -3214,13 +3160,7 @@ mod tests {
         });
         let status = Kubelet::running_branch_api_status(
             &pod,
-            running_branch_input(
-                vec![make_running_container_status("app")],
-                true,
-                true,
-                None,
-                None,
-            ),
+            running_branch_input(vec![make_running_container_status("app")], None, None),
         );
         assert_eq!(status.phase, Some(Phase::Succeeded));
     }
@@ -3248,13 +3188,7 @@ mod tests {
         let pod = running_branch_pod(prior);
         let status = Kubelet::running_branch_api_status(
             &pod,
-            running_branch_input(
-                vec![make_running_container_status("app")],
-                true,
-                true,
-                None,
-                None,
-            ),
+            running_branch_input(vec![make_running_container_status("app")], None, None),
         );
         assert_eq!(
             status
@@ -3476,155 +3410,6 @@ mod tests {
             fresh_pod.metadata.resource_version.as_deref(),
             Some("42"),
             "Fallback uses original resourceVersion"
-        );
-    }
-
-    #[test]
-    fn readiness_gates_gate_ready_until_condition_true() {
-        use kubernetes_rs_common::resources::pod::PodReadinessGate;
-
-        let gated_spec = || PodSpec {
-            containers: vec![make_container("app")],
-            readiness_gates: Some(vec![PodReadinessGate {
-                condition_type: "www.example.com/feature-1".to_string(),
-            }]),
-            ..Default::default()
-        };
-        let now = chrono::Utc::now();
-        let with_status = |spec: PodSpec, conds: Vec<PodCondition>| {
-            let mut pod = Pod::new("pod-ready", spec);
-            pod.status = Some(PodStatus {
-                conditions: Some(conds),
-                ..Default::default()
-            });
-            pod
-        };
-
-        // No readinessGates at all -> trivially satisfied.
-        let no_gates = Pod::new(
-            "pod-ready",
-            PodSpec {
-                containers: vec![make_container("app")],
-                ..Default::default()
-            },
-        );
-        assert!(kubernetes_rs_kubelet::kubelet::readiness_gates_satisfied(
-            &no_gates
-        ));
-
-        // Gate present but no matching condition -> NOT satisfied (this is the
-        // "initially Ready=False" case the conformance suite checks).
-        let pending = with_status(gated_spec(), vec![cond("ContainersReady", "True", now)]);
-        assert!(!kubernetes_rs_kubelet::kubelet::readiness_gates_satisfied(
-            &pending
-        ));
-
-        // Gate condition present but False -> NOT satisfied.
-        let gate_false = with_status(
-            gated_spec(),
-            vec![cond("www.example.com/feature-1", "False", now)],
-        );
-        assert!(!kubernetes_rs_kubelet::kubelet::readiness_gates_satisfied(
-            &gate_false
-        ));
-
-        // Gate condition present and True -> satisfied.
-        let gate_true = with_status(
-            gated_spec(),
-            vec![cond("www.example.com/feature-1", "True", now)],
-        );
-        assert!(kubernetes_rs_kubelet::kubelet::readiness_gates_satisfied(
-            &gate_true
-        ));
-
-        // #2384: the verdict depends on WHICH snapshot is evaluated. The
-        // cycle-start pod (stale) lacks a gate condition patched mid-cycle;
-        // the re-read pod has it. The readiness cycle must evaluate the
-        // re-read one (`readiness_pod`), so the stale verdict must differ.
-        let stale = with_status(gated_spec(), vec![cond("ContainersReady", "True", now)]);
-        let fresh = with_status(
-            gated_spec(),
-            vec![
-                cond("ContainersReady", "True", now),
-                cond("www.example.com/feature-1", "True", now),
-            ],
-        );
-        assert!(!kubernetes_rs_kubelet::kubelet::readiness_gates_satisfied(
-            &stale
-        ));
-        assert!(kubernetes_rs_kubelet::kubelet::readiness_gates_satisfied(
-            &fresh
-        ));
-    }
-
-    /// #2387 (red-first for #2384): drive the per-cycle readiness block without
-    /// a CRI runtime. The cycle-start pod is stale (no gate condition); storage
-    /// holds the fresh pod (gate patched via /status mid-cycle). The block must
-    /// evaluate gates on the re-read pod.
-    #[tokio::test]
-    async fn readiness_cycle_evaluates_gates_on_reread_pod() {
-        use kubernetes_rs_common::resources::pod::{PodReadinessGate, PodSpec};
-        use kubernetes_rs_storage::{build_key, Storage};
-        let now = chrono::Utc::now();
-        let spec = || PodSpec {
-            containers: vec![make_container("app")],
-            readiness_gates: Some(vec![PodReadinessGate {
-                condition_type: "www.example.com/feature-1".to_string(),
-            }]),
-            ..Default::default()
-        };
-        let mk = |conds: Vec<PodCondition>| {
-            let mut p = Pod::new("pod-ready", spec());
-            p.metadata.namespace = Some("ns".to_string());
-            p.status = Some(PodStatus {
-                conditions: Some(conds),
-                ..Default::default()
-            });
-            p
-        };
-        let stale = mk(vec![cond("ContainersReady", "True", now)]);
-        let fresh = mk(vec![
-            cond("ContainersReady", "True", now),
-            cond("www.example.com/feature-1", "True", now),
-        ]);
-        let storage = kubernetes_rs_storage::memory::MemoryStorage::new();
-        let key = build_key("pods", Some("ns"), "pod-ready");
-        storage.create(&key, &fresh).await.unwrap();
-
-        let statuses: Vec<ContainerStatus> = serde_json::from_value(
-            serde_json::json!([{"name":"app","ready":true,"restartCount":0,"image":"i","imageID":"i"}]),
-        )
-        .unwrap();
-
-        // Stale snapshot alone: gate unsatisfied.
-        let (cr, ready) =
-            kubernetes_rs_kubelet::kubelet::evaluate_pod_readiness(&stale, &statuses, None);
-        assert!(cr);
-        assert!(!ready);
-
-        // The cycle re-reads the pod from storage and evaluates on that.
-        let rp =
-            kubernetes_rs_kubelet::kubelet::load_readiness_pod(&storage, "ns", "pod-ready", &stale)
-                .await;
-        let (cr, ready) =
-            kubernetes_rs_kubelet::kubelet::evaluate_pod_readiness(&rp, &statuses, None);
-        assert!(cr);
-        assert!(ready, "gates must be evaluated on the re-read pod");
-
-        // Storage miss falls back to the cycle-start pod.
-        let missing =
-            kubernetes_rs_kubelet::kubelet::load_readiness_pod(&storage, "ns", "absent", &stale)
-                .await;
-        assert!(
-            !kubernetes_rs_kubelet::kubelet::evaluate_pod_readiness(&missing, &statuses, None).1
-        );
-
-        // A not-ready container holds both conditions false.
-        let mut unready = statuses.clone();
-        unready[0].ready = false;
-        assert_eq!(
-            kubernetes_rs_kubelet::kubelet::evaluate_pod_readiness(&rp, &unready, None),
-            (false, false)
         );
     }
 
@@ -4493,7 +4278,6 @@ mod tests {
             &pod,
             TerminalStatus {
                 phase: Phase::Failed,
-                message: Some("Pod failed".to_string()),
                 container_statuses: Some(vec![cs]),
                 ..Default::default()
             },
@@ -4503,7 +4287,7 @@ mod tests {
 
         let st = storage.get::<Pod>(key).await.unwrap().status.unwrap();
         assert_eq!(st.phase, Some(Phase::Failed));
-        assert_eq!(st.message.as_deref(), Some("Pod failed"));
+        assert_eq!(st.message, None);
         assert_eq!(st.observed_generation, Some(3));
         assert_eq!(st.container_statuses.unwrap()[0].name, "app");
         let conds = st.conditions.unwrap();
@@ -4547,7 +4331,6 @@ mod tests {
             &pod,
             TerminalStatus {
                 phase: Phase::Succeeded,
-                message: Some("Pod completed successfully".to_string()),
                 container_statuses: Some(statuses),
                 ..Default::default()
             },
@@ -4557,7 +4340,7 @@ mod tests {
 
         let st = storage.get::<Pod>(key).await.unwrap().status.unwrap();
         assert_eq!(st.phase, Some(Phase::Succeeded));
-        assert_eq!(st.message.as_deref(), Some("Pod completed successfully"));
+        assert_eq!(st.message, None);
         let conditions = st.conditions.unwrap();
         for t in ["Ready", "ContainersReady"] {
             let c = conditions.iter().find(|c| c.condition_type == t).unwrap();

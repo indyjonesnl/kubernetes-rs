@@ -1827,7 +1827,6 @@ mod tests {
     /// the queue's nominator and on the pod; others keep theirs.
     #[tokio::test]
     async fn test_prepare_candidate_clears_lower_priority_nominations() {
-        use kubernetes_rs_scheduler::queue::nominator::NominatingInfo;
         let storage = Arc::new(MemoryStorage::new());
         let scheduler =
             Scheduler::new_with_name(storage.clone(), 1, "default-scheduler".to_string());
@@ -1836,12 +1835,11 @@ mod tests {
         let low = stored_pod(&storage, "low", "", 5, Some("node-1")).await;
         let high = stored_pod(&storage, "high", "", 5000, Some("node-1")).await;
         let other_node = stored_pod(&storage, "other", "", 5, Some("node-2")).await;
-        // The queue holds the real pods, as in the scheduler; `high` is in the
-        // active queue so the nominator sees its priority.
+        // The queue holds the real pods, as in the scheduler: the nominator
+        // only keeps a reference, so priority and status come from the queue.
         for p in [&low, &high, &other_node] {
-            queue.add_nominated_pod(p, Some(&NominatingInfo::noop()));
+            queue.add(p.clone());
         }
-        queue.add(high.clone());
 
         let mut preemptor = make_pending_pod("preemptor", "default");
         preemptor.spec.as_mut().unwrap().priority = Some(1000);
@@ -2142,6 +2140,8 @@ mod tests {
         fail_key: String,
         fail_on_nth_get: usize,
         gets: std::sync::atomic::AtomicUsize,
+        /// Every `update` of this key fails.
+        fail_update_key: String,
     }
 
     #[async_trait::async_trait]
@@ -2172,6 +2172,11 @@ mod tests {
         where
             T: serde::Serialize + serde::de::DeserializeOwned + Send + Sync,
         {
+            if key == self.fail_update_key {
+                return Err(kubernetes_rs_common::Error::Internal(
+                    "update refused".to_string(),
+                ));
+            }
             self.inner.update(key, value).await
         }
 
@@ -2226,6 +2231,47 @@ mod tests {
         }
     }
 
+    /// `errCh.SendErrorWithCancel` cancels the context of the whole
+    /// preemption goroutine, so the `PreemptPod` of the last victim cannot
+    /// delete it (preemption.go, `prepareCandidateAsync`).
+    #[tokio::test]
+    async fn prepare_candidate_async_spares_the_last_victim_after_a_failed_eviction() {
+        let inner = Arc::new(MemoryStorage::new());
+        let failing = stored_pod(&inner, "failing", "node-1", 1, None).await;
+        let last = stored_pod(&inner, "last", "node-1", 1, None).await;
+        let scheduler = Arc::new(Scheduler::new_with_name(
+            Arc::new(FlakyStorage {
+                inner: Arc::clone(&inner),
+                fail_key: String::new(),
+                fail_on_nth_get: 0,
+                gets: std::sync::atomic::AtomicUsize::new(0),
+                fail_update_key: "/registry/pods/default/failing".to_string(),
+            }),
+            3600,
+            DEFAULT_SCHEDULER_NAME.to_string(),
+        ));
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = Arc::clone(&calls);
+        *scheduler.before_preempt_pod.lock().unwrap() = Some(Arc::new(move |_: &Pod| {
+            counted.fetch_add(1, Ordering::SeqCst);
+        }));
+        let preemptor = make_pending_pod("preemptor", "default");
+
+        scheduler.prepare_candidate_async(&test_queue(), &preemptor, "node-1", &[failing, last]);
+
+        for _ in 0..200 {
+            if scheduler.preemption.preempting().is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(scheduler.preemption.preempting().is_empty());
+        // `PreemptPod` is still called for the last victim.
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        let got: Pod = inner.get("/registry/pods/default/last").await.unwrap();
+        assert_eq!(got.metadata.deletion_timestamp, None);
+    }
+
     /// `handleSchedulingFailure` re-reads the pod from the informer cache
     /// (schedule_one.go:1071-1072), which can only fail NotFound. Our re-read
     /// can fail transiently; that must NOT be taken as "pod gone" (which
@@ -2252,6 +2298,7 @@ mod tests {
             fail_key: "/registry/pods/default/big".to_string(),
             fail_on_nth_get: 2,
             gets: std::sync::atomic::AtomicUsize::new(0),
+            fail_update_key: String::new(),
         });
         let scheduler = Arc::new(Scheduler::new_with_name(
             Arc::clone(&storage),

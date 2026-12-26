@@ -126,6 +126,62 @@ mod tests {
     // that is an attribute is resolved unobserved (planner.go:429-453), so its
     // identifier costs nothing: `x == 1 ? y : 5` is 2 in cel-go v0.26.0
     // (`CostTracking`, as are `o.a` 3 and `o.xs[0]` / `o.xs[x]` 4 as branches).
+    // cel-go actual cost: `optMap` / `optFlatMap` (`cel/library.go`) put a
+    // target that is not an identifier into `hasValue()` and a copy of it
+    // into `value()`, so a present target is evaluated and charged twice.
+    #[test]
+    fn opt_map_charges_a_non_identifier_target_twice() {
+        for (expr, want) in [
+            ("optional.of(1).optMap(x, x + 1)", 7),
+            ("optional.of(1).optFlatMap(x, optional.of(x))", 6),
+            ("optional.of([1,2,3].map(y, y*2)).optMap(x, x.size())", 93),
+            ("optional.of([1,2,3].map(y, y*2)).optMap(x, 1)", 46),
+            ("optional.none().optMap(x, x)", 3),
+            ("optional.of('abc' + 'def').optMap(x, x)", 8),
+            ("optional.of(1).optMap(x, x+1).optMap(z, z+1)", 19),
+            (
+                "optional.of(optional.of(1).optMap(a, a)).optFlatMap(b, b)",
+                17,
+            ),
+            ("optional.of(dyn({'a': 1}).a).optMap(x, x)", 10),
+            (
+                "optional.of([1,2,3].map(y, y*2)).optMap(x, x.size() + x.size())",
+                96,
+            ),
+            ("optional.of([1,2]).optMap(x, false && x.size() > 0)", 3),
+            ("optional.of(1).optMap(x, [1,2].map(y, x))", 32),
+            ("optional.of(1).optFlatMap(x, optional.of(2))", 3),
+            // The bound `value()` is only evaluated when it is read.
+            ("[optional.of(1)].map(o, o.optMap(x, 1))", 27),
+            ("[optional.of(1)].map(o, o.optMap(x, false ? x : 1))", 27),
+            ("[optional.of(1)].map(o, o.optMap(x, x + x))", 32),
+            ("[optional.of(1)].map(o, o.optMap(x, true ? x : 1))", 29),
+        ] {
+            assert_eq!(cost(expr), want, "{expr}");
+        }
+    }
+
+    // An unread binding is never evaluated upstream, so it cannot exceed the
+    // limit either.
+    #[test]
+    fn unread_binding_does_not_count_towards_the_limit() {
+        let run = |limit| {
+            let options = CostOptions {
+                limit: Some(limit),
+                ..CostOptions::default()
+            };
+            CELEvaluator::new()
+                .evaluate_with_cost(
+                    "optional.of([1,2,3].map(y, y*2)).optMap(x, 1)",
+                    &ctx(),
+                    options,
+                )
+                .0
+        };
+        assert!(run(46).is_ok());
+        assert!(matches!(run(45), Err(CostEvalError::LimitExceeded)));
+    }
+
     #[test]
     fn conditional_and_index_costs() {
         assert_eq!(cost("x == 1 ? y : 5"), 2);

@@ -217,10 +217,18 @@ struct Tracker<'a> {
     visible: usize,
     /// The schemas of the activation variables.
     schemas: Option<&'a Schemas>,
-    /// The shapes of the comprehension variables in scope.
-    scope: Vec<(String, Shape<'a>)>,
+    /// The comprehension variables in scope.
+    scope: Vec<ScopeVar<'a>>,
     /// Which branch each `?:` node took last, by expression id.
     branches: HashMap<u64, bool>,
+}
+
+/// A comprehension variable in scope.
+struct ScopeVar<'a> {
+    name: String,
+    shape: Shape<'a>,
+    /// What the first read of a `bind` variable is charged.
+    unread: Option<u64>,
 }
 
 /// The lazily evaluated, memoized `variables` map of an activation.
@@ -637,7 +645,11 @@ impl<'a> Tracker<'a> {
             // the checker to a type constant, so it costs nothing
             // (`checker/env.go` `typeIdent`s; `decorators.go` `decOptimize`).
             Expr::Ident(n) if is_type_identifier(n) => resolve(ctx, e),
-            Expr::Ident(_) => {
+            Expr::Ident(n) => {
+                if let Some(var) = self.scope.iter_mut().rfind(|v| &v.name == n) {
+                    let first_read = var.unread.take().unwrap_or(0);
+                    self.add(first_read)?;
+                }
                 self.add(SELECT_AND_IDENT_COST)?;
                 resolve(ctx, e)
             }
@@ -1024,6 +1036,9 @@ impl<'a> Tracker<'a> {
     /// of every iteration are observed. The loop is that of `objects.rs`
     /// `Expr::Comprehension` (condition first, then bind, then step).
     fn walk_comprehension(&mut self, c: &ComprehensionExpr, ctx: &Context) -> R {
+        if is_bind(c) {
+            return self.walk_bind(c, ctx);
+        }
         let accu_init = self.walk(&c.accu_init, ctx)?;
         let range = self.walk(&c.iter_range, ctx)?;
         let items: Vec<Value> = match &range {
@@ -1038,8 +1053,40 @@ impl<'a> Tracker<'a> {
         };
         let item_shape = self.shape(&c.iter_range).item();
         let depth = self.scope.len();
-        self.scope.push((c.iter_var.clone(), item_shape));
+        self.scope.push(ScopeVar {
+            name: c.iter_var.clone(),
+            shape: item_shape,
+            unread: None,
+        });
         let out = self.fold(c, ctx, accu_init, items);
+        self.scope.truncate(depth);
+        out
+    }
+
+    /// `cel.bind` (the `optMap` / `optFlatMap` expansion). cel-go evaluates
+    /// the bound expression when it is first read (`folder.ResolveName`,
+    /// `interpreter/interpretable.go`), so an unread one costs nothing. It is
+    /// evaluated here up front, outside the limit, and its cost held back until
+    /// that read: the only expressions bound are `value()` of an optional that
+    /// has one, which cannot fail.
+    fn walk_bind(&mut self, c: &ComprehensionExpr, ctx: &Context) -> R {
+        let before = self.cost;
+        // Held cost cannot exceed the limit: the read charges it.
+        let limit = self.opts.limit.take();
+        let value = self.walk(&c.accu_init, ctx);
+        self.opts.limit = limit;
+        let value = value?;
+        let held = self.cost - before;
+        self.cost = before;
+        let mut inner = ctx.new_inner_scope();
+        inner.add_variable_from_value(c.accu_var.clone(), value);
+        let depth = self.scope.len();
+        self.scope.push(ScopeVar {
+            name: c.accu_var.clone(),
+            shape: Shape::Plain,
+            unread: Some(held),
+        });
+        let out = self.walk(&c.result, &inner);
         self.scope.truncate(depth);
         out
     }
@@ -1073,8 +1120,8 @@ impl<'a> Tracker<'a> {
     /// Which schema the value of `e` came from, if any.
     fn shape(&self, e: &IdedExpr) -> Shape<'a> {
         match &e.expr {
-            Expr::Ident(n) => match self.scope.iter().rfind(|(name, _)| name == n) {
-                Some((_, shape)) => shape.clone(),
+            Expr::Ident(n) => match self.scope.iter().rfind(|v| &v.name == n) {
+                Some(var) => var.shape.clone(),
                 None => self
                     .schemas
                     .and_then(|s| s.get(n.as_str()))
@@ -1113,6 +1160,17 @@ impl<'a> Tracker<'a> {
             _ => Shape::Plain,
         }
     }
+}
+
+/// A comprehension that binds a variable and iterates nothing.
+fn is_bind(c: &ComprehensionExpr) -> bool {
+    // `cel_struct::compile` guards every comprehension range.
+    let range = match &c.iter_range.expr {
+        Expr::Call(g) if g.func_name == OBJECT_ITERABLE_FN && g.args.len() == 1 => &g.args[0],
+        _ => &c.iter_range,
+    };
+    matches!(&range.expr, Expr::List(l) if l.elements.is_empty())
+        && matches!(&c.loop_cond.expr, Expr::Literal(LiteralValue::Boolean(b)) if !*b.inner())
 }
 
 /// `actualSize` (cost.go:544): the size of a `traits.Sizer`, else 1.

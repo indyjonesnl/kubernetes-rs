@@ -198,30 +198,13 @@ pub async fn create_token_request(
     // Calculate expiration time
     let expiration_seconds = token_request.spec.expiration_seconds.unwrap_or(3600);
 
-    // TokenRequest.spec.expirationSeconds bounds (upstream ValidateTokenRequest):
-    // >= 10 minutes and <= 2^32 seconds.
-    if expiration_seconds < 600 {
+    let errs = kubernetes_rs_validation::token_request::validate_token_request(expiration_seconds);
+    if !errs.is_empty() {
         return Err(kubernetes_rs_common::Error::new_invalid(
             "authentication.k8s.io",
             "TokenRequest",
             "",
-            vec![kubernetes_rs_validation_base::field::Error::invalid(
-                &kubernetes_rs_validation_base::field::Path::new("spec").child("expirationSeconds"),
-                expiration_seconds,
-                "may not specify a duration less than 10 minutes",
-            )],
-        ));
-    }
-    if expiration_seconds > (1_i64 << 32) {
-        return Err(kubernetes_rs_common::Error::new_invalid(
-            "authentication.k8s.io",
-            "TokenRequest",
-            "",
-            vec![kubernetes_rs_validation_base::field::Error::invalid(
-                &kubernetes_rs_validation_base::field::Path::new("spec").child("expirationSeconds"),
-                expiration_seconds,
-                "may not specify a duration larger than 2^32 seconds",
-            )],
+            errs,
         ));
     }
 

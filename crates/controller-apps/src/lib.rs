@@ -10,6 +10,7 @@ mod daemonset_surge;
 pub mod daemonset_util;
 pub mod deployment;
 mod deployment_events;
+mod deployment_informers;
 mod deployment_rollback;
 mod deployment_sync;
 pub mod deployment_util;

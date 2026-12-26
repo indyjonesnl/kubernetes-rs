@@ -3,6 +3,7 @@ use crate::controller_ref_manager::{
     get_controller_of, recheck_deletion_timestamp, ControllerKind, ControllerRefManager,
     StoragePatchControl,
 };
+use crate::deployment_informers::{ReplicaSetCache, ReplicaSetSeen};
 use crate::deployment_rollback::rollback_to;
 use crate::deployment_sync::is_scaling_event;
 use crate::deployment_util::{
@@ -134,6 +135,8 @@ pub struct DeploymentController<S: Storage> {
     pub(crate) recorder: EventRecorder<S>,
     /// Workers draining the queue (`--concurrent-*-syncs`).
     workers: usize,
+    /// `dc.queue`.
+    pub(crate) queue: WorkQueue,
 }
 
 impl<S: Storage> DeploymentController<S> {
@@ -152,6 +155,7 @@ impl<S: Storage + 'static> DeploymentController<S> {
             storage,
             interval: Duration::from_secs(interval_secs),
             own_writes: Default::default(),
+            queue: WorkQueue::named("deployment"),
         }
     }
 
@@ -168,7 +172,7 @@ impl<S: Storage + 'static> DeploymentController<S> {
     pub async fn run(self: Arc<Self>) -> kubernetes_rs_common::Result<()> {
         info!("Deployment controller started (watch-based)");
 
-        let queue = WorkQueue::named("deployment");
+        let queue = self.queue.clone();
 
         // Upstream launches `ConcurrentDeploymentSyncs` workers over one shared queue
         // (`for i := 0; i < workers; i++ { go wait.UntilWithContext(ctx, worker, time.Second) }`);
@@ -181,10 +185,7 @@ impl<S: Storage + 'static> DeploymentController<S> {
         });
 
         loop {
-            // Initial full reconciliation
-            self.enqueue_all(&queue).await;
-
-            // Watch for changes to Deployments AND ReplicaSets
+            // Watch Deployments, ReplicaSets and Pods
             let prefix = build_prefix("deployments", None);
             let watch_result = self.storage.watch(&prefix).await;
             let mut watch = match watch_result {
@@ -212,8 +213,42 @@ impl<S: Storage + 'static> DeploymentController<S> {
                 }
             };
 
-            // Periodic full resync as safety net
-            let mut resync = tokio::time::interval(std::time::Duration::from_secs(5));
+            let pod_prefix = build_prefix("pods", None);
+            let mut pod_watch = match self.storage.watch(&pod_prefix).await {
+                Ok(w) => w,
+                Err(e) => {
+                    error!(
+                        "Failed to establish pod watch: {}, retrying in {:?}",
+                        e, self.interval
+                    );
+                    tokio::time::sleep(self.interval).await;
+                    continue;
+                }
+            };
+
+            // The informer store's old ReplicaSets, listed after the watch is
+            // established so no change is missed.
+            let mut replicasets = ReplicaSetCache::new();
+            if let Ok(items) = self.storage.list::<ReplicaSet>(&rs_prefix).await {
+                for rs in &items {
+                    let ns = rs.metadata.namespace.as_deref().unwrap_or("default");
+                    replicasets.insert(
+                        build_key("replicasets", Some(ns), &rs.metadata.name),
+                        ReplicaSetSeen::of(rs),
+                    );
+                }
+            }
+
+            // The informers' initial list delivers `addDeployment` for every
+            // Deployment, and `Run` waits for all three caches before a worker
+            // syncs one. Queued after the ReplicaSets are listed, so a change
+            // that list already holds is still synced.
+            self.enqueue_all(&queue).await;
+
+            // Informer resync only (`ResyncPeriod`,
+            // cmd/kube-controller-manager/app/controllermanager.go): the
+            // handlers below and the progress check wake a Deployment.
+            let mut resync = tokio::time::interval(kubernetes_rs_controller_core::resync_period());
             resync.tick().await; // consume first immediate tick
 
             let mut watch_broken = false;
@@ -238,7 +273,11 @@ impl<S: Storage + 'static> DeploymentController<S> {
                     event = rs_watch.next() => {
                         match event {
                             Some(Ok(ev)) => {
-                                self.enqueue_owner_deployment(&queue, &ev).await;
+                                for key in
+                                    self.replicaset_event_keys(&mut replicasets, &ev).await
+                                {
+                                    queue.add(key).await;
+                                }
                             }
                             Some(Err(e)) => {
                                 warn!("ReplicaSet watch error: {}, reconnecting", e);
@@ -246,6 +285,23 @@ impl<S: Storage + 'static> DeploymentController<S> {
                             }
                             None => {
                                 warn!("ReplicaSet watch stream ended, reconnecting");
+                                watch_broken = true;
+                            }
+                        }
+                    }
+                    event = pod_watch.next() => {
+                        match event {
+                            Some(Ok(ev)) => {
+                                if let Some(key) = self.deleted_pod_key(&ev).await {
+                                    queue.add(key).await;
+                                }
+                            }
+                            Some(Err(e)) => {
+                                warn!("Pod watch error: {}, reconnecting", e);
+                                watch_broken = true;
+                            }
+                            None => {
+                                warn!("Pod watch stream ended, reconnecting");
                                 watch_broken = true;
                             }
                         }
@@ -303,50 +359,6 @@ impl<S: Storage + 'static> DeploymentController<S> {
             }
             Err(e) => {
                 error!("Failed to list deployments for enqueue: {}", e);
-            }
-        }
-    }
-
-    /// When a ReplicaSet changes, check its ownerReferences for a Deployment owner
-    /// and enqueue that Deployment for reconciliation.
-    async fn enqueue_owner_deployment(
-        &self,
-        queue: &WorkQueue,
-        event: &kubernetes_rs_storage::WatchEvent,
-    ) {
-        let rs_key = extract_key(event);
-        let parts: Vec<&str> = rs_key.splitn(3, '/').collect();
-        let ns = match parts.get(1) {
-            Some(ns) => *ns,
-            None => return,
-        };
-
-        let storage_key = format!("/registry/{}", rs_key);
-        match self.storage.get::<ReplicaSet>(&storage_key).await {
-            Ok(rs) => {
-                if let Some(refs) = &rs.metadata.owner_references {
-                    for owner_ref in refs {
-                        if owner_ref.kind == "Deployment" {
-                            queue
-                                .add(format!("deployments/{}/{}", ns, owner_ref.name))
-                                .await;
-                        }
-                    }
-                }
-            }
-            Err(_) => {
-                // ReplicaSet deleted — enqueue all Deployments in this namespace
-                if let Ok(items) = self
-                    .storage
-                    .list::<Deployment>(&build_prefix("deployments", Some(ns)))
-                    .await
-                {
-                    for d in &items {
-                        queue
-                            .add(format!("deployments/{}/{}", ns, d.metadata.name))
-                            .await;
-                    }
-                }
             }
         }
     }
@@ -1637,9 +1649,7 @@ impl<S: Storage + 'static> DeploymentController<S> {
         self.write_status(&key, &updated).await
     }
 
-    /// `syncRolloutStatus` (pkg/controller/deployment/progress.go). Upstream
-    /// also queues a check for the deadline (`requeueStuckDeployment`); the
-    /// periodic resync does that here.
+    /// `syncRolloutStatus` (pkg/controller/deployment/progress.go).
     async fn sync_rollout_status(
         &self,
         deployment: &Deployment,
@@ -1715,6 +1725,7 @@ impl<S: Storage + 'static> DeploymentController<S> {
         }
 
         if updated.status.as_ref() == Some(&status) {
+            self.requeue_stuck_deployment(&updated, &status).await;
             return Ok(());
         }
         updated.status = Some(status);

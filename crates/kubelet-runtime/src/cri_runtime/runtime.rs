@@ -3164,20 +3164,37 @@ impl CriContainerRuntime {
                 _ => false,
             }
         };
-        let mut cfg = translate::container_config_with_mounts(
-            pod,
-            container,
-            &container.image,
-            host_paths,
-            &config_maps,
-            &secrets,
-            node_allocatable,
-            &mount_attrs,
-            supports_rro,
-            image_volumes,
-            self.swap_environment.as_ref(),
-        )
-        .map_err(|msg| {
+        let translate_config = || {
+            translate::container_config_with_mounts(
+                pod,
+                container,
+                &container.image,
+                host_paths,
+                &config_maps,
+                &secrets,
+                node_allocatable,
+                &mount_attrs,
+                supports_rro,
+                image_volumes,
+                self.swap_environment.as_ref(),
+            )
+        };
+        // A `fileKeyRef` opens a file the pod's containers wrote, which may
+        // block (a FIFO). Upstream blocks that pod's goroutine only, so keep
+        // the other tasks off this worker.
+        let reads_env_files = container.env.iter().flatten().any(|e| {
+            e.value_from
+                .as_ref()
+                .is_some_and(|v| v.file_key_ref.is_some())
+        });
+        let multi_thread = tokio::runtime::Handle::current().runtime_flavor()
+            == tokio::runtime::RuntimeFlavor::MultiThread;
+        let cfg = if reads_env_files && multi_thread {
+            tokio::task::block_in_place(translate_config)
+        } else {
+            translate_config()
+        };
+        let mut cfg = cfg.map_err(|msg| {
             anyhow::anyhow!(
                 "CreateContainerConfigError: container {}: {msg}",
                 container.name

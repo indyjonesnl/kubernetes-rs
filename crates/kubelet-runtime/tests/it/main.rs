@@ -3,6 +3,7 @@ mod dirs_unit;
 mod legacy_logs;
 mod node_container_manager;
 mod pidlimit;
+mod pod_hostname;
 mod probe_dialer;
 mod reason_cache;
 mod root_unit;

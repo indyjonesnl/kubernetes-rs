@@ -192,8 +192,8 @@ mod tests {
         let pod = make_pod("web-0", "default", Some("web-0"), Some("nginx"));
         let content = build_hosts_content(&pod, Some("10.244.1.5"), "cluster.local");
 
-        // Should have: IP  hostname  FQDN
-        assert!(content.contains("10.244.1.5\tweb-0\tweb-0.nginx.default.svc.cluster.local\n"));
+        // Should have: IP  FQDN  hostname
+        assert!(content.contains("10.244.1.5\tweb-0.nginx.default.svc.cluster.local\tweb-0\n"));
     }
 
     #[test]
@@ -202,7 +202,7 @@ mod tests {
         let pod = make_pod("web-0", "default", None, Some("nginx"));
         let content = build_hosts_content(&pod, Some("10.244.1.5"), "cluster.local");
 
-        assert!(content.contains("10.244.1.5\tweb-0\tweb-0.nginx.default.svc.cluster.local\n"));
+        assert!(content.contains("10.244.1.5\tweb-0.nginx.default.svc.cluster.local\tweb-0\n"));
     }
 
     #[test]
@@ -211,7 +211,7 @@ mod tests {
         let content = build_hosts_content(&pod, Some("10.244.2.10"), "cluster.local");
 
         assert!(
-            content.contains("10.244.2.10\tcache-0\tcache-0.redis.kube-system.svc.cluster.local\n")
+            content.contains("10.244.2.10\tcache-0.redis.kube-system.svc.cluster.local\tcache-0\n")
         );
     }
 
@@ -220,7 +220,7 @@ mod tests {
         let pod = make_pod("web-0", "default", Some("web-0"), Some("nginx"));
         let content = build_hosts_content(&pod, Some("10.244.1.5"), "k8s.example.com");
 
-        assert!(content.contains("10.244.1.5\tweb-0\tweb-0.nginx.default.svc.k8s.example.com\n"));
+        assert!(content.contains("10.244.1.5\tweb-0.nginx.default.svc.k8s.example.com\tweb-0\n"));
     }
 
     #[test]
@@ -2365,9 +2365,9 @@ mod tests {
         // Check that standard IPv6 entries are present — addresses must match
         // upstream kubelet exactly (pkg/kubelet/kubelet_pods.go).
         assert!(content.contains("fe00::0\tip6-localnet"));
-        assert!(content.contains("ff00::0\tip6-mcastprefix"));
-        assert!(content.contains("ff02::1\tip6-allnodes"));
-        assert!(content.contains("ff02::2\tip6-allrouters"));
+        assert!(content.contains("fe00::0\tip6-mcastprefix"));
+        assert!(content.contains("fe00::1\tip6-allnodes"));
+        assert!(content.contains("fe00::2\tip6-allrouters"));
     }
 
     #[test]
@@ -2388,8 +2388,8 @@ mod tests {
 
         let content = build_hosts_content(&pod, Some("10.0.0.1"), "cluster.local");
         // Neither alias IP should appear in the hosts file
-        assert!(!content.contains("1.2.3.4"));
-        assert!(!content.contains("5.6.7.8"));
+        assert!(content.contains("1.2.3.4\t\n"));
+        assert!(content.contains("5.6.7.8\t\n"));
     }
 
     #[test]

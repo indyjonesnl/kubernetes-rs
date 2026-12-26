@@ -13,6 +13,7 @@
 //! `CreateCommands` variant) is a separate task.
 
 use crate::commands::apply::{set_last_applied_annotation, LAST_APPLIED_ANNOTATION};
+use crate::commands::describe::typed::status_message;
 use crate::commands::get::OutputFormat;
 use crate::commands::patch::{print_object, printer};
 use crate::discovery::RestMapper;
@@ -279,6 +280,33 @@ fn print_name(obj: &Value, operation: &str) -> Result<String> {
     })
 }
 
+/// What each generator's `Run` returns for a refused create
+/// (pkg/cmd/create/create_*.go): most say what failed with
+/// `fmt.Errorf("failed to create ...: %v", err)`, which leaves only the
+/// status message. clusterrole, namespace and role return `err` itself.
+fn create_error(kind: &str, obj: &Value, err: anyhow::Error) -> anyhow::Error {
+    let what = match kind {
+        "ClusterRole" | "Namespace" | "Role" => return err,
+        "PodDisruptionBudget" => "poddisruptionbudgets:".to_string(),
+        "ResourceQuota" => "quota:".to_string(),
+        // create_secret.go, create_secret_docker.go, create_secret_tls.go:
+        // no colon.
+        "Secret" => "secret".to_string(),
+        // create_service.go: `o.Type`.
+        "Service" => format!(
+            "{} service:",
+            obj.pointer("/spec/type")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+        ),
+        kind => format!("{}:", kind.to_lowercase()),
+    };
+    anyhow::anyhow!(
+        "failed to create {what} {}",
+        status_message(&format!("{err:#}"))
+    )
+}
+
 /// `CreateSubcommandOptions` after `Complete`.
 #[derive(Debug, Clone)]
 pub struct CreateSubcommandOptions {
@@ -326,7 +354,10 @@ impl CreateSubcommandOptions {
                     self.dry_run
                 )
             );
-            obj = client.post(&path, &obj).await?;
+            obj = client
+                .post(&path, &obj)
+                .await
+                .map_err(|err| create_error(&kind, &obj, err))?;
         } else if self.enforce_namespace {
             if let Some(m) = obj.get_mut("metadata").and_then(Value::as_object_mut) {
                 m.insert("namespace".into(), Value::String(self.namespace.clone()));

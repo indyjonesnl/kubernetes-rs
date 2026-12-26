@@ -3,7 +3,7 @@
 //! admit handler (`topologymanager/scope.go:143-163`), `UpdatePluginResources`
 //! and the device half of `nodestatus.MachineInfo` (`setters.go:202-320`).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
@@ -13,6 +13,10 @@ use kubernetes_rs_storage::Storage;
 
 use super::Kubelet;
 use crate::devicemanager::manager::{DeviceCapacity, InitialContainer, KubeletView, Manager};
+use crate::devicemanager::pluginapi::Device;
+use crate::nodeshutdown::wiring::is_pod_known_terminated;
+use crate::podresources::api::{self, ContainerDevices};
+use crate::podresources::{DevicesProvider, KubeletPodsProvider, PodsProvider};
 
 /// `ErrorReasonUnexpected` (`cm/admission/errors.go`).
 pub const UNEXPECTED_ADMISSION_ERROR: &str = "UnexpectedAdmissionError";
@@ -20,7 +24,54 @@ pub const UNEXPECTED_ADMISSION_ERROR: &str = "UnexpectedAdmissionError";
 /// `--root-dir` is.
 const DEVICE_PLUGIN_KUBELET_SOCKET: &str = "/var/lib/kubelet/device-plugins/kubelet.sock";
 
-/// The device manager and the pod UIDs it takes as active.
+/// `containerDevicesFromResourceDeviceInstances` (`cm/container_manager.go`):
+/// one entry per device and NUMA node; a device without topology is listed
+/// once, without it.
+fn container_devices<D>(resources: impl IntoIterator<Item = (String, D)>) -> Vec<ContainerDevices>
+where
+    D: IntoIterator<Item = (String, Device)>,
+{
+    let mut ret = Vec::new();
+    for (resource_name, devices) in resources {
+        // Go ranges over maps; sorted here so that the order is stable.
+        for (id, device) in devices.into_iter().collect::<BTreeMap<_, _>>() {
+            let entry = |topology| ContainerDevices {
+                resource_name: resource_name.clone(),
+                device_ids: vec![id.clone()],
+                topology,
+            };
+            match device.topology {
+                None => ret.push(entry(None)),
+                Some(topology) => ret.extend(topology.nodes.iter().map(|node| {
+                    entry(Some(api::TopologyInfo {
+                        nodes: vec![api::NumaNode { id: node.id }],
+                    }))
+                })),
+            }
+        }
+    }
+    ret
+}
+
+/// `containerManagerImpl`'s device half of `podresources.DevicesProvider`
+/// (`container_manager_linux.go` `GetDevices`, `GetAllocatableDevices`,
+/// `UpdateAllocatedDevices`).
+impl DevicesProvider for Manager {
+    fn update_allocated_devices(&self) {
+        Manager::update_allocated_devices(self);
+    }
+
+    fn get_devices(&self, pod_uid: &str, container_name: &str) -> Vec<ContainerDevices> {
+        container_devices(Manager::get_devices(self, pod_uid, container_name))
+    }
+
+    fn get_allocatable_devices(&self) -> Vec<ContainerDevices> {
+        let sorted: BTreeMap<_, _> = self.allocatable_devices().into_iter().collect();
+        container_devices(sorted)
+    }
+}
+
+/// The device manager and the pod UIDs the last admission took as active.
 pub(super) struct Devices {
     pub(super) manager: Arc<Manager>,
     active: Arc<Mutex<HashSet<String>>>,
@@ -75,10 +126,9 @@ impl Kubelet {
                 id: c.id,
             });
         }
-        let active = devices.active.clone();
         let synced = self.pods_synced.clone();
         let view = KubeletView {
-            active_pods: Arc::new(move || active.lock().unwrap().clone()),
+            active_pods: self.device_active_pods(devices),
             sources_ready: Arc::new(move || synced.load(Ordering::SeqCst)),
             initial_containers,
             initial_running,
@@ -88,6 +138,43 @@ impl Kubelet {
             .start(view)
             .await
             .map_err(|e| anyhow::anyhow!("start device manager: {e}"))
+    }
+
+    /// `ActivePodsFunc` (`kl.GetActivePods`), read at every call: the pod
+    /// manager's pods, plus those of the last admission, which the pod
+    /// manager may not hold yet.
+    fn device_active_pods(
+        &self,
+        devices: &Devices,
+    ) -> Arc<dyn Fn() -> HashSet<String> + Send + Sync> {
+        let admitted = devices.active.clone();
+        let pod_states = self.pod_states.clone();
+        let rejected = self.rejected_pods.clone();
+        let pods = KubeletPodsProvider {
+            pod_manager: self.pod_cache.clone(),
+            node_name: self.node_name.clone(),
+            pod_states: self.pod_states.clone(),
+        };
+        Arc::new(move || {
+            let mut active = admitted.lock().unwrap().clone();
+            active.extend(
+                pods.get_active_pods()
+                    .iter()
+                    .map(|p| p.metadata.uid.clone()),
+            );
+            let rejected = rejected.lock().unwrap();
+            active.retain(|uid| {
+                !rejected.contains(uid) && !is_pod_known_terminated(&pod_states, uid)
+            });
+            active
+        })
+    }
+
+    /// A pod that left the node no longer counts as admitted.
+    pub(super) fn forget_device_pod(&self, pod_uid: &str) {
+        if let Some(devices) = self.devices.get() {
+            devices.active.lock().unwrap().remove(pod_uid);
+        }
     }
 
     /// `admitPolicyNone`: allocate the devices of every container, init

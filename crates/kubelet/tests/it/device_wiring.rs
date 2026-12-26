@@ -13,12 +13,14 @@ use std::time::Duration;
 
 use kubernetes_rs_common::resources::{Node, Pod};
 use kubernetes_rs_cri::fake::FakeCri;
+use kubernetes_rs_kubelet::devicemanager::checkpoint::DevicesPerNuma;
 use kubernetes_rs_kubelet::devicemanager::manager::Manager;
 use kubernetes_rs_kubelet::devicemanager::pluginapi::device_plugin_server::{
     DevicePlugin, DevicePluginServer,
 };
 use kubernetes_rs_kubelet::devicemanager::pluginapi::*;
-use kubernetes_rs_kubelet::kubelet::Kubelet;
+use kubernetes_rs_kubelet::kubelet::{Kubelet, PodWorkerState};
+use kubernetes_rs_kubelet::podcertificate::NoOpManager;
 use kubernetes_rs_storage::{build_key, Storage, StorageBackend};
 use tokio_stream::wrappers::{ReceiverStream, UnixListenerStream};
 use tonic::{Request, Response, Status};
@@ -126,6 +128,7 @@ struct T {
     storage: Arc<StorageBackend>,
     fake: FakeCri,
     plugin: Plugin,
+    manager: Arc<Manager>,
     _dir: tempfile::TempDir,
 }
 
@@ -161,7 +164,8 @@ async fn kubelet_with_plugin() -> T {
     let socket = plugins.join("kubelet.sock");
     let socket = socket.to_str().unwrap();
     let (manager, _updates) = Manager::new(socket).unwrap();
-    kubelet.set_device_manager(Arc::new(manager));
+    let manager = Arc::new(manager);
+    kubelet.set_device_manager(manager.clone());
     kubelet.start_device_manager().await.unwrap();
     kubelet.register_node().await.unwrap();
 
@@ -177,6 +181,7 @@ async fn kubelet_with_plugin() -> T {
         storage,
         fake,
         plugin,
+        manager,
         _dir: dir,
     };
     // The first ListAndWatch answer arrives after Register returns.
@@ -311,4 +316,45 @@ async fn a_pod_is_rejected_when_the_devices_are_taken() {
         "{:?}",
         status.message
     );
+}
+
+fn holds_devices(t: &T, uid: &str) -> bool {
+    !t.manager.get_devices(uid, "c").is_empty()
+}
+
+/// `UpdateAllocatedDevices` takes `GetActivePods` as it is now, not as it was
+/// at the last admission: a running pod known only from the pod manager (as
+/// after a kubelet restart) keeps its devices, a terminated one loses them.
+/// The PodResources `List` calls it.
+#[serial_test::serial]
+#[tokio::test]
+async fn update_allocated_devices_uses_the_current_active_pods() {
+    let t = kubelet_with_plugin().await;
+    let admitted = create_pod(&t, "admitted", "1").await;
+    assert!(t.kubelet.admit_pod(&admitted).await);
+    let running = create_pod(&t, "running", "1").await;
+    t.manager.pod_devices().insert(
+        "uid-running",
+        "c",
+        RESOURCE,
+        DevicesPerNuma::from([(-1, vec!["d2".to_string()])]),
+        None,
+    );
+    t.kubelet
+        .pod_cache
+        .reconcile(&[admitted, running], &NoOpManager);
+    t.kubelet.set_pods_synced_for_test();
+
+    t.manager.update_allocated_devices();
+    assert!(holds_devices(&t, "uid-admitted"));
+    assert!(holds_devices(&t, "uid-running"));
+
+    t.kubelet
+        .pod_states
+        .lock()
+        .unwrap()
+        .insert("uid-admitted".into(), PodWorkerState::TerminatedPod);
+    t.manager.update_allocated_devices();
+    assert!(!holds_devices(&t, "uid-admitted"));
+    assert!(holds_devices(&t, "uid-running"));
 }

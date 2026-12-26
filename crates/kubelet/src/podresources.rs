@@ -75,8 +75,8 @@ pub trait DynamicResourcesProvider: Send + Sync {
     fn get_dynamic_resources(&self, pod: &Pod, container: &Container) -> Vec<DynamicResource>;
 }
 
-/// Provider for managers this kubelet does not run (no device manager, CPU
-/// manager, memory manager or DRA manager yet): everything is empty.
+/// Provider for managers this kubelet does not run (no CPU manager, memory
+/// manager or DRA manager yet): everything is empty.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct EmptyProvider;
 

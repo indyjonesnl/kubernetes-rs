@@ -8,6 +8,8 @@ use std::time::Duration;
 use kubernetes_rs_common::feature_gates::{with_feature, Feature};
 use kubernetes_rs_kubelet::devicemanager::manager::{DeviceCapacity, Manager};
 use kubernetes_rs_kubelet::devicemanager::pluginapi::*;
+use kubernetes_rs_kubelet::podresources::api::ContainerDevices;
+use kubernetes_rs_kubelet::podresources::DevicesProvider;
 
 use crate::devicemanager_server::{registration_client, request, start_plugin};
 
@@ -87,6 +89,58 @@ async fn capacity_follows_the_registered_plugin() {
     assert_eq!(counts(&got, R1), (3, 0));
     assert!(got.removed.is_empty());
     manager.server().stop().await.unwrap();
+}
+
+/// `containerManager.GetDevices` / `GetAllocatableDevices` for the
+/// PodResources API (`containerDevicesFromResourceDeviceInstances`):
+/// `TestGetAllocatableDevicesMultipleResources` plus one entry per NUMA node,
+/// and one without topology for a plugin that reports none.
+#[tokio::test]
+async fn pod_resources_devices_come_from_the_manager() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("server.sock");
+    let (manager, _updates) = Manager::new(socket.to_str().unwrap()).unwrap();
+    let mut listed = devices(&[("Dev1", HEALTHY), ("Dev2", HEALTHY), ("Dev3", UNHEALTHY)]);
+    listed.devices[1].topology = Some(TopologyInfo {
+        nodes: vec![NumaNode { id: 0 }, NumaNode { id: 1 }],
+    });
+    manager
+        .client_handler()
+        .plugin_list_and_watch_receiver(R1, listed);
+    manager.pod_devices().insert(
+        "pod1",
+        "c",
+        R1,
+        kubernetes_rs_kubelet::devicemanager::checkpoint::DevicesPerNuma::from([(
+            1,
+            vec!["Dev2".to_string()],
+        )]),
+        None,
+    );
+    let provider: &dyn DevicesProvider = &manager;
+    let flat = |list: Vec<ContainerDevices>| -> Vec<(String, Vec<String>, Option<Vec<i64>>)> {
+        list.into_iter()
+            .map(|d| {
+                let nodes = d.topology.map(|t| t.nodes.iter().map(|n| n.id).collect());
+                (d.resource_name, d.device_ids, nodes)
+            })
+            .collect()
+    };
+    let entry =
+        |id: &str, node: Option<i64>| (R1.to_string(), vec![id.to_string()], node.map(|n| vec![n]));
+    assert_eq!(
+        flat(provider.get_allocatable_devices()),
+        [
+            entry("Dev1", None),
+            entry("Dev2", Some(0)),
+            entry("Dev2", Some(1))
+        ]
+    );
+    assert_eq!(
+        flat(provider.get_devices("pod1", "c")),
+        [entry("Dev2", Some(1))]
+    );
+    assert!(provider.get_devices("pod1", "other").is_empty());
 }
 
 /// Devices reported for a resource with no endpoint are dropped and the

@@ -788,6 +788,23 @@ pub fn static_pod_path(
         .filter(|p| !p.as_os_str().is_empty())
 }
 
+/// `NewSourceFile` hands `fileCheckFrequency` to `time.NewTicker`
+/// (`config/file.go:93`), which panics on a non-positive interval. Zero is
+/// defaulted, and without a static pod path there is no file source at all
+/// (`kubelet.go:382-385`).
+pub fn check_file_check_frequency(
+    static_pod_path: Option<&std::path::Path>,
+    config: Option<&KubeletConfiguration>,
+) -> anyhow::Result<()> {
+    let negative = config
+        .and_then(|c| c.file_check_frequency)
+        .is_some_and(|nanos| nanos < 0);
+    if negative && static_pod_path.is_some() {
+        anyhow::bail!("non-positive interval for NewTicker: fileCheckFrequency");
+    }
+    Ok(())
+}
+
 /// The configured serving certificate and key, the flags over the config file;
 /// `None` when neither is set, where a self-signed pair is used
 /// (`InitializeTLS`, server.go:1100-1131).
@@ -1313,6 +1330,7 @@ pub async fn run_cli() -> Result<()> {
     let server_address = server_listen_address(&args, config_file.as_ref())?;
     let enable_server = server_enabled(&args, config_file.as_ref());
     let pod_manifest_path = static_pod_path(&args, config_file.as_ref());
+    check_file_check_frequency(pod_manifest_path.as_deref(), config_file.as_ref())?;
     let tls_files = serving_cert_files(&args, config_file.as_ref())?;
     let healthz_address = healthz_listen_address(&args, config_file.as_ref());
     let (oom_score_adj, max_open_files) = process_limits(&args, config_file.as_ref());

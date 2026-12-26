@@ -3159,12 +3159,10 @@ impl Kubelet {
                     }
                 }
                 // Static pod file source (NewSourceFile, kubelet.go:384)
-                _ = static_pod_timer.tick() => {
+                _ = static_pod_timer.tick(), if self.pod_manifest_path.is_some() => {
                     self.poll_static_pods().await;
-                    if self.pod_manifest_path.is_some() {
-                        if let Err(e) = self.sync_loop().await {
-                            error!("Error in static pod sync: {}", e);
-                        }
+                    if let Err(e) = self.sync_loop().await {
+                        error!("Error in static pod sync: {}", e);
                     }
                 }
                 // Static pod URL source (NewSourceURL, kubelet.go:390)

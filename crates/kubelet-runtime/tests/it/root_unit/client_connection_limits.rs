@@ -97,3 +97,17 @@ fn negative_values_are_rejected_with_the_upstream_messages() {
     assert!(validate_client_connection(Some(0), Some(0), Some(0), Some(0)).is_empty());
     assert!(validate_client_connection(None, None, None, None).is_empty());
 }
+
+/// `validation_test.go`, "invalid NodeStatusMaxImages" (validation.go:117-119).
+#[test]
+fn node_status_max_images_below_minus_one_is_rejected() {
+    let with = |n| KubeletConfiguration {
+        node_status_max_images: Some(n),
+        ..Default::default()
+    };
+    assert_eq!(
+        with(-2).validation_errors(),
+        ["invalid configuration: nodeStatusMaxImages (--node-status-max-images) -2 must be -1 or greater"]
+    );
+    assert!(with(-1).validation_errors().is_empty());
+}

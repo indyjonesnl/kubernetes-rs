@@ -24,6 +24,8 @@ struct FaultStorage {
     fail_list: Mutex<Option<&'static str>>,
     /// The next get of exactly this key fails.
     fail_get: Mutex<Option<&'static str>>,
+    /// The next update of exactly this key fails.
+    fail_update: Mutex<Option<&'static str>>,
     /// Opening the watch of the object's resource stores it, a write landing
     /// just as the watch is established.
     write_on_watch: Mutex<Option<(&'static str, Value)>>,
@@ -65,6 +67,7 @@ impl Storage for FaultStorage {
     where
         T: Serialize + DeserializeOwned + Send + Sync,
     {
+        fail_once(&self.fail_update, key)?;
         self.inner.update(key, value).await
     }
     async fn update_raw(&self, key: &str, value: &Value) -> Result<()> {
@@ -171,6 +174,27 @@ async fn a_failed_node_read_is_retried() {
         );
         task.abort();
     }
+}
+
+/// `doNodeProcessingPassWorker` (node_lifecycle_controller.go:516-538) logs a
+/// failed label reconcile and calls `Done`: the node is not queued again.
+#[tokio::test(start_paused = true)]
+async fn a_failed_label_reconcile_is_not_requeued() {
+    let storage = Arc::new(FaultStorage::default());
+    let node = json!({"apiVersion": "v1", "kind": "Node",
+        "metadata": {"name": "n1", "uid": "node-uid",
+                     "labels": {"kubernetes.io/os": "linux"}}});
+    storage.create(NODE_KEY, &node).await.unwrap();
+    *storage.fail_update.lock().unwrap() = Some(NODE_KEY);
+    let task = run(&storage);
+    tokio::time::sleep(SECONDS_10).await;
+    assert_eq!(*storage.fail_update.lock().unwrap(), None);
+    let node: Node = storage.inner.get(NODE_KEY).await.unwrap();
+    assert_eq!(
+        node.metadata.labels.unwrap().get("beta.kubernetes.io/os"),
+        None
+    );
+    task.abort();
 }
 
 /// A pod assigned to an unready node is marked NotReady by the pod queue,

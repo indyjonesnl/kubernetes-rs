@@ -1061,7 +1061,7 @@ mod tests {
         put(&storage, &c, &cordoned).await;
         for n in ["nr", "cordon"] {
             let node: Node = storage.get(&build_key("nodes", None, n)).await.unwrap();
-            c.process_node(&node).await.unwrap();
+            c.process_node(&node).await;
         }
         assert_eq!(
             taint_keys(&storage, "nr").await,
@@ -1124,7 +1124,7 @@ mod tests {
             node.metadata.labels = Some(map(have));
             let key = build_key("nodes", None, "n1");
             storage.create(&key, &node).await.unwrap();
-            c.process_node(&node).await.unwrap();
+            c.process_node(&node).await;
             let got: Node = storage.get(&key).await.unwrap();
             assert_eq!(got.metadata.labels.unwrap_or_default(), map(want));
         }
@@ -1151,7 +1151,7 @@ mod tests {
         .unwrap();
         let key = build_key("nodes", None, "n1");
         storage.create(&key, &node).await.unwrap();
-        c.process_node(&node).await.unwrap();
+        c.process_node(&node).await;
         let got: Node = storage.get(&key).await.unwrap();
         assert_eq!(got.status.unwrap().allocatable, None);
         let taints = got.spec.unwrap().taints.unwrap_or_default();

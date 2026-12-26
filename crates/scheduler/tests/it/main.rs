@@ -32,6 +32,7 @@ mod oracle_preempt;
 mod oracle_schedqueue;
 mod oracle_scheduler;
 mod parallelize;
+mod post_filter_plugins;
 mod predicates_test;
 mod preempt_support;
 mod preemption_test;

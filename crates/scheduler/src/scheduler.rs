@@ -19,10 +19,10 @@ use crate::fwk::CycleState;
 use crate::profile::DEFAULT_SCHEDULER_NAME;
 use crate::queue::{
     hints, node_scheduling_properties_change, pod_scheduling_properties_change, priority_sort_less,
-    ActionType, ClusterEvent, EventObject, EventResource, NominatingInfo, PriorityQueue,
-    PriorityQueueOptions, QueuedPodInfo, EVENT_ASSIGNED_POD_ADD, EVENT_ASSIGNED_POD_DELETE,
-    EVENT_ASSIGNED_POD_UPDATE, EVENT_UNSCHEDULED_POD_ADD, EVENT_UNSCHEDULED_POD_DELETE,
-    EVENT_UNSCHEDULED_POD_UPDATE,
+    ActionType, ClusterEvent, EventObject, EventResource, NominatingInfo, NominatingMode,
+    PriorityQueue, PriorityQueueOptions, QueuedPodInfo, EVENT_ASSIGNED_POD_ADD,
+    EVENT_ASSIGNED_POD_DELETE, EVENT_ASSIGNED_POD_UPDATE, EVENT_UNSCHEDULED_POD_ADD,
+    EVENT_UNSCHEDULED_POD_DELETE, EVENT_UNSCHEDULED_POD_UPDATE,
 };
 use crate::volume_binding;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -1935,6 +1935,9 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
                         Some(NominatingInfo::override_node(node_name))
                     }
                 }
+                PostFilterOutcome::Nominate(node_name) => {
+                    Some(NominatingInfo::override_node(node_name))
+                }
                 // A PostFilter that found nothing to preempt clears the
                 // nomination (`NewPostFilterResultWithNominatedNode("")`).
                 PostFilterOutcome::ClearNomination => Some(NominatingInfo::override_node("")),
@@ -3304,7 +3307,9 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
             .await
         {
             PostFilterOutcome::Preempt(node, victims) => Some((node, victims)),
-            PostFilterOutcome::Wait | PostFilterOutcome::ClearNomination => None,
+            PostFilterOutcome::Nominate(_)
+            | PostFilterOutcome::Wait
+            | PostFilterOutcome::ClearNomination => None,
         }
     }
 
@@ -3381,37 +3386,6 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
         let mut code = crate::fwk::Code::Unschedulable;
         for name in plugins {
             match name.as_str() {
-                names::DYNAMIC_RESOURCES => {
-                    let Some(state) = cycle_state else { continue };
-                    let status = crate::fwk::PostFilterPlugin::post_filter(
-                        &crate::in_tree::DynamicResources::default(),
-                        state,
-                        pod,
-                        &self.cycle_handle(profile),
-                    )
-                    .await;
-                    match status.code() {
-                        crate::fwk::Code::Unschedulable => {
-                            reasons.extend(status.reasons());
-                        }
-                        crate::fwk::Code::Success
-                        | crate::fwk::Code::UnschedulableAndUnresolvable => {
-                            code = status.code();
-                            reasons = status.reasons();
-                            break;
-                        }
-                        _ => {
-                            error!(
-                                pod = %pod.metadata.name,
-                                status = ?status,
-                                "Status after running PostFilter plugins for pod"
-                            );
-                            code = crate::fwk::Code::Error;
-                            reasons = status.reasons();
-                            break;
-                        }
-                    }
-                }
                 names::DEFAULT_PREEMPTION => {
                     let result = self
                         .default_preemption(
@@ -3430,7 +3404,10 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
                     let prefixed = |m: &str| format!("preemption: {m}");
                     match result {
                         Ok((o, msg)) => {
-                            outcome = o;
+                            // A noop result keeps an earlier plugin's.
+                            if !matches!(o, PostFilterOutcome::Wait) {
+                                outcome = o;
+                            }
                             if !matches!(outcome, PostFilterOutcome::Preempt(..)) {
                                 reasons.push(prefixed(&msg));
                             }
@@ -3443,6 +3420,7 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
                                 "Status after running PostFilter plugins for pod"
                             );
                             code = crate::fwk::Code::Error;
+                            outcome = PostFilterOutcome::Wait;
                             reasons = vec![prefixed(&e)];
                             break;
                         }
@@ -3453,7 +3431,43 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
                         break;
                     }
                 }
-                _ => {}
+                other => {
+                    let (Some(plugin), Some(state)) =
+                        (profile.framework.post_filter_plugin(other), cycle_state)
+                    else {
+                        continue;
+                    };
+                    let (result, status) = plugin
+                        .post_filter(state, pod, diagnosis, &self.cycle_handle(profile))
+                        .await;
+                    let result = result.and_then(PostFilterOutcome::from_result);
+                    match status.code() {
+                        // `IsRejected`: go on, keeping the last result that
+                        // is not a noop.
+                        crate::fwk::Code::Unschedulable | crate::fwk::Code::Pending => {
+                            outcome = result.unwrap_or(outcome);
+                            reasons.extend(status.reasons());
+                        }
+                        crate::fwk::Code::Success
+                        | crate::fwk::Code::UnschedulableAndUnresolvable => {
+                            outcome = result.unwrap_or(PostFilterOutcome::Wait);
+                            code = status.code();
+                            reasons = status.reasons();
+                            break;
+                        }
+                        _ => {
+                            error!(
+                                pod = %pod.metadata.name,
+                                status = ?status,
+                                "Status after running PostFilter plugins for pod"
+                            );
+                            outcome = PostFilterOutcome::Wait;
+                            code = crate::fwk::Code::Error;
+                            reasons = status.reasons();
+                            break;
+                        }
+                    }
+                }
             }
         }
         profile
@@ -4944,12 +4958,28 @@ fn get_lower_priority_nominated_pods(
 pub enum PostFilterOutcome {
     /// Evict these victims on this node and nominate it (`ModeOverride`, node).
     Preempt(String, Vec<Pod>),
+    /// Nominate this node with nothing to evict: a plugin's `ModeOverride`
+    /// result that is not DefaultPreemption's.
+    Nominate(String),
     /// Nil result: the pod is not eligible or must wait for a preemption it
     /// already made; the nomination stays as it is (`ModeNoop`).
     Wait,
     /// `clearNominatedNode` (`ModeOverride`, ""): preemption cannot help, so
     /// the pod's `nominatedNodeName` is dropped.
     ClearNomination,
+}
+
+impl PostFilterOutcome {
+    /// What a plugin's `PostFilterResult` asks for; `None` for `ModeNoop`.
+    fn from_result(result: NominatingInfo) -> Option<Self> {
+        match NominatingInfo::mode(Some(&result)) {
+            NominatingMode::Noop => None,
+            NominatingMode::Override if result.nominated_node_name.is_empty() => {
+                Some(Self::ClearNomination)
+            }
+            NominatingMode::Override => Some(Self::Nominate(result.nominated_node_name)),
+        }
+    }
 }
 
 #[cfg(test)]

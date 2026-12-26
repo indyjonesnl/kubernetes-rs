@@ -132,16 +132,6 @@ fn pod_labels(pod: &Pod) -> HashMap<String, String> {
     l
 }
 
-fn truncate_hostname_for_kernel(hostname: &str) -> String {
-    const HOSTNAME_MAX_LEN: usize = 63;
-    if hostname.len() <= HOSTNAME_MAX_LEN {
-        return hostname.to_string();
-    }
-    hostname[..HOSTNAME_MAX_LEN]
-        .trim_end_matches(['-', '.'])
-        .to_string()
-}
-
 /// Aggregate every container port into CRI sandbox port mappings.
 fn port_mappings(pod: &Pod) -> Vec<v1::PortMapping> {
     let Some(spec) = pod.spec.as_ref() else {
@@ -772,12 +762,11 @@ fn build_sandbox_config(
     let hostname = if host_network(pod) {
         String::new()
     } else {
-        truncate_hostname_for_kernel(
-            pod.spec
-                .as_ref()
-                .and_then(|s| s.hostname.as_deref())
-                .unwrap_or(&pod.metadata.name),
-        )
+        // The short name; the runtime adds the cluster domain for
+        // `setHostnameAsFQDN` and reports invalid names.
+        crate::managed_hosts::pod_host_name_and_domain(pod, "")
+            .map(|(hostname, _)| hostname)
+            .unwrap_or_default()
     };
 
     v1::PodSandboxConfig {

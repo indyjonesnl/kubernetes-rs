@@ -140,9 +140,9 @@ fn kubelet_managed_etc_hosts_includes_ipv4_and_ipv6_loopback() {
     assert!(content.contains("::1\tlocalhost ip6-localhost ip6-loopback"));
     for required in [
         "fe00::0\tip6-localnet",
-        "ff00::0\tip6-mcastprefix",
-        "ff02::1\tip6-allnodes",
-        "ff02::2\tip6-allrouters",
+        "fe00::0\tip6-mcastprefix",
+        "fe00::1\tip6-allnodes",
+        "fe00::2\tip6-allrouters",
     ] {
         assert!(
             content.contains(required),
@@ -184,13 +184,10 @@ fn host_aliases_are_appended_one_line_per_ip() {
     );
 }
 
-/// [sig-node] HostAliases with empty hostnames must be dropped
-///
-/// Upstream: k8s.io/kubernetes/test/e2e/common/node/kubelet.go:133
-/// (Helper `assertManagedStatus` validates IP-only lines are never written)
-/// Sonobuoy (Round 160): PASS
+/// `hostsEntriesFromHostAliases` writes every alias, also one without
+/// hostnames.
 #[test]
-fn host_aliases_with_empty_hostnames_are_dropped() {
+fn host_aliases_with_empty_hostnames_are_written() {
     let mut pod = make_pod("aliased-pod", "ns");
     pod.spec.as_mut().unwrap().host_aliases = Some(vec![
         HostAlias {
@@ -203,8 +200,8 @@ fn host_aliases_with_empty_hostnames_are_dropped() {
         },
     ]);
     let content = build_managed_hosts_content(&pod, None, "cluster.local").unwrap();
-    assert!(!content.contains("1.2.3.4"));
-    assert!(!content.contains("5.6.7.8"));
+    assert!(content.contains("1.2.3.4\t\n"));
+    assert!(content.contains("5.6.7.8\t\n"));
 }
 
 /// [sig-node] Kubelet should write entries to /etc/hosts when hostNetwork is enabled
@@ -241,7 +238,7 @@ fn managed_etc_hosts_contains_pod_fqdn_when_subdomain_set() {
     }
     let content = build_managed_hosts_content(&pod, Some("10.244.1.5"), "cluster.local").unwrap();
     assert!(
-        content.contains("10.244.1.5\tweb-0\tweb-0.nginx.default.svc.cluster.local"),
+        content.contains("10.244.1.5\tweb-0.nginx.default.svc.cluster.local\tweb-0"),
         "missing pod-IP + FQDN line — kubelet_etc_hosts.go"
     );
 }

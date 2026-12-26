@@ -224,3 +224,28 @@ fn a_dropped_server_path_is_warned_about() {
     assert_eq!(server_path_warning("https://h:6443/k8s", true), None);
     assert_eq!(server_path_warning("https://h:6443/", false), None);
 }
+
+/// `responder.Error` (kubectl/pkg/proxy/proxy_server.go) is `http.Error` with
+/// status 500 and the error's text.
+#[tokio::test]
+async fn a_request_that_cannot_be_sent_answers_500_with_the_error() {
+    // Nothing listens on the port once the listener is dropped.
+    let closed = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", closed.local_addr().unwrap());
+    drop(closed);
+    let client = ApiClient::new(&url, false, None).unwrap();
+    let response = through_proxy(client, false, &get("/api", "")).await;
+    assert!(
+        response.starts_with("HTTP/1.1 500 Internal Server Error\r\n"),
+        "{response}"
+    );
+    let (head, body) = response.split_once("\r\n\r\n").unwrap();
+    let head = head.to_lowercase();
+    assert!(
+        head.contains("content-type: text/plain; charset=utf-8"),
+        "{head}"
+    );
+    assert!(head.contains("x-content-type-options: nosniff"), "{head}");
+    assert!(body.ends_with('\n'), "{body:?}");
+    assert!(!body.contains("Failed to proxy"), "{body:?}");
+}

@@ -46,6 +46,7 @@ futures.workspace = true
 uuid.workspace = true
 chrono.workspace = true
 prometheus.workspace = true
+rand = "0.9"
 # Process-default CryptoProvider for the etcd TLS client (src/etcd.rs).
 rustls.workspace = true
 

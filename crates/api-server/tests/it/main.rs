@@ -134,6 +134,7 @@ mod endpoints_default_protocol_test;
 mod endpoints_generic_store_test;
 mod endpoints_lease_update_validation_test;
 mod endpointslice_store_test;
+mod etcd_db_size_scrape_test;
 mod etcd_override_health_test;
 mod event_store_test;
 mod events_v1_deprecated_fields_test;

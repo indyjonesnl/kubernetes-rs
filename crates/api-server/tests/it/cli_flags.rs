@@ -50,6 +50,25 @@ mod tests {
         );
     }
 
+    /// `--etcd-db-metric-poll-interval` (server/options/etcd.go:199):
+    /// default `DefaultDBMetricPollInterval`, 30s.
+    #[test]
+    fn etcd_db_metric_poll_interval_flag() {
+        let interval = |extra: &[&str]| {
+            let mut v = vec!["api-server"];
+            v.extend_from_slice(extra);
+            Args::try_parse_from(v)
+                .unwrap()
+                .etcd_db_metric_poll_interval
+        };
+        assert_eq!(interval(&[]), 30_000_000_000);
+        assert_eq!(
+            interval(&["--etcd-db-metric-poll-interval=1m"]),
+            60_000_000_000
+        );
+        assert_eq!(interval(&["--etcd-db-metric-poll-interval=0"]), 0);
+    }
+
     /// Shutdown flags (server_run_options.go:387-399): defaults, parsing and
     /// `Validate`.
     #[test]

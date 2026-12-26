@@ -116,6 +116,13 @@ pub struct EtcdStorage {
     /// The resolved endpoints and dial options of `client`, for
     /// [`EtcdStorage::wait_for_ready`].
     dial_target: Arc<(Vec<String>, etcd_client::ConnectOptions)>,
+    /// The endpoints as configured (`client.Endpoints()`), one per resolved
+    /// endpoint of `dial_target`.
+    servers: Arc<Vec<String>>,
+    /// The database size monitors started for this storage, aborted with it:
+    /// `stopDBSizeMonitor` of its destroy function (factory/etcd3.go
+    /// `newETCD3Storage`). See [`crate::db_size_monitor`].
+    pub(crate) db_size_monitors: std::sync::Mutex<tokio::task::JoinSet<()>>,
     /// Keeps the loopback bridges of any `unix:` endpoints alive (see
     /// `etcd_endpoint`); aborted when the last clone of the storage drops.
     _unix_bridges: Arc<Vec<crate::etcd_endpoint::UnixBridge>>,
@@ -459,6 +466,21 @@ impl EtcdStorage {
             .collect()
     }
 
+    /// One monitor per server, each owning what it dials so that it does not
+    /// borrow the storage.
+    pub(crate) fn endpoint_monitors(&self) -> Vec<EndpointMonitor> {
+        self.servers
+            .iter()
+            .zip(&self.dial_target.0)
+            .map(|(server, address)| EndpointMonitor {
+                server: server.clone(),
+                address: address.clone(),
+                options: self.dial_target.1.clone(),
+                _unix_bridges: self._unix_bridges.clone(),
+            })
+            .collect()
+    }
+
     /// The override storage destinations (`StorageFactory.Configs` without the
     /// default one).
     pub fn override_config_targets(&self) -> Vec<&EtcdStorage> {
@@ -560,6 +582,7 @@ impl EtcdStorage {
         } else {
             None
         };
+        let servers = Arc::new(endpoints.clone());
         let (endpoints, bridges) =
             crate::etcd_endpoint::resolve_endpoints(endpoints, tls_config.is_some()).await?;
         let options = dial_options(tls_config);
@@ -590,6 +613,8 @@ impl EtcdStorage {
             key_prefix: Arc::from(DEFAULT_KEY_PREFIX),
             client,
             dial_target,
+            servers,
+            db_size_monitors: Default::default(),
             _unix_bridges: Arc::new(bridges),
             page_size: DEFAULT_LIST_PAGE_SIZE,
             compact_revision: compactor.compact_revision_handle(),
@@ -2192,6 +2217,32 @@ mod watch_compaction_tests {
             .collect()
             .await;
         assert_eq!(out.len(), 3);
+    }
+}
+
+/// One server of a storage, see [`EtcdStorage::endpoint_monitors`].
+pub(crate) struct EndpointMonitor {
+    /// The endpoint as configured.
+    pub(crate) server: String,
+    /// What is dialled for it: the bridge of a `unix:` endpoint.
+    address: String,
+    options: etcd_client::ConnectOptions,
+    _unix_bridges: Arc<Vec<crate::etcd_endpoint::UnixBridge>>,
+}
+
+impl EndpointMonitor {
+    /// The database size `Status` reports, asked of this server alone so the
+    /// answer is that member's.
+    pub(crate) async fn db_size(&self) -> Result<i64> {
+        let status = async {
+            let mut client =
+                Client::connect([self.address.as_str()], Some(self.options.clone())).await?;
+            client.status().await
+        };
+        match status.await {
+            Ok(status) => Ok(status.db_size()),
+            Err(e) => Err(Error::Storage(e.to_string())),
+        }
     }
 }
 

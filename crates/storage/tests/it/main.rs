@@ -20,6 +20,7 @@ mod daemonset_handler_test;
 mod deployment_handler_test;
 mod endpoints_handler_test;
 mod endpointslice_handler_test;
+mod etcd_db_size_metrics;
 mod etcd_encryption_test;
 mod etcd_list_paginated;
 mod etcd_prefix_clean;

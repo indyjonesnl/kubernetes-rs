@@ -5,14 +5,15 @@
 //! for non-etcd backends. This module only defines the collectors and the
 //! `Record*`/`Update*` functions; the record sites are wired separately.
 //!
-//! Not ported: the `apiserver_storage_size_bytes` monitor collector
-//! (`monitorCollector`, `SetStorageMonitorGetter`) and the deprecated
-//! `apiserver_storage_db_total_size_in_bytes` (`UpdateEtcdDbSize`), which need
-//! an etcd `Monitor`.
+//! `apiserver_storage_size_bytes` (`monitorCollector`) and the deprecated
+//! `apiserver_storage_db_total_size_in_bytes` (`UpdateEtcdDbSize`) are sampled
+//! by [`crate::db_size_monitor`].
 
 use std::sync::LazyLock;
 use std::time::Instant;
 
+use prometheus::core::Collector;
+use prometheus::proto::MetricFamily;
 use prometheus::{
     GaugeVec, Histogram, HistogramOpts, HistogramVec, IntCounterVec, IntGaugeVec, Opts,
 };
@@ -103,6 +104,49 @@ static ETCD_EVENTS_RECEIVED_COUNTS: LazyLock<IntCounterVec> = LazyLock::new(|| {
         &["group", "resource"],
     )
 });
+
+/// `storageSizeDescription` with the samples of one scrape. Upstream's
+/// `monitorCollector` sends constant metrics to that scrape's channel, so the
+/// gauge lives only as long as the call: concurrent scrapes share nothing.
+/// No samples, no family.
+pub(crate) fn storage_size_families(samples: &[(String, i64)]) -> Vec<MetricFamily> {
+    if samples.is_empty() {
+        return Vec::new();
+    }
+    let gauge = IntGaugeVec::new(
+        Opts::new(
+            "apiserver_storage_size_bytes",
+            "[STABLE] Size of the storage database file physically allocated in bytes.",
+        ),
+        &["storage_cluster_id"],
+    )
+    .expect("valid metric");
+    for (storage_cluster_id, size) in samples {
+        gauge.with_label_values(&[storage_cluster_id]).set(*size);
+    }
+    gauge.collect()
+}
+
+/// `dbTotalSize` (metrics.go:99-107), deprecated in 1.28 and so hidden
+/// unless `--show-hidden-metrics-for-version` asks for it.
+static DB_TOTAL_SIZE: LazyLock<IntGaugeVec> = LazyLock::new(|| {
+    let g = IntGaugeVec::new(
+        Opts::new(
+            "apiserver_storage_db_total_size_in_bytes",
+            "[ALPHA] (Deprecated since 1.28.0) Total size of the storage database file physically allocated in bytes.",
+        ),
+        &["endpoint"],
+    )
+    .expect("valid metric");
+    let _ =
+        kubernetes_rs_common::observability::register_tracked(prometheus::default_registry(), &g);
+    g
+});
+
+/// `UpdateEtcdDbSize` (metrics.go:271).
+pub(crate) fn update_etcd_db_size(endpoint: &str, size: i64) {
+    DB_TOTAL_SIZE.with_label_values(&[endpoint]).set(size);
+}
 
 static ETCD_BOOKMARK_COUNTS: LazyLock<IntGaugeVec> = LazyLock::new(|| {
     let g = IntGaugeVec::new(

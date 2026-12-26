@@ -4025,6 +4025,7 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tokio-tungstenite",
+ "unsafe-libyaml",
  "url",
  "uuid",
  "walkdir",

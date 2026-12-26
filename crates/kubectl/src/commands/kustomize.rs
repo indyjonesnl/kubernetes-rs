@@ -309,7 +309,7 @@ pub fn build_yaml(dir: &Path) -> Result<String> {
         if i > 0 {
             s.push_str("---\n");
         }
-        s.push_str(&serde_yaml::to_string(d)?);
+        s.push_str(&crate::printers::go_yaml::to_go_yaml(d)?);
     }
     Ok(s)
 }

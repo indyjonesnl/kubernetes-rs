@@ -1272,6 +1272,22 @@ impl RestStorage<CustomResource> for CustomResourceRest {
             .await
     }
 
+    fn has_corrupt_object_deleter(&self) -> bool {
+        true
+    }
+
+    async fn delete_corrupt_object(
+        &self,
+        ctx: &RequestContext,
+        name: &str,
+        delete_validation: Option<&dyn ValidateObject<CustomResource>>,
+        options: DeleteOptions,
+    ) -> Result<(Deleted<CustomResource>, bool)> {
+        self.store
+            .delete_corrupt_object(ctx, name, delete_validation, options)
+            .await
+    }
+
     async fn delete(
         &self,
         ctx: &RequestContext,

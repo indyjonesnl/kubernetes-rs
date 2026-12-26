@@ -138,6 +138,22 @@ impl RestStorage<PriorityClass> for PriorityClassRest {
         .await
     }
 
+    fn has_corrupt_object_deleter(&self) -> bool {
+        true
+    }
+
+    async fn delete_corrupt_object(
+        &self,
+        ctx: &RequestContext,
+        name: &str,
+        delete_validation: Option<&dyn ValidateObject<PriorityClass>>,
+        options: DeleteOptions,
+    ) -> Result<(Deleted<PriorityClass>, bool)> {
+        self.store
+            .delete_corrupt_object(ctx, name, delete_validation, options)
+            .await
+    }
+
     /// `REST.Delete` (storage/storage.go:69-78).
     async fn delete(
         &self,

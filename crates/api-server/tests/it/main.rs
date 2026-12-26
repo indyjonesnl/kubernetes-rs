@@ -374,6 +374,7 @@ mod table_include_object_test;
 mod tokenrequest_expiration_test;
 mod tokenreview_status_error_test;
 mod undecodable_body_status_test;
+mod unsafe_delete_test;
 mod unverified_fixes_test;
 mod upstream_openapi_golden;
 mod vap_param_authz_test;

@@ -201,7 +201,8 @@ pub async fn authorize(
     name: Option<&str>,
 ) -> Result<()> {
     let mut attrs = RequestAttributes::new(user.clone(), verb, resource.resource.clone())
-        .with_api_group(resource.group.clone());
+        .with_api_group(resource.group.clone())
+        .with_api_version(resource.version.clone());
     if let Some(subresource) = subresource {
         attrs = attrs.with_subresource(subresource);
     }

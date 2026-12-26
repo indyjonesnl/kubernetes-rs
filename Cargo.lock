@@ -4404,6 +4404,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_yaml",
+ "serial_test",
  "sqlx",
  "tempfile",
  "testcontainers",

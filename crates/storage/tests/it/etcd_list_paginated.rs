@@ -163,6 +163,7 @@ async fn etcd_exact_limit_has_no_token_and_zero_limit_is_unlimited() {
 /// `GetList` aborts on the first undecodable value
 /// (`defaultListErrorAggregatorFactory`); it must not return a partial list.
 #[tokio::test]
+#[serial_test::serial]
 async fn etcd_malformed_object_fails_the_list() {
     let Some((_container, url)) = start_etcd().await else {
         return;
@@ -185,6 +186,7 @@ async fn etcd_malformed_object_fails_the_list() {
 
 /// The unpaginated reads abort too (`GetList`, etcd3/store.go:821-839).
 #[tokio::test]
+#[serial_test::serial]
 async fn etcd_malformed_object_fails_the_unpaginated_lists() {
     let Some((_container, url)) = start_etcd().await else {
         return;
@@ -214,18 +216,12 @@ async fn etcd_malformed_object_fails_the_unpaginated_lists() {
 /// etcd3/store.go:821-846, 887-890). Process-wide gate: nextest runs each test
 /// in its own process.
 #[tokio::test]
+#[serial_test::serial]
 async fn etcd_corrupt_objects_are_all_reported_with_the_gate_on() {
     let Some((_container, url)) = start_etcd().await else {
         return;
     };
-    let gate = |on| {
-        kubernetes_rs_common::feature_gates::set_from_map(&[(
-            "AllowUnsafeMalformedObjectDeletion".to_string(),
-            on,
-        )])
-        .unwrap()
-    };
-    gate(true);
+    let _gate = crate::unsafe_deletion_gate::enabled();
     let storage = EtcdStorage::new(vec![url.clone()]).await.unwrap();
     seed(&storage, "/registry/pods/", 2).await;
     let mut raw = etcd_client::Client::connect([url], None).await.unwrap();
@@ -259,15 +255,6 @@ async fn etcd_corrupt_objects_are_all_reported_with_the_gate_on() {
         panic!("expected a Status");
     };
     assert_eq!(status.details.unwrap().causes.unwrap().len(), 1);
-    gate(false);
-}
-
-fn set_unsafe_deletion_gate(on: bool) {
-    kubernetes_rs_common::feature_gates::set_from_map(&[(
-        "AllowUnsafeMalformedObjectDeletion".to_string(),
-        on,
-    )])
-    .unwrap()
 }
 
 async fn put_corrupt(url: &str, prefix: &str, n: usize) {
@@ -282,11 +269,12 @@ async fn put_corrupt(url: &str, prefix: &str, n: usize) {
 /// `corruptObjErrAggregator` over several ranged reads: 100 causes are all
 /// reported, the 101st turns into the truncation sentinel.
 #[tokio::test]
+#[serial_test::serial]
 async fn etcd_corrupt_objects_are_truncated_after_100_across_pages() {
     let Some((_container, url)) = start_etcd().await else {
         return;
     };
-    set_unsafe_deletion_gate(true);
+    let _gate = crate::unsafe_deletion_gate::enabled();
     let storage = EtcdStorage::new(vec![url.clone()]).await.unwrap();
     for (prefix, corrupt, causes, truncated) in [
         ("/registry/configmaps/", 100, 100, false),
@@ -305,12 +293,12 @@ async fn etcd_corrupt_objects_are_truncated_after_100_across_pages() {
             truncated
         );
     }
-    set_unsafe_deletion_gate(false);
 }
 
 /// With the gate off the first corrupt value aborts, also one that a later
 /// ranged read reaches.
 #[tokio::test]
+#[serial_test::serial]
 async fn etcd_corrupt_object_on_a_later_page_aborts_with_the_gate_off() {
     let Some((_container, url)) = start_etcd().await else {
         return;

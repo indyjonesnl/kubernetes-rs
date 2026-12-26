@@ -16,8 +16,11 @@ use futures::StreamExt;
 use kubernetes_rs_common::storage_value::{
     aes, new_prefix_transformers, Error as TransformError, PrefixTransformer, Transformer,
 };
+use kubernetes_rs_storage::corrupt_obj::ignoring_store_read_error;
 use kubernetes_rs_storage::rhino::RhinoStorage;
-use kubernetes_rs_storage::transform::{StaticTransformers, TransformerHandle};
+use kubernetes_rs_storage::transform::{
+    StaticTransformers, TransformerHandle, TransformingBackend,
+};
 use kubernetes_rs_storage::{Storage, WatchEvent};
 use serde_json::{json, Value};
 use sqlx::sqlite::SqliteConnectOptions;
@@ -489,6 +492,8 @@ struct RacingBackend {
     inner: rhino::SqliteBackend,
     racer_value: Vec<u8>,
     armed: std::sync::atomic::AtomicBool,
+    /// Guarded deletes still to lose to a racing writer.
+    delete_races: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 #[async_trait::async_trait]
@@ -516,6 +521,18 @@ impl rhino::backend::Backend for RacingBackend {
         key: &str,
         revision: i64,
     ) -> rhino::backend::Result<(i64, Option<rhino::backend::KeyValue>, bool)> {
+        use std::sync::atomic::Ordering::SeqCst;
+        if self
+            .delete_races
+            .try_update(SeqCst, SeqCst, |n| n.checked_sub(1))
+            .is_ok()
+        {
+            let (_, _, ok) = self
+                .inner
+                .update(key, &self.racer_value, revision, 0)
+                .await?;
+            assert!(ok, "racing write must win");
+        }
         self.inner.delete(key, revision).await
     }
     async fn delete_prefix(
@@ -606,6 +623,7 @@ async fn unversioned_update_retry_revalidates_the_reread_object() {
             inner,
             racer_value: b"not json".to_vec(),
             armed: std::sync::atomic::AtomicBool::new(false),
+            delete_races: Default::default(),
         }),
         bus: None,
         sizes: Default::default(),
@@ -621,4 +639,87 @@ async fn unversioned_update_retry_revalidates_the_reread_object() {
         b"not json",
         "the undecodable object was overwritten on retry"
     );
+}
+
+/// With `AllowUnsafeMalformedObjectDeletion` on, a GET of a value no key can
+/// decrypt is a corrupt object error. An ordinary delete of it fails and leaves
+/// it stored (`getState` transforms before `OptimisticDelete`,
+/// etcd3/store.go:1032-1035); only a delete ignoring the store read error
+/// (`DeleteOptions.IgnoreStoreReadError`) removes it.
+#[tokio::test]
+#[serial_test::serial]
+async fn an_undecryptable_object_is_reported_corrupt_and_can_be_deleted() {
+    let _gate = crate::unsafe_deletion_gate::enabled();
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("k.db").to_string_lossy().into_owned();
+    let skey = "/registry/secrets/default/s1";
+    let st = RhinoStorage::with_transformers(&db, secrets_encrypted(7))
+        .await
+        .unwrap();
+    st.create::<Value>(skey, &secret()).await.unwrap();
+    drop(st);
+    let st = RhinoStorage::with_transformers(&db, secrets_encrypted(9))
+        .await
+        .unwrap();
+
+    let err = st.get::<Value>(skey).await.unwrap_err();
+    assert!(
+        kubernetes_rs_storage::corrupt_obj::is_corrupt_object(&err),
+        "{err}"
+    );
+    let err = st.delete(skey).await.unwrap_err();
+    assert!(err.to_string().contains("failed to decode"), "{err}");
+    let err = st
+        .delete_with_preconditions(skey, &Default::default())
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("failed to decode"), "{err}");
+    assert!(raw_value(&db, skey).await.starts_with(b"k8s:enc:"));
+
+    ignoring_store_read_error(st.delete(skey)).await.unwrap();
+    let err = st.get::<Value>(skey).await.unwrap_err();
+    assert!(err.is_not_found(), "{err}");
+}
+
+/// `conditionalDelete` (etcd3/store.go) has no attempt limit: a delete that
+/// keeps losing the revision to writers reads again until it wins.
+#[tokio::test]
+async fn delete_outlasts_concurrent_writers() {
+    use rhino::backend::Backend;
+    use std::sync::atomic::Ordering::SeqCst;
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("k.db").to_string_lossy().into_owned();
+    let skey = "/registry/secrets/default/s1";
+    let inner = rhino::SqliteBackend::new(rhino::SqliteConfig {
+        dsn: db,
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    inner.start().await.unwrap();
+    let racing = RacingBackend {
+        inner,
+        racer_value: serde_json::to_vec(&secret()).unwrap(),
+        armed: Default::default(),
+        delete_races: Default::default(),
+    };
+    let races = racing.delete_races.clone();
+    // Unencrypted, so the racer's plain JSON is readable.
+    let st = RhinoStorage {
+        backend: Arc::new(TransformingBackend::new(racing, Default::default())),
+        bus: None,
+        sizes: Default::default(),
+    };
+
+    st.create::<Value>(skey, &secret()).await.unwrap();
+    races.store(20, SeqCst);
+    st.delete(skey).await.unwrap();
+    assert!(st.get::<Value>(skey).await.unwrap_err().is_not_found());
+
+    st.create::<Value>(skey, &secret()).await.unwrap();
+    races.store(20, SeqCst);
+    st.delete_with_preconditions(skey, &Default::default())
+        .await
+        .unwrap();
+    assert!(st.get::<Value>(skey).await.unwrap_err().is_not_found());
 }

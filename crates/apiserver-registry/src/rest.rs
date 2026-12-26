@@ -916,6 +916,23 @@ pub trait RestStorage<T: Object>: Send + Sync {
         Err(method_not_supported(self.qualified_resource(), "delete"))
     }
 
+    /// `CorruptObjectDeleterProvider.GetCorruptObjDeleter() != nil`
+    /// (registry/rest/rest.go): a storage that is, or embeds, a `Store`.
+    fn has_corrupt_object_deleter(&self) -> bool {
+        false
+    }
+
+    /// The `Delete` of that deleter.
+    async fn delete_corrupt_object(
+        &self,
+        _ctx: &RequestContext,
+        _name: &str,
+        _delete_validation: Option<&dyn ValidateObject<T>>,
+        _options: DeleteOptions,
+    ) -> Result<(crate::generic::Deleted<T>, bool)> {
+        Err(method_not_supported(self.qualified_resource(), "delete"))
+    }
+
     /// `rest.CollectionDeleter`: `list_options` are the request's selectors.
     async fn delete_collection(
         &self,

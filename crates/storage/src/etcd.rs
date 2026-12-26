@@ -1214,16 +1214,24 @@ impl Storage for EtcdStorage {
                 .map_err(|e| Error::Storage(format!("Failed to get resource: {}", e)))?;
 
             if let Some(kv) = resp.kvs().first() {
-                let json =
-                    Self::decode_value(&self.transformers, &self.key_prefix, key, kv.value())?;
-
                 let mod_revision = kv.mod_revision();
+                let json =
+                    Self::decode_value(&self.transformers, &self.key_prefix, key, kv.value())
+                        .map_err(|e| {
+                            let corruption = corruption_of(&e, key, mod_revision);
+                            crate::corrupt_obj::get_error(key, corruption, e)
+                        })?;
+
                 self.sizes.update_key(key, json.len(), mod_revision);
                 let json_with_rv = Self::inject_resource_version(&json, mod_revision);
                 serde_json::from_str(&json_with_rv).map_err(|e| {
                     // `recordDecodeError` (store.go:267).
                     crate::metrics::record_decode_error_for_key(key);
-                    Error::Serialization(e)
+                    crate::corrupt_obj::get_error(
+                        key,
+                        Corruption::Undecodable(mod_revision),
+                        Error::Serialization(e),
+                    )
                 })
             } else {
                 Err(Error::NotFound(key.to_string()))
@@ -1360,8 +1368,9 @@ impl Storage for EtcdStorage {
             //
             // A bare `DeleteRange` would remove a revision we never observed, and
             // sits outside the RPC subset besides. Read the current revision, then
-            // delete under a guard, retrying if a writer beats us to it.
-            for _ in 0..GUARANTEED_UPDATE_ATTEMPTS {
+            // delete under a guard, retrying for as long as writers beat us to it
+            // (`conditionalDelete`, etcd3/store.go; the request context bounds it).
+            loop {
                 let expected = Self::read_mod_revision(&mut client, key).await?;
                 let txn = etcd_client::Txn::new()
                     .when(vec![Compare::mod_revision(key, CompareOp::Equal, expected)])
@@ -1377,11 +1386,6 @@ impl Storage for EtcdStorage {
                     return Ok(());
                 }
             }
-
-            Err(Error::Conflict(format!(
-            "failed to delete {} after {} attempts: concurrent writers keep moving the revision",
-            key, GUARANTEED_UPDATE_ATTEMPTS
-        )))
         })
         .await
     }
@@ -1413,7 +1417,7 @@ impl Storage for EtcdStorage {
         let key = key.as_ref();
         crate::metrics::timed("delete", key, async {
             let mut client = kv_client(&self.client);
-            for _ in 0..GUARANTEED_UPDATE_ATTEMPTS {
+            loop {
                 let resp = crate::latency::tracked(client.get(key, None))
                     .await
                     .map_err(|e| Error::Storage(format!("Failed to read resource: {}", e)))?;
@@ -1443,11 +1447,6 @@ impl Storage for EtcdStorage {
                     return Ok(Some(rev));
                 }
             }
-
-            Err(Error::Conflict(format!(
-            "failed to delete {} after {} attempts: concurrent writers keep moving the revision",
-            key, GUARANTEED_UPDATE_ATTEMPTS
-        )))
         })
         .await
     }

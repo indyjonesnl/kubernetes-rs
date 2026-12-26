@@ -84,10 +84,10 @@ mod tests {
             e.starts_with("unable to find one of 'kustomization.yaml'"),
             "{e}"
         );
-        std::fs::write(d.path().join("kustomization.yaml"), "patches: []\n").unwrap();
+        std::fs::write(d.path().join("kustomization.yaml"), "crds: []\n").unwrap();
         assert_eq!(
             build(d.path()).unwrap_err().to_string(),
-            "kustomization field \"patches\" is not supported"
+            "kustomization field \"crds\" is not supported"
         );
     }
 

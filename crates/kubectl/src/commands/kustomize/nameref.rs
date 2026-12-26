@@ -11,7 +11,8 @@ use serde_yaml::{Mapping, Value};
 /// names (resource/resource.go).
 #[derive(Clone, Debug, Default)]
 pub(super) struct History {
-    /// `PrevIds`, oldest first. No transformer here changes a kind.
+    /// `PrevIds`, oldest first. The kind is not kept: only a patch with
+    /// `allowKindChange` changes one.
     previous: Vec<PreviousId>,
     prefixes: Vec<String>,
     suffixes: Vec<String>,
@@ -33,6 +34,12 @@ impl History {
             name: name_of(doc).to_string(),
             namespace: output::namespace_of(doc),
         });
+    }
+
+    /// The name and effective namespace of `Resource.OrgId`, if it changed.
+    pub(super) fn original_id(&self) -> Option<(&str, Option<&str>)> {
+        let first = self.previous.first()?;
+        Some((&first.name, first.namespace.as_deref()))
     }
 
     /// `Resource.AddNamePrefix`.

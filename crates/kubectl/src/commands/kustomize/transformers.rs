@@ -1,9 +1,11 @@
 //! The builtin transformers of `kustomize build`: `namespace`, `namePrefix`,
-//! `nameSuffix`, `labels`, `commonLabels`, `commonAnnotations`, `replicas` and
-//! `images`. Paths below are under vendor/sigs.k8s.io/kustomize/.
+//! `nameSuffix`, `labels`, `commonLabels`, `commonAnnotations`, `replicas`,
+//! `images` and the patches. Paths below are under vendor/sigs.k8s.io/kustomize/.
 
+use super::generators::Loader;
 use super::nameref::History;
 use super::namespace;
+use super::patches::{Patch, Patches};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Deserializer};
 use serde_yaml::{Mapping, Value};
@@ -11,14 +13,16 @@ use std::collections::BTreeMap;
 
 /// The deprecation warnings of `Kustomization.CheckDeprecatedFields` for the
 /// supported fields (api/types/kustomization.go).
-const DEPRECATED_FIELDS: [(&str, &str); 3] = [
+const DEPRECATED_FIELDS: [(&str, &str); 5] = [
     ("bases", "resources"),
     ("commonLabels", "labels"),
     ("imageTags", "images"),
+    ("patchesJson6902", "patches"),
+    ("patchesStrategicMerge", "patches"),
 ];
 
 /// Kustomization fields this module implements.
-pub(super) const FIELDS: [&str; 9] = [
+pub(super) const FIELDS: [&str; 12] = [
     "namespace",
     "namePrefix",
     "nameSuffix",
@@ -28,6 +32,9 @@ pub(super) const FIELDS: [&str; 9] = [
     "replicas",
     "images",
     "imageTags",
+    "patches",
+    "patchesStrategicMerge",
+    "patchesJson6902",
 ];
 
 /// `types.FieldSpec` (api/types/fieldspec.go).
@@ -106,6 +113,7 @@ pub(super) struct Transformers {
     common_annotations: BTreeMap<String, Option<String>>,
     replicas: Vec<Replica>,
     images: Vec<Image>,
+    patches: Patches,
     /// Whether any field is non-nil for `Kustomization.CheckEmpty`.
     pub(super) non_empty: bool,
 }
@@ -132,6 +140,9 @@ impl Transformers {
             "commonAnnotations",
             "replicas",
             "images",
+            "patches",
+            "patchesStrategicMerge",
+            "patchesJson6902",
         ]
         .into_iter()
         .any(present)
@@ -153,17 +164,37 @@ impl Transformers {
             common_annotations: decode(map, "commonAnnotations")?,
             replicas: decode(map, "replicas")?,
             images,
+            patches: Patches {
+                // A null entry is the empty string, as yaml decodes it.
+                strategic_merge: decode::<Vec<Option<String>>>(map, "patchesStrategicMerge")?
+                    .into_iter()
+                    .map(Option::unwrap_or_default)
+                    .collect(),
+                patches: decode::<Vec<Patch>>(map, "patches")?,
+                json6902: decode(map, "patchesJson6902")?,
+            },
             non_empty,
         })
     }
 
     /// `KustTarget.runTransformers`, in the order of
     /// `configureBuiltinTransformers`
-    /// (api/internal/target/kusttarget_configplugin.go): namespace, prefix,
-    /// suffix, labels, annotations, replicas, images. Every transformer is
-    /// configured before any runs.
-    pub(super) fn apply(&self, docs: &mut [Value], histories: &mut [History]) -> Result<()> {
+    /// (api/internal/target/kusttarget_configplugin.go): strategic merge
+    /// patches, patches, namespace, prefix, suffix, labels, annotations, JSON
+    /// patches, replicas, images. Every transformer is configured before any
+    /// runs.
+    pub(super) fn apply(
+        &self,
+        docs: &mut Vec<Value>,
+        histories: &mut Vec<History>,
+        loader: &Loader,
+    ) -> Result<()> {
+        let patches = self.patches.strategic_and_patches(loader)?;
         let labels = self.label_transformers()?;
+        let json_patches = self.patches.json6902(loader)?;
+        for patch in &patches {
+            patch.transform(docs, histories)?;
+        }
         namespace::transform(docs, histories, &self.namespace)?;
         add_affix(
             docs,
@@ -184,6 +215,9 @@ impl Transformers {
         }
         if !self.common_annotations.is_empty() {
             set_entries(docs, &self.common_annotations, &common_annotation_specs())?;
+        }
+        for patch in &json_patches {
+            patch.transform(docs, histories)?;
         }
         for replica in &self.replicas {
             set_replicas(docs, histories, replica)?;

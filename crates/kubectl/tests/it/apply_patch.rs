@@ -393,3 +393,166 @@ async fn a_changed_name_is_refused() {
         "{error}"
     );
 }
+
+fn failure(status: &'static str, reason: &str, code: u16) -> (&'static str, Value) {
+    let body = json!({"kind": "Status", "apiVersion": "v1", "status": "Failure",
+        "reason": reason, "code": code, "message": format!("{reason} object")});
+    (status, body)
+}
+
+/// Applies `k: new` with `args` to a server that refuses the patch as invalid
+/// and whose delete removes the object; `create` answers the POSTs in order.
+fn force(args: &[&str], create: &'static [u16]) -> (std::process::Output, Vec<Sent>) {
+    let mut object = live(json!({"k": "old"}), Some(original(json!({"k": "old"}))));
+    object["metadata"]["resourceVersion"] = json!("7");
+    // Whether the object is gone, and the creates seen.
+    let state = std::sync::Mutex::new((false, 0));
+    let (url, seen) = serve(move |_, sent: &Sent| {
+        let mut state = state.lock().unwrap();
+        let (deleted, creates) = &mut *state;
+        match sent.method.as_str() {
+            "PATCH" => failure("422 Unprocessable Entity", "Invalid", 422),
+            "DELETE" => {
+                *deleted = true;
+                ("200 OK", object.clone())
+            }
+            "POST" => {
+                *creates += 1;
+                match create[*creates - 1] {
+                    201 => ("201 Created", sent.body.clone()),
+                    _ => failure("403 Forbidden", "Forbidden", 403),
+                }
+            }
+            _ if *deleted => failure("404 Not Found", "NotFound", 404),
+            _ => ("200 OK", object.clone()),
+        }
+    });
+    let out = apply_manifest(&url, &manifest("  k: new\n"), args);
+    let sent = seen.lock().unwrap().clone();
+    (out, sent)
+}
+
+fn methods(sent: &[Sent]) -> Vec<&str> {
+    sent.iter().map(|s| s.method.as_str()).collect()
+}
+
+/// `Patcher.deleteAndCreate`.
+#[test]
+fn force_recreates_an_object_that_cannot_be_patched() {
+    let (out, sent) = force(&["--force", "--grace-period=0", "--cascade=orphan"], &[201]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "configmap/a configured\n"
+    );
+    assert_eq!(
+        methods(&sent),
+        ["GET", "PATCH", "DELETE", "GET", "POST"],
+        "{sent:?}"
+    );
+    assert_eq!(sent[2].body["propagationPolicy"], "Orphan");
+    assert_eq!(sent[2].body["gracePeriodSeconds"], 0);
+    let created = &sent[4].body;
+    assert_eq!(created["data"], json!({"k": "new"}));
+    assert!(created["metadata"]["annotations"][ANNOTATION].is_string());
+    assert!(sent[4]
+        .target
+        .contains("fieldManager=kubectl-client-side-apply"));
+}
+
+/// The object read is put back when the new one is refused.
+#[test]
+fn force_restores_the_object_when_the_create_fails() {
+    let (out, sent) = force(&["--force"], &[403, 201]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success());
+    assert!(stderr.contains("Forbidden object"), "{stderr}");
+    assert_eq!(
+        methods(&sent),
+        ["GET", "PATCH", "DELETE", "GET", "POST", "POST"],
+        "{sent:?}"
+    );
+    assert_eq!(sent[2].body["propagationPolicy"], "Background");
+    assert_eq!(sent[2].body.get("gracePeriodSeconds"), None);
+    assert_eq!(sent[5].body["data"], json!({"k": "old"}));
+    assert_eq!(sent[5].body["metadata"].get("resourceVersion"), None);
+}
+
+#[test]
+fn without_force_an_invalid_patch_fails() {
+    let (out, sent) = force(&[], &[]);
+    assert!(!out.status.success());
+    assert_eq!(methods(&sent), ["GET", "PATCH"], "{sent:?}");
+}
+
+/// The delete of `--force` is never sent on a server dry run: `Validate`
+/// (apply.go:403) refuses the two together before any request.
+#[test]
+fn force_with_server_dry_run_sends_nothing() {
+    let (out, sent) = force(&["--force", "--dry-run=server"], &[]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success());
+    assert!(
+        stderr.contains("--dry-run=server cannot be used with --force"),
+        "{stderr}"
+    );
+    assert!(sent.is_empty(), "{sent:?}");
+}
+
+/// The wait for the deleted object ends at `--timeout`; 0, the default, looks
+/// once.
+#[test]
+fn force_gives_up_on_an_object_that_stays() {
+    let object = live(json!({"k": "old"}), Some(original(json!({"k": "old"}))));
+    let (url, seen) = serve(move |_, sent: &Sent| match sent.method.as_str() {
+        "PATCH" => failure("422 Unprocessable Entity", "Invalid", 422),
+        _ => ("200 OK", object.clone()),
+    });
+    let out = apply_manifest(&url, &manifest("  k: new\n"), &["--force"]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success());
+    assert!(stderr.contains("context deadline exceeded"), "{stderr}");
+    let sent = seen.lock().unwrap().clone();
+    assert_eq!(
+        methods(&sent),
+        ["GET", "PATCH", "DELETE", "GET"],
+        "{sent:?}"
+    );
+}
+
+/// `--overwrite=false`: a key changed both in the manifest and on the server
+/// is a conflict.
+#[test]
+fn without_overwrite_a_conflicting_change_fails() {
+    let object = live(json!({"k": "theirs"}), Some(original(json!({"k": "old"}))));
+    let (url, seen) = serve(move |_, _| ("200 OK", object.clone()));
+    let out = apply_manifest(&url, &manifest("  k: mine\n"), &["--overwrite=false"]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{stderr}");
+    assert!(stderr.contains("conflict"), "{stderr}");
+    let sent = seen.lock().unwrap().clone();
+    assert!(writes(&sent).is_empty(), "{sent:?}");
+}
+
+/// `--openapi-patch=false`: the built-in types alone decide the patch.
+#[test]
+fn openapi_patch_off_reads_no_openapi_document() {
+    let object = live(json!({"k": "old"}), Some(original(json!({"k": "old"}))));
+    let (url, seen) = serve_with(
+        |path| {
+            assert!(!path.starts_with("/openapi"), "read {path}");
+            None
+        },
+        move |_, _| ("200 OK", object.clone()),
+    );
+    let out = apply_manifest(
+        &url,
+        &manifest("  k: new\n"),
+        &["--openapi-patch=false", "--validate=false"],
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    let sent = seen.lock().unwrap().clone();
+    assert_eq!(writes(&sent)[0].content_type, STRATEGIC);
+}

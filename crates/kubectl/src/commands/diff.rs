@@ -287,6 +287,7 @@ impl Object<'_> {
             item: self.item,
             query: &query,
             resource_version,
+            force: None,
         };
         let (_, merged) = patcher.patch(&local, live).await?;
         Ok(merged)

@@ -227,3 +227,26 @@ fn prune_needs_all_or_a_selector() {
     );
     assert!(seen.lock().unwrap().is_empty());
 }
+
+/// `asDeleteOptions` (prune.go:155): what is pruned is deleted as `--cascade`
+/// and `--grace-period` say.
+#[test]
+fn prune_deletes_with_the_delete_flags() {
+    let (url, seen) = serve(respond);
+    let mut args = PRUNE.to_vec();
+    args.extend(["--cascade=foreground", "--grace-period=5"]);
+    let out = apply_manifest(
+        &url,
+        "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: a\n",
+        &args,
+    );
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let sent = seen.lock().unwrap().clone();
+    let delete = sent.iter().find(|s| s.method == "DELETE").unwrap();
+    assert_eq!(delete.body["propagationPolicy"], "Foreground");
+    assert_eq!(delete.body["gracePeriodSeconds"], 5);
+}

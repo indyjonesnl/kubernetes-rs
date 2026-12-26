@@ -259,6 +259,15 @@ fn start_error_code(err: &anyhow::Error) -> &'static str {
     }
 }
 
+/// Builds `future` on a stack frame of its own and boxes it, so that the
+/// caller's poll frame holds only the pointer. A debug build keeps every
+/// temporary of an `async fn` in one frame, and `Box::pin(f())` still builds the
+/// future in the caller's (#5781).
+#[inline(never)]
+fn boxed<F: std::future::Future>(future: impl FnOnce() -> F) -> std::pin::Pin<Box<F>> {
+    Box::pin(future())
+}
+
 /// The kill message of `computePodActions`
 /// (kuberuntime_manager.go:1299-1320) and, for sidecars,
 /// `computeInitContainerActions` (kuberuntime_container.go:1141,1184).
@@ -1969,7 +1978,7 @@ impl CriContainerRuntime {
             match event_ctx {
                 Some((p, c)) => {
                     let container = (!c.is_empty()).then_some(c);
-                    self.emit_event(p, container, reason, etype, &msg).await;
+                    boxed(|| self.emit_event(p, container, reason, etype, &msg)).await;
                 }
                 None => tracing::info!(image, reason, "{msg}"),
             }
@@ -1989,7 +1998,7 @@ impl CriContainerRuntime {
         };
         // `EnsureImageExists` (`images/image_manager.go:194`): the pod runtime
         // handler goes in the ImageSpec of both ImageStatus and PullImage.
-        let handler = self.pod_runtime_handler(event_ctx.map(|(p, _)| p)).await?;
+        let handler = boxed(|| self.pod_runtime_handler(event_ctx.map(|(p, _)| p))).await?;
         // `EnsureImageExists` (`images/image_manager.go:185-192`): the pod's
         // annotations ride in the ImageSpec of ImageStatus and PullImage
         // (`toRuntimeAPIImageSpec`, `kuberuntime/convert.go:63-81`).
@@ -2000,7 +2009,7 @@ impl CriContainerRuntime {
 
         // `imagePullPrecheck` (`image_manager.go:108-129`).
         if policy != "Always" {
-            let present = match cri.image_status_spec(spec.clone(), false).await {
+            let present = match boxed(|| cri.image_status_spec(spec.clone(), false)).await {
                 Ok(p) => p,
                 Err(e) => {
                     // The Go code formats the (empty) imageRef, not the image.
@@ -2033,8 +2042,8 @@ impl CriContainerRuntime {
                 // present image is used only when this pod's credentials may
                 // access it.
                 request.pull_required = None;
-                let must_pull = self
-                    .must_attempt_image_pull(
+                let must_pull = boxed(|| {
+                    self.must_attempt_image_pull(
                         &*pm,
                         image,
                         &tagged,
@@ -2043,7 +2052,8 @@ impl CriContainerRuntime {
                         sandbox_cfg,
                         &creds_cell,
                     )
-                    .await?;
+                })
+                .await?;
                 request.pull_required = Some(must_pull);
                 if !must_pull {
                     log_it(
@@ -2087,8 +2097,8 @@ impl CriContainerRuntime {
                 ));
             }
         }
-        let result = self
-            .pull_with_back_off(
+        let result = boxed(|| {
+            self.pull_with_back_off(
                 &mut cri,
                 image,
                 spec,
@@ -2097,7 +2107,8 @@ impl CriContainerRuntime {
                 &creds_cell,
                 &log_it,
             )
-            .await;
+        })
+        .await;
         if let Some(pm) = &self.image_pull_manager {
             match &result {
                 Ok((image_ref, creds)) => pm.record_image_pulled(
@@ -2171,7 +2182,7 @@ impl CriContainerRuntime {
             sandbox_cfg,
             creds_cell,
         };
-        let pulled = self.image_puller.pull_image(&mut service).await;
+        let pulled = boxed(|| self.image_puller.pull_image(&mut service)).await;
         if let Some(e) = pulled.err {
             log_it(
                 EventType::Warning,
@@ -2550,8 +2561,7 @@ impl CriContainerRuntime {
         _hosts_file_path: Option<&str>,
         _pod_ip: Option<&str>,
     ) -> anyhow::Result<()> {
-        let sandbox_id = self
-            .sandbox_id_for_pod(pod)
+        let sandbox_id = boxed(|| self.sandbox_id_for_pod(pod))
             .await?
             .ok_or_else(|| anyhow::anyhow!("no sandbox for pod {}", pod.metadata.name))?;
         let log_dir = self.log_dir_for(pod);
@@ -2561,22 +2571,23 @@ impl CriContainerRuntime {
             self.pod_cgroup_parent.as_ref(),
         )
         .map_err(|e| anyhow::anyhow!("sandbox cgroup parent for pod {}: {e}", pod.metadata.name))?;
-        sandbox_cfg.dns_config = Some(self.pod_dns(pod).await?);
+        sandbox_cfg.dns_config = Some(boxed(|| self.pod_dns(pod)).await?);
         self.configure_sandbox_resources(pod, &mut sandbox_cfg);
-        self.apply_sandbox_user_namespace(pod, &mut sandbox_cfg)
-            .await?;
+        boxed(|| self.apply_sandbox_user_namespace(pod, &mut sandbox_cfg)).await?;
         let mut cri = self.cri.clone();
-        let image_volume_pulls = self.get_image_volumes(pod, &sandbox_cfg).await?;
-        self.prune_init_containers_before_start(pod).await;
-        self.create_and_start_container(
-            &mut cri,
-            pod,
-            container,
-            &sandbox_id,
-            &sandbox_cfg,
-            volume_paths,
-            &image_volume_pulls,
-        )
+        let image_volume_pulls = boxed(|| self.get_image_volumes(pod, &sandbox_cfg)).await?;
+        boxed(|| self.prune_init_containers_before_start(pod)).await;
+        boxed(|| {
+            self.create_and_start_container(
+                &mut cri,
+                pod,
+                container,
+                &sandbox_id,
+                &sandbox_cfg,
+                volume_paths,
+                &image_volume_pulls,
+            )
+        })
         .await?;
         Ok(())
     }
@@ -2817,13 +2828,15 @@ impl CriContainerRuntime {
         {
             // `recordContainerEvent(... FailedToCreateContainer, "Error: %v", s.Message())`
             // (`kuberuntime_manager.go:1792-1800`).
-            self.emit_event(
-                pod,
-                Some(&container.name),
-                crate::events::FAILED_CONTAINER,
-                kubernetes_rs_common::resources::EventType::Warning,
-                &msg,
-            )
+            boxed(|| {
+                self.emit_event(
+                    pod,
+                    Some(&container.name),
+                    crate::events::FAILED_CONTAINER,
+                    kubernetes_rs_common::resources::EventType::Warning,
+                    &msg,
+                )
+            })
             .await;
         }
         // `metrics.StartedContainersTotal` (`kuberuntime_manager.go:1678`):
@@ -2840,8 +2853,8 @@ impl CriContainerRuntime {
         // An image volume that fails here returns before `startContainer`, so
         // it is not a start error (`:1685-1688`).
         let image_volumes = to_kube_container_image_volumes(image_volume_pulls, container)?;
-        let res = self
-            .start_container_with_image_volumes(
+        let res = boxed(|| {
+            self.start_container_with_image_volumes(
                 cri,
                 pod,
                 container,
@@ -2850,9 +2863,10 @@ impl CriContainerRuntime {
                 host_paths,
                 &image_volumes,
             )
-            .await
-            // `StartedContainersErrorsTotal` (`:1696`).
-            .inspect_err(count_error);
+        })
+        .await
+        // `StartedContainersErrorsTotal` (`:1696`).
+        .inspect_err(count_error);
         // `incrementImageVolumeMetrics(err, msg, ...)` (`:1659`).
         let (is_create_err, msg) = match &res {
             Err(e) => match e.downcast_ref::<CreateContainerFailed>() {
@@ -2883,14 +2897,16 @@ impl CriContainerRuntime {
         image_volumes: &std::collections::HashMap<String, v1::ImageSpec>,
     ) -> anyhow::Result<String> {
         // Honor the image pull policy (also surfaces ErrImageNeverPull).
-        self.ensure_image(
-            &container.image,
-            container.image_pull_policy.as_deref(),
-            Some((pod, &container.name)),
-            Some(sandbox_cfg),
-        )
+        boxed(|| {
+            self.ensure_image(
+                &container.image,
+                container.image_pull_policy.as_deref(),
+                Some((pod, &container.name)),
+                Some(sandbox_cfg),
+            )
+        })
         .await?;
-        let (config_maps, secrets) = self.resolve_env_sources(pod, container).await;
+        let (config_maps, secrets) = boxed(|| self.resolve_env_sources(pod, container)).await;
         // Fail container creation if a non-optional configMap/secret keyRef is
         // unresolvable, mirroring upstream's CreateContainerConfigError rather
         // than silently launching the container with the var missing.
@@ -2910,7 +2926,7 @@ impl CriContainerRuntime {
             .unwrap_or(true)
         {
             eff_pod = pod.clone();
-            let pod_ip = self.get_pod_ip(pod).await.ok().flatten();
+            let pod_ip = boxed(|| self.get_pod_ip(pod)).await.ok().flatten();
             let st = eff_pod.status.get_or_insert_with(Default::default);
             if st.pod_ip.is_none() {
                 if let Some(ip) = pod_ip {
@@ -2964,7 +2980,7 @@ impl CriContainerRuntime {
             Some(vm) => {
                 // #2801: rebuild any missing record (restart / no
                 // create_pod_volumes in this process) first.
-                vm.reconstruct_mount_attributes(pod).await;
+                boxed(|| vm.reconstruct_mount_attributes(pod)).await;
                 vm.mount_attributes(pod, container)
             }
             None => std::collections::HashMap::new(),
@@ -2994,7 +3010,7 @@ impl CriContainerRuntime {
                 .ok(),
                 None => None,
             };
-            match (handler, self.runtime_status().await) {
+            match (handler, boxed(|| self.runtime_status()).await) {
                 (Some(h), Ok(st)) => {
                     translate::runtime_handler_supports_rro(&h, &st.runtime_handlers)
                 }
@@ -3023,12 +3039,14 @@ impl CriContainerRuntime {
         // `GenerateRunContainerOptions` (kuberuntime_container.go:345-348): an
         // error is `ErrCreateContainerConfig`.
         if let Some(resources) = self.container_resources.get() {
-            let options = resources.get_resources(pod, container).await.map_err(|e| {
-                anyhow::anyhow!(
-                    "CreateContainerConfigError: container {}: {e}",
-                    container.name
-                )
-            })?;
+            let options = boxed(|| resources.get_resources(pod, container))
+                .await
+                .map_err(|e| {
+                    anyhow::anyhow!(
+                        "CreateContainerConfigError: container {}: {e}",
+                        container.name
+                    )
+                })?;
             if let Some(options) = options {
                 super::container_resources::apply_run_container_options(
                     &mut cfg, container, options,
@@ -3040,12 +3058,14 @@ impl CriContainerRuntime {
         // the same user namespace the sandbox carries; the runtime rejects a
         // container whose userns config differs from its sandbox's (#5552). An
         // error is `ErrCreateContainerConfig`, like the rest of the config build.
-        let userns = self.sandbox_user_namespace(pod).await.map_err(|e| {
-            anyhow::anyhow!(
-                "CreateContainerConfigError: container {}: {e}",
-                container.name
-            )
-        })?;
+        let userns = boxed(|| self.sandbox_user_namespace(pod))
+            .await
+            .map_err(|e| {
+                anyhow::anyhow!(
+                    "CreateContainerConfigError: container {}: {e}",
+                    container.name
+                )
+            })?;
         translate::set_container_user_namespace(&mut cfg, userns);
         if self.seccomp_default {
             translate::apply_seccomp_default(&mut cfg);
@@ -3054,8 +3074,7 @@ impl CriContainerRuntime {
         // kuberuntime_container.go:350-358), then the image-user fallback for
         // `RunAsUser`/`RunAsUsername` (`security_context.go:51-57`). Errors here
         // are `ErrCreateContainerConfig`, like the rest of the config build.
-        let image = cri
-            .image_status(&container.image, false)
+        let image = boxed(|| cri.image_status(&container.image, false))
             .await
             .map_err(|e| {
                 anyhow::anyhow!(
@@ -3076,14 +3095,14 @@ impl CriContainerRuntime {
             translate::apply_image_user(sc, image_uid, &image_username);
         }
         self.inject_service_env(&mut cfg);
-        self.inject_service_links(pod, &mut cfg).await;
+        boxed(|| self.inject_service_links(pod, &mut cfg)).await;
 
         // Append volume-derived supplemental groups (PV `pv.beta.kubernetes.io/
         // gid` annotations) to the container SC, after fsGroup + the pod's
         // supplementalGroups — upstream `determineEffectiveSecurityContext`
         // appends `GetExtraSupplementalGroupsForPod` last. Without this a
         // non-root pod cannot read a volume whose files are owned by that GID.
-        let extra_groups = self.pod_extra_supplemental_groups(pod).await;
+        let extra_groups = boxed(|| self.pod_extra_supplemental_groups(pod)).await;
         if !extra_groups.is_empty() {
             if let Some(sc) = cfg.linux.as_mut().and_then(|l| l.security_context.as_mut()) {
                 sc.supplemental_groups.extend(extra_groups);
@@ -3114,10 +3133,8 @@ impl CriContainerRuntime {
         // runtime has none. The persisted status is kept as a floor: a sandbox
         // teardown takes the instances with it.
         let container_log_dir = format!("{}/{}", self.log_dir_for(pod), container.name);
-        let attempt = match self
-            .newest_container(&self.pod_uid(pod), &container.name)
-            .await?
-        {
+        let uid = self.pod_uid(pod);
+        let attempt = match boxed(|| self.newest_container(&uid, &container.name)).await? {
             Some(newest) => newest.metadata.map_or(0, |m| m.attempt) + 1,
             None => calc_restart_count_by_log_dir(Path::new(&container_log_dir)),
         }
@@ -3245,7 +3262,7 @@ impl CriContainerRuntime {
         create_sub_path_dirs(&container.name, host_paths, &cfg);
 
         let container_log = Path::new(&sandbox_cfg.log_directory).join(&cfg.log_path);
-        let container_id = Box::pin(cri.create_container(sandbox_id, cfg, sandbox_cfg.clone()))
+        let container_id = boxed(|| cri.create_container(sandbox_id, cfg, sandbox_cfg.clone()))
             .await
             .map_err(|e| {
                 // `ErrCreateContainer` with `s.Message()` (`:277-282`); the
@@ -3260,15 +3277,18 @@ impl CriContainerRuntime {
         // `startContainer` in `pkg/kubelet/kuberuntime/kuberuntime_container.go:290`:
         //   m.recordContainerEvent(…, events.CreatedContainer, "Container created")
         // This event is a Normal-type lifecycle marker visible in `kubectl describe pod`.
-        self.emit_event(
-            pod,
-            Some(&container.name),
-            crate::events::CREATED_CONTAINER,
-            kubernetes_rs_common::resources::EventType::Normal,
-            &format!("Created container {}", container.name),
-        )
+        let created_message = format!("Created container {}", container.name);
+        boxed(|| {
+            self.emit_event(
+                pod,
+                Some(&container.name),
+                crate::events::CREATED_CONTAINER,
+                kubernetes_rs_common::resources::EventType::Normal,
+                &created_message,
+            )
+        })
         .await;
-        cri.start_container(&container_id)
+        boxed(|| cri.start_container(&container_id))
             .await
             .map_err(RunContainerFailed)?;
         // Emit Started event after the container successfully starts — mirrors upstream
@@ -3276,13 +3296,16 @@ impl CriContainerRuntime {
         //   m.recordContainerEvent(…, events.StartedContainer, "Container started")
         // Conformance tests (e.g. sysctl.go WaitForErrorEventOrSuccess) watch for
         // this event to detect successful pod start; without it they time out.
-        self.emit_event(
-            pod,
-            Some(&container.name),
-            crate::events::STARTED_CONTAINER,
-            kubernetes_rs_common::resources::EventType::Normal,
-            &format!("Started container {}", container.name),
-        )
+        let started_message = format!("Started container {}", container.name);
+        boxed(|| {
+            self.emit_event(
+                pod,
+                Some(&container.name),
+                crate::events::STARTED_CONTAINER,
+                kubernetes_rs_common::resources::EventType::Normal,
+                &started_message,
+            )
+        })
         .await;
         self.create_legacy_log_symlink(&container_id, &container.name, sandbox_cfg, &container_log);
 
@@ -3296,13 +3319,13 @@ impl CriContainerRuntime {
             .as_ref()
             .and_then(|lc| lc.post_start.as_ref())
         {
-            if let Err(e) = self
-                .run_lifecycle_handler(pod, container, &container_id, ps)
-                .await
+            if let Err(e) =
+                boxed(|| self.run_lifecycle_handler(pod, container, &container_id, ps)).await
             {
-                return Err(self
-                    .fail_post_start_hook(cri, pod, container, &container_id, e)
-                    .await);
+                return Err(boxed(|| {
+                    self.fail_post_start_hook(cri, pod, container, &container_id, e)
+                })
+                .await);
             }
         }
         Ok(container_id)
@@ -3576,12 +3599,12 @@ impl CriContainerRuntime {
         // Provision host-side volumes once for the pod (emptyDir/hostPath/
         // configMap/secret/projected/downwardAPI), yielding the volume-name →
         // host-path map the container translation mounts.
-        let host_paths = match self.create_pod_volumes(pod).await {
+        let host_paths = match boxed(|| self.create_pod_volumes(pod)).await {
             Ok(host_paths) => host_paths,
             Err(e) => {
                 // `WaitForAttachAndMount` in `SyncPod` (kubelet.go:2124-2135).
                 let message = format!("Unable to attach or mount volumes: {e}");
-                self.emit_warning(pod, "FailedMount", &message).await;
+                boxed(|| self.emit_warning(pod, "FailedMount", &message)).await;
                 return Err(e.into());
             }
         };
@@ -3590,29 +3613,31 @@ impl CriContainerRuntime {
         // (start_pod is retried by the reconcile loop, and the runtime reserves
         // the sandbox name, so re-running RunPodSandbox would fail with "name
         // reserved"). A non-ready leftover sandbox is removed and recreated.
-        let ready = self.ready_sandbox_for_pod(pod).await;
+        let ready = boxed(|| self.ready_sandbox_for_pod(pod)).await;
         let creating = ready.is_none();
         if creating {
             // `podContainerChanges.SandboxID != ""`
             // (kuberuntime_manager.go:1440-1441).
-            if self.has_sandbox(pod).await {
-                self.emit_event(
-                    pod,
-                    None,
-                    "SandboxChanged",
-                    kubernetes_rs_common::resources::EventType::Normal,
-                    "Pod sandbox changed, it will be killed and re-created.",
-                )
+            if boxed(|| self.has_sandbox(pod)).await {
+                boxed(|| {
+                    self.emit_event(
+                        pod,
+                        None,
+                        "SandboxChanged",
+                        kubernetes_rs_common::resources::EventType::Normal,
+                        "Pod sandbox changed, it will be killed and re-created.",
+                    )
+                })
                 .await;
             }
             // Drop any stale (not-ready) sandbox for THIS pod first.
-            let _ = self.stop_and_remove_pod_for(pod).await;
+            let _ = boxed(|| self.stop_and_remove_pod_for(pod)).await;
         }
         // `metrics.StartedPodsTotal` (`kuberuntime_manager.go:1532`).
         if creating {
             crate::started_metrics::STARTED_PODS_TOTAL.inc();
         }
-        let (sandbox_cfg, sandbox_id) = match self.create_pod_sandbox(pod, ready).await {
+        let (sandbox_cfg, sandbox_id) = match boxed(|| self.create_pod_sandbox(pod, ready)).await {
             Ok(created) => created,
             Err(e) => {
                 // Any failure of `createPodSandbox`, from the sandbox config to
@@ -3627,8 +3652,7 @@ impl CriContainerRuntime {
                 {
                     crate::started_metrics::STARTED_PODS_ERRORS_TOTAL.inc();
                     let message = format!("Failed to create pod sandbox: {e}");
-                    self.emit_warning(pod, "FailedCreatePodSandBox", &message)
-                        .await;
+                    boxed(|| self.emit_warning(pod, "FailedCreatePodSandBox", &message)).await;
                 }
                 return Err(e);
             }
@@ -3638,17 +3662,17 @@ impl CriContainerRuntime {
 
         // `getImageVolumes` (`kuberuntime_manager.go:1622`): once per sync,
         // after the sandbox exists and before any container starts.
-        let image_volume_pulls = self.get_image_volumes(pod, &sandbox_cfg).await?;
+        let image_volume_pulls = boxed(|| self.get_image_volumes(pod, &sandbox_cfg)).await?;
 
         // Plain init containers run sequentially to completion before app
         // containers. Restartable init containers (sidecars) start here too,
         // but they do not gate app startup and are not waited to completion.
         // `SyncPod` prunes before it starts anything
         // (kuberuntime_manager.go:1505-1508).
-        self.prune_init_containers_before_start(pod).await;
+        boxed(|| self.prune_init_containers_before_start(pod)).await;
         if let Some(init_containers) = spec.init_containers.as_ref() {
-            let initialized = self.app_initialized(pod).await?;
-            let steps = self.init_steps(pod, init_containers).await?;
+            let initialized = boxed(|| self.app_initialized(pod)).await?;
+            let steps = boxed(|| self.init_steps(pod, init_containers)).await?;
             for (container, step) in init_containers.iter().zip(steps) {
                 let id = match step {
                     // Nothing after a sidecar starts before its startup probe
@@ -3669,17 +3693,19 @@ impl CriContainerRuntime {
                     InitStep::Wait(id) => id,
                     InitStep::Start { kill } => {
                         if let Some(id) = kill {
-                            cri.stop_container(&id, 0).await?;
+                            boxed(|| cri.stop_container(&id, 0)).await?;
                         }
-                        self.create_and_start_container(
-                            &mut cri,
-                            pod,
-                            container,
-                            &sandbox_id,
-                            &sandbox_cfg,
-                            &host_paths,
-                            &image_volume_pulls,
-                        )
+                        boxed(|| {
+                            self.create_and_start_container(
+                                &mut cri,
+                                pod,
+                                container,
+                                &sandbox_id,
+                                &sandbox_cfg,
+                                &host_paths,
+                                &image_volume_pulls,
+                            )
+                        })
                         .await?
                     }
                 };
@@ -3689,7 +3715,8 @@ impl CriContainerRuntime {
                     }
                     continue;
                 }
-                let exit_code = self.wait_for_exit(&mut cri, &id, &container.name).await?;
+                let exit_code =
+                    boxed(|| self.wait_for_exit(&mut cri, &id, &container.name)).await?;
                 if exit_code != 0 {
                     return Err(CriRuntimeError::InitContainerFailed {
                         name: container.name.clone(),
@@ -3712,15 +3739,17 @@ impl CriContainerRuntime {
             {
                 continue;
             }
-            self.create_and_start_container(
-                &mut cri,
-                pod,
-                container,
-                &sandbox_id,
-                &sandbox_cfg,
-                &host_paths,
-                &image_volume_pulls,
-            )
+            boxed(|| {
+                self.create_and_start_container(
+                    &mut cri,
+                    pod,
+                    container,
+                    &sandbox_id,
+                    &sandbox_cfg,
+                    &host_paths,
+                    &image_volume_pulls,
+                )
+            })
             .await?;
         }
         Ok(())

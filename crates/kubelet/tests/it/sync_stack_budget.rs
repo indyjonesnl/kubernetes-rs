@@ -8,9 +8,9 @@ use kubernetes_rs_kubelet::kubelet::Kubelet;
 use kubernetes_rs_storage::{Storage, StorageBackend};
 use std::sync::Arc;
 
-/// Below tokio's default worker stack (2 MiB), leaving room for the pod worker
+/// Half of tokio's default worker stack (2 MiB), leaving room for the pod worker
 /// under the sync and for deeper paths than this one.
-const STACK_BUDGET: usize = 1792 * 1024;
+const STACK_BUDGET: usize = 1024 * 1024;
 
 async fn admit_and_sync() {
     let dir = tempfile::tempdir().unwrap();

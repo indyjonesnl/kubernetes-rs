@@ -1,9 +1,12 @@
 use crate::commands::delete::{delete_response_uid, wait_for_deletion_until, CascadeStrategy};
+use crate::commands::get::OutputFormat;
+use crate::commands::patch::{print_object, printer};
 use crate::discovery::ResourceMapping;
 use crate::validation::Validator;
 use anyhow::Result;
 use kubernetes_rs_client::http::ApiClient;
 use serde_json::Value;
+use std::io::Write;
 use std::time::Duration;
 
 /// The `kubectl replace` flags handled here (replace.go:60-110).
@@ -42,6 +45,15 @@ pub struct ReplaceOptions {
     /// empty sends none and validates nothing. A server with the parameter
     /// validates; otherwise [`Validator`] does (`o.Schema`, replace.go:198).
     pub validate: String,
+    /// `-R/--recursive` for directories in `-f`.
+    pub recursive: bool,
+    /// `-k/--kustomize`.
+    pub kustomize: Option<String>,
+    /// `-o/--output`; `None` prints `kind/name replaced`.
+    pub output: Option<String>,
+    pub show_managed_fields: bool,
+    /// `--subresource`: read and replace this subresource of each object.
+    pub subresource: String,
 }
 
 impl ReplaceOptions {
@@ -162,25 +174,58 @@ pub fn validate_options(o: &ReplaceOptions) -> Result<(), String> {
     Ok(())
 }
 
-pub async fn execute(client: &ApiClient, file: &str) -> Result<()> {
-    execute_with(client, file, &ReplaceOptions::default()).await
+/// `FilenameOptions.RequireFilenameOrKustomize` (`Complete`), the `--raw`
+/// checks of `Validate` (replace.go:232-247) and `FilenameOptions.validate`
+/// (cli-runtime/pkg/resource/builder.go).
+pub fn validate_filenames(files: &[String], o: &ReplaceOptions) -> Result<(), String> {
+    if files.is_empty() && o.kustomize.is_none() {
+        return Err("must specify one of -f and -k".into());
+    }
+    if let Some(raw) = o.raw.as_deref().filter(|r| !r.is_empty()) {
+        let [file] = files else {
+            return Err("--raw can only use a single local file or stdin".into());
+        };
+        if o.recursive {
+            return Err("--raw and --recursive are mutually exclusive".into());
+        }
+        if o.output.as_deref().is_some_and(|o| !o.is_empty()) {
+            return Err("--raw and --output are mutually exclusive".into());
+        }
+        return validate_raw(raw, file);
+    }
+    if !files.is_empty() && o.kustomize.is_some() {
+        return Err("only one of -f or -k can be specified".into());
+    }
+    if o.kustomize.is_some() && o.recursive {
+        return Err("the -k flag can't be used with -f or -R".into());
+    }
+    Ok(())
 }
 
 /// `ReplaceOptions.Run` (replace.go:262-300) and `forceReplace` (:303-420).
-pub async fn execute_with(client: &ApiClient, file: &str, opts: &ReplaceOptions) -> Result<()> {
+pub async fn execute_with(
+    client: &ApiClient,
+    files: &[String],
+    opts: &ReplaceOptions,
+) -> Result<()> {
+    validate_filenames(files, opts).map_err(anyhow::Error::msg)?;
     if let Some(raw) = opts.raw.as_deref().filter(|r| !r.is_empty()) {
-        validate_raw(raw, file).map_err(anyhow::Error::msg)?;
-        return raw_put(client, raw, file).await;
+        // `validate_filenames`: exactly one file.
+        return raw_put(client, raw, &files[0]).await;
+    }
+    let mut sources = Vec::new();
+    if let Some(dir) = &opts.kustomize {
+        let yaml = crate::commands::kustomize::build_yaml_preferring_external(dir.as_ref())?;
+        sources.push((dir.clone(), yaml));
     }
     // `FilenameParam` (replace.go:262-270): a directory or pattern names
     // several files.
-    let mut sources = Vec::new();
-    for path in crate::commands::apply::collect_files(&[file.to_string()], false)? {
+    for path in crate::commands::apply::collect_files(files, opts.recursive)? {
         let contents = crate::manifest::read_source(&path)?;
         let source = if path == "-" { "STDIN".into() } else { path };
         sources.push((source, contents));
     }
-    replace_sources(client, &sources, opts, &mut |line| println!("{line}")).await
+    replace_sources(client, &sources, opts, &mut std::io::stdout()).await
 }
 
 /// `execute_with` on already-read manifest text. `out` receives the lines
@@ -193,7 +238,54 @@ pub async fn execute_str(
     out: &mut (dyn FnMut(String) + Send),
 ) -> Result<()> {
     let sources = [(source.to_string(), contents.to_string())];
-    replace_sources(client, &sources, opts, out).await
+    let mut written = Vec::new();
+    let result = replace_sources(client, &sources, opts, &mut written).await;
+    for line in String::from_utf8_lossy(&written).lines() {
+        out(line.to_string());
+    }
+    result
+}
+
+/// `o.PrintObj`: the `PrintFlags("replaced")` printer.
+struct Printer {
+    format: Option<OutputFormat>,
+    show_managed_fields: bool,
+    printed: usize,
+}
+
+impl Printer {
+    fn print(&mut self, out: &mut dyn Write, object: Value, dry_run: &str) -> Result<()> {
+        // `YAMLPrinter` separates the documents it writes.
+        if matches!(self.format, Some(OutputFormat::Yaml)) && self.printed > 0 {
+            writeln!(out, "---")?;
+        }
+        self.printed += 1;
+        print_object(
+            out,
+            self.format.as_ref(),
+            object,
+            "replaced",
+            dry_run,
+            self.show_managed_fields,
+        )
+    }
+
+    /// `info.Refresh(obj, true)`, then `PrintObj(info.Object)`: the server's
+    /// answer, or what was sent when the answer is no object.
+    fn print_answer(
+        &mut self,
+        out: &mut dyn Write,
+        answer: Value,
+        sent: Value,
+        dry_run: &str,
+    ) -> Result<()> {
+        let object = if answer.get("kind").is_some() {
+            answer
+        } else {
+            sent
+        };
+        self.print(out, object, dry_run)
+    }
 }
 
 /// Replace the objects of each `(source, text)`.
@@ -201,13 +293,19 @@ async fn replace_sources(
     client: &ApiClient,
     sources: &[(String, String)],
     opts: &ReplaceOptions,
-    out: &mut (dyn FnMut(String) + Send),
+    out: &mut (dyn Write + Send),
 ) -> Result<()> {
+    let format = printer(opts.output.as_deref())?;
     let mapper = crate::discovery::RestMapper::from_server(client).await?;
+    let mut printer = Printer {
+        format,
+        show_managed_fields: opts.show_managed_fields,
+        printed: 0,
+    };
     if opts.force {
-        force_replace(client, &mapper, sources, opts, out).await
+        force_replace(client, &mapper, sources, opts, &mut printer, out).await
     } else {
-        run_replace(client, &mapper, sources, opts, out).await
+        run_replace(client, &mapper, sources, opts, &mut printer, out).await
     }
 }
 
@@ -252,8 +350,29 @@ impl Info {
     fn path(&self) -> String {
         crate::ops::build_path(&self.mapping, self.namespace.as_deref(), Some(&self.name))
     }
-    fn label(&self) -> String {
-        crate::ops::resource_label(&self.mapping, &self.name)
+    /// `Helper.WithSubresource`: what `info.Get` and the PUT address.
+    fn subresource_path(&self, subresource: &str) -> String {
+        match subresource {
+            "" => self.path(),
+            s => format!("{}/{s}", self.path()),
+        }
+    }
+    /// `DeleteOptions.PrintObj` (delete.go).
+    fn deleted_line(&self, name_only: bool) -> String {
+        let kind = self.mapping.kind.to_lowercase();
+        let kind = match self.mapping.group.as_str() {
+            "" => kind,
+            group => format!("{kind}.{group}"),
+        };
+        if name_only {
+            return format!("{kind}/{}", self.name);
+        }
+        let from = self
+            .namespace
+            .as_ref()
+            .map(|ns| format!(" from {ns} namespace"))
+            .unwrap_or_default();
+        format!("{kind} \"{}\" deleted{from}", self.name)
     }
 }
 
@@ -346,12 +465,19 @@ fn build_info(
     } else {
         None
     };
+    let mut object = object.clone();
+    // `SetNamespace`: the object carries the namespace it is sent to.
+    if let Some(ns) = &namespace {
+        if crate::ops::value_namespace(&object).is_none_or(|n| n.is_empty()) {
+            object["metadata"]["namespace"] = Value::String(ns.clone());
+        }
+    }
     Ok(Info {
         source: source.to_string(),
         mapping,
         namespace,
         name,
-        object: object.clone(),
+        object,
     })
 }
 
@@ -369,7 +495,8 @@ async fn run_replace(
     mapper: &crate::discovery::RestMapper,
     sources: &[(String, String)],
     opts: &ReplaceOptions,
-    out: &mut (dyn FnMut(String) + Send),
+    printer: &mut Printer,
+    out: &mut (dyn Write + Send),
 ) -> Result<()> {
     let mut validator = opts.validator(client);
     // `r.Err()` only holds what failed before visiting: an object that fails to
@@ -378,25 +505,24 @@ async fn run_replace(
     let (objects, mut errs) = read_objects(Some(&mut validator), sources).await;
     let (infos, build_errs) = build_infos(mapper, &objects, opts, Some("replacing"));
     errs.extend(build_errs);
-    let client_dry_run = opts.dry_run == "client";
-    let suffix = match opts.dry_run.as_str() {
-        "client" => " (dry run)",
-        "server" => " (server dry run)",
-        _ => "",
-    };
     for mut info in infos {
         create_or_update_annotation(opts, &mut info.object);
         opts.recorder.record(&mut info.object);
         // `if o.DryRunStrategy == DryRunClient { return o.PrintObj(..) }`
-        if !client_dry_run {
-            let path = format!("{}{}", info.path(), replace_query(opts));
-            // `Helper.Replace(ns, name, true, obj)`: PUT.
-            if let Err(e) = client.put::<_, Value>(&path, &info.object).await {
-                errs.push(with_source("replacing", &info.source, e));
-                continue;
-            }
+        if opts.dry_run == "client" {
+            printer.print(out, info.object, "client")?;
+            continue;
         }
-        out(format!("{} replaced{suffix}", info.label()));
+        let path = format!(
+            "{}{}",
+            info.subresource_path(&opts.subresource),
+            replace_query(opts)
+        );
+        // `Helper.Replace(ns, name, true, obj)`: PUT.
+        match client.put::<_, Value>(&path, &info.object).await {
+            Ok(answer) => printer.print_answer(out, answer, info.object, &opts.dry_run)?,
+            Err(e) => errs.push(with_source("replacing", &info.source, e)),
+        }
     }
     aggregate(errs)
 }
@@ -439,7 +565,8 @@ async fn force_replace(
     mapper: &crate::discovery::RestMapper,
     sources: &[(String, String)],
     opts: &ReplaceOptions,
-    out: &mut (dyn FnMut(String) + Send),
+    printer: &mut Printer,
+    out: &mut (dyn Write + Send),
 ) -> Result<()> {
     let mut validator = opts.validator(client);
     // First builder: no Schema, resources only need an identity.
@@ -458,6 +585,7 @@ async fn force_replace(
     }
     // `uidMap` of `DeleteResult`, for the wait below.
     let mut deleted: Vec<(&Info, Option<String>)> = Vec::new();
+    let name_only = matches!(printer.format, Some(OutputFormat::Name));
     for info in &infos {
         match client
             .delete_with_options_value(&info.path(), &[], Some(&body))
@@ -473,7 +601,7 @@ async fn force_replace(
                 deleted.push((info, None));
             }
             Ok((_, response)) => {
-                out(format!("{} deleted", info.label()));
+                writeln!(out, "{}", info.deleted_line(name_only))?;
                 deleted.push((info, response.as_ref().and_then(delete_response_uid)));
             }
             // `deleteResource` (delete.go): `AddSourceToErr("deleting", ..)`.
@@ -482,7 +610,7 @@ async fn force_replace(
     }
     aggregate(errs)?;
     if infos.is_empty() {
-        out("No resources found".to_string());
+        writeln!(out, "No resources found")?;
     } else if opts.wait {
         // `cmdwait.WaitOptions{ConditionFn: IsDeleted}`; a `--timeout` of 0 is a
         // week.
@@ -521,7 +649,8 @@ async fn force_replace(
     // aggregated, equal messages once.
     let mut poll_errs = Vec::new();
     for info in &infos {
-        match poll_until_gone(client, &info.path(), timeout).await {
+        let path = info.subresource_path(&opts.subresource);
+        match poll_until_gone(client, &path, timeout).await {
             Ok(()) => {}
             Err(PollError::Timeout) => poll_errs.push("context deadline exceeded".to_string()),
             Err(PollError::Other(e)) => poll_errs.push(e.to_string()),
@@ -544,13 +673,9 @@ async fn force_replace(
             replace_query(opts)
         );
         match client.post::<_, Value>(&collection, &info.object).await {
-            Ok(resp) => {
+            Ok(answer) => {
                 count += 1;
-                let name = crate::ops::value_name(&resp).unwrap_or_else(|| info.name.clone());
-                out(format!(
-                    "{} replaced",
-                    crate::ops::resource_label(&info.mapping, &name)
-                ));
+                printer.print_answer(out, answer, info.object, "none")?;
             }
             Err(e) => errs.push(e.to_string()),
         }

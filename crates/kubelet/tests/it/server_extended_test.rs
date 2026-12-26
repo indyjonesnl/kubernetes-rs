@@ -4,16 +4,19 @@
 //! `pods_endpoint_test.rs`; this file focuses on the new endpoints
 //! upstream `[NodeConformance]` specs poll.
 //!
-//! The tests exercise the pure data-assembly helpers (`running_pods_for_node`)
-//! and the axum router via `tower::ServiceExt::oneshot` so they don't
-//! need a live TCP socket.
+//! The tests drive the axum router via `tower::ServiceExt::oneshot` so they
+//! don't need a live TCP socket.
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use http_body_util::BodyExt;
 use kubernetes_rs_common::resources::{Pod, PodSpec, PodStatus};
 use kubernetes_rs_common::types::{ObjectMeta, Phase, TypeMeta};
-use kubernetes_rs_kubelet::server::{read_only_router, running_pods_for_node, ServerState};
+use kubernetes_rs_cri::fake::FakeCri;
+use kubernetes_rs_cri::v1;
+use kubernetes_rs_kubelet::cri_runtime::translate::labels;
+use kubernetes_rs_kubelet::kubelet::Kubelet;
+use kubernetes_rs_kubelet::server::{read_only_router, ServerState};
 use kubernetes_rs_storage::{build_key, Storage, StorageBackend};
 use serde_json::Value;
 use std::sync::Arc;
@@ -63,73 +66,94 @@ fn server_state(storage: Arc<StorageBackend>, node: &str) -> ServerState {
     }
 }
 
+/// `getRunningPods` asks the runtime (`Kubelet.GetRunningPods`,
+/// kubelet_getters.go), not the API: ready sandboxes and running containers
+/// grouped by pod UID, newest sandbox first, as `ToAPIPod` shapes them.
 #[tokio::test]
-async fn running_pods_helper_filters_to_running_phase() {
+#[serial_test::serial]
+async fn running_pods_route_lists_what_the_runtime_runs() {
+    let dir = tempfile::tempdir().unwrap();
+    let sock = dir.path().join("fake-cri.sock");
+    let fake = FakeCri::new();
+    let _server = fake.serve(&sock);
+    std::env::set_var(
+        "CONTAINER_RUNTIME_ENDPOINT",
+        format!("unix://{}", sock.display()),
+    );
+    // Running by its status, but the runtime has nothing of it.
     let storage = Arc::new(StorageBackend::new_memory());
     seed(
         &storage,
-        &pod_on_node("run", "node-1", Some(Phase::Running)),
+        &pod_on_node("stale", "node-1", Some(Phase::Running)),
     )
     .await;
-    seed(
-        &storage,
-        &pod_on_node("pend", "node-1", Some(Phase::Pending)),
+    let kubelet = Kubelet::new(
+        "node-1".into(),
+        storage.clone(),
+        10,
+        dir.path().join("vols").display().to_string(),
+        "10.96.0.10".into(),
+        "cluster.local".into(),
+        "bridge".into(),
+        String::new(),
     )
-    .await;
-    seed(
-        &storage,
-        &pod_on_node("succ", "node-1", Some(Phase::Succeeded)),
-    )
-    .await;
-    seed(&storage, &pod_on_node("nostatus", "node-1", None)).await;
+    .await
+    .unwrap();
 
-    let list = running_pods_for_node(&storage, "node-1")
-        .await
-        .expect("running list");
+    let ready = v1::PodSandboxState::SandboxReady;
+    let sandbox = |name: &str, state: v1::PodSandboxState, created_at: i64| v1::PodSandbox {
+        id: format!("sb-{name}"),
+        metadata: Some(v1::PodSandboxMetadata {
+            name: name.into(),
+            uid: format!("uid-{name}"),
+            namespace: "ns".into(),
+            attempt: 0,
+        }),
+        state: state as i32,
+        created_at,
+        ..Default::default()
+    };
+    fake.add_pod_sandbox(sandbox("old", ready, 1));
+    fake.add_pod_sandbox(sandbox("new", ready, 2));
+    fake.add_pod_sandbox(sandbox("gone", v1::PodSandboxState::SandboxNotready, 3));
+    let container = |pod: &str, name: &str, state: v1::ContainerState| v1::Container {
+        id: format!("{pod}-{name}"),
+        pod_sandbox_id: format!("sb-{pod}"),
+        metadata: Some(v1::ContainerMetadata {
+            name: name.into(),
+            attempt: 0,
+        }),
+        image: Some(v1::ImageSpec {
+            image: format!("img/{name}"),
+            ..Default::default()
+        }),
+        state: state as i32,
+        labels: [
+            (labels::POD_UID, format!("uid-{pod}")),
+            (labels::POD_NAME, pod.to_string()),
+            (labels::POD_NAMESPACE, "ns".to_string()),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v))
+        .collect(),
+        ..Default::default()
+    };
+    fake.add_full_container(container(
+        "old",
+        "app",
+        v1::ContainerState::ContainerRunning,
+    ));
+    fake.add_full_container(container(
+        "old",
+        "done",
+        v1::ContainerState::ContainerExited,
+    ));
 
-    let names: Vec<&str> = list
-        .items
-        .iter()
-        .map(|p| p.metadata.name.as_str())
-        .collect();
-    assert_eq!(names, vec!["run"]);
-}
-
-#[tokio::test]
-async fn running_pods_helper_respects_node_binding() {
-    let storage = Arc::new(StorageBackend::new_memory());
-    seed(
-        &storage,
-        &pod_on_node("mine", "node-1", Some(Phase::Running)),
-    )
-    .await;
-    seed(
-        &storage,
-        &pod_on_node("theirs", "node-2", Some(Phase::Running)),
-    )
-    .await;
-
-    let list = running_pods_for_node(&storage, "node-1")
-        .await
-        .expect("running list");
-    let names: Vec<&str> = list
-        .items
-        .iter()
-        .map(|p| p.metadata.name.as_str())
-        .collect();
-    assert_eq!(names, vec!["mine"]);
-}
-
-#[tokio::test]
-async fn running_pods_route_returns_podlist_typemeta() {
-    let storage = Arc::new(StorageBackend::new_memory());
-    seed(
-        &storage,
-        &pod_on_node("run", "node-1", Some(Phase::Running)),
-    )
-    .await;
-    let app = read_only_router(server_state(storage, "node-1"));
-
+    let app = read_only_router(ServerState {
+        node_name: "node-1".into(),
+        storage,
+        kubelet: Some(Arc::new(kubelet)),
+    });
     let resp = app
         .oneshot(
             Request::builder()
@@ -144,9 +168,31 @@ async fn running_pods_route_returns_podlist_typemeta() {
     let v: Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(v["kind"], "PodList");
     assert_eq!(v["apiVersion"], "v1");
-    let items = v["items"].as_array().expect("items array");
-    assert_eq!(items.len(), 1);
-    assert_eq!(items[0]["metadata"]["name"], "run");
+    let pods: Vec<Pod> = serde_json::from_value(v["items"].clone()).expect("pods");
+    let got: Vec<_> = pods
+        .iter()
+        .map(|p| {
+            let containers: Vec<(&str, &str)> = p
+                .spec
+                .iter()
+                .flat_map(|s| &s.containers)
+                .map(|c| (c.name.as_str(), c.image.as_str()))
+                .collect();
+            (
+                p.metadata.namespace.as_deref().unwrap(),
+                p.metadata.name.as_str(),
+                p.metadata.uid.as_str(),
+                containers,
+            )
+        })
+        .collect();
+    assert_eq!(
+        got,
+        vec![
+            ("ns", "new", "uid-new", vec![]),
+            ("ns", "old", "uid-old", vec![("app", "img/app")]),
+        ]
+    );
 }
 
 #[tokio::test]

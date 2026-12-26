@@ -5,7 +5,7 @@
 //! | Route               | Purpose                                       |
 //! |---------------------|-----------------------------------------------|
 //! | `GET /pods`         | All pods bound to this node                   |
-//! | `GET /runningpods/` | Subset of `/pods` whose phase is `Running`    |
+//! | `GET /runningpods/` | Pods the container runtime runs               |
 //! | `GET /healthz`      | sync-loop liveness — 200 if recent, else 500  |
 //! | `GET /stats/summary`| Minimal cAdvisor-shape node + per-pod summary |
 //!
@@ -24,7 +24,7 @@ use axum::{
     Json, Router,
 };
 use kubernetes_rs_common::resources::Pod;
-use kubernetes_rs_common::types::{List, Phase};
+use kubernetes_rs_common::types::List;
 use kubernetes_rs_common::Result;
 use kubernetes_rs_storage::{build_prefix, Storage, StorageBackend};
 use serde_json::json;
@@ -63,23 +63,6 @@ pub async fn pods_for_node(storage: &StorageBackend, node_name: &str) -> Result<
     Ok(List::new("PodList", "v1", items))
 }
 
-/// Subset of [`pods_for_node`] restricted to pods whose `status.phase`
-/// is `Running`. Backs `GET /runningpods/`.
-pub async fn running_pods_for_node(storage: &StorageBackend, node_name: &str) -> Result<List<Pod>> {
-    let list = pods_for_node(storage, node_name).await?;
-    let items: Vec<Pod> = list
-        .items
-        .into_iter()
-        .filter(|p| {
-            matches!(
-                p.status.as_ref().and_then(|s| s.phase.as_ref()),
-                Some(Phase::Running)
-            )
-        })
-        .collect();
-    Ok(List::new("PodList", "v1", items))
-}
-
 async fn handle_list_pods(State(state): State<ServerState>) -> impl IntoResponse {
     match pods_for_node(&state.storage, &state.node_name).await {
         Ok(list) => Json(list).into_response(),
@@ -87,9 +70,15 @@ async fn handle_list_pods(State(state): State<ServerState>) -> impl IntoResponse
     }
 }
 
+/// `(*Server).getRunningPods` (server.go): what the container runtime runs,
+/// which can differ from the pods the API holds.
 async fn handle_list_running_pods(State(state): State<ServerState>) -> impl IntoResponse {
-    match running_pods_for_node(&state.storage, &state.node_name).await {
-        Ok(list) => Json(list).into_response(),
+    let pods = match &state.kubelet {
+        Some(kubelet) => kubelet.runtime.get_running_pods().await,
+        None => return (StatusCode::INTERNAL_SERVER_ERROR, "no container runtime").into_response(),
+    };
+    match pods {
+        Ok(items) => Json(List::new("PodList", "v1", items)).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     }
 }

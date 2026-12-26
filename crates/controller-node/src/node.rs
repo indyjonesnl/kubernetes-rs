@@ -389,13 +389,10 @@ impl<S: Storage + 'static> NodeController<S> {
             let name = key.strip_prefix("nodes/").unwrap_or(&key);
             let storage_key = build_key("nodes", None, name);
             match self.storage.get::<Node>(&storage_key).await {
-                Ok(resource) => match self.process_node(&resource).await {
-                    Ok(()) => queue.forget(&key).await,
-                    Err(e) => {
-                        error!("Failed to reconcile {}: {}", key, e);
-                        queue.requeue_rate_limited(key.clone()).await;
-                    }
-                },
+                Ok(resource) => {
+                    self.process_node(&resource).await;
+                    queue.forget(&key).await;
+                }
                 // Resource was deleted: nothing to reconcile.
                 Err(kubernetes_rs_common::Error::NotFound(_)) => queue.forget(&key).await,
                 // Upstream reads a lister, which fails with NotFound only.
@@ -595,9 +592,7 @@ impl<S: Storage + 'static> NodeController<S> {
 
         let nodes: Vec<Node> = self.storage.list("/registry/nodes/").await?;
         for node in nodes {
-            if let Err(e) = self.process_node(&node).await {
-                error!("Failed to reconcile node {}: {}", &node.metadata.name, e);
-            }
+            self.process_node(&node).await;
         }
 
         self.do_no_execute_tainting_pass().await;
@@ -1353,12 +1348,15 @@ impl<S: Storage + 'static> NodeController<S> {
     /// node_lifecycle_controller.go:516-540): NoSchedule taints, then the
     /// beta OS/arch labels. Not subject to the startup grace period, which
     /// only the nodeHealthMap has (`tryUpdateNodeHealth`, :849).
-    pub async fn process_node(&self, node: &Node) -> Result<()> {
+    /// A failure of either step is only logged, not requeued (:525-535).
+    pub async fn process_node(&self, node: &Node) {
         let node_name = &node.metadata.name;
         if let Err(e) = self.do_no_schedule_tainting_pass(node).await {
             error!("Failed to taint NoSchedule on node {}: {}", node_name, e);
         }
-        self.reconcile_node_labels(node_name).await
+        if let Err(e) = self.reconcile_node_labels(node_name).await {
+            error!("Failed to reconcile labels for node {}: {}", node_name, e);
+        }
     }
 
     /// `reconcileNodeLabels` with `labelReconcileInfo` (:141-166): the beta

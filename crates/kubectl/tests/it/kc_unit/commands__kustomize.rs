@@ -509,7 +509,7 @@ mod output {
         }
         // The keys of the object itself are read as text.
         let d = root("resources: [r.yaml]\n", &format!("{cm}7: seven\n"));
-        assert!(build_yaml(d.path()).unwrap().starts_with("'7': seven\n"));
+        assert!(build_yaml(d.path()).unwrap().starts_with("\"7\": seven\n"));
         // `keyList.Less` has cycles; they must not upset the sort.
         let keys: String = (0..300)
             .map(|i| format!("  a{i}: x\n  a{i}b{}: x\n", i % 9))
@@ -641,7 +641,10 @@ mod output {
         let d = root("resources: [r.yaml]\n", cm);
         let out = build_yaml(d.path()).unwrap();
         assert!(!out.contains("<<"), "{out}");
-        assert!(out.contains("\nz:\n  k: v\n  p: '9'\n  q: '0'\n"), "{out}");
+        assert!(
+            out.contains("\nz:\n  k: v\n  p: \"9\"\n  q: \"0\"\n"),
+            "{out}"
+        );
     }
 
     /// `RNode.SetAnnotations` (kyaml/yaml/rnode.go) writes every value as a
@@ -691,12 +694,12 @@ mod output {
         let d = root("resources: [r.yaml]\n", cm);
         let out = build_yaml(d.path()).unwrap();
         for text in [
-            "    b: 'TRUE'\n",
-            "    i: '0x1A'\n",
-            "    bad: ''\n",
-            "    feature: 'TRUE'\n",
-            "    revision: '0x1A'\n",
-            "    own: '1.50'\n",
+            "    b: \"TRUE\"\n",
+            "    i: \"0x1A\"\n",
+            "    bad: \"\"\n",
+            "    feature: \"TRUE\"\n",
+            "    revision: \"0x1A\"\n",
+            "    own: \"1.50\"\n",
         ] {
             assert!(out.contains(text), "{text:?} in {out}");
         }

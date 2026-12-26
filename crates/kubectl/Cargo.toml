@@ -27,6 +27,8 @@ tokio = { workspace = true, features = ["full", "io-util", "io-std"] }
 serde.workspace = true
 serde_json.workspace = true
 serde_yaml.workspace = true
+# libyaml's emitter, with the scalar styles of go-yaml (kustomize output).
+unsafe-libyaml = "0.2"
 anyhow.workspace = true
 # `string`: plugin commands are added at run time under their file names.
 clap = { workspace = true, features = ["string"] }

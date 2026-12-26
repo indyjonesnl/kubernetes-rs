@@ -578,7 +578,7 @@ mod tests {
     fn test_build_quota_empty_hard() {
         let result = build_quota("empty-quota", "default", None).unwrap();
         assert_eq!(result["kind"], "ResourceQuota");
-        assert!(result["spec"]["hard"].as_object().unwrap().is_empty());
+        assert_eq!(result["spec"].get("hard"), None);
     }
 
     #[test]

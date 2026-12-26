@@ -1337,16 +1337,13 @@ pub fn build_priority_class(
     pc
 }
 
+/// `createQuota` (create_quota.go): `--hard` through `populateResourceListV1`;
+/// an empty one leaves `spec.hard` unset.
 pub fn build_quota(name: &str, namespace: &str, hard: Option<&str>) -> Result<Value> {
-    let mut hard_map = serde_json::Map::new();
-    if let Some(h) = hard {
-        for pair in h.split(',') {
-            let parts: Vec<&str> = pair.splitn(2, '=').collect();
-            if parts.len() != 2 {
-                anyhow::bail!("--hard must be in format resource=value, got: {}", pair);
-            }
-            hard_map.insert(parts[0].trim().to_string(), json!(parts[1].trim()));
-        }
+    let hard = super::set::parse_resource_spec(hard)?;
+    let mut spec = json!({});
+    if !hard.is_empty() {
+        spec["hard"] = json!(hard);
     }
 
     Ok(json!({
@@ -1356,9 +1353,7 @@ pub fn build_quota(name: &str, namespace: &str, hard: Option<&str>) -> Result<Va
             "name": name,
             "namespace": namespace,
         },
-        "spec": {
-            "hard": hard_map,
-        }
+        "spec": spec,
     }))
 }
 

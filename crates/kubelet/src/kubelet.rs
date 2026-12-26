@@ -8611,6 +8611,10 @@ impl Kubelet {
     /// (`HasDedicatedImageFs`); otherwise `imagefs.*` reads the nodefs numbers.
     async fn observe_node_stats(&self) -> crate::eviction::NodeStats {
         let mut stats = get_node_stats(&self.eviction_root_dir);
+        stats.memory = crate::node_stats::memory_available_observation(
+            std::path::Path::new(crate::node_stats::CGROUP_ROOT),
+            std::path::Path::new("/proc"),
+        );
         // `makeSignalObservations` (helpers.go:859-868).
         stats.allocatable_memory = self.pods_memory_stats().and_then(|m| {
             let available = m.available_bytes?;

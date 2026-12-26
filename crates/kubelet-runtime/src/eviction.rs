@@ -1448,16 +1448,12 @@ fn candidate_paths(root_dir: &Path) -> Vec<PathBuf> {
 
 /// Get node resource statistics.
 ///
-/// Queries memory via sysinfo and disk via `statvfs` on the kubelet root dir
+/// Queries disk via `statvfs` on the kubelet root dir
 /// (upstream-parity behavior). PID stats are the node rlimit (`pidlimit`).
 pub fn get_node_stats(root_dir: &Path) -> NodeStats {
-    use sysinfo::System;
-
-    let mut sys = System::new_all();
-    sys.refresh_all();
-
     NodeStats {
-        memory: memory_observation(sys.available_memory(), sys.total_memory()),
+        // The root cgroup's, which the kubelet fills in.
+        memory: None,
         nodefs: nodefs_observation(statvfs_for_root_dir(root_dir)),
         pid: pid_observation(&crate::pidlimit::stats(Path::new("/proc"))),
         imagefs: None,
@@ -1473,12 +1469,6 @@ pub fn imagefs_observation(fs: &crate::image_gc::FsStats) -> FsUsage {
         fs.inodes_free,
         fs.inodes,
     )
-}
-
-/// The `memory.available` observation: none when the memory could not be
-/// read, which `sysinfo` reports as a total of zero.
-pub fn memory_observation(available: u64, total: u64) -> Option<(u64, u64)> {
-    (total > 0).then_some((available, total))
 }
 
 /// The `nodefs.*` observations from [`statvfs_for_root_dir`].

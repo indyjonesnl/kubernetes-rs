@@ -188,17 +188,17 @@ pub struct KubeletConfiguration {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        with = "kubernetes_rs_common::go_duration::option_serde"
+        with = "kubernetes_rs_common::go_duration::signed_option_serde"
     )]
-    pub sync_frequency: Option<std::time::Duration>,
+    pub sync_frequency: Option<i64>,
 
     /// `fileCheckFrequency` (`metav1.Duration`, Go duration string).
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        with = "kubernetes_rs_common::go_duration::option_serde"
+        with = "kubernetes_rs_common::go_duration::signed_option_serde"
     )]
-    pub file_check_frequency: Option<std::time::Duration>,
+    pub file_check_frequency: Option<i64>,
 
     /// `staticPodURL`: manifest URL polled for static pods
     /// (`kubeCfg.StaticPodURL`, pkg/kubelet/kubelet.go:388).
@@ -222,33 +222,33 @@ pub struct KubeletConfiguration {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        with = "kubernetes_rs_common::go_duration::option_serde"
+        with = "kubernetes_rs_common::go_duration::signed_option_serde"
     )]
-    pub http_check_frequency: Option<std::time::Duration>,
+    pub http_check_frequency: Option<i64>,
 
     /// `streamingConnectionIdleTimeout` (`metav1.Duration`, Go duration string).
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        with = "kubernetes_rs_common::go_duration::option_serde"
+        with = "kubernetes_rs_common::go_duration::signed_option_serde"
     )]
-    pub streaming_connection_idle_timeout: Option<std::time::Duration>,
+    pub streaming_connection_idle_timeout: Option<i64>,
 
     /// `nodeStatusUpdateFrequency` (`metav1.Duration`, Go duration string).
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        with = "kubernetes_rs_common::go_duration::option_serde"
+        with = "kubernetes_rs_common::go_duration::signed_option_serde"
     )]
-    pub node_status_update_frequency: Option<std::time::Duration>,
+    pub node_status_update_frequency: Option<i64>,
 
     /// `nodeStatusReportFrequency` (`metav1.Duration`, Go duration string).
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        with = "kubernetes_rs_common::go_duration::option_serde"
+        with = "kubernetes_rs_common::go_duration::signed_option_serde"
     )]
-    pub node_status_report_frequency: Option<std::time::Duration>,
+    pub node_status_report_frequency: Option<i64>,
 
     /// `nodeLeaseDurationSeconds`: how long the node Lease holds (40s).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -262,10 +262,10 @@ pub struct KubeletConfiguration {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        with = "kubernetes_rs_common::go_duration::option_serde"
+        with = "kubernetes_rs_common::go_duration::signed_option_serde"
     )]
     #[serde(rename = "imageMinimumGCAge")]
-    pub image_minimum_gc_age: Option<std::time::Duration>,
+    pub image_minimum_gc_age: Option<i64>,
 
     /// `imageMaximumGCAge` (`metav1.Duration`, signed nanoseconds): an unused
     /// image older than this is garbage collected regardless of disk usage;
@@ -300,33 +300,33 @@ pub struct KubeletConfiguration {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        with = "kubernetes_rs_common::go_duration::option_serde"
+        with = "kubernetes_rs_common::go_duration::signed_option_serde"
     )]
-    pub volume_stats_agg_period: Option<std::time::Duration>,
+    pub volume_stats_agg_period: Option<i64>,
 
     /// `cpuManagerReconcilePeriod` (`metav1.Duration`, Go duration string).
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        with = "kubernetes_rs_common::go_duration::option_serde"
+        with = "kubernetes_rs_common::go_duration::signed_option_serde"
     )]
-    pub cpu_manager_reconcile_period: Option<std::time::Duration>,
+    pub cpu_manager_reconcile_period: Option<i64>,
 
     /// `runtimeRequestTimeout` (`metav1.Duration`, Go duration string).
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        with = "kubernetes_rs_common::go_duration::option_serde"
+        with = "kubernetes_rs_common::go_duration::signed_option_serde"
     )]
-    pub runtime_request_timeout: Option<std::time::Duration>,
+    pub runtime_request_timeout: Option<i64>,
 
     /// `evictionPressureTransitionPeriod` (`metav1.Duration`, Go duration string).
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        with = "kubernetes_rs_common::go_duration::option_serde"
+        with = "kubernetes_rs_common::go_duration::signed_option_serde"
     )]
-    pub eviction_pressure_transition_period: Option<std::time::Duration>,
+    pub eviction_pressure_transition_period: Option<i64>,
 
     /// `evictionMaxPodGracePeriod` (int32 seconds): maximum grace period used
     /// when terminating pods for a soft eviction threshold. Not defaulted
@@ -388,9 +388,9 @@ pub struct KubeletConfiguration {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        with = "kubernetes_rs_common::go_duration::option_serde"
+        with = "kubernetes_rs_common::go_duration::signed_option_serde"
     )]
-    pub container_log_monitor_interval: Option<std::time::Duration>,
+    pub container_log_monitor_interval: Option<i64>,
 
     /// `containerLogMaxSize` (quantity string; default "10Mi", negative
     /// disables rotation).
@@ -440,10 +440,10 @@ pub struct KubeletConfiguration {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        with = "kubernetes_rs_common::go_duration::option_serde"
+        with = "kubernetes_rs_common::go_duration::signed_option_serde"
     )]
     #[serde(rename = "cpuCFSQuotaPeriod")]
-    pub cpu_cfs_quota_period: Option<std::time::Duration>,
+    pub cpu_cfs_quota_period: Option<i64>,
 
     /// `authentication` (`KubeletAuthentication`, `pkg/kubelet/apis/config/types.go`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1184,7 +1184,6 @@ impl KubeletConfiguration {
     }
 }
 
-/// A zero `metav1.Duration` means "unset" and takes the upstream default.
 /// `EventRecordQPS` default (v1beta1/defaults.go:116-118).
 pub const DEFAULT_EVENT_RECORD_QPS: i32 = 50;
 /// `EventBurst` default (v1beta1/defaults.go:119-121).
@@ -1301,14 +1300,29 @@ fn clean_path(path: &Path) -> PathBuf {
     cleaned
 }
 
+const NANOS_PER_SECOND: i64 = 1_000_000_000;
+
+/// Whole seconds as `metav1.Duration` nanoseconds, saturating.
+pub fn seconds_to_nanos(seconds: u64) -> i64 {
+    i64::try_from(seconds)
+        .unwrap_or(i64::MAX)
+        .saturating_mul(NANOS_PER_SECOND)
+}
+
 /// Signed `metav1.Duration` nanoseconds as a `Duration`, negative as zero.
 fn non_negative(nanos: Option<i64>) -> Option<std::time::Duration> {
     nanos.map(|ns| std::time::Duration::from_nanos(u64::try_from(ns).unwrap_or(0)))
 }
 
-fn nonzero_or(v: Option<std::time::Duration>, default_secs: u64) -> std::time::Duration {
-    v.filter(|d| !d.is_zero())
-        .unwrap_or(std::time::Duration::from_secs(default_secs))
+/// A `metav1.Duration` with its default: only zero or unset is replaced. A
+/// negative value, which upstream keeps, is already past for a deadline or TTL
+/// and always due for a timer. That is 1ns here, never zero, which the
+/// consumers take for unset.
+fn nonzero_or(nanos: Option<i64>, default_secs: u64) -> std::time::Duration {
+    match nanos.filter(|ns| *ns != 0) {
+        Some(ns) => std::time::Duration::from_nanos(u64::try_from(ns).unwrap_or(1)),
+        None => std::time::Duration::from_secs(default_secs),
+    }
 }
 
 /// `KubeletAuthentication` (types.go:579-586).
@@ -1356,10 +1370,10 @@ pub struct KubeletWebhookAuthentication {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        with = "kubernetes_rs_common::go_duration::option_serde"
+        with = "kubernetes_rs_common::go_duration::signed_option_serde"
     )]
     #[serde(rename = "cacheTTL")]
-    pub cache_ttl: Option<std::time::Duration>,
+    pub cache_ttl: Option<i64>,
 }
 
 /// `KubeletAuthorization` (types.go:559-566): `mode` defaults to `Webhook`
@@ -1381,17 +1395,17 @@ pub struct KubeletWebhookAuthorization {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        with = "kubernetes_rs_common::go_duration::option_serde"
+        with = "kubernetes_rs_common::go_duration::signed_option_serde"
     )]
     #[serde(rename = "cacheAuthorizedTTL")]
-    pub cache_authorized_ttl: Option<std::time::Duration>,
+    pub cache_authorized_ttl: Option<i64>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        with = "kubernetes_rs_common::go_duration::option_serde"
+        with = "kubernetes_rs_common::go_duration::signed_option_serde"
     )]
     #[serde(rename = "cacheUnauthorizedTTL")]
-    pub cache_unauthorized_ttl: Option<std::time::Duration>,
+    pub cache_unauthorized_ttl: Option<i64>,
 }
 
 /// `CrashLoopBackOffConfig` (types.go:815-823).
@@ -1403,9 +1417,9 @@ pub struct CrashLoopBackOffConfig {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        with = "kubernetes_rs_common::go_duration::option_serde"
+        with = "kubernetes_rs_common::go_duration::signed_option_serde"
     )]
-    pub max_container_restart_period: Option<std::time::Duration>,
+    pub max_container_restart_period: Option<i64>,
 }
 
 /// `DefaultEvictionHard` (pkg/kubelet/eviction/defaults_linux.go).
@@ -1680,6 +1694,13 @@ impl KubeletConfiguration {
         nonzero_or(self.image_minimum_gc_age, 120)
     }
 
+    /// `imageMinimumGCAge` as upstream's defaulting leaves it, sign included.
+    pub fn image_minimum_gc_age_ns(&self) -> i64 {
+        self.image_minimum_gc_age
+            .filter(|ns| *ns != 0)
+            .unwrap_or(120 * NANOS_PER_SECOND)
+    }
+
     /// `imageMaximumGCAge` (default 0 = disabled; `v1beta1/defaults.go` leaves it unset).
     pub fn effective_image_maximum_gc_age(&self) -> std::time::Duration {
         non_negative(self.image_maximum_gc_age).unwrap_or_default()
@@ -1705,9 +1726,11 @@ impl KubeletConfiguration {
         self.image_gc_low_threshold_percent.unwrap_or(80)
     }
 
-    /// `volumeStatsAggPeriod` with the upstream default applied (60s).
+    /// `volumeStatsAggPeriod` with the upstream default applied (60s). A
+    /// negative period is zero, which disables collection.
     pub fn effective_volume_stats_agg_period(&self) -> std::time::Duration {
-        nonzero_or(self.volume_stats_agg_period, 60)
+        non_negative(self.volume_stats_agg_period.filter(|ns| *ns != 0))
+            .unwrap_or(std::time::Duration::from_secs(60))
     }
 
     /// `cpuManagerReconcilePeriod` with the upstream default applied (10s).
@@ -1753,10 +1776,14 @@ impl KubeletConfiguration {
 
     /// `containerLogMonitorInterval` with the upstream default applied (10s).
     pub fn effective_container_log_monitor_interval(&self) -> std::time::Duration {
-        // defaults.go:266-268: only a nil pointer defaults; an explicit 0s is kept
-        // (and rejected by validation).
+        non_negative(Some(self.container_log_monitor_interval_ns())).unwrap_or_default()
+    }
+
+    /// `containerLogMonitorInterval` with its sign. Only a nil pointer is
+    /// defaulted (defaults.go:266-268); an explicit `0s` is kept.
+    pub fn container_log_monitor_interval_ns(&self) -> i64 {
         self.container_log_monitor_interval
-            .unwrap_or(std::time::Duration::from_secs(10))
+            .unwrap_or(10 * NANOS_PER_SECOND)
     }
 
     /// The container log manager inputs with the v1beta1 defaults applied
@@ -1781,13 +1808,12 @@ impl KubeletConfiguration {
     /// the (explicit) `nodeStatusUpdateFrequency` for backward compatibility
     /// (`defaults.go`, `NodeStatusReportFrequency` block).
     pub fn effective_node_status_report_frequency(&self) -> std::time::Duration {
-        match self.node_status_report_frequency.filter(|d| !d.is_zero()) {
-            Some(d) => d,
-            None => match self.node_status_update_frequency.filter(|d| !d.is_zero()) {
-                Some(u) => u,
-                None => std::time::Duration::from_secs(300),
-            },
-        }
+        let set = |ns: Option<i64>| ns.filter(|ns| *ns != 0);
+        nonzero_or(
+            set(self.node_status_report_frequency)
+                .or_else(|| set(self.node_status_update_frequency)),
+            300,
+        )
     }
 
     /// `authentication.webhook.cacheTTL`, default 2m (defaults.go:98-100).
@@ -1824,10 +1850,16 @@ impl KubeletConfiguration {
     /// `MaxContainerBackOff` (defaults.go:311-314). Unlike the other durations an
     /// explicit zero is kept (and rejected by `validate`).
     pub fn effective_max_container_restart_period(&self) -> std::time::Duration {
+        non_negative(Some(self.max_container_restart_period_ns())).unwrap_or_default()
+    }
+
+    /// `crashLoopBackOff.maxContainerRestartPeriod` with its sign, a nil
+    /// pointer defaulted.
+    pub fn max_container_restart_period_ns(&self) -> i64 {
         self.crash_loop_backoff
             .as_ref()
             .and_then(|c| c.max_container_restart_period)
-            .unwrap_or(MAX_CONTAINER_BACKOFF)
+            .unwrap_or_else(|| i64::try_from(MAX_CONTAINER_BACKOFF.as_nanos()).unwrap_or(i64::MAX))
     }
 
     /// Gate-aware defaulting of `crashLoopBackOff.maxContainerRestartPeriod`
@@ -1848,10 +1880,11 @@ impl KubeletConfiguration {
 
     /// The defaulted value fed to `newCrashLoopBackOff` (kubelet.go:353-356).
     pub fn effective_max_container_restart_period_gated(&self) -> Option<std::time::Duration> {
-        let configured = self
-            .crash_loop_backoff
-            .as_ref()
-            .and_then(|c| c.max_container_restart_period);
+        let configured = non_negative(
+            self.crash_loop_backoff
+                .as_ref()
+                .and_then(|c| c.max_container_restart_period),
+        );
         // SetDefaults_KubeletConfiguration resolves the gate on a copy with this
         // config's featureGates applied (defaults.go:69-72, 311-315). A bad
         // featureGates map panics upstream; `validate` rejects it here first.
@@ -1904,8 +1937,7 @@ impl KubeletConfiguration {
 
     /// `cpuCFSQuotaPeriod` with the upstream default applied (100ms).
     pub fn effective_cpu_cfs_quota_period(&self) -> std::time::Duration {
-        self.cpu_cfs_quota_period
-            .filter(|d| !d.is_zero())
+        non_negative(self.cpu_cfs_quota_period.filter(|ns| *ns != 0))
             .unwrap_or(std::time::Duration::from_millis(100))
     }
 
@@ -1928,7 +1960,7 @@ impl KubeletConfiguration {
     /// `syncFrequency` in whole seconds, rounded up; `None` when unset or zero
     /// (zero is defaulted upstream, so it must not override the CLI/default).
     pub fn sync_frequency_secs(&self) -> Option<u64> {
-        self.sync_frequency
+        non_negative(self.sync_frequency)
             .filter(|d| !d.is_zero())
             .map(|d| d.as_secs() + u64::from(d.subsec_nanos() > 0))
     }
@@ -2064,7 +2096,6 @@ impl KubeletConfiguration {
         gates: &kubernetes_rs_common::feature_gates::LocalGates,
     ) -> Vec<String> {
         use kubernetes_rs_common::feature_gates::Feature;
-        const SECOND: i64 = 1_000_000_000;
         let format = |ns| {
             format!(
                 "{{{}}}",
@@ -2087,7 +2118,7 @@ impl KubeletConfiguration {
                 ("shutdownGracePeriod", period),
                 ("shutdownGracePeriodCriticalPods", critical),
             ] {
-                if value < 0 || (value > 0 && value < SECOND) {
+                if value < 0 || (value > 0 && value < NANOS_PER_SECOND) {
                     errs.push(format!(
                         "invalid configuration: {field} {} must be either zero or otherwise >= 1 sec",
                         format(value)
@@ -2148,24 +2179,17 @@ impl KubeletConfiguration {
             }
         }
         // validation.go:81-86.
-        let period = self
-            .cpu_cfs_quota_period
-            .unwrap_or(std::time::Duration::from_millis(100));
-        let printed = || {
-            kubernetes_rs_common::go_duration::format_go_duration(
-                i64::try_from(period.as_nanos()).unwrap_or(i64::MAX),
-            )
-        };
+        const DEFAULT_CFS_PERIOD_NS: i64 = 100_000_000;
+        let period = self.cpu_cfs_quota_period.unwrap_or(DEFAULT_CFS_PERIOD_NS);
+        let printed = || kubernetes_rs_common::go_duration::format_go_duration(period);
         if !local_gates.enabled_by_name("CustomCPUCFSQuotaPeriod") {
-            if period != std::time::Duration::from_millis(100) {
+            if period != DEFAULT_CFS_PERIOD_NS {
                 errs.push(format!(
                     "invalid configuration: cpuCFSQuotaPeriod (--cpu-cfs-quota-period) {{{}}} requires feature gate CustomCPUCFSQuotaPeriod",
                     printed()
                 ));
             }
-        } else if !(std::time::Duration::from_millis(1)..=std::time::Duration::from_secs(1))
-            .contains(&period)
-        {
+        } else if !(1_000_000..=NANOS_PER_SECOND).contains(&period) {
             errs.push(format!(
                 "invalid configuration: cpuCFSQuotaPeriod (--cpu-cfs-quota-period) {{{}}} must be between 1ms and 1sec, inclusive",
                 printed()
@@ -2262,14 +2286,12 @@ impl KubeletConfiguration {
                 kubernetes_rs_common::go_duration::format_go_duration(max_age_ns)
             ));
         }
-        let max_age = self.effective_image_maximum_gc_age();
-        if !max_age.is_zero() && max_age <= self.effective_image_minimum_gc_age() {
+        let min_age_ns = self.image_minimum_gc_age_ns();
+        if max_age_ns > 0 && max_age_ns <= min_age_ns {
             errs.push(format!(
                 "invalid configuration: imageMaximumGCAge {} must be greater than imageMinimumGCAge {}",
-                kubernetes_rs_common::go_duration::format_go_duration(max_age.as_nanos() as i64),
-                kubernetes_rs_common::go_duration::format_go_duration(
-                    self.effective_image_minimum_gc_age().as_nanos() as i64
-                )
+                kubernetes_rs_common::go_duration::format_go_duration(max_age_ns),
+                kubernetes_rs_common::go_duration::format_go_duration(min_age_ns)
             ));
         }
 
@@ -2303,12 +2325,13 @@ impl KubeletConfiguration {
         if local_gates
             .enabled(kubernetes_rs_common::feature_gates::Feature::KubeletCrashLoopBackOffMax)
         {
-            if let Some(d) = period {
-                let ms = d.as_millis();
+            if let Some(ns) = period {
+                // `Duration.Milliseconds` truncates toward zero.
+                let ms = ns / 1_000_000;
                 if !(1000..=300_000).contains(&ms) {
                     errs.push(format!(
                         "invalid configuration: CrashLoopBackOff.MaxContainerRestartPeriod (got: {} seconds) must be set between 1s and 300s",
-                        d.as_secs_f64()
+                        ns as f64 / NANOS_PER_SECOND as f64
                     ));
                 }
             }
@@ -2473,10 +2496,7 @@ impl KubeletConfiguration {
                     .to_string(),
             );
         }
-        if self
-            .container_log_monitor_interval
-            .is_some_and(|d| d.as_secs_f64() < 3.0)
-        {
+        if self.container_log_monitor_interval_ns() < 3 * NANOS_PER_SECOND {
             errs.push("invalid configuration: containerLogMonitorInterval must be a positive time duration greater than or equal to 3s".to_string());
         }
         if log.max_files <= 1 {

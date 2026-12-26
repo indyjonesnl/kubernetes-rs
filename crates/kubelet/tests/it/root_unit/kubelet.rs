@@ -308,10 +308,7 @@ mod tests {
         let z = mk()
             .await
             .with_volume_stats_agg_period(Some(Duration::ZERO));
-        assert_eq!(
-            z.new_resource_analyzer().calc_period(),
-            Duration::from_secs(60)
-        );
+        assert_eq!(z.new_resource_analyzer().calc_period(), Duration::ZERO);
         let k = mk()
             .await
             .with_volume_stats_agg_period(Some(Duration::from_secs(7)));
@@ -492,6 +489,14 @@ mod tests {
             .await
             .with_runtime_request_timeout(Some(Duration::ZERO));
         assert_eq!(z.runtime_request_timeout(), Duration::from_secs(120));
+        // A negative `runtimeRequestTimeout` reaches the CRI client as a
+        // deadline already past, not as the default.
+        let config: kubernetes_rs_kubelet::config::KubeletConfiguration =
+            serde_yaml::from_str("runtimeRequestTimeout: -2m\n").unwrap();
+        let past = mk()
+            .await
+            .with_runtime_request_timeout(Some(config.effective_runtime_request_timeout()));
+        assert_eq!(past.runtime_request_timeout(), Duration::from_nanos(1));
     }
 
     /// `newCrashLoopBackOff` gate matrix (pkg/kubelet/kubelet.go:345-361).

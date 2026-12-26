@@ -1,0 +1,20 @@
+apiVersion: kubelet.config.k8s.io/v1beta1
+kind: KubeletConfiguration
+syncFrequency: -1m
+fileCheckFrequency: -20s
+httpCheckFrequency: -20s
+streamingConnectionIdleTimeout: -4h
+nodeStatusUpdateFrequency: -10s
+nodeStatusReportFrequency: -5m
+imageMinimumGCAge: -2m
+volumeStatsAggPeriod: -1m
+cpuManagerReconcilePeriod: -10s
+runtimeRequestTimeout: -2m
+evictionPressureTransitionPeriod: -5m
+authentication:
+  webhook:
+    cacheTTL: -2m
+authorization:
+  webhook:
+    cacheAuthorizedTTL: -5m
+    cacheUnauthorizedTTL: -30s

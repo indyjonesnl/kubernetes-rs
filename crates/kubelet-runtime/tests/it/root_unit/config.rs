@@ -25,10 +25,7 @@ mod tests {
         let mut file = NamedTempFile::new().unwrap();
         file.write_all(yaml.as_bytes()).unwrap();
         let loaded = KubeletConfiguration::from_file(file.path()).unwrap();
-        assert_eq!(
-            loaded.sync_frequency,
-            Some(std::time::Duration::from_secs(90))
-        );
+        assert_eq!(loaded.sync_frequency, Some(90_000_000_000));
     }
 
     #[test]
@@ -274,7 +271,7 @@ mod tests {
         // metav1.Duration.UnmarshalJSON only accepts strings.
         assert!(serde_yaml::from_str::<KubeletConfiguration>("syncFrequency: 15\n").is_err());
         let cfg = KubeletConfiguration {
-            sync_frequency: Some(std::time::Duration::from_secs(90)),
+            sync_frequency: Some(90_000_000_000),
             ..Default::default()
         };
         assert!(serde_yaml::to_string(&cfg)
@@ -309,11 +306,11 @@ mod tests {
         config.kind = "KubeletConfiguration".to_string();
 
         // Invalid sync frequency
-        config.sync_frequency = Some(std::time::Duration::ZERO);
+        config.sync_frequency = Some(0);
         assert!(config.validate().is_ok());
 
         // Reset
-        config.sync_frequency = Some(std::time::Duration::from_secs(10));
+        config.sync_frequency = Some(10_000_000_000);
 
         // Invalid log level
         config.log_level = Some("invalid".to_string());
@@ -334,7 +331,7 @@ mod tests {
             volume_plugin_dir: Some(
                 "/usr/libexec/kubernetes/kubelet-plugins/volume/exec".to_string(),
             ),
-            sync_frequency: Some(std::time::Duration::from_secs(15)),
+            sync_frequency: Some(15_000_000_000),
             port: Some(10250),
             log_level: Some("info".to_string()),
             cluster_service_cidr: Some("10.96.0.0/12".to_string()),
@@ -380,7 +377,7 @@ mod tests {
             Some(KubeletConfiguration {
                 root_dir: Some(config_root.to_str().unwrap().to_string()),
                 volume_dir: Some(config_volumes.to_str().unwrap().to_string()),
-                sync_frequency: Some(std::time::Duration::from_secs(30)),
+                sync_frequency: Some(30_000_000_000),
                 ..Default::default()
             }),
             "test-node".to_string(),
@@ -986,4 +983,38 @@ mod node_lease_duration {
             &"invalid configuration: nodeLeaseDurationSeconds must be greater than 0".to_string()
         ));
     }
+}
+
+/// A negative `metav1.Duration` is kept by defaulting (only zero is replaced,
+/// v1beta1/defaults.go): 1ns to a consumer, so never its default.
+#[test]
+fn negative_durations_are_not_defaulted_at_runtime() {
+    use kubernetes_rs_kubelet_runtime::config::KubeletConfiguration;
+
+    let config: KubeletConfiguration = serde_yaml::from_str(
+        "imageMinimumGCAge: -2m\n\
+         runtimeRequestTimeout: -2m\n\
+         fileCheckFrequency: -20s\n\
+         nodeStatusUpdateFrequency: -10s\n\
+         volumeStatsAggPeriod: -1m\n\
+         syncFrequency: -1m\n\
+         authentication: {webhook: {cacheTTL: -2m}}\n\
+         authorization: {webhook: {cacheAuthorizedTTL: -5m, cacheUnauthorizedTTL: -30s}}\n",
+    )
+    .unwrap();
+    let past = std::time::Duration::from_nanos(1);
+    for got in [
+        config.effective_image_minimum_gc_age(),
+        config.effective_runtime_request_timeout(),
+        config.effective_file_check_frequency(),
+        config.effective_node_status_update_frequency(),
+        config.effective_node_status_report_frequency(),
+        config.effective_authentication_webhook_cache_ttl(),
+        config.effective_authorization_webhook_cache_authorized_ttl(),
+        config.effective_authorization_webhook_cache_unauthorized_ttl(),
+    ] {
+        assert_eq!(got, past);
+    }
+    assert!(config.effective_volume_stats_agg_period().is_zero());
+    assert_eq!(config.sync_frequency_secs(), None);
 }

@@ -1180,8 +1180,9 @@ pub fn validate_cr_rules(
 /// (`registry/customresource/strategy.go:217-224` create, `:305-312` update):
 /// the whole object against the root structural schema with one
 /// `RuntimeCELCostBudget`, errors rendered as `field.Error` strings and
-/// aggregated. Ratcheting warnings are dropped (the caller has no warning
-/// channel here). Oracle-checked via `conformance/oracle/crdcel`.
+/// aggregated. A ratcheted error is a warning on the current request
+/// (`schema/cel/validation.go:466-472`, `warning.AddWarning`). Oracle-checked
+/// via `conformance/oracle/crdcel`.
 pub fn validate_cr_cel_upstream(
     crd: &CustomResourceDefinition,
     version: &str,
@@ -1200,6 +1201,9 @@ pub fn validate_cr_cel_upstream(
         old.as_ref(),
         kubernetes_rs_cel::cel_cost::RUNTIME_CEL_COST_BUDGET,
     );
+    for warning in &out.warnings {
+        kubernetes_rs_middleware::warning::add_warning_to_current_request("", warning);
+    }
     match out.errors.len() {
         0 => Ok(()),
         1 => Err(Error::InvalidResource(out.errors[0].clone())),

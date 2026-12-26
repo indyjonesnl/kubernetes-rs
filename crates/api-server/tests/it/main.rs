@@ -82,6 +82,7 @@ mod core_event_fields_test;
 mod core_modules_decode_when_absent_test;
 mod cors_hsts_router_test;
 mod crd_async_establish_test;
+mod crd_cel_ratchet_warning_test;
 mod crd_cel_validator_cache;
 mod crd_decode_when_absent_test;
 mod crd_discovery_after_create_test;

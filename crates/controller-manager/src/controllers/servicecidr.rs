@@ -19,12 +19,12 @@
 //!    the allocators observe the deletion before an IP is handed out of a range
 //!    that is going away.
 //!
-//! Divergence from upstream, and why: upstream removes the finalizer via a
-//! PATCH and lets the apiserver do the actual removal once the last finalizer
-//! is gone. Controllers in this workspace write straight to storage, with no
-//! apiserver in the loop, so the finalizer removal and the delete happen
-//! together here (same shape as `replicationcontroller.rs`'s orphan path).
+//! Divergence from upstream: upstream PATCHes the finalizer away, this writes
+//! the object without it (`pvc_protection::update_or_reap`). Over the API the
+//! apiserver removes the object once its last finalizer is gone; a direct
+//! storage backend has no registry, so the removal is finished here.
 
+use crate::controllers::pvc_protection::update_or_reap;
 use crate::controllers::worker_pool::spawn_workers;
 use anyhow::Result;
 use chrono::Utc;
@@ -584,17 +584,16 @@ impl<S: Storage + 'static> ServiceCIDRController<S> {
         Ok(())
     }
 
-    /// Upstream `removeServiceCIDRFinalizerIfNeeded` (`:443-469`).
-    ///
-    /// Upstream PATCHes the finalizer away and the apiserver reaps the object
-    /// once the last one is gone. There is no apiserver between this controller
-    /// and storage, so the reap happens here.
+    /// Upstream `removeServiceCIDRFinalizerIfNeeded` (`:443-469`). The write
+    /// must come before any delete: over the API a DELETE leaves an object that
+    /// still holds its finalizer.
     async fn remove_finalizer_if_needed(&self, cidr: &ServiceCIDR) -> Result<()> {
         let key = build_key("servicecidrs", None, &cidr.metadata.name);
         let mut current: ServiceCIDR = match self.storage.get(&key).await {
             Ok(c) => c,
-            // Already gone — nothing to do (upstream tolerates NotFound too).
-            Err(_) => return Ok(()),
+            // Already gone (upstream tolerates NotFound too).
+            Err(kubernetes_rs_common::Error::NotFound(_)) => return Ok(()),
+            Err(e) => return Err(e.into()),
         };
         if !has_protection_finalizer(&current) {
             return Ok(());
@@ -602,21 +601,11 @@ impl<S: Storage + 'static> ServiceCIDRController<S> {
         if let Some(finalizers) = current.metadata.finalizers.as_mut() {
             finalizers.retain(|f| f != SERVICE_CIDR_PROTECTION_FINALIZER);
         }
-        let no_finalizers_left = current
-            .metadata
-            .finalizers
-            .as_ref()
-            .is_none_or(|f| f.is_empty());
-        if no_finalizers_left && current.metadata.deletion_timestamp.is_some() {
-            self.storage.delete(&key).await?;
-            info!("Deleted terminating ServiceCIDR {}", cidr.metadata.name);
-        } else {
-            self.storage.update(&key, &current).await?;
-            debug!(
-                "Removed protection finalizer from ServiceCIDR {}",
-                cidr.metadata.name
-            );
-        }
+        update_or_reap(&*self.storage, &key, &current).await?;
+        debug!(
+            "Removed protection finalizer from ServiceCIDR {}",
+            cidr.metadata.name
+        );
         Ok(())
     }
 

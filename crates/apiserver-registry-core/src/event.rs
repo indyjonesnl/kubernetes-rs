@@ -154,8 +154,8 @@ pub fn parse_event_ttl(text: &str) -> Result<u64, String> {
 }
 
 /// Stored (core) Event JSON in the `events.k8s.io/v1` shape
-/// (`Convert_core_Event_To_v1_Event`). Best-effort, like every watch
-/// converter: an object that will not decode is passed through unchanged.
+/// (`Convert_core_Event_To_v1_Event`), for the PATCH and response body
+/// conversions. An object that will not decode is passed through unchanged.
 pub fn core_event_json_to_events_v1(value: &serde_json::Value) -> serde_json::Value {
     match serde_json::from_value::<Event>(value.clone()) {
         Ok(event) => serde_json::to_value(event.to_events_v1()).unwrap_or_else(|_| value.clone()),

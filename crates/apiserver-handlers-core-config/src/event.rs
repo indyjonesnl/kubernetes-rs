@@ -488,7 +488,10 @@ pub async fn list_events_v1(
         // type, so a watch answers with the same schema as a GET (#1926).
         let converter: kubernetes_rs_apiserver_handlers_core::watch::WatchObjectConverter =
             std::sync::Arc::new(|value: serde_json::Value| {
-                Box::pin(async move { core_event_json_to_events_v1(value) })
+                Box::pin(async move {
+                    let event: Event = serde_json::from_value(value)?;
+                    Ok(serde_json::to_value(event.to_events_v1())?)
+                })
             });
         return kubernetes_rs_apiserver_handlers_core::watch::watch_namespaced_converted::<EventV1>(
             state,
@@ -597,10 +600,4 @@ pub async fn list_all_events_v1(
         })
         .into_response(),
     )
-}
-
-/// One stored core-Event JSON object in the `events.k8s.io/v1` shape, for the
-/// watch path, which hands its converter raw JSON rather than a typed object.
-fn core_event_json_to_events_v1(value: serde_json::Value) -> serde_json::Value {
-    kubernetes_rs_apiserver_registry_core::event::core_event_json_to_events_v1(&value)
 }

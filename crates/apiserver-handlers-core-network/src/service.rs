@@ -287,22 +287,17 @@ pub async fn patch_status(
 /// `defaultOnReadService` (storage.go:255-274) and re-encoded. Ported from
 /// `Store.WatchPredicate` (staging/.../registry/generic/registry/store.go:
 /// 1463-1465: `if e.Decorator != nil { return newDecoratedWatcher(ctx, w,
-/// e.Decorator), nil }`). Best-effort: an object that does not decode as a
-/// Service is passed through unchanged.
+/// e.Decorator), nil }`).
 pub(crate) fn default_on_read_watch_converter(
     primary: kubernetes_rs_common::resources::IPFamily,
 ) -> kubernetes_rs_apiserver_handlers_core::watch::WatchObjectConverter {
     Arc::new(move |val: serde_json::Value| {
         let primary = primary.clone();
         Box::pin(async move {
-            match serde_json::from_value::<Service>(val.clone()) {
-                Ok(mut svc) => {
-                    service_storage::convert_to_internal(&mut svc);
-                    service_storage::default_on_read(&mut svc, &primary);
-                    serde_json::to_value(&svc).unwrap_or(val)
-                }
-                Err(_) => val,
-            }
+            let mut svc = serde_json::from_value::<Service>(val)?;
+            service_storage::convert_to_internal(&mut svc);
+            service_storage::default_on_read(&mut svc, &primary);
+            Ok(serde_json::to_value(&svc)?)
         })
     })
 }

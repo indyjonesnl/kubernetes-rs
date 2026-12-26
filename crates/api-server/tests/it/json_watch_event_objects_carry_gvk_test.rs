@@ -10,7 +10,6 @@
 //! retries silently.
 
 use futures::StreamExt;
-use kubernetes_rs_api_server::handlers::watch::build_delete_fallback_json;
 use kubernetes_rs_test_support::harness::TestApiServer;
 use serde_json::{json, Value};
 use std::time::Duration;
@@ -97,22 +96,4 @@ async fn the_initial_added_event_names_its_kind() {
             "{event}"
         );
     }
-}
-
-#[test]
-fn the_deleted_fallback_envelope_names_its_kind() {
-    let prev = json!({ "metadata": { "name": "c", "namespace": "default" } }).to_string();
-    let line = build_delete_fallback_json(
-        "/registry/resourceclaims/default/c",
-        &prev,
-        Some(("ResourceClaim", "resource.k8s.io/v1")),
-    )
-    .unwrap();
-    let event: Value = serde_json::from_str(&line).unwrap();
-    assert_eq!(event["type"], "DELETED");
-    assert_eq!(event["object"]["kind"], "ResourceClaim", "{event}");
-    assert_eq!(
-        event["object"]["apiVersion"], "resource.k8s.io/v1",
-        "{event}"
-    );
 }

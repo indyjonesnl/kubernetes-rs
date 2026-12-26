@@ -7,7 +7,7 @@
 use std::io;
 use std::path::PathBuf;
 
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use kubernetes_rs_kubelet_volume::volume_plugins::{metrics_du, metrics_statfs};
 
 use crate::cri_stats_provider::FsStats;
@@ -23,6 +23,36 @@ fn statfs(path: &str) -> io::Result<FsStats> {
         inodes: Some(inodes as u64),
         ..Default::default()
     })
+}
+
+/// `Provider.RootFsStats` (`pkg/kubelet/stats/provider.go`): unlike the
+/// container and pod stats it carries the filesystem's own usage. `time` is
+/// the root cgroup sample's.
+pub fn root_fs_stats(root_dir: &str, time: DateTime<Utc>) -> io::Result<FsStats> {
+    let (available, capacity, usage, inodes, inodes_free, inodes_used) =
+        metrics_statfs::fs_info(root_dir)
+            .map_err(|e| io::Error::new(e.kind(), format!("failed to get rootFs info: {e}")))?;
+    Ok(FsStats {
+        time: Some(time),
+        available_bytes: Some(available as u64),
+        capacity_bytes: Some(capacity as u64),
+        used_bytes: Some(usage as u64),
+        inodes_free: Some(inodes_free as u64),
+        inodes: Some(inodes as u64),
+        inodes_used: Some(inodes_used as u64),
+    })
+}
+
+/// `criStatsProvider.getFsInfo` (`cri_stats_provider.go:564-584`):
+/// `None` for a filesystem this node does not know, so the stats are
+/// omitted. A mountpoint that does not exist here (a runtime in another
+/// mount namespace) is cAdvisor's `ErrNoSuchDevice` case.
+pub(crate) fn dir_fs_info(mountpoint: &str) -> io::Result<Option<FsStats>> {
+    match statfs(mountpoint) {
+        Ok(info) => Ok(Some(info)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
 }
 
 /// The host stats of one summary request.
@@ -51,16 +81,9 @@ impl HostStats {
         &self.root_fs
     }
 
-    /// `criStatsProvider.getFsInfo` (`cri_stats_provider.go:564-584`):
-    /// `None` for a filesystem this node does not know, so the stats are
-    /// omitted. A mountpoint that does not exist here (a runtime in another
-    /// mount namespace) is cAdvisor's `ErrNoSuchDevice` case.
+    /// [`dir_fs_info`].
     pub fn fs_info(&self, mountpoint: &str) -> io::Result<Option<FsStats>> {
-        match statfs(mountpoint) {
-            Ok(info) => Ok(Some(info)),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(e),
-        }
+        dir_fs_info(mountpoint)
     }
 
     /// `BuildPodLogsDirectory` (`kuberuntime/helpers.go:217-220`).

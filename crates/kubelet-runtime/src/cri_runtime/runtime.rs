@@ -4150,6 +4150,74 @@ impl CriContainerRuntime {
             .collect())
     }
 
+    /// The pods running on the runtime, as `Kubelet.GetRunningPods` gives
+    /// them: `kubeGenericRuntimeManager.GetPods` with `all` false
+    /// (kuberuntime_manager.go), ready sandboxes and running containers
+    /// grouped by pod UID, newest sandbox first, converted by
+    /// `kubecontainer.Pod.ToAPIPod` (container/runtime.go).
+    pub async fn get_running_pods(&self) -> Result<Vec<Pod>> {
+        let mut cri = self.cri.clone();
+        let sandboxes = cri
+            .list_pod_sandbox(Some(v1::PodSandboxFilter {
+                state: Some(v1::PodSandboxStateValue {
+                    state: v1::PodSandboxState::SandboxReady as i32,
+                }),
+                ..Default::default()
+            }))
+            .await?;
+        let containers = cri
+            .list_containers(Some(v1::ContainerFilter {
+                state: Some(v1::ContainerStateValue {
+                    state: v1::ContainerState::ContainerRunning as i32,
+                }),
+                ..Default::default()
+            }))
+            .await?;
+
+        let api_pod = |uid: &str, name: &str, namespace: &str| Pod {
+            type_meta: Default::default(),
+            metadata: kubernetes_rs_common::types::ObjectMeta {
+                name: name.to_string(),
+                namespace: Some(namespace.to_string()),
+                uid: uid.to_string(),
+                ..Default::default()
+            },
+            spec: Some(PodSpec::default()),
+            status: None,
+        };
+        let mut pods: std::collections::HashMap<String, (i64, Pod)> = Default::default();
+        for s in sandboxes {
+            let Some(m) = s.metadata else { continue };
+            let entry = pods
+                .entry(m.uid.clone())
+                .or_insert_with(|| (0, api_pod(&m.uid, &m.name, &m.namespace)));
+            entry.0 = s.created_at;
+        }
+        for c in containers {
+            // `toKubeContainer` refuses a container without an image.
+            let (Some(m), Some(image)) = (c.metadata, c.image) else {
+                continue;
+            };
+            let label = |key: &str| c.labels.get(key).map_or("", String::as_str);
+            let uid = label(translate::labels::POD_UID);
+            let (_, pod) = pods.entry(uid.to_string()).or_insert_with(|| {
+                let name = label(translate::labels::POD_NAME);
+                let namespace = label(translate::labels::POD_NAMESPACE);
+                (0, api_pod(uid, name, namespace))
+            });
+            if let Some(spec) = pod.spec.as_mut() {
+                spec.containers.push(Container {
+                    name: m.name,
+                    image: image.image,
+                    ..Default::default()
+                });
+            }
+        }
+        let mut pods: Vec<(i64, Pod)> = pods.into_values().collect();
+        pods.sort_by_key(|(created_at, _)| std::cmp::Reverse(*created_at));
+        Ok(pods.into_iter().map(|(_, pod)| pod).collect())
+    }
+
     /// Statuses for a given set of container names, in order. Names the runtime
     /// has not created yet are reported as `Waiting / ContainerCreating` so the
     /// result always has one entry per name.

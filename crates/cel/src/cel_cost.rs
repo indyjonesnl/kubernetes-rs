@@ -22,14 +22,14 @@
 //! values in this runtime, so only their name-keyed costs are ported.
 
 use crate::cel::ErrorValue;
-use crate::cel_struct::OBJECT_ITERABLE_FN;
+use crate::cel_struct::{OBJECT_ITERABLE_FN, OPT_SELECT_FN};
 use crate::cel_two_var::{FREEZE_FN, MUTABLE_MAP_FN, PAIRS_FN, PAIR_VAR_PREFIX};
 use crate::cel_unstructured::{self, Schemas, Shape};
 use cel::common::ast::{
     operators, CallExpr, ComprehensionExpr, EntryExpr, Expr, IdedEntryExpr, IdedExpr, ListExpr,
     LiteralValue, MapEntryExpr, MapExpr, SelectExpr, StructExpr, StructFieldExpr,
 };
-use cel::objects::Key;
+use cel::objects::{Key, OptionalValue};
 use cel::{Context, ExecutionError, Value};
 use std::collections::HashMap;
 use std::fmt;
@@ -370,7 +370,7 @@ fn lazy_access(e: &IdedExpr) -> Option<String> {
     let is_vars = |x: &IdedExpr| matches!(&x.expr, Expr::Ident(n) if n == "variables");
     match &e.expr {
         Expr::Select(s) if is_vars(&s.operand) => Some(s.field.clone()),
-        Expr::Call(c) if is_index(c) && is_vars(&c.args[0]) => match &c.args[1].expr {
+        Expr::Call(c) if is_qualifier(c) && is_vars(&c.args[0]) => match &c.args[1].expr {
             Expr::Literal(LiteralValue::String(k)) => Some(k.to_string()),
             _ => None,
         },
@@ -471,12 +471,50 @@ fn is_index(c: &CallExpr) -> bool {
         && c.target.is_none()
 }
 
+/// [`is_index`] or the `.?f` select: what the planner appends to an attribute.
+fn is_qualifier(c: &CallExpr) -> bool {
+    is_index(c) || (c.func_name == OPT_SELECT_FN && c.args.len() == 2 && c.target.is_none())
+}
+
+/// A ternary, which the planner makes an attribute (`planCallConditional`).
+fn is_conditional(e: &IdedExpr) -> bool {
+    matches!(&e.expr, Expr::Call(c)
+        if c.func_name == operators::CONDITIONAL && c.args.len() == 3 && c.target.is_none())
+}
+
+fn is_optional(v: &Value) -> bool {
+    <&OptionalValue>::try_from(v).is_ok()
+}
+
+fn is_none(v: &Value) -> bool {
+    <&OptionalValue>::try_from(v).is_ok_and(|o| o.value().is_none())
+}
+
+/// A qualification that found its member.
+fn is_present(result: &R) -> bool {
+    matches!(result, Ok(v) if !is_none(v))
+}
+
+/// Whether the value of an optional has the member `field`.
+fn has_member(operand: &Value, field: &str) -> bool {
+    match <&OptionalValue>::try_from(operand)
+        .ok()
+        .and_then(|o| o.value())
+    {
+        Some(Value::Map(m)) => m
+            .map
+            .contains_key(&Key::String(Arc::new(field.to_string()))),
+        Some(Value::Struct(s)) => s.field_value(field).is_some(),
+        _ => false,
+    }
+}
+
 /// An expression the cel-go planner turns into an attribute with qualifiers
-/// (identifier, select, index) as opposed to a value computed by a call.
+/// (identifier, select, index, ternary) as opposed to a value computed by a call.
 fn is_attr_like(e: &IdedExpr) -> bool {
     match &e.expr {
         Expr::Ident(_) | Expr::Select(_) => true,
-        Expr::Call(c) => is_index(c),
+        Expr::Call(c) => is_qualifier(c) || is_conditional(e),
         _ => false,
     }
 }
@@ -673,7 +711,9 @@ impl<'a> Tracker<'a> {
         }
     }
 
-    /// One qualifier of an attribute (`Qualifier`: `tracker.cost++`). The
+    /// One qualifier of an attribute (`Qualifier`: `tracker.cost++`). In an
+    /// optional chain it is observed only when the member is present
+    /// (`interpreter/interpretable.go` `QualifyIfPresent`). The
     /// attribute itself is charged once, by its root (`evalWatchAttr`: the
     /// identifier arm of [`Self::walk`], or +1 for an attribute rooted in a call).
     /// A presence test charges `-SelectAndIdentCost` on the attribute unless
@@ -697,8 +737,28 @@ impl<'a> Tracker<'a> {
             // a relative attribute over a computed operand is itself observed
             self.add(SELECT_AND_IDENT_COST)?;
         }
+        let mut out = e.clone();
+        if let Expr::Select(sel) = &mut out.expr {
+            *sel.operand = alias(0);
+        }
+        // `applyQualifiers` (interpreter/attributes.go): once the chain is
+        // optional, every later qualifier is applied through
+        // `QualifyIfPresent`, the test-only one of `has()` included.
+        let optional = is_optional(&operand);
+        let result = resolve_aliased(ctx, std::slice::from_ref(&operand), &out);
+        let observed = !optional
+            || if s.test {
+                has_member(&operand, &s.field)
+            } else {
+                is_present(&result)
+            };
         if !s.test || self.opts.presence_test_has_cost {
-            self.add(SELECT_AND_IDENT_COST)?;
+            if observed {
+                self.add(SELECT_AND_IDENT_COST)?;
+            }
+        } else if !observed {
+            // the test-only discount applies to an unobserved qualifier too
+            self.cost = self.cost.saturating_sub(SELECT_AND_IDENT_COST);
         }
         // `has()` of a member that holds an error is that error
         // (`unstructuredMap.Find` returns it as the found value).
@@ -710,11 +770,7 @@ impl<'a> Tracker<'a> {
                 }
             }
         }
-        let mut out = e.clone();
-        if let Expr::Select(sel) = &mut out.expr {
-            *sel.operand = alias(0);
-        }
-        resolve_aliased(ctx, &[operand], &out)
+        result
     }
 
     fn walk_call(&mut self, e: &IdedExpr, c: &CallExpr, ctx: &Context) -> R {
@@ -734,6 +790,7 @@ impl<'a> Tracker<'a> {
             // through their own observers). A presence test is left alone.
             let presence_test = matches!(&branch.expr, Expr::Select(s) if s.test);
             if is_attr_like(branch)
+                && !is_conditional(branch)
                 && !presence_test
                 && !matches!(&branch.expr, Expr::Ident(n) if is_type_identifier(n))
                 && !is_const(branch)
@@ -763,7 +820,7 @@ impl<'a> Tracker<'a> {
             let accu = self.walk(&c.args[0], ctx)?;
             return resolve_call(ctx, e, c, &[accu]);
         }
-        if is_index(c) {
+        if is_qualifier(c) {
             if matches!(&c.args[0].expr, Expr::Ident(n) if n.starts_with(PAIR_VAR_PREFIX)) {
                 self.add(SELECT_AND_IDENT_COST)?;
                 return resolve(ctx, e);
@@ -789,6 +846,22 @@ impl<'a> Tracker<'a> {
                 },
                 ctx,
             );
+        }
+        // `evalOptionalOr` / `evalOptionalOrValue` (interpreter/interpretable.go)
+        // are not `InterpretableCall`s: no cost, and the alternative is only
+        // evaluated for an absent value.
+        if let (Some(target), [alternative], "or" | "orValue") =
+            (c.target.as_deref(), c.args.as_slice(), f)
+        {
+            let lhs = self.walk(target, ctx)?;
+            let Ok(opt) = <&OptionalValue>::try_from(&lhs) else {
+                return Err(ExecutionError::no_such_overload(f, Vec::new()).into());
+            };
+            return match opt.value() {
+                Some(v) if f == "orValue" => Ok(v.clone()),
+                Some(_) => Ok(lhs),
+                None => self.walk(alternative, ctx),
+            };
         }
         let mut operands: Vec<&IdedExpr> = Vec::new();
         if let Some(t) = &c.target {
@@ -862,9 +935,11 @@ impl<'a> Tracker<'a> {
         }
     }
 
-    /// `a[k]` is a qualifier of the attribute `a` (`ConstantQualifier` for a
+    /// `a[k]`, `a[?k]` and `a.?f` are qualifiers of the attribute `a`
+    /// (`planCallIndex`, interpreter/planner.go) (`ConstantQualifier` for a
     /// constant key: `cost++`; `evalWatchAttrQual` for an attribute key: the
-    /// key's own attribute observation is the qualifier observation).
+    /// key's own attribute observation is the qualifier observation). An
+    /// absent optional ends the attribute before the key is resolved.
     fn walk_index(&mut self, e: &IdedExpr, c: &CallExpr, ctx: &Context) -> R {
         if let Some(lazy) = self.lazy {
             if is_variables_operand(&c.args[0]) {
@@ -884,24 +959,38 @@ impl<'a> Tracker<'a> {
         if computed_base {
             self.add(SELECT_AND_IDENT_COST)?;
         }
-        let computed_key = is_const(&c.args[1]) || !is_attr_like(&c.args[1]);
+        if is_none(&base) {
+            return Ok(base);
+        }
+        let optional = c.func_name != operators::INDEX || is_optional(&base);
+        // a ternary key is observed as a qualifier, not as its own attribute
+        let computed_key =
+            is_const(&c.args[1]) || !is_attr_like(&c.args[1]) || is_conditional(&c.args[1]);
+        let before = self.cost;
         let key = match self.walk(&c.args[1], ctx) {
             Ok(key) => key,
             Err(err) => {
-                if computed_key {
+                if computed_key && !optional {
                     self.observe_failed_attribute(&err)?;
                 }
                 return Err(err);
             }
         };
-        if computed_key {
-            self.add(SELECT_AND_IDENT_COST)?;
-        }
         let mut call = c.clone();
         call.args = vec![alias(0), alias(1)];
         let mut out = e.clone();
         out.expr = Expr::Call(call);
-        resolve_aliased(ctx, &[base, key], &out)
+        let result = resolve_aliased(ctx, &[base, key], &out);
+        let observed = !optional || is_present(&result);
+        if computed_key {
+            if observed {
+                self.add(SELECT_AND_IDENT_COST)?;
+            }
+        } else if !observed && self.cost > before {
+            // the attribute key was walked above, but never qualified
+            self.cost -= SELECT_AND_IDENT_COST;
+        }
+        result
     }
 
     /// `MapValue.Get` / `Find` (`cel/lazy/lazy.go`) for a computed key,

@@ -199,6 +199,14 @@ async fn stats_summary_emits_node_block_and_pod_refs() {
     assert_eq!(v["node"]["nodeName"], "node-1");
     assert!(v["node"]["cpu"].is_object());
     assert!(v["node"]["memory"].is_object());
+    // `summaryProviderImpl.Get` (`server/stats/summary.go`): the node's boot
+    // time and `pidlimit.Stats()`.
+    for time in [&v["node"]["startTime"], &v["node"]["rlimit"]["time"]] {
+        let time = time.as_str().expect("a time");
+        chrono::DateTime::parse_from_rfc3339(time).expect("RFC 3339");
+    }
+    assert!(v["node"]["rlimit"]["maxpid"].as_i64().unwrap() > 0);
+    assert!(v["node"]["rlimit"]["curproc"].as_i64().unwrap() > 0);
 
     let pods = v["pods"].as_array().expect("pods array");
     let mut names: Vec<&str> = pods

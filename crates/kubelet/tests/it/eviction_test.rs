@@ -170,8 +170,7 @@ fn test_memory_pressure_detection_hard_threshold() {
         nodefs_total_bytes: 100 * 1024 * 1024 * 1024,
         nodefs_inodes_free: 1_000_000,
         nodefs_inodes_total: 10_000_000,
-        pid_available: 30000,
-        pid_total: 32768,
+        pid: Some((30000, 32768)),
         imagefs: None,
         allocatable_memory: None,
     };
@@ -195,8 +194,7 @@ fn test_disk_pressure_detection_hard_threshold() {
         nodefs_total_bytes: 100 * 1024 * 1024 * 1024,   // 100 GiB (5%)
         nodefs_inodes_free: 1_000_000,
         nodefs_inodes_total: 10_000_000,
-        pid_available: 30000,
-        pid_total: 32768,
+        pid: Some((30000, 32768)),
         imagefs: None,
         allocatable_memory: None,
     };
@@ -220,8 +218,7 @@ fn test_inode_pressure_detection() {
         nodefs_total_bytes: 100 * 1024 * 1024 * 1024,
         nodefs_inodes_free: 300_000,     // 300k inodes free
         nodefs_inodes_total: 10_000_000, // 10M total (3%)
-        pid_available: 30000,
-        pid_total: 32768,
+        pid: Some((30000, 32768)),
         imagefs: None,
         allocatable_memory: None,
     };
@@ -245,8 +242,7 @@ fn test_no_pressure_with_sufficient_resources() {
         nodefs_total_bytes: 100 * 1024 * 1024 * 1024,   // 100 GiB total (60%)
         nodefs_inodes_free: 8_000_000,                  // 8M inodes free
         nodefs_inodes_total: 10_000_000,                // 10M total (80%)
-        pid_available: 30000,
-        pid_total: 32768,
+        pid: Some((30000, 32768)),
         imagefs: None,
         allocatable_memory: None,
     };
@@ -426,8 +422,7 @@ fn test_eviction_threshold_percentage() {
         nodefs_total_bytes: 100 * 1024 * 1024 * 1024,   // 100 GiB (5%)
         nodefs_inodes_free: 1_000_000,
         nodefs_inodes_total: 10_000_000,
-        pid_available: 30000,
-        pid_total: 32768,
+        pid: Some((30000, 32768)),
         imagefs: None,
         allocatable_memory: None,
     };

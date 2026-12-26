@@ -261,8 +261,7 @@ mod tests {
             nodefs_total_bytes: 1_000_000_000,
             nodefs_inodes_free: 1,
             nodefs_inodes_total: 1_000_000,
-            pid_available: 1,
-            pid_total: 32768,
+            pid: Some((1, 32768)),
             imagefs: None,
             allocatable_memory: None,
         };
@@ -282,8 +281,7 @@ mod tests {
             nodefs_total_bytes: 100 * 1024 * 1024 * 1024,
             nodefs_inodes_free: 5_000_000,
             nodefs_inodes_total: 10_000_000,
-            pid_available: 30000,
-            pid_total: 32768,
+            pid: Some((30000, 32768)),
             imagefs: None,
             allocatable_memory: None,
         }
@@ -297,8 +295,7 @@ mod tests {
             nodefs_total_bytes: 100 * 1024 * 1024 * 1024,
             nodefs_inodes_free: 5_000_000,
             nodefs_inodes_total: 10_000_000,
-            pid_available: 30000,
-            pid_total: 32768,
+            pid: Some((30000, 32768)),
             imagefs: None,
             allocatable_memory: None,
         }
@@ -725,8 +722,7 @@ mod tests {
             nodefs_total_bytes: 100 * 1024 * 1024 * 1024,
             nodefs_inodes_free: 1_000_000,
             nodefs_inodes_total: 10_000_000,
-            pid_available: 30000,
-            pid_total: 32768,
+            pid: Some((30000, 32768)),
             imagefs: None,
             allocatable_memory: None,
         };
@@ -748,8 +744,7 @@ mod tests {
             nodefs_total_bytes: 100 * 1024 * 1024 * 1024,
             nodefs_inodes_free: 1_000_000,
             nodefs_inodes_total: 10_000_000,
-            pid_available: 30000,
-            pid_total: 32768,
+            pid: Some((30000, 32768)),
             imagefs: None,
             allocatable_memory: None,
         };
@@ -1020,8 +1015,7 @@ mod tests {
             nodefs_total_bytes: 1 << 40,
             nodefs_inodes_free: 1000,
             nodefs_inodes_total: 1000,
-            pid_available: 1000,
-            pid_total: 1000,
+            pid: Some((1000, 1000)),
             imagefs: None,
             allocatable_memory: None,
         };
@@ -1502,8 +1496,7 @@ mod local_storage_candidate_tests {
             nodefs_total_bytes: 100,
             nodefs_inodes_free: 100,
             nodefs_inodes_total: 100,
-            pid_available: 100,
-            pid_total: 100,
+            pid: Some((100, 100)),
             imagefs: None,
             allocatable_memory: None,
         }

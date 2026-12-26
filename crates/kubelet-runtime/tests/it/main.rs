@@ -2,6 +2,7 @@ mod cgroup_manager;
 mod dirs_unit;
 mod legacy_logs;
 mod node_container_manager;
+mod pidlimit;
 mod probe_dialer;
 mod reason_cache;
 mod root_unit;

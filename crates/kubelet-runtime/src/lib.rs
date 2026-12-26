@@ -30,6 +30,7 @@ pub mod managed_hosts;
 pub mod memory_qos;
 pub mod node_container_manager;
 pub mod node_ip;
+pub mod pidlimit;
 pub mod pod_util;
 pub mod preemption;
 pub mod qos_container_manager;

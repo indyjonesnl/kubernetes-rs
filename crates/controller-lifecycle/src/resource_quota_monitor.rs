@@ -131,7 +131,7 @@ fn from_discovery(
     let failed: BTreeSet<(&str, &str)> = discovered
         .failed_group_versions
         .iter()
-        .map(|(group, version)| (group.as_str(), version.as_str()))
+        .map(|(group, version, _)| (group.as_str(), version.as_str()))
         .collect();
     if found.is_empty() && !failed.is_empty() {
         warn!("quota monitor: discovery failed for {failed:?}");

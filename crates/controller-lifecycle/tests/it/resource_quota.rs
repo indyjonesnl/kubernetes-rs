@@ -812,7 +812,11 @@ mod tests {
         used_becomes("1").await;
         *storage.discovery.lock().unwrap() = Some(ServerResources {
             resources: Vec::new(),
-            failed_group_versions: vec![("wardle.example.com".into(), "v1alpha1".into())],
+            failed_group_versions: vec![(
+                "wardle.example.com".into(),
+                "v1alpha1".into(),
+                "unavailable".into(),
+            )],
         });
         // Past a monitor sync.
         tokio::time::sleep(std::time::Duration::from_secs(31)).await;

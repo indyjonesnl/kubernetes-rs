@@ -1,10 +1,11 @@
+use crate::resource_quota_monitor::storage_segment;
 use anyhow::Result;
 use chrono::Utc;
 use futures::StreamExt;
 use kubernetes_rs_common::resources::{Namespace, NamespaceCondition, NamespaceStatus};
 use kubernetes_rs_common::types::Phase;
 use kubernetes_rs_storage::{
-    build_key, build_prefix, extract_key, Storage, WorkQueue, WorkQueueConfig,
+    build_key, build_prefix, extract_key, ServerResources, Storage, WorkQueue, WorkQueueConfig,
 };
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -53,8 +54,55 @@ fn discovered_resources(crds: &[serde_json::Value]) -> Vec<DiscoveredResource> {
             });
         }
     }
-    out.sort_by_key(|r| r.key != "pods");
-    out
+    pods_first(out)
+}
+
+/// `OrderedNamespaceDeletion`: pods go before everything else.
+fn pods_first(mut resources: Vec<DiscoveredResource>) -> Vec<DiscoveredResource> {
+    resources.sort_by_key(|r| r.key != "pods");
+    resources
+}
+
+/// [`discovered_resources`] from an api-server's discovery, which lists
+/// aggregated APIs too (`ServerPreferredNamespacedResources`).
+fn resources_from_discovery(discovered: &ServerResources) -> Vec<DiscoveredResource> {
+    let mut seen = std::collections::BTreeSet::new();
+    let out = discovered
+        .resources
+        .iter()
+        .filter(|r| r.namespaced && r.verbs.iter().any(|v| v == "delete"))
+        .filter_map(|r| {
+            let key = storage_segment(&r.group, &r.name);
+            seen.insert(key.clone()).then(|| DiscoveredResource {
+                group: r.group.clone(),
+                resource: r.name.clone(),
+                key,
+            })
+        })
+        .collect();
+    pods_first(out)
+}
+
+/// `ErrGroupDiscoveryFailed` as `ProcessDiscoverResourcesErr` words it
+/// (`status_condition_utils.go:82-87`); `None` when every group was read.
+fn group_discovery_error(failed: &[(String, String, String)]) -> Option<String> {
+    if failed.is_empty() {
+        return None;
+    }
+    let mut groups: Vec<String> = failed
+        .iter()
+        .map(|(group, version, error)| match group.as_str() {
+            "" => format!("{version}: {error}"),
+            group => format!("{group}/{version}: {error}"),
+        })
+        .collect();
+    groups.sort();
+    Some(format!(
+        "Discovery failed for some groups, {} failing: unable to retrieve the complete list of \
+         server APIs: {}",
+        groups.len(),
+        groups.join(", ")
+    ))
 }
 
 /// `deleteEachItem` returns the first item delete that fails, ignoring only
@@ -1019,7 +1067,7 @@ impl<S: Storage + 'static> NamespaceController<S> {
 
         // The verification list (`:437-441`): whatever is still here is stuck
         // on a finalizer or is mid-graceful-termination.
-        let resources: Vec<serde_json::Value> = self.storage.list(&prefix).await?;
+        let resources = self.list_collection(&prefix).await?;
         if resources.is_empty() {
             return Ok(GvrDeletionMetadata::default()); // `:454-457`
         }
@@ -1105,21 +1153,34 @@ impl<S: Storage + 'static> NamespaceController<S> {
     // condition messages (per-GVR remaining count + finalizer breakdown).
 
     /// `discoverResourcesFn` (`namespaced_resources_deleter.go:512`): what a
-    /// namespace deletion removes, built-in and custom resources, plus the
-    /// message for `NamespaceDeletionDiscoveryFailure` when discovery was only
-    /// partial. The custom resources come from the CRDs in storage; when they
-    /// cannot be read the built-in resources are still returned, as upstream
-    /// proceeds with the groups it did discover.
+    /// namespace deletion removes, plus the message for
+    /// `NamespaceDeletionDiscoveryFailure` when discovery was only partial.
+    /// An api-server's discovery covers aggregated APIs; the storage backends
+    /// have none, and take the built-ins plus the CRDs. When discovery fails
+    /// the built-in resources are still returned, as upstream proceeds with
+    /// the groups it did discover.
     async fn discover_resources(&self) -> (Vec<DiscoveredResource>, Option<String>) {
-        let prefix = build_prefix("customresourcedefinitions", None);
-        match self.storage.list::<serde_json::Value>(&prefix).await {
-            Ok(crds) => (discovered_resources(&crds), None),
+        match self.storage.server_preferred_resources().await {
+            Ok(Some(found)) => {
+                let error = group_discovery_error(&found.failed_group_versions);
+                (resources_from_discovery(&found), error)
+            }
+            Ok(None) => {
+                let prefix = build_prefix("customresourcedefinitions", None);
+                match self.storage.list::<serde_json::Value>(&prefix).await {
+                    Ok(crds) => (discovered_resources(&crds), None),
+                    Err(e) => {
+                        warn!("Namespace discovery could not read the CRDs: {e}");
+                        (
+                            discovered_resources(&[]),
+                            Some(format!("customresourcedefinitions: {e}")),
+                        )
+                    }
+                }
+            }
             Err(e) => {
-                warn!("Namespace discovery could not read the CRDs: {e}");
-                (
-                    discovered_resources(&[]),
-                    Some(format!("customresourcedefinitions: {e}")),
-                )
+                warn!("Namespace discovery failed: {e}");
+                (discovered_resources(&[]), Some(e.to_string()))
             }
         }
     }
@@ -1134,10 +1195,22 @@ impl<S: Storage + 'static> NamespaceController<S> {
         let mut total = 0;
         for resource in resources {
             let prefix = build_prefix(&resource.key, Some(namespace));
-            let items: Vec<serde_json::Value> = self.storage.list(&prefix).await?;
-            total += items.len();
+            total += self.list_collection(&prefix).await?.len();
         }
         Ok(total)
+    }
+
+    /// `listCollection` (`namespaced_resources_deleter.go`): a resource that
+    /// answers a list with NotFound or MethodNotSupported has nothing this
+    /// controller can delete.
+    async fn list_collection(
+        &self,
+        prefix: &str,
+    ) -> kubernetes_rs_common::Result<Vec<serde_json::Value>> {
+        match self.storage.list(prefix).await {
+            Err(e) if e.is_not_found() || e.reason() == "MethodNotAllowed" => Ok(Vec::new()),
+            result => result,
+        }
     }
 
     /// The errors one pass collected, aggregated (`utilerrors.NewAggregate`,

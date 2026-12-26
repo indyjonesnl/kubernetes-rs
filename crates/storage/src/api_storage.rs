@@ -347,6 +347,29 @@ impl ApiStorage {
         found.ok_or_else(|| unmapped(rt))
     }
 
+    /// Add to the discovery cache what a fresh read of discovery reports and
+    /// the cache does not have, so that a caller can reach every resource it
+    /// was just told of without waiting for [`DISCOVERY_RESET_PERIOD`].
+    async fn map_discovered(&self, found: &ServerResources) {
+        let mut cache = self.dynamic.write().await;
+        let Some((_, map)) = cache.as_mut() else {
+            return;
+        };
+        for r in &found.resources {
+            let (root, segment) = if r.group.is_empty() {
+                (format!("/api/{}", r.version), r.name.clone())
+            } else {
+                (
+                    format!("/apis/{}/{}", r.group, r.version),
+                    format!("{}_{}", r.group.replace('.', "_"), r.name),
+                )
+            };
+            let info = (root, r.namespaced);
+            map.entry(segment).or_insert_with(|| info.clone());
+            map.entry(r.name.clone()).or_insert(info);
+        }
+    }
+
     /// `rt` as the discovery cache has it, `None` when the cache is due.
     async fn cached(&self, rt: &str) -> Option<Result<(String, bool)>> {
         let cache = self.dynamic.read().await;
@@ -804,9 +827,13 @@ impl Storage for ApiStorage {
                 } else {
                     format!("/apis/{group}/{version}")
                 };
-                let Ok(list) = self.reader().get::<Value>(&root).await else {
-                    found.failed_group_versions.push((group.clone(), version));
-                    continue;
+                let list = match self.reader().get::<Value>(&root).await {
+                    Ok(list) => list,
+                    Err(e) => {
+                        let failed = (group.clone(), version, e.to_string());
+                        found.failed_group_versions.push(failed);
+                        continue;
+                    }
                 };
                 for resource in list["resources"].as_array().into_iter().flatten() {
                     let Some(name) = resource["name"].as_str().filter(|n| !n.contains('/')) else {
@@ -835,6 +862,7 @@ impl Storage for ApiStorage {
             }
             found.resources.extend(selected.into_values());
         }
+        self.map_discovered(&found).await;
         Ok(Some(found))
     }
 

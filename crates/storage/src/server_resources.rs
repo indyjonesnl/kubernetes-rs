@@ -16,5 +16,6 @@ pub struct ServerResource {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ServerResources {
     pub resources: Vec<ServerResource>,
-    pub failed_group_versions: Vec<(String, String)>,
+    /// Each as `(group, version, error)`.
+    pub failed_group_versions: Vec<(String, String, String)>,
 }

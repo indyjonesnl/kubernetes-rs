@@ -1040,9 +1040,13 @@ mod tests {
             .map(|r| (r.name.as_str(), r.version.as_str()))
             .collect();
         assert_eq!(resources, [("flunders", "v1"), ("olds", "v1beta1")]);
-        assert_eq!(
-            found.failed_group_versions,
-            [("w.example.com".to_string(), "v2".to_string())]
+        let [(group, version, error)] = &found.failed_group_versions[..] else {
+            panic!("{:?}", found.failed_group_versions);
+        };
+        assert_eq!((group.as_str(), version.as_str()), ("w.example.com", "v2"));
+        assert!(
+            error.contains("the server is currently unable to handle the request"),
+            "{error}"
         );
     }
 
@@ -1618,6 +1622,22 @@ mod tests {
         tokio::time::pause();
         tokio::time::advance(std::time::Duration::from_secs(31)).await;
         tokio::time::resume();
+        let _: Value = storage.get(key).await.unwrap();
+    }
+
+    /// `ServerPreferredResources` reads the server now, so a resource it
+    /// reports is reachable at once, not after the cached mapping's reset.
+    #[tokio::test]
+    async fn a_resource_reported_by_discovery_resolves_at_once() {
+        let gears_served = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (base, _requests) = discovery_server(gears_served.clone()).await;
+        let client = ApiClient::new(&base, true, None).unwrap();
+        let storage = ApiStorage::new(Arc::new(client));
+        let key = "/registry/example_com_gears/ns/a";
+
+        assert!(storage.get::<Value>(key).await.is_err());
+        gears_served.store(true, std::sync::atomic::Ordering::SeqCst);
+        storage.server_preferred_resources().await.unwrap();
         let _: Value = storage.get(key).await.unwrap();
     }
 

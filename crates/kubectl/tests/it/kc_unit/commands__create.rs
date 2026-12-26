@@ -311,26 +311,6 @@ mod tests {
     }
 
     #[test]
-    fn test_parse_duration_to_seconds_seconds() {
-        assert_eq!(parse_duration_to_seconds("300s").unwrap(), 300);
-    }
-
-    #[test]
-    fn test_parse_duration_to_seconds_minutes() {
-        assert_eq!(parse_duration_to_seconds("5m").unwrap(), 300);
-    }
-
-    #[test]
-    fn test_parse_duration_to_seconds_hours() {
-        assert_eq!(parse_duration_to_seconds("2h").unwrap(), 7200);
-    }
-
-    #[test]
-    fn test_parse_duration_to_seconds_bare_number() {
-        assert_eq!(parse_duration_to_seconds("120").unwrap(), 120);
-    }
-
-    #[test]
     fn test_build_ingress_backend_numeric_port() {
         let backend = build_ingress_backend("my-svc", "8080");
         assert_eq!(backend["service"]["name"], "my-svc");

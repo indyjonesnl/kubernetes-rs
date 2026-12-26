@@ -6,6 +6,7 @@ use crate::commands::create_common::{
 pub use crate::commands::create_sources::parse_file_source;
 use crate::commands::create_sources::{self, go_marshal, DataSources};
 use crate::commands::describe::typed::status_message;
+use crate::commands::get::OutputFormat;
 use crate::commands::patch::print_object;
 use crate::discovery::RestMapper;
 use crate::record::Recorder;
@@ -17,12 +18,13 @@ use crate::validation::Validator;
 use anyhow::{anyhow, Context, Result};
 use base64::Engine;
 use kubernetes_rs_client::http::ApiClient;
+use kubernetes_rs_common::go_duration::parse_go_duration;
 use kubernetes_rs_common::label_selector::LabelSelector;
 use kubernetes_rs_validation_base::metav1::{is_dns1123_subdomain, is_valid_port_name};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::Write;
+use std::io::{IsTerminal, Write};
 
 // ── Subcommand dispatch ─────────────────────────────────────────────────────
 
@@ -264,8 +266,23 @@ pub async fn execute_subcommand(
             bound_object_name,
             bound_object_uid,
             namespace,
+            output,
         } => {
-            let ns = namespace.as_deref().unwrap_or(default_namespace);
+            // `ToRawKubeConfigLoader().Namespace()`: an empty `--namespace`
+            // is no override (client_config.go).
+            let ns = namespace
+                .as_deref()
+                .filter(|ns| !ns.is_empty())
+                .unwrap_or(default_namespace);
+            // `TokenOptions.Complete` builds the printer before `Validate`.
+            let format = create_printer(output.as_deref().unwrap_or(""))?;
+            // `TokenOptions.Validate`.
+            if name.is_empty() {
+                anyhow::bail!("service account name is required");
+            }
+            if ns.is_empty() {
+                anyhow::bail!("--namespace is required");
+            }
             let body = build_token_request(
                 audience,
                 duration.as_deref(),
@@ -274,7 +291,7 @@ pub async fn execute_subcommand(
                 bound_object_uid.as_deref(),
             )?;
             // `TokenOptions.Run` (create_token.go).
-            let response: Value = client
+            let mut response: Value = client
                 .post(
                     &format!("/api/v1/namespaces/{}/serviceaccounts/{}/token", ns, name),
                     &body,
@@ -290,7 +307,28 @@ pub async fn execute_subcommand(
                 .and_then(|t| t.as_str())
                 .filter(|t| !t.is_empty())
             {
-                println!("{}", token);
+                let mut out = std::io::stdout();
+                // `PrintFlags.OutputFlagSpecified`
+                if output.is_some() {
+                    // The typed client's `TypeSetter`.
+                    response["apiVersion"] = json!("authentication.k8s.io/v1");
+                    response["kind"] = json!("TokenRequest");
+                    let format = format.map(OutputFormat::typed);
+                    print_object(
+                        &mut out,
+                        format.as_ref(),
+                        response,
+                        "created",
+                        "none",
+                        false,
+                    )?;
+                } else if out.is_terminal() {
+                    // A newline only when printing interactively.
+                    writeln!(out, "{token}")?;
+                } else {
+                    write!(out, "{token}")?;
+                }
+                out.flush()?;
             } else {
                 anyhow::bail!("failed to create token: no token in server response");
             }
@@ -1037,6 +1075,11 @@ pub fn build_service_account(name: &str, namespace: &str) -> Value {
     })
 }
 
+/// `boundObjectKinds` (create_token.go), all of API version `v1`.
+const BOUND_OBJECT_KINDS: [&str; 3] = ["Node", "Pod", "Secret"];
+
+/// The `--duration` flag, `TokenOptions.Validate` and the request
+/// `TokenOptions.Run` sends (create_token.go).
 pub fn build_token_request(
     audiences: &[String],
     duration: Option<&str>,
@@ -1044,32 +1087,57 @@ pub fn build_token_request(
     bound_object_name: Option<&str>,
     bound_object_uid: Option<&str>,
 ) -> Result<Value> {
-    let mut spec = json!({});
+    const SECOND: i64 = 1_000_000_000;
+    // `DurationVar`, unset is 0.
+    let duration = duration
+        .map(|d| {
+            parse_go_duration(d)
+                .map_err(|e| anyhow!("invalid argument \"{d}\" for \"--duration\" flag: {e}"))
+        })
+        .transpose()?
+        .unwrap_or(0);
+    let kind = bound_object_kind.unwrap_or_default();
+    let obj_name = bound_object_name.unwrap_or_default();
+    let uid = bound_object_uid.unwrap_or_default();
 
+    if duration < 0 {
+        anyhow::bail!("--duration must be greater than or equal to 0");
+    }
+    if duration % SECOND != 0 {
+        anyhow::bail!("--duration cannot be expressed in units less than seconds");
+    }
+    if audiences.iter().any(String::is_empty) {
+        anyhow::bail!("--audience must not be an empty string");
+    }
+    if kind.is_empty() {
+        if !obj_name.is_empty() {
+            anyhow::bail!("--bound-object-name can only be set if --bound-object-kind is provided");
+        }
+        if !uid.is_empty() {
+            anyhow::bail!("--bound-object-uid can only be set if --bound-object-kind is provided");
+        }
+    } else {
+        if !BOUND_OBJECT_KINDS.contains(&kind) {
+            anyhow::bail!(
+                "supported --bound-object-kind values are {}",
+                BOUND_OBJECT_KINDS.join(", ")
+            );
+        }
+        if obj_name.is_empty() {
+            anyhow::bail!("--bound-object-name is required if --bound-object-kind is provided");
+        }
+    }
+
+    let mut spec = json!({});
     if !audiences.is_empty() {
         spec["audiences"] = json!(audiences);
     }
-
-    if let Some(dur) = duration {
-        let seconds = parse_duration_to_seconds(dur)?;
-        spec["expirationSeconds"] = json!(seconds);
+    if duration > 0 {
+        spec["expirationSeconds"] = json!(duration / SECOND);
     }
-
-    if let Some(kind) = bound_object_kind {
-        let obj_name = bound_object_name.unwrap_or("");
-        if obj_name.is_empty() {
-            anyhow::bail!("--bound-object-name is required when --bound-object-kind is set");
-        }
-        let api_version = match kind {
-            "Pod" | "Secret" | "Node" => "v1",
-            _ => anyhow::bail!("Unsupported --bound-object-kind: {}", kind),
-        };
-        let mut bound_ref = json!({
-            "kind": kind,
-            "apiVersion": api_version,
-            "name": obj_name,
-        });
-        if let Some(uid) = bound_object_uid {
+    if !kind.is_empty() {
+        let mut bound_ref = json!({"kind": kind, "apiVersion": "v1", "name": obj_name});
+        if !uid.is_empty() {
             bound_ref["uid"] = json!(uid);
         }
         spec["boundObjectRef"] = bound_ref;
@@ -1478,20 +1546,6 @@ pub fn parse_int_or_string(s: &str) -> Value {
         json!(n)
     } else {
         json!(s)
-    }
-}
-
-pub fn parse_duration_to_seconds(s: &str) -> Result<i64> {
-    let s = s.trim();
-    if let Some(stripped) = s.strip_suffix('s') {
-        Ok(stripped.parse::<i64>()?)
-    } else if let Some(stripped) = s.strip_suffix('m') {
-        Ok(stripped.parse::<i64>()? * 60)
-    } else if let Some(stripped) = s.strip_suffix('h') {
-        Ok(stripped.parse::<i64>()? * 3600)
-    } else {
-        // Assume seconds
-        Ok(s.parse::<i64>()?)
     }
 }
 

@@ -76,6 +76,7 @@ mod create_namespace_enforcement;
 mod create_server_errors;
 mod create_service_clusterip;
 mod create_subcommand_flags;
+mod create_token;
 mod create_validation;
 mod debug_attach;
 mod debug_copy;

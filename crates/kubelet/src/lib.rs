@@ -4,6 +4,7 @@ pub mod apparmor;
 pub mod certificate;
 #[doc(hidden)]
 pub mod cli;
+pub mod cli_config_flags;
 pub mod container_statuses;
 pub mod cri_stats_provider;
 pub mod declared_features;

@@ -1314,6 +1314,15 @@ fn non_negative(nanos: Option<i64>) -> Option<std::time::Duration> {
     nanos.map(|ns| std::time::Duration::from_nanos(u64::try_from(ns).unwrap_or(0)))
 }
 
+/// The period of a timer whose zero the defaulting has already replaced, so an
+/// explicit zero is a flag's: always due, like a negative one.
+fn timer_or(nanos: Option<i64>, default_secs: u64) -> std::time::Duration {
+    match nanos {
+        Some(0) => std::time::Duration::from_nanos(1),
+        other => nonzero_or(other, default_secs),
+    }
+}
+
 /// A `metav1.Duration` with its default: only zero or unset is replaced. A
 /// negative value, which upstream keeps, is already past for a deadline or TTL
 /// and always due for a timer. That is 1ns here, never zero, which the
@@ -1565,10 +1574,11 @@ impl Default for KubeletConfiguration {
 }
 
 impl KubeletConfiguration {
-    /// `maxPods` with the upstream default applied: 0 (unset) -> 110
-    /// (v1beta1/defaults.go:194-195).
+    /// `maxPods` with the upstream default applied: 110 when unset
+    /// (v1beta1/defaults.go:194-195). A 0 here came from `--max-pods`;
+    /// [`Self::parse_file`] defaults the file's 0.
     pub fn effective_max_pods(&self) -> i32 {
-        self.max_pods.filter(|v| *v != 0).unwrap_or(110)
+        self.max_pods.unwrap_or(110)
     }
 
     /// `podsPerCore` (not in the upstream defaults table; `0` = no limit).
@@ -1653,17 +1663,17 @@ impl KubeletConfiguration {
     /// to 1m would slow every pod status convergence. This accessor reports
     /// the upstream-defaulted value for config consumers.
     pub fn effective_sync_frequency(&self) -> std::time::Duration {
-        nonzero_or(self.sync_frequency, 60)
+        timer_or(self.sync_frequency, 60)
     }
 
     /// `fileCheckFrequency` with the upstream default applied (20s).
     pub fn effective_file_check_frequency(&self) -> std::time::Duration {
-        nonzero_or(self.file_check_frequency, 20)
+        timer_or(self.file_check_frequency, 20)
     }
 
     /// `httpCheckFrequency` with the upstream default applied (20s).
     pub fn effective_http_check_frequency(&self) -> std::time::Duration {
-        nonzero_or(self.http_check_frequency, 20)
+        timer_or(self.http_check_frequency, 20)
     }
 
     /// `streamingConnectionIdleTimeout` with the upstream default applied (14400s).
@@ -1673,7 +1683,7 @@ impl KubeletConfiguration {
 
     /// `nodeStatusUpdateFrequency` with the upstream default applied (10s).
     pub fn effective_node_status_update_frequency(&self) -> std::time::Duration {
-        nonzero_or(self.node_status_update_frequency, 10)
+        timer_or(self.node_status_update_frequency, 10)
     }
 
     /// `nodeLeaseDurationSeconds` with the v1beta1 default (40), which also
@@ -1691,14 +1701,15 @@ impl KubeletConfiguration {
 
     /// `imageMinimumGCAge` with the upstream default applied (120s).
     pub fn effective_image_minimum_gc_age(&self) -> std::time::Duration {
-        nonzero_or(self.image_minimum_gc_age, 120)
+        match self.image_minimum_gc_age {
+            Some(0) => std::time::Duration::ZERO,
+            age => nonzero_or(age, 120),
+        }
     }
 
     /// `imageMinimumGCAge` as upstream's defaulting leaves it, sign included.
     pub fn image_minimum_gc_age_ns(&self) -> i64 {
-        self.image_minimum_gc_age
-            .filter(|ns| *ns != 0)
-            .unwrap_or(120 * NANOS_PER_SECOND)
+        self.image_minimum_gc_age.unwrap_or(120 * NANOS_PER_SECOND)
     }
 
     /// `imageMaximumGCAge` (default 0 = disabled; `v1beta1/defaults.go` leaves it unset).
@@ -1729,8 +1740,7 @@ impl KubeletConfiguration {
     /// `volumeStatsAggPeriod` with the upstream default applied (60s). A
     /// negative period is zero, which disables collection.
     pub fn effective_volume_stats_agg_period(&self) -> std::time::Duration {
-        non_negative(self.volume_stats_agg_period.filter(|ns| *ns != 0))
-            .unwrap_or(std::time::Duration::from_secs(60))
+        non_negative(self.volume_stats_agg_period).unwrap_or(std::time::Duration::from_secs(60))
     }
 
     /// `cpuManagerReconcilePeriod` with the upstream default applied (10s).
@@ -1740,7 +1750,7 @@ impl KubeletConfiguration {
 
     /// `runtimeRequestTimeout` with the upstream default applied (120s).
     pub fn effective_runtime_request_timeout(&self) -> std::time::Duration {
-        nonzero_or(self.runtime_request_timeout, 120)
+        timer_or(self.runtime_request_timeout, 120)
     }
 
     /// `evictionHard` as `loadConfigFile` leaves it (cmd/kubelet/app/server.go
@@ -1793,11 +1803,7 @@ impl KubeletConfiguration {
     ) -> crate::container_log_manager::ContainerLogConfig {
         let d = crate::container_log_manager::ContainerLogConfig::default();
         crate::container_log_manager::ContainerLogConfig {
-            max_size: self
-                .container_log_max_size
-                .clone()
-                .filter(|s| !s.is_empty())
-                .unwrap_or(d.max_size),
+            max_size: self.container_log_max_size.clone().unwrap_or(d.max_size),
             max_files: self.container_log_max_files.unwrap_or(d.max_files),
             max_workers: self.container_log_max_workers.unwrap_or(d.max_workers),
             monitor_interval: self.effective_container_log_monitor_interval(),
@@ -2053,13 +2059,26 @@ impl KubeletConfiguration {
         Ok(config.defaulted())
     }
 
-    /// v1beta1/defaults.go:113-115: the file's `registryBurst: 0` is
-    /// defaulted when it is decoded, before the flags are applied
-    /// (kubeletConfigFlagPrecedence), so `--registry-burst=0` stays 0.
+    /// The zero-value rules of `SetDefaults_KubeletConfiguration`
+    /// (v1beta1/defaults.go): a file's zero is unset. It runs when the file is
+    /// decoded, before the flags are applied (`kubeletConfigFlagPrecedence`,
+    /// cmd/kubelet/app/server.go:405-431), so a zero from a flag stays.
     fn defaulted(mut self) -> Self {
-        if self.registry_burst == Some(0) {
-            self.registry_burst = None;
+        fn unset<T: Default + PartialEq>(field: &mut Option<T>) {
+            if *field == Some(T::default()) {
+                *field = None;
+            }
         }
+        unset(&mut self.registry_burst);
+        unset(&mut self.max_pods);
+        unset(&mut self.sync_frequency);
+        unset(&mut self.file_check_frequency);
+        unset(&mut self.http_check_frequency);
+        unset(&mut self.node_status_update_frequency);
+        unset(&mut self.runtime_request_timeout);
+        unset(&mut self.volume_stats_agg_period);
+        unset(&mut self.image_minimum_gc_age);
+        unset(&mut self.container_log_max_size);
         self
     }
 

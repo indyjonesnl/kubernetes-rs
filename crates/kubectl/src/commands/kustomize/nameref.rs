@@ -15,6 +15,8 @@ pub(super) struct History {
     previous: Vec<PreviousId>,
     prefixes: Vec<String>,
     suffixes: Vec<String>,
+    /// `needsHashSuffix`: a generated object whose name gets its content hash.
+    pub(super) needs_hash: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -47,6 +49,20 @@ impl History {
     /// (`resWrangler.GetMatchingResourcesByAnyId`).
     pub(super) fn any_name_is(&self, doc: &Value, name: &str) -> bool {
         name_of(doc) == name || self.previous.iter().any(|p| p.name == name)
+    }
+
+    /// Whether `doc` is or was what `other` is: same group, version, kind,
+    /// name and effective namespace (`ResId.Equals` over any id).
+    pub(super) fn any_id_is(&self, doc: &Value, other: &Value) -> bool {
+        let namespace = output::namespace_of(other);
+        ["apiVersion", "kind"]
+            .iter()
+            .all(|k| str_of(doc, k) == str_of(other, k))
+            && (output::same_id(doc, other)
+                || self
+                    .previous
+                    .iter()
+                    .any(|p| p.name == name_of(other) && p.namespace == namespace))
     }
 
     /// `utils.SameEndingSubSlice` of the prefixes and of the suffixes

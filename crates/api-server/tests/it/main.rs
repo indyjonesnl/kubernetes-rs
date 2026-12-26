@@ -233,6 +233,7 @@ mod oracle_defaulting;
 mod oracle_discovery;
 mod oracle_fieldmanager;
 mod oracle_reststorage;
+mod oracle_subresources;
 mod oracle_validation;
 mod patch_cas_retry_test;
 mod patch_document_strict_decoding_test;

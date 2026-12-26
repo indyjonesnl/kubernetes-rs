@@ -72,6 +72,7 @@ pub mod servicecidr;
 pub mod storageclass;
 pub mod storageversion;
 pub mod storageversionmigration;
+pub mod token_request;
 pub mod validating_admission_policy;
 pub mod volumeattachment;
 pub mod volumeattributesclass;

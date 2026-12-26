@@ -55,6 +55,20 @@ pub fn validate_pod_binding(binding: &Binding) -> ErrorList {
     if binding.target.name.is_empty() {
         errs.push(Error::required(&target.child("name"), ""));
     }
+    // validation.go:6537-6538: both are merged onto the pod by the binding.
+    let meta_path = Path::new("metadata");
+    if let Some(annotations) = &binding.metadata.annotations {
+        errs.extend(crate::objectmeta::validate_annotations(
+            annotations,
+            &meta_path.child("annotations"),
+        ));
+    }
+    if let Some(labels) = &binding.metadata.labels {
+        errs.extend(crate::metav1::validate_labels(
+            labels,
+            &meta_path.child("labels"),
+        ));
+    }
     errs
 }
 

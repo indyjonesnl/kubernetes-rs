@@ -269,18 +269,27 @@ pub fn csr_signing_groups(
     let Some(migrator) = migrator else {
         return vec![(FilterResult::ControllerNonMigrated, config)];
     };
-    let signing = migrator.filter("certificatesigningrequest-signing-controller");
-    let approving = migrator.filter("certificatesigningrequest-approving-controller");
     [
         FilterResult::ControllerNonMigrated,
         FilterResult::ControllerMigrated,
     ]
     .into_iter()
     .filter_map(|group| {
-        let mut c = config.clone();
-        c.signing_enabled &= signing == group;
-        c.approving_enabled &= approving == group;
+        let c = csr_signing_in_group(config.clone(), migrator, group);
         (c.signing_enabled || c.approving_enabled).then_some((group, c))
     })
     .collect()
+}
+
+/// `config` with only the CSR roles the lock of `group` runs.
+pub fn csr_signing_in_group(
+    mut config: CsrSigningConfig,
+    migrator: &LeaderMigrator,
+    group: FilterResult,
+) -> CsrSigningConfig {
+    config.signing_enabled &=
+        migrator.filter("certificatesigningrequest-signing-controller") == group;
+    config.approving_enabled &=
+        migrator.filter("certificatesigningrequest-approving-controller") == group;
+    config
 }

@@ -10,6 +10,7 @@
 //! each one onto the upstream controller it implements. A spawn with no
 //! upstream counterpart (our additions) is not subject to `--controllers`.
 
+use crate::leader_migration::{FilterResult, LeaderMigrator};
 use kubernetes_rs_controller_core::controller_selection::is_controller_enabled;
 use kubernetes_rs_controller_core::known_controllers::{
     disabled_by_default, resolve_controller_aliases,
@@ -162,6 +163,8 @@ pub fn upstream_name(display: &str) -> Option<&'static str> {
 pub struct ControllerSelector {
     controllers: Vec<String>,
     disabled_by_default: HashSet<&'static str>,
+    /// Under leader migration, the one lock whose controllers are selected.
+    group: Option<(LeaderMigrator, FilterResult)>,
 }
 
 impl ControllerSelector {
@@ -176,6 +179,7 @@ impl ControllerSelector {
         Self {
             controllers,
             disabled_by_default: disabled_by_default(),
+            group: None,
         }
     }
 
@@ -210,8 +214,25 @@ impl ControllerSelector {
         self.is_upstream_enabled("certificatesigningrequest-approving-controller")
     }
 
+    /// Select only the controllers the migrator's filter puts in `group`
+    /// (`filteredControllerDescriptors`, controllermanager.go).
+    pub fn in_group(mut self, group: Option<(&LeaderMigrator, FilterResult)>) -> Self {
+        self.group = group.map(|(migrator, group)| (migrator.clone(), group));
+        self
+    }
+
     /// Whether the controller spawned as `display` should run.
     pub fn is_enabled(&self, display: &str) -> bool {
+        if let Some((migrator, group)) = &self.group {
+            // What has no upstream name stays under the main lock.
+            let filtered = upstream_name(display)
+                .map_or(FilterResult::ControllerNonMigrated, |name| {
+                    migrator.filter(name)
+                });
+            if filtered != *group {
+                return false;
+            }
+        }
         match upstream_name(display) {
             Some(name) => is_controller_enabled(name, &self.disabled_by_default, &self.controllers),
             None => true,

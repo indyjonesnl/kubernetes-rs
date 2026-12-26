@@ -1,4 +1,4 @@
-use anyhow::{Context, Result};
+use anyhow::Result;
 use kubernetes_rs_client::http::ApiClient;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -483,7 +483,7 @@ impl RestMapper {
     ) -> anyhow::Result<(Value, Value)> {
         let discovery = discovery_client(client);
         let client = &discovery;
-        let doc = |name: &'static str, path: &'static str, what: &'static str| {
+        let doc = |name: &'static str, path: &'static str| {
             let cache = cache.clone();
             async move {
                 if let Some(v) = cache.as_ref().and_then(|c| c.get_cached_file(name)) {
@@ -492,8 +492,7 @@ impl RestMapper {
                 let v = match &cache {
                     Some(c) => c.fetch(client, path, Self::AGG_ACCEPT).await,
                     None => client.get_raw_with_accept(path, Self::AGG_ACCEPT).await,
-                }
-                .context(what)?;
+                }?;
                 if let Some(c) = &cache {
                     c.write_cached_file(name, &v);
                 }
@@ -502,7 +501,7 @@ impl RestMapper {
         };
         // `downloadLegacy` (client-go discovery_client.go): "Tolerate 404,
         // since aggregated api servers can return it."
-        let core = match doc(CACHE_CORE, "/api", "unable to fetch core API discovery").await {
+        let core = match doc(CACHE_CORE, "/api").await {
             Err(e) if kubernetes_rs_client::api_status::is_not_found(&e) => {
                 let empty = serde_json::json!({"kind": "APIGroupDiscoveryList", "items": []});
                 // The tolerated answer is cached like any other.
@@ -513,7 +512,7 @@ impl RestMapper {
             }
             core => core?,
         };
-        let apis = doc(CACHE_APIS, "/apis", "unable to fetch API group discovery").await?;
+        let apis = doc(CACHE_APIS, "/apis").await?;
         Ok((core, apis))
     }
 }

@@ -3509,17 +3509,49 @@ impl ApiClient {
             .context("Failed to send GET request")?;
 
         let status = response.status();
+        if !status.is_success() {
+            let meta = error_meta(&response, &self.content);
+            let body = error_body(response).await;
+            return Err(format_status_error(
+                status,
+                &reqwest::Method::GET,
+                &body,
+                meta,
+            ));
+        }
         let text = response
             .text()
             .await
             .context("Failed to read response body")?;
 
-        if !status.is_success() {
-            anyhow::bail!("discovery request to {url} failed: {status}: {text}");
-        }
-
         serde_json::from_str(&text)
             .with_context(|| format!("failed to parse discovery response from {url} as JSON"))
+    }
+
+    /// The `StatusError` of a failed GET of `path` that was read raw, as
+    /// `Result.Error` makes it (`transformResponse`, rest/request.go).
+    pub fn raw_status_error(&self, path: &str, raw: &RawResponse) -> anyhow::Error {
+        use reqwest::ResponseBuilderExt;
+        let mut head = http::Response::builder().status(raw.status);
+        // The URL names the resource of a response without a `Status`.
+        if let Ok(url) = reqwest::Url::parse(&format!("{}{path}", self.base_url)) {
+            head = head.url(url);
+        }
+        for (k, v) in &raw.headers {
+            head = head.header(k.as_str(), v.as_str());
+        }
+        match head.body(Vec::new()) {
+            Ok(head) => {
+                let response = reqwest::Response::from(head);
+                format_status_error(
+                    response.status(),
+                    &reqwest::Method::GET,
+                    &raw.body,
+                    error_meta(&response, &self.content),
+                )
+            }
+            Err(e) => anyhow::Error::new(e),
+        }
     }
 }
 

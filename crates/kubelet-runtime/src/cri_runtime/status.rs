@@ -6,6 +6,7 @@
 //! derived purely from the runtime state; the kubelet overlays probe results on
 //! top.
 
+use chrono::SubsecRound;
 use kubernetes_rs_common::quantity::{Format, Quantity};
 use kubernetes_rs_common::resources::pod::{
     Container, ContainerState, ContainerStateRunning, ContainerStateTerminated,
@@ -250,14 +251,20 @@ pub fn cap_termination_message(message: &mut String, pod: &Pod) {
     }
 }
 
-/// The termination-message part of `normalizeStatus`
-/// (pkg/kubelet/status/status_manager.go), which `updateStatusInternal` runs on
-/// every status before it is sent, whatever produced it: `state` and
-/// `lastState` of the regular, init and ephemeral containers.
+/// `normalizeStatus` (pkg/kubelet/status/status_manager.go:1187-1238), on the
+/// status of `pod`. `updateStatusInternal` runs it on every status before it is
+/// cached and sent (:838), `needsReconcile` on the mirror pod's status before
+/// comparing it with the cached one (:1168): timestamps at the apiserver's
+/// second precision, termination messages capped, container statuses sorted.
 pub fn normalize_status(pod: &mut Pod) {
     let Some(mut status) = pod.status.take() else {
         return;
     };
+    truncate_time(&mut status.start_time);
+    for condition in status.conditions.iter_mut().flatten() {
+        truncate_time(&mut condition.last_probe_time);
+        truncate_time(&mut condition.last_transition_time);
+    }
     let statuses = status
         .container_statuses
         .iter_mut()
@@ -266,16 +273,70 @@ pub fn normalize_status(pod: &mut Pod) {
         .flatten();
     for container in statuses {
         for state in [&mut container.state, &mut container.last_state] {
-            let message = state
-                .as_mut()
-                .and_then(|s| s.terminated.as_mut())
-                .and_then(|t| t.message.as_mut());
-            if let Some(message) = message {
-                cap_termination_message(message, pod);
+            let Some(state) = state.as_mut() else {
+                continue;
+            };
+            if let Some(running) = state.running.as_mut() {
+                truncate_time_str(&mut running.started_at);
+            }
+            if let Some(terminated) = state.terminated.as_mut() {
+                truncate_time_str(&mut terminated.started_at);
+                truncate_time_str(&mut terminated.finished_at);
+                if let Some(message) = terminated.message.as_mut() {
+                    cap_termination_message(message, pod);
+                }
             }
         }
     }
+    // `kubetypes.SortedContainerStatuses` (pkg/kubelet/types/types.go:65-72).
+    for list in [
+        &mut status.container_statuses,
+        &mut status.ephemeral_container_statuses,
+    ]
+    .into_iter()
+    .flatten()
+    {
+        list.sort_by(|a, b| a.name.cmp(&b.name));
+    }
+    if let Some(list) = status.init_container_statuses.as_mut() {
+        sort_init_container_statuses(pod, list);
+    }
     pod.status = Some(status);
+}
+
+/// `kubetypes.SortInitContainerStatuses` (pkg/kubelet/types/types.go:74-89):
+/// the order of the init containers in the pod spec.
+fn sort_init_container_statuses(pod: &Pod, statuses: &mut [ContainerStatus]) {
+    let containers = pod
+        .spec
+        .iter()
+        .flat_map(|spec| spec.init_containers.iter().flatten());
+    let mut current = 0;
+    for container in containers {
+        if let Some(found) = statuses[current..]
+            .iter()
+            .position(|s| s.name == container.name)
+        {
+            statuses.swap(current, current + found);
+            current += 1;
+        }
+    }
+}
+
+/// `metav1.Time.Rfc3339Copy`.
+fn truncate_time(time: &mut Option<chrono::DateTime<chrono::Utc>>) {
+    *time = time.map(|t| t.trunc_subsecs(0));
+}
+
+/// [`truncate_time`] for the container state times, held as strings.
+fn truncate_time_str(time: &mut Option<String>) {
+    let parsed = time
+        .as_deref()
+        .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok());
+    if let Some(parsed) = parsed {
+        let parsed = parsed.with_timezone(&chrono::Utc);
+        *time = Some(parsed.to_rfc3339_opts(chrono::SecondsFormat::Secs, true));
+    }
 }
 
 /// Upstream `kubecontainer.MaxContainerTerminationMessageLogLength` (release-1.35,

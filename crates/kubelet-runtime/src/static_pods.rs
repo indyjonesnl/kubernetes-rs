@@ -515,11 +515,16 @@ pub async fn reconcile_mirror_pods<S: Storage>(
                 // static pod (status_manager.go:784, TODO(#116484)); it is
                 // recomputed from runtime state, which can itself yield a
                 // terminal phase. The storage-side terminal-phase guards would
-                // otherwise keep refusing that status (#5403).
-                let terminal = matches!(
-                    existing.status.as_ref().and_then(|s| s.phase.as_ref()),
-                    Some(Phase::Succeeded | Phase::Failed)
-                );
+                // otherwise keep refusing that status (#5403). Not when the
+                // static pod's own status (`pod.status`, from the status
+                // manager) is terminal too.
+                let terminal = |p: &Pod| {
+                    matches!(
+                        p.status.as_ref().and_then(|s| s.phase.as_ref()),
+                        Some(Phase::Succeeded | Phase::Failed)
+                    )
+                };
+                let terminal = terminal(&existing) && !terminal(pod);
                 if have != want_hash || existing.metadata.deletion_timestamp.is_some() || terminal {
                     // manifest changed or mirror deleted: recreate it
                     let _ = storage.delete(&key).await;

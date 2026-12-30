@@ -19,6 +19,7 @@ use kubernetes_rs_kubelet::kubelet::Kubelet;
 use kubernetes_rs_kubelet::server::{pods_for_node, read_only_router, ServerState};
 use kubernetes_rs_kubelet::static_pods::{make_mirror_pod, pod_full_name};
 use kubernetes_rs_storage::{build_key, Storage, StorageBackend};
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use tower::ServiceExt;
 
@@ -219,4 +220,164 @@ async fn a_static_pods_status_reaches_its_mirror_and_is_listed_once() {
     assert_eq!(pods.len(), 1, "the mirror pod is not listed");
     assert_eq!(pods[0].metadata.uid, "static-uid");
     assert_eq!(phase_of(&pods[0]), Some(Phase::Succeeded));
+}
+
+const MIRROR_KEY: &str = "web-node-1";
+
+async fn create_mirror(k: &Kubelet, pod: &Pod) -> Pod {
+    let mut mirror = make_mirror_pod(pod);
+    mirror.metadata.uid = "mirror-uid".into();
+    seed(&k.storage, &mirror).await;
+    mirror
+}
+
+async fn stored_mirror(k: &Kubelet) -> Pod {
+    k.storage
+        .get(&build_key("pods", Some("default"), MIRROR_KEY))
+        .await
+        .unwrap()
+}
+
+/// `syncBatch` (status_manager.go:956-1028) sends the cached status of a static
+/// pod once its mirror pod exists, although nothing else writes it again.
+#[tokio::test]
+#[serial_test::serial]
+async fn a_status_set_without_a_mirror_reaches_it_later() {
+    let k = kubelet_on("node-1").await;
+    k.pods_synced.store(true, Ordering::SeqCst);
+    let pod = static_pod();
+    deliver_static(&k, &pod);
+    k.publish_terminal_pod_status(&pod, false, |_| {}).await;
+    create_mirror(&k, &pod).await;
+
+    k.sync_static_pod_statuses().await;
+
+    let mirror = stored_mirror(&k).await;
+    assert_eq!(phase_of(&mirror), Some(Phase::Succeeded));
+
+    // `needsReconcile` (:1150-1186): a mirror in sync is not written again.
+    k.sync_static_pod_statuses().await;
+    assert_eq!(
+        stored_mirror(&k).await.metadata.resource_version,
+        mirror.metadata.resource_version
+    );
+}
+
+/// `mergePodStatus` (status_manager.go:1240-1310): the conditions the kubelet
+/// does not own stay as the mirror has them, its own are restored.
+#[tokio::test]
+#[serial_test::serial]
+async fn a_rewritten_mirror_keeps_the_conditions_of_others() {
+    let k = kubelet_on("node-1").await;
+    k.pods_synced.store(true, Ordering::SeqCst);
+    let pod = static_pod();
+    deliver_static(&k, &pod);
+    create_mirror(&k, &pod).await;
+    k.publish_terminal_pod_status(&pod, false, |_| {}).await;
+
+    let key = build_key("pods", Some("default"), MIRROR_KEY);
+    let mut mirror = stored_mirror(&k).await;
+    let status = mirror.status.as_mut().unwrap();
+    status.phase = Some(Phase::Running);
+    status.conditions.as_mut().unwrap().push(
+        serde_json::from_value(serde_json::json!({"type": "example.com/gate", "status": "True"}))
+            .unwrap(),
+    );
+    k.storage.update_status(&key, &mirror).await.unwrap();
+
+    k.sync_static_pod_statuses().await;
+
+    let status = stored_mirror(&k).await.status.unwrap();
+    assert_eq!(status.phase, Some(Phase::Succeeded));
+    let conditions = status.conditions.unwrap();
+    assert!(conditions
+        .iter()
+        .any(|c| c.condition_type == "example.com/gate" && c.status == "True"));
+}
+
+/// `needsReconcile` normalizes the mirror's status before comparing
+/// (status_manager.go:1167-1170): another order of the container statuses is not
+/// a difference.
+#[tokio::test]
+#[serial_test::serial]
+async fn a_mirror_in_another_container_order_is_not_rewritten() {
+    let k = kubelet_on("node-1").await;
+    k.pods_synced.store(true, Ordering::SeqCst);
+    let mut pod = static_pod();
+    pod.spec = Some(
+        serde_json::from_value(serde_json::json!({
+            "nodeName": "node-1",
+            "containers": [{"name": "a", "image": "x"}, {"name": "b", "image": "x"}]
+        }))
+        .unwrap(),
+    );
+    deliver_static(&k, &pod);
+    create_mirror(&k, &pod).await;
+    k.publish_terminal_pod_status(&pod, false, |status| {
+        status.container_statuses = serde_json::from_value(serde_json::json!([
+            {"name": "a", "ready": false, "restartCount": 0},
+            {"name": "b", "ready": false, "restartCount": 0}
+        ]))
+        .unwrap();
+    })
+    .await;
+
+    let key = build_key("pods", Some("default"), MIRROR_KEY);
+    let mut mirror = stored_mirror(&k).await;
+    let statuses = mirror.status.as_mut().unwrap();
+    let statuses = statuses.container_statuses.as_mut().unwrap();
+    assert_eq!(statuses.len(), 2);
+    statuses.reverse();
+    let mirror: Pod = k.storage.update_status(&key, &mirror).await.unwrap();
+
+    k.sync_static_pod_statuses().await;
+
+    assert_eq!(
+        stored_mirror(&k).await.metadata.resource_version,
+        mirror.metadata.resource_version
+    );
+}
+
+/// `updateStatusInternal` normalizes a status before caching it
+/// (status_manager.go:838), so a time finer than a second does not make the
+/// cached status differ from the stored one.
+#[tokio::test]
+#[serial_test::serial]
+async fn a_status_with_subsecond_times_is_cached_normalized() {
+    let k = kubelet_on("node-1").await;
+    k.pods_synced.store(true, Ordering::SeqCst);
+    let pod = static_pod();
+    deliver_static(&k, &pod);
+    create_mirror(&k, &pod).await;
+    k.publish_terminal_pod_status(&pod, false, |status| {
+        status.container_statuses = serde_json::from_value(serde_json::json!([{
+            "name": "c", "ready": false, "restartCount": 0,
+            "state": {"terminated": {
+                "exitCode": 0,
+                "startedAt": "2026-01-02T03:04:05.123456789Z",
+                "finishedAt": "2026-01-02T03:04:06.987654321Z"
+            }}
+        }]))
+        .unwrap();
+    })
+    .await;
+
+    let cached = k.static_pod_status(&pod.metadata.uid).unwrap();
+    let state = cached.container_statuses.unwrap()[0].state.clone();
+    let terminated = state.unwrap().terminated.unwrap();
+    assert_eq!(
+        terminated.started_at.as_deref(),
+        Some("2026-01-02T03:04:05Z")
+    );
+    assert_eq!(
+        terminated.finished_at.as_deref(),
+        Some("2026-01-02T03:04:06Z")
+    );
+
+    let mirror = stored_mirror(&k).await;
+    k.sync_static_pod_statuses().await;
+    assert_eq!(
+        stored_mirror(&k).await.metadata.resource_version,
+        mirror.metadata.resource_version
+    );
 }

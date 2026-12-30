@@ -51,6 +51,9 @@ pub enum PodWorkerState {
     TerminatedPod,
 }
 
+/// `syncPeriod` of the status manager (status_manager.go:189).
+const STATUS_SYNC_PERIOD: Duration = Duration::from_secs(10);
+
 /// Initial CrashLoopBackOff delay before the *second* restart of a container.
 /// The first restart after a crash is immediate. Matches upstream
 /// `pkg/kubelet/kubelet.go` `backOffPeriod = 10s`.
@@ -2001,9 +2004,18 @@ impl Kubelet {
     async fn publish_static_pods(&self) {
         let mut pods: Vec<Pod> = self.file_static_pods.lock().unwrap().clone();
         pods.extend(self.http_static_pods.lock().unwrap().iter().cloned());
-        if let Err(e) =
-            crate::static_pods::reconcile_mirror_pods(self.storage.as_ref(), &self.node_name, &pods)
-                .await
+        // With the status manager's status: a mirror is kept when the terminal
+        // phase it shows is the static pod's own.
+        let desired: Vec<Pod> = pods
+            .iter()
+            .map(|p| self.with_static_pod_status(p))
+            .collect();
+        if let Err(e) = crate::static_pods::reconcile_mirror_pods(
+            self.storage.as_ref(),
+            &self.node_name,
+            &desired,
+        )
+        .await
         {
             warn!("static pods: mirror reconcile failed: {}", e);
         }
@@ -2034,6 +2046,55 @@ impl Kubelet {
     /// `statusManager.GetPodStatus` (status_manager.go:418-423) of a static pod.
     pub fn static_pod_status(&self, uid: &str) -> Option<PodStatus> {
         self.static_pod_statuses.lock().unwrap().get(uid).cloned()
+    }
+
+    /// `statusManager.syncBatch` (status_manager.go:956-1028) for static pods:
+    /// the cached status goes to a mirror pod that differs from it
+    /// (`needsReconcile`, :1150-1186), whether the mirror came after the status
+    /// or was changed since.
+    pub async fn sync_static_pod_statuses(&self) {
+        let pods: Vec<Pod> = self.static_pods.lock().unwrap().values().cloned().collect();
+        for pod in pods {
+            let Some(cached) = self.static_pod_status(&pod.metadata.uid) else {
+                continue;
+            };
+            let key = build_key(
+                "pods",
+                pod.metadata.namespace.as_deref(),
+                &pod.metadata.name,
+            );
+            // "Static pod does not have a corresponding mirror pod; skipping".
+            let Ok(mut mirror) = self.storage.get::<Pod>(&key).await else {
+                continue;
+            };
+            // `syncPod` (:1051-1060): not the pod the status is of.
+            if *self.translate_pod_uid(&mirror) != *pod.metadata.uid {
+                continue;
+            }
+            // `needsReconcile` compares a normalized copy (:1167-1170). The
+            // cached side is normalized already: `update_status` does it
+            // before caching, as `updateStatusInternal` does (:838).
+            let mut normalized = mirror.clone();
+            crate::cri_runtime::status::normalize_status(&mut normalized);
+            let normalized = normalized.status.unwrap_or_default();
+            if crate::pod_status::is_pod_status_by_kubelet_equal(&normalized, &cached) {
+                continue;
+            }
+            let current = mirror.status.clone().unwrap_or_default();
+            // `PodCouldHaveRunningContainers` (pod_workers.go:652-660).
+            let could_have_running = !self.pod_cleaned_up(&pod);
+            let merged =
+                crate::pod_status::merge_pod_status(&mirror, &current, cached, could_have_running);
+            // `PatchPodStatus` sends nothing when nothing changes.
+            if serde_json::to_value(&merged).ok() == serde_json::to_value(&current).ok() {
+                continue;
+            }
+            mirror.status = Some(merged);
+            match self.storage.update_status(&key, &mirror).await {
+                Ok(updated) => self.startup_latency.record_status_updated(&updated),
+                Err(e) => warn!("Failed to update status for pod {key}: {e}"),
+            }
+        }
     }
 
     /// `pod`, a static one with the status last set for it as the previous
@@ -2959,6 +3020,7 @@ impl Kubelet {
         // The watch-triggered syncs handle the fast path
         let full_sync_interval = Duration::from_secs(self.sync_interval.as_secs().max(1));
         let mut full_sync_timer = tokio::time::interval(full_sync_interval);
+        let mut status_sync_timer = tokio::time::interval(STATUS_SYNC_PERIOD);
         // File source poll: first tick fires immediately ("Read path
         // immediately to speed up startup", file.go:96), then every
         // fileCheckFrequency.
@@ -3233,6 +3295,7 @@ impl Kubelet {
                         self.ensure_pod_worker(&namespace, &pod_name).await;
                     }
                 }
+                _ = status_sync_timer.tick() => self.sync_static_pod_statuses().await,
                 // Static pod file source (NewSourceFile, kubelet.go:384)
                 _ = static_pod_timer.tick(), if self.pod_manifest_path.is_some() => {
                     self.poll_static_pods().await;

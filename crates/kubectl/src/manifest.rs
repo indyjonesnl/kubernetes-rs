@@ -108,6 +108,17 @@ pub fn read_documents(source: &str) -> Result<Vec<serde_yaml::Value>> {
 /// is read (`StreamVisitor.Visit`, cli-runtime/pkg/resource/visitor.go), so
 /// the ones before a bad one are already handled.
 pub fn stream_documents(contents: &str) -> (Vec<serde_json::Value>, Option<anyhow::Error>) {
+    // `NewYAMLOrJSONDecoder` (apimachinery pkg/util/yaml/decoder.go): a source
+    // starting with `{` is a stream of JSON values, which need no `---`.
+    if contents.trim_start().starts_with('{') {
+        let json: Result<Vec<serde_json::Value>, _> = serde_json::Deserializer::from_str(contents)
+            .into_iter()
+            .collect();
+        if let Ok(mut documents) = json {
+            documents.retain(|d| !d.is_null());
+            return (documents, None);
+        }
+    }
     let mut out = Vec::new();
     for de in serde_yaml::Deserializer::from_str(contents) {
         let value = serde_yaml::Value::deserialize(de)

@@ -13,6 +13,8 @@ use crate::websocket;
 use anyhow::{anyhow, bail, Result};
 use futures::StreamExt;
 use kubernetes_rs_client::http::ApiClient;
+use kubernetes_rs_common::patch::PatchSchema;
+use kubernetes_rs_common::resource_encoding::Scheme;
 use serde_json::Value;
 use std::cmp::Ordering;
 use std::time::Duration;
@@ -412,6 +414,8 @@ pub struct Target<'a> {
     pub filenames: &'a [String],
     pub namespace: &'a str,
     pub timeout: Duration,
+    /// `--namespace` was given: a `-f` object must not name another one.
+    pub enforce_namespace: bool,
 }
 
 /// `Builder...Do().Object()` followed by `AttachablePodForObjectFn`.
@@ -421,21 +425,7 @@ pub async fn resolve_pod(client: &ApiClient, t: &Target<'_>, verb: &str) -> Resu
     let obj: Value;
     let mut ns = t.namespace.to_string();
     if !t.filenames.is_empty() {
-        let mut objs = Vec::new();
-        for f in t.filenames {
-            let text = std::fs::read_to_string(f).map_err(|e| anyhow!("error reading {f}: {e}"))?;
-            for doc in serde_yaml::Deserializer::from_str(&text) {
-                let v: Value = serde::Deserialize::deserialize(doc)
-                    .map_err(|e| anyhow!("error parsing {f}: {e}"))?;
-                if !v.is_null() {
-                    objs.push(v);
-                }
-            }
-        }
-        if objs.len() != 1 || objs[0].get("items").is_some() {
-            bail!("cannot {verb} into multiple objects at a time");
-        }
-        obj = objs.remove(0);
+        obj = object_from_files(client, &mut mapper, t, verb).await?;
         if let Some(n) = obj.pointer("/metadata/namespace").and_then(Value::as_str) {
             ns = n.to_string();
         }
@@ -446,6 +436,161 @@ pub async fn resolve_pod(client: &ApiClient, t: &Target<'_>, verb: &str) -> Resu
     }
 
     attachable_pod(client, &obj, &ns, t.timeout).await
+}
+
+/// `FilenameParam(enforceNamespace, ..)...Do().Object()` for `-f`: the one
+/// object of files, directories, URLs or stdin (cli-runtime
+/// pkg/resource/builder.go `visitByPaths`, result.go `Object`). Each document
+/// is decoded, mapped and given its namespace before the next one is read.
+async fn object_from_files(
+    client: &ApiClient,
+    mapper: &mut crate::discovery::RestMapper,
+    t: &Target<'_>,
+    verb: &str,
+) -> Result<Value> {
+    let files = crate::commands::apply::collect_files(t.filenames, false)?;
+    if t.resource_name.is_some() {
+        bail!("resource/name arguments cannot be provided when a path is specified");
+    }
+    let mut objects = Vec::new();
+    for file in &files {
+        // `constSTDINstr` (visitor.go).
+        let source = if file == "-" { "STDIN" } else { file };
+        let text = crate::manifest::read_source(file)?;
+        let (documents, error) = crate::manifest::stream_documents(&text);
+        for mut object in documents {
+            let namespaced = info_for_data(client, mapper, source, &text, &object).await?;
+            // `SetNamespace` and `RequireNamespace` (visitor.go).
+            crate::commands::apply::default_and_require_namespace(
+                &mut object,
+                namespaced,
+                t.namespace,
+                t.enforce_namespace,
+            )?;
+            objects.push(object);
+        }
+        if let Some(e) = error {
+            bail!("error parsing {source}: {e:#}");
+        }
+    }
+    // `singleItemImplied`: one path, and not a stream. Without it even one
+    // object is returned as a `List`, which exec refuses, as it does a list
+    // (`meta.IsListType`: of the registered kinds, those named `*List`).
+    let single = files.len() == 1 && files[0] != "-";
+    let is_list = |o: &Value| {
+        o.get("kind")
+            .and_then(Value::as_str)
+            .is_some_and(|k| k.ends_with("List"))
+    };
+    match objects.pop() {
+        Some(object) if single && objects.is_empty() && !is_list(&object) => Ok(object),
+        _ => bail!("cannot {verb} into multiple objects at a time"),
+    }
+}
+
+/// `infoForData` (cli-runtime pkg/resource/mapper.go) with the decoder of
+/// `WithScheme(scheme.Scheme, ..)`: the document must be a kind of kubectl's
+/// scheme and the server must have a REST mapping for it. Returns whether that
+/// mapping is namespaced. `text` is the source the document came from.
+async fn info_for_data(
+    client: &ApiClient,
+    mapper: &mut crate::discovery::RestMapper,
+    source: &str,
+    text: &str,
+    object: &Value,
+) -> Result<bool> {
+    let decode = |e: String| anyhow!("unable to decode \"{source}\": {e}");
+    // apimachinery runtime/serializer/json `Interpret`.
+    let go_type = |v: &Value| match v {
+        Value::Bool(_) => "bool",
+        Value::Number(_) => "number",
+        Value::String(_) => "string",
+        Value::Array(_) => "array",
+        _ => "object",
+    };
+    let not_version_kind = |e: String| {
+        decode(format!(
+            "couldn't get version/kind; json parse error: json: {e}"
+        ))
+    };
+    if !object.is_object() {
+        return Err(not_version_kind(format!(
+            "cannot unmarshal {} into Go value of type struct {{ APIVersion string \"json:\\\"apiVersion,omitempty\\\"\"; Kind string \"json:\\\"kind,omitempty\\\"\" }}",
+            go_type(object)
+        )));
+    }
+    let field = |key: &str| match object.get(key) {
+        None | Some(Value::Null) => Ok(""),
+        Some(Value::String(s)) => Ok(s.as_str()),
+        Some(v) => Err(not_version_kind(format!(
+            "cannot unmarshal {} into Go struct field .{key} of type string",
+            go_type(v)
+        ))),
+    };
+    let (api_version, kind) = (field("apiVersion")?, field("kind")?);
+    // `NewMissingKindErr` / `NewMissingVersionErr` quote the document: JSON as
+    // written, YAML as converted to JSON.
+    let data = || match serde_json::from_str::<serde::de::IgnoredAny>(text) {
+        Ok(_) => text.trim().to_string(),
+        Err(_) => object.to_string(),
+    };
+    if kind.is_empty() {
+        return Err(decode(format!("Object 'Kind' is missing in '{}'", data())));
+    }
+    if api_version.is_empty() {
+        return Err(decode(format!(
+            "Object 'apiVersion' is missing in '{}'",
+            data()
+        )));
+    }
+    let (group, version) = api_version.split_once('/').unwrap_or(("", api_version));
+    let scheme = Scheme::legacy();
+    // The meta types of apimachinery pkg/apis/meta/v1/register.go
+    // `AddToGroupVersion`: options in every group version, the rest unversioned.
+    let meta_kind = match kind {
+        "WatchEvent" | "ListOptions" | "GetOptions" | "DeleteOptions" | "PatchOptions"
+        | "CreateOptions" | "UpdateOptions" => scheme.is_version_registered(group, version),
+        "Status" | "APIVersions" | "APIGroupList" | "APIGroup" | "APIResourceList" => {
+            api_version == "v1"
+        }
+        _ => false,
+    };
+    if !meta_kind && !scheme.recognizes(group, version, kind) {
+        return Err(decode(format!(
+            "no kind \"{kind}\" is registered for version \"{api_version}\" in scheme \"pkg/scheme/scheme.go:28\""
+        )));
+    }
+    // A value of the wrong type fails the typed decode.
+    if let Some(schema) = PatchSchema::for_object(object) {
+        schema.decode(&mut object.clone()).map_err(decode)?;
+    }
+    // client-go restmapper/discovery.go: every resource's kind also has a
+    // `<Kind>List`, and every served group version a root-scoped `List`.
+    let item_kind = kind.strip_suffix("List");
+    let mapping = mapper
+        .retry_on_miss(client, |mapper| {
+            mapper
+                .all()
+                .iter()
+                .find(|m| {
+                    m.group == group
+                        && (kind == "List" || m.kind == kind || Some(m.kind.as_str()) == item_kind)
+                })
+                .cloned()
+        })
+        .await;
+    if let Some(m) = mapping {
+        if m.version == version
+            || crate::resource_builder::version_serves_kind(client, group, version, &m.kind).await
+        {
+            return Ok(kind != "List" && m.namespaced);
+        }
+    }
+    let name = crate::ops::value_name(object).unwrap_or_default();
+    let namespace = crate::ops::value_namespace(object).unwrap_or_default();
+    bail!(
+        "resource mapping not found for name: \"{name}\" namespace: \"{namespace}\" from \"{source}\": no matches for kind \"{kind}\" in version \"{api_version}\"\nensure CRDs are installed first"
+    )
 }
 
 /// `builder.ResourceNames("pods", resource_name)...Do().Object()`: `NAME` is a

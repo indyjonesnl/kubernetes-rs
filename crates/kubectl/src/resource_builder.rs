@@ -409,7 +409,12 @@ pub(crate) async fn file_target(
 
 /// Whether the server serves `kind` in `group/version` (discovery
 /// `APIResourceList`), the check `RESTMapping(gk, version)` makes.
-async fn version_serves_kind(client: &ApiClient, group: &str, version: &str, kind: &str) -> bool {
+pub(crate) async fn version_serves_kind(
+    client: &ApiClient,
+    group: &str,
+    version: &str,
+    kind: &str,
+) -> bool {
     let path = if group.is_empty() {
         format!("/api/{version}")
     } else {

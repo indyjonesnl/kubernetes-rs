@@ -329,6 +329,7 @@ pub async fn attach(
             filenames: &[],
             namespace,
             timeout: o.timeout,
+            enforce_namespace: false,
         };
         match crate::commands::attach::execute(client, &target, None, p.tty, p.stdin, o.quiet).await
         {

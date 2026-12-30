@@ -33,10 +33,56 @@ const MIRROR_POD_ANNOTATION: &str = "kubernetes.io/config.mirror";
 /// upstream receives as config-source updates.
 #[derive(Default)]
 pub struct PodCache {
-    pods: RwLock<HashMap<String, Arc<Pod>>>,
+    pods: RwLock<PodMaps>,
     /// Changes since the last [`PodCache::take_delta`], from every feed
     /// (the sync loop's list and the pod watch).
     changes: std::sync::Mutex<PodDelta>,
+}
+
+/// The indexes of `basicManager` (`pod_manager.go`), under one lock.
+#[derive(Default)]
+struct PodMaps {
+    /// `podByUID`.
+    by_uid: HashMap<String, Arc<Pod>>,
+    /// `podByFullName`, holding the UID: the pod last stored under a name.
+    uid_by_full_name: HashMap<String, String>,
+}
+
+impl PodMaps {
+    /// The last step of `updatePodsInternal` for a non-mirror pod.
+    fn insert(&mut self, pod: Arc<Pod>) {
+        let uid = pod.metadata.uid.clone();
+        self.uid_by_full_name.insert(
+            full_name(
+                pod.metadata.namespace.as_deref().unwrap_or("default"),
+                &pod.metadata.name,
+            ),
+            uid.clone(),
+        );
+        self.by_uid.insert(uid, pod);
+    }
+
+    /// `RemovePod`. Upstream deletes the name entry whatever it points to,
+    /// which is safe because its config source sends REMOVE before ADD
+    /// (config/config.go:174-178). The watch and the list here give no such
+    /// order, so a replacement's entry is kept.
+    fn remove(&mut self, uid: &str) {
+        let Some(pod) = self.by_uid.remove(uid) else {
+            return;
+        };
+        let name = full_name(
+            pod.metadata.namespace.as_deref().unwrap_or("default"),
+            &pod.metadata.name,
+        );
+        if self.uid_by_full_name.get(&name).is_some_and(|u| u == uid) {
+            self.uid_by_full_name.remove(&name);
+        }
+    }
+}
+
+/// `BuildPodFullName` (`pkg/kubelet/container/helpers.go`).
+fn full_name(namespace: &str, name: &str) -> String {
+    format!("{name}_{namespace}")
 }
 
 /// The config-source events (`HandlePodAdditions` / `HandlePodUpdates` /
@@ -57,7 +103,8 @@ impl PodCache {
         Arc::new(Self::default())
     }
 
-    /// `basicManager.UpdatePod` (`pod_manager.go`): store the pod under its UID.
+    /// `basicManager.UpdatePod` (`pod_manager.go`): store the pod under its UID
+    /// and full name.
     /// Returns whether the UID was already known, and the pointer now held.
     ///
     /// An update carrying the resourceVersion already held is dropped: the
@@ -66,35 +113,31 @@ impl PodCache {
     /// source delivered, and only receives one when the object changed).
     fn upsert(&self, pod: Pod) -> (bool, Arc<Pod>) {
         let mut pods = self.pods.write().unwrap();
-        match pods.get(&pod.metadata.uid) {
+        match pods.by_uid.get(&pod.metadata.uid) {
             Some(held) if held_is_current(held, &pod) => (true, Arc::clone(held)),
             held => {
                 let was_known = held.is_some();
                 let new = Arc::new(pod);
-                pods.insert(new.metadata.uid.clone(), Arc::clone(&new));
+                pods.insert(Arc::clone(&new));
                 (was_known, new)
             }
         }
     }
 
-    /// The pod `namespace/name` assigned to `node_name`, as the pod workers
-    /// (keyed by the namespace-qualified full name) look it up. A pointer scan;
-    /// nothing is cloned.
+    /// `basicManager.GetPodByName` (`pod_manager.go:254-264`), limited to
+    /// `node_name`: the pod last stored under `namespace/name`, not an older
+    /// UID still awaiting its removal. Nothing is cloned.
     pub fn find_node_pod_by_name(
         &self,
         namespace: &str,
         name: &str,
         node_name: &str,
     ) -> Option<Arc<Pod>> {
-        self.pods
-            .read()
-            .unwrap()
-            .values()
-            .find(|p| {
-                p.metadata.name == name
-                    && p.metadata.namespace.as_deref().unwrap_or("default") == namespace
-                    && p.spec.as_ref().and_then(|s| s.node_name.as_deref()) == Some(node_name)
-            })
+        let pods = self.pods.read().unwrap();
+        let uid = pods.uid_by_full_name.get(&full_name(namespace, name))?;
+        pods.by_uid
+            .get(uid)
+            .filter(|p| p.spec.as_ref().and_then(|s| s.node_name.as_deref()) == Some(node_name))
             .cloned()
     }
 
@@ -114,7 +157,13 @@ impl PodCache {
         if pod.metadata.uid.is_empty() || mirror {
             return;
         }
-        let old = self.pods.read().unwrap().get(&pod.metadata.uid).cloned();
+        let old = self
+            .pods
+            .read()
+            .unwrap()
+            .by_uid
+            .get(&pod.metadata.uid)
+            .cloned();
         let (was_known, held) = self.upsert(pod);
         if !was_known {
             manager.track_pod(&held);
@@ -150,6 +199,7 @@ impl PodCache {
         self.pods
             .read()
             .unwrap()
+            .by_uid
             .values()
             .map(|p| (**p).clone())
             .collect()
@@ -158,7 +208,7 @@ impl PodCache {
     /// `HandlePodRemoves` for one pod (`kubelet.go:2948-2949`): `ForgetPod`
     /// then `podManager.RemovePod`.
     pub fn handle_pod_remove(&self, uid: &str, manager: &dyn Manager) {
-        let held = self.pods.read().unwrap().get(uid).cloned();
+        let held = self.pods.read().unwrap().by_uid.get(uid).cloned();
         if let Some(pod) = held {
             manager.forget_pod(&pod);
             self.pods.write().unwrap().remove(uid);
@@ -181,6 +231,7 @@ impl PodCache {
             .pods
             .read()
             .unwrap()
+            .by_uid
             .values()
             .filter(|p| !current.contains(p.metadata.uid.as_str()))
             .cloned()
@@ -199,6 +250,7 @@ impl PodCache {
                 .pods
                 .read()
                 .unwrap()
+                .by_uid
                 .get(&pod.metadata.uid)
                 .is_some_and(|held| held_is_current(held, pod));
             if unchanged {
@@ -227,10 +279,10 @@ fn held_is_current(held: &Pod, new: &Pod) -> bool {
 
 impl PodManager for PodCache {
     fn get_pod_by_uid(&self, uid: &str) -> Option<Arc<Pod>> {
-        self.pods.read().unwrap().get(uid).cloned()
+        self.pods.read().unwrap().by_uid.get(uid).cloned()
     }
     fn get_pods(&self) -> Vec<Arc<Pod>> {
-        self.pods.read().unwrap().values().cloned().collect()
+        self.pods.read().unwrap().by_uid.values().cloned().collect()
     }
 }
 

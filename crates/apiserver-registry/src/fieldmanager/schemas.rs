@@ -33,6 +33,13 @@ pub fn builtin(api_version: &str, kind: &str) -> Option<Arc<Type>> {
 /// how `NewTypeConverter` keys the models by GVK (typeconverter.go:62-81,
 /// `openapi.GetModelName` of each served type).
 fn build(api_version: &str, kind: &str) -> Option<Type> {
+    let (schemas, definition) = find_definition(api_version, kind)?;
+    Type::from_openapi(schemas, definition)
+}
+
+type Schemas = serde_json::Map<String, serde_json::Value>;
+
+fn find_definition(api_version: &str, kind: &str) -> Option<(&'static Schemas, &'static String)> {
     use crate::upstream_schemas::upstream_v3_schemas;
     let (group, version) = api_version.split_once('/').unwrap_or(("", api_version));
     let schemas = upstream_v3_schemas(group, version)?;
@@ -47,5 +54,11 @@ fn build(api_version: &str, kind: &str) -> Option<Type> {
             })
             .then_some(name)
     })?;
-    Type::from_openapi(schemas, definition)
+    Some((schemas, definition))
+}
+
+/// Whether a served group version has this kind. Not cached: a request body
+/// names both.
+pub fn is_served(api_version: &str, kind: &str) -> bool {
+    find_definition(api_version, kind).is_some()
 }

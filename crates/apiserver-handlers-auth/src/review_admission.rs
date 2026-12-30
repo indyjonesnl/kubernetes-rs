@@ -36,7 +36,9 @@ use std::collections::HashMap;
 /// name (`UseOrCreateObject`, runtime/codec.go:84-97), which must be in the
 /// scheme and convert into the review (conversion/converter.go:216-224).
 /// `transformDecodeError` (handlers/rest.go:245-256) words both failures.
-fn check_group_version_kind(
+/// Whether a type is in the scheme is what `legacyscheme.Scheme` can create,
+/// not what is served.
+pub(crate) fn check_group_version_kind(
     value: &serde_json::Value,
     group: &str,
     kind: &str,
@@ -70,16 +72,24 @@ fn check_group_version_kind(
             "{data_kind} in version {data_version:?} cannot be handled as a {kind}: {cause}"
         ))
     };
-    if !Scheme::legacy().recognizes(&data_group, &data_version, data_kind) {
+    // json.go:196-198: no version, even after the defaults.
+    if data_version.is_empty() {
+        return Err(cannot_be_handled(format!(
+            "Object 'apiVersion' is missing in '{}'",
+            go_decodable_text(body)
+        )));
+    }
+    let Some(go_type) = Scheme::legacy().new_type_name(&data_group, &data_version, data_kind)
+    else {
         return Err(cannot_be_handled(format!(
             "no kind {data_kind:?} is registered for version {data_api_version:?} in scheme \"pkg/api/legacyscheme/scheme.go:30\""
         )));
-    }
+    };
     if (data_group.as_str(), data_kind) != (group, kind) {
         // The internal type's Go package is the group's first label.
         let package = group.split('.').next().unwrap_or(group);
         return Err(cannot_be_handled(format!(
-            "converting ({data_version}.{data_kind}) to ({package}.{kind}): unknown conversion"
+            "converting ({go_type}) to ({package}.{kind}): unknown conversion"
         )));
     }
     // Another served version of this review converts, and is then refused.

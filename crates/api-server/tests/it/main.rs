@@ -380,6 +380,7 @@ mod strict_decoding_empty_object_test;
 mod subject_access_review_validation_test;
 mod table_include_object_test;
 mod tokenrequest_admission_test;
+mod tokenrequest_create_handler_test;
 mod tokenrequest_expiration_test;
 mod tokenreview_status_error_test;
 mod undecodable_body_status_test;

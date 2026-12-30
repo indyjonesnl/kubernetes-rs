@@ -1476,13 +1476,6 @@ impl Kubelet {
         // reconciler mounts, the runtime waits for it.
         volumes.set_volume_manager(&volume_manager);
 
-        // The kubernetes Service host:port injected into pods as
-        // KUBERNETES_SERVICE_* so in-cluster clients reach the api-server.
-        let service_host = if kubernetes_service_host.is_empty() {
-            "10.96.0.1".to_string()
-        } else {
-            kubernetes_service_host
-        };
         let runtime_state = Arc::new(crate::runtime_state::RuntimeState::new(
             crate::runtime_state::MAX_WAIT_FOR_CONTAINER_RUNTIME,
         ));
@@ -1517,7 +1510,8 @@ impl Kubelet {
             .with_volumes(volumes)
             .with_userns_manager(userns_manager)
             .with_event_recorder(storage.clone())
-            .with_service_host(service_host, "443")
+            // Empty unless overridden: the `default/kubernetes` Service's.
+            .with_service_host(kubernetes_service_host, "443")
             .with_cluster_dns(&cluster_dns, &cluster_domain)
             .with_node_name(&node_name)
             // Configurer.nodeIPs (dns.go): the kubelet's node InternalIP.

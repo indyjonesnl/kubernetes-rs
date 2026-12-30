@@ -17,7 +17,6 @@ use tracing::{debug, info, warn};
 // Free helpers that stay in `runtime.rs` (they are not runtime-specific but are
 // shared with non-volume code paths there). Imported so the moved bodies keep
 // calling them by their bare names, verbatim.
-use crate::volume_plugins::VolumePlugin;
 
 pub use crate::volume_plugins::config_map::build_configmap_payload;
 
@@ -1685,15 +1684,17 @@ impl VolumeManager {
     }
 
     /// Port of `GenerateVerifyControllerAttachedVolumeFunc`
-    /// (`operation_generator.go:1396-1446`): a volume an attach/detach
-    /// controller attaches enters the actual state once its attachment is
-    /// reported attached; one that needs no attach enters at once. Under
-    /// `pendingOperations` keyed on the volume, so a volume still waiting for
-    /// its attachment backs off. An attachable volume also waits until
-    /// `node.status.volumesInUse` lists it (`ReportedInUse`), so the
-    /// attach/detach controller cannot detach it while it is mounted. The
-    /// attachment itself is read from the CSI plugin, not
-    /// `node.status.volumesAttached` (#6929).
+    /// (`operation_generator.go:1382-1487`): a volume an attach/detach
+    /// controller attaches enters the actual state once
+    /// `node.status.volumesAttached` lists it; one that needs no attach enters
+    /// at once. Under `pendingOperations` keyed on the volume, so a volume
+    /// still waiting for its attachment backs off. An attachable volume also
+    /// waits until `node.status.volumesInUse` lists it (`ReportedInUse`), so
+    /// the attach/detach controller cannot detach it while it is mounted.
+    ///
+    /// Upstream first refuses on the informer's cached node, without a backoff
+    /// (`:1397-1405`). The kubelet keeps no node cache, so it goes straight to
+    /// the API read, as upstream does when the cached node is unavailable.
     pub async fn verify_controller_attached_volume(
         &self,
         volume_to_mount: &crate::volume_plugins::util::operation_executor::VolumeToMount,
@@ -1709,29 +1710,8 @@ impl VolumeManager {
                 "",
                 "verify_controller_attached_volume",
                 async {
-                    if volume_to_mount.plugin_is_attachable && !volume_to_mount.reported_in_use {
-                        return Err("Volume has not been added to the list of VolumesInUse in \
-                                    the node's volume status"
-                            .to_string());
-                    }
-                    let spec = volume_to_mount.volume_spec.as_spec();
-                    if volume_to_mount.plugin_is_attachable && self.csi_plugin.can_support(&spec) {
-                        match self
-                            .csi_plugin
-                            .is_volume_attached(&spec, &self.node_name)
-                            .await
-                        {
-                            Ok(true) => {}
-                            Ok(false) => {
-                                return Err(format!(
-                                    "volume {} is not yet attached according to node status",
-                                    volume_to_mount.volume_name
-                                ))
-                            }
-                            Err(e) => return Err(format!("{e:#}")),
-                        }
-                    }
-                    self.mark_volume_attached(volume_to_mount)
+                    self.verify_attached_and_mark(volume_to_mount)
+                        .await
                         .map_err(|e| format!("{e:#}"))
                 },
             )
@@ -1741,6 +1721,118 @@ impl VolumeManager {
             Ok(Ok(())) => Ok(()),
             Ok(Err(msg)) => Err(anyhow::anyhow!(msg)),
         }
+    }
+
+    /// `verifyControllerAttachedVolumeFunc` (`operation_generator.go:1407-1478`).
+    async fn verify_attached_and_mark(
+        &self,
+        volume_to_mount: &crate::volume_plugins::util::operation_executor::VolumeToMount,
+    ) -> Result<()> {
+        let claim_size = self.verify_claim_size(volume_to_mount).await?;
+        let device_path = if volume_to_mount.plugin_is_attachable {
+            if !volume_to_mount.reported_in_use {
+                anyhow::bail!(
+                    "Volume has not been added to the list of VolumesInUse in the node's volume \
+                     status"
+                );
+            }
+            // Without a client there is no node status to read, so the volume
+            // cannot be verified. (A standalone kubelet never gets this far
+            // upstream: `syncNodeStatus`, `kubelet_node_status.go`, returns
+            // early, so nothing is reported in use.)
+            let storage = self.storage.as_ref().ok_or_else(|| {
+                anyhow::anyhow!(
+                    "VerifyControllerAttachedVolume failed fetching node from API server: no API \
+                     server client"
+                )
+            })?;
+            let key = kubernetes_rs_storage::build_key("nodes", None, &self.node_name);
+            let node: kubernetes_rs_common::resources::Node =
+                kubernetes_rs_storage::Storage::get(storage.as_ref(), &key)
+                    .await
+                    .map_err(|e| {
+                        anyhow::anyhow!(
+                            "VerifyControllerAttachedVolume failed fetching node from API server: \
+                             {e}"
+                        )
+                    })?;
+            node.status
+                .and_then(|s| s.volumes_attached)
+                .unwrap_or_default()
+                .into_iter()
+                .find(|a| a.name == volume_to_mount.volume_name.0)
+                .ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "Volume not attached according to node status for volume {}",
+                        volume_to_mount.volume_name
+                    )
+                })?
+                .device_path
+        } else {
+            // A volume with no attacher is assumed to be attached.
+            String::new()
+        };
+        // As upstream, an attached volume's name is left to the actual state,
+        // which derives it from the plugin (`:1460-1461`); one with no
+        // attacher keeps the desired state's pod-unique name (`:1429-1430`).
+        let volume_name =
+            (!volume_to_mount.plugin_is_attachable).then_some(&volume_to_mount.volume_name);
+        self.asw
+            .mark_volume_as_attached(
+                volume_name,
+                volume_to_mount.volume_spec.clone(),
+                &self.node_name,
+                &device_path,
+            )
+            .map_err(|e| {
+                anyhow::anyhow!("VerifyControllerAttachedVolume.MarkVolumeAsAttached failed: {e}")
+            })?;
+        if let Some(claim_size) = claim_size {
+            self.asw
+                .initialize_claim_size(&volume_to_mount.volume_name, claim_size);
+        }
+        Ok(())
+    }
+
+    /// The PVC's `status.capacity.storage` for a PV-backed volume whose size
+    /// the actual state does not know yet (`operation_generator.go:1409-1423`).
+    async fn verify_claim_size(
+        &self,
+        volume_to_mount: &crate::volume_plugins::util::operation_executor::VolumeToMount,
+    ) -> Result<Option<kubernetes_rs_common::quantity::Quantity>> {
+        let Some(storage) = self.storage.as_ref() else {
+            return Ok(None);
+        };
+        let spec = volume_to_mount.volume_spec.as_spec();
+        let Some(claim) = spec
+            .persistent_volume
+            .and_then(|pv| pv.spec.claim_ref.as_ref())
+        else {
+            return Ok(None);
+        };
+        if spec.inline_volume_spec_for_csi_migration
+            || !crate::volume_manager::cache::actual_state_of_world::is_zero_quantity(
+                self.asw.get_claim_size(&volume_to_mount.volume_name),
+            )
+        {
+            return Ok(None);
+        }
+        let key = kubernetes_rs_storage::build_key(
+            "persistentvolumeclaims",
+            claim.namespace.as_deref(),
+            claim.name.as_deref().unwrap_or_default(),
+        );
+        let pvc: kubernetes_rs_common::resources::PersistentVolumeClaim =
+            kubernetes_rs_storage::Storage::get(storage.as_ref(), &key)
+                .await
+                .map_err(|e| {
+                    anyhow::anyhow!("VerifyControllerAttachedVolume fetching pvc failed: {e}")
+                })?;
+        Ok(pvc
+            .status
+            .and_then(|s| s.capacity)
+            .and_then(|c| c.get("storage").cloned())
+            .and_then(|q| kubernetes_rs_common::quantity::Quantity::parse(&q).ok()))
     }
 
     /// `MarkVolumeAsAttached` for a volume the kubelet need not attach: what

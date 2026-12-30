@@ -1100,7 +1100,7 @@ impl<'a> Helper<'a> {
 }
 
 /// `resource.EnhanceListError` (cli-runtime pkg/resource/helper.go).
-fn enhance_list_error(
+pub(crate) fn enhance_list_error(
     err: anyhow::Error,
     label_selector: &str,
     field_selector: &str,

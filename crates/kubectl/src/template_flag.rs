@@ -64,6 +64,11 @@ pub fn fold_into_output(
         return Ok(None);
     };
     let output = leaf.try_get_one::<String>("output").ok().flatten().cloned();
+    // `EventsFlags.ToOptions` (events.go) builds a printer only for a non-empty
+    // `-o`, so `--template` alone leaves the table.
+    if path == ["events"] && output.as_deref().is_none_or(str::is_empty) {
+        return Ok(None);
+    }
     let merged = crate::commands::get::template_output(output.clone(), Some(template.clone()))?;
     let Some(merged) = merged.filter(|m| Some(m) != output.as_ref()) else {
         return Ok(None);

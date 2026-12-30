@@ -1,12 +1,14 @@
 use crate::commands::describe::events::human_duration;
+use crate::commands::drain::enhance_list_error;
 use crate::printers::custom_columns::escape_terminal;
-use crate::printers::table::tab_format;
+use crate::printers::table::tab_format_remembering;
 use anyhow::Result;
 use chrono::{DateTime, Utc};
 use futures::StreamExt;
 use kubernetes_rs_client::http::ApiClient;
 use serde_json::Value;
 use std::io::Write;
+use tokio::signal::unix::{signal, SignalKind};
 
 /// List events in a namespace, optionally filtered by resource.
 ///
@@ -21,35 +23,42 @@ pub async fn execute(
     namespace: &str,
     all_namespaces: bool,
     for_object: Option<&str>,
-    types: Option<&str>,
+    types: &[String],
     watch: bool,
     no_headers: bool,
     output: Option<&str>,
+    show_managed_fields: bool,
 ) -> Result<()> {
-    let canonical = output.map(super::get::canonical_format);
-    let output = canonical.as_deref();
     let ns_path = if all_namespaces {
         "/api/v1/events".to_string()
     } else {
         format!("/api/v1/namespaces/{}/events", namespace)
     };
 
-    // Parse type filters
+    // `ToOptions`: `--for` is decoded, then the printer is built; `Validate`
+    // checks the types after both.
+    let selector = match for_object {
+        Some(for_object) => for_selector(client, for_object).await?,
+        None => None,
+    };
+    let printer = match output.filter(|o| !o.is_empty()) {
+        Some(output) => Some(events_printer(output)?),
+        None => None,
+    };
+    // A `StringSlice`: repeatable, comma-separated, and empty for "".
     let type_filters: Vec<String> = types
-        .map(|t| t.split(',').map(|s| s.trim().to_string()).collect())
-        .unwrap_or_default();
-
-    // Validate type filters
+        .iter()
+        .filter(|value| !value.is_empty())
+        .flat_map(|value| value.split(','))
+        .map(str::to_string)
+        .collect();
     for t in &type_filters {
         if !t.eq_ignore_ascii_case("Normal") && !t.eq_ignore_ascii_case("Warning") {
             anyhow::bail!("valid --types are Normal or Warning");
         }
     }
 
-    let selector = match for_object {
-        Some(for_object) => for_selector(client, for_object).await?,
-        None => None,
-    };
+    let field_selector = selector.clone().unwrap_or_default();
     let path = match selector {
         Some(selector) => format!(
             "{ns_path}?fieldSelector={}",
@@ -59,21 +68,21 @@ pub async fn execute(
     };
 
     if watch {
-        // `ToPrinter` (events.go `ToOptions`) fails before anything is listed.
-        let printer = output
-            .filter(|o| {
-                matches!(*o, "json" | "yaml")
-                    || (*o == "kyaml" && super::get::kyaml_enabled())
-                    || super::get::is_template_format(o)
-            })
-            .map(super::get::OutputFormat::from_str)
-            .transpose()?
-            .map(super::get::OutputFormat::typed);
-        let printer_table = EventPrinter::new(no_headers, all_namespaces);
-        return execute_watch(client, &path, &type_filters, printer_table, printer).await;
+        let table = EventPrinter::new(no_headers, all_namespaces);
+        return execute_watch(
+            client,
+            &path,
+            &type_filters,
+            table,
+            printer,
+            show_managed_fields,
+        )
+        .await;
     }
 
-    let items = list_all_events(client, &path).await?;
+    let items = list_all_events(client, &path)
+        .await
+        .map_err(|e| enhance_list_error(e, "", &field_selector, "events"))?;
 
     // `filteredEventType`.
     let filtered: Vec<&Value> = items
@@ -94,42 +103,120 @@ pub async fn execute(
     let mut sorted: Vec<&Value> = filtered;
     sorted.sort_by_key(|e| event_time(e));
 
-    match output {
-        Some("json") => {
-            let output_list = serde_json::json!({
+    match printer {
+        // `Run` hands `PrintObj` the typed `EventList`, which `NamePrinter`
+        // refuses ("list types are not supported by name printing",
+        // cli-runtime/pkg/printers/name.go), and drops the error: nothing is
+        // printed and the command succeeds.
+        Some(super::get::OutputFormat::Name) => {}
+        Some(format) => {
+            let list = serde_json::json!({
                 "apiVersion": "v1",
                 "kind": "EventList",
-                "items": sorted,
+                // An empty `ListMeta` is still written.
+                "metadata": {},
+                "items": sorted
+                    .into_iter()
+                    .map(|event| printed_event(listed_event(event), &format, show_managed_fields))
+                    .collect::<Vec<_>>(),
             });
-            println!("{}", serde_json::to_string_pretty(&output_list)?);
+            print_obj(&list, &format);
         }
-        Some("yaml") => {
-            let output_list = serde_json::json!({
-                "apiVersion": "v1",
-                "kind": "EventList",
-                "items": sorted,
-            });
-            print!("{}", crate::printers::go_yaml::marshal(&output_list)?);
-        }
-        Some(o)
-            if (o == "kyaml" && super::get::kyaml_enabled())
-                || super::get::is_template_format(o) =>
-        {
-            let output_list = serde_json::json!({
-                "apiVersion": "v1",
-                "kind": "EventList",
-                "items": sorted,
-            });
-            let format = super::get::OutputFormat::from_str(o)?.typed();
-            super::get::format_output(&output_list, &format)?;
-        }
-        _ => {
+        None => {
             let mut table = EventPrinter::new(no_headers, all_namespaces);
             print!("{}", table.print(&sorted, Utc::now()));
         }
     }
 
     Ok(())
+}
+
+/// `PrintFlags.ToPrinter` of `events`: the JSON/YAML, name and template
+/// printers, no human-readable one.
+fn events_printer(output: &str) -> Result<super::get::OutputFormat> {
+    let canonical = super::get::canonical_format(output);
+    let (format, template) = canonical
+        .split_once('=')
+        .map_or((canonical.as_str(), None), |(f, t)| (f, Some(t)));
+    let kyaml = super::get::kyaml_enabled();
+    match format {
+        "json" | "yaml" | "name" if template.is_none() => {}
+        "kyaml" if kyaml && template.is_none() => {}
+        "jsonpath" | "jsonpath-as-json" | "jsonpath-file" => {
+            if template.is_none_or(str::is_empty) {
+                anyhow::bail!("template format specified but no template given");
+            }
+        }
+        _ if super::get::is_template_format(&canonical) => {}
+        _ => {
+            let kyaml = if kyaml { "kyaml," } else { "" };
+            anyhow::bail!(
+                "unable to match a printer suitable for the output format \"{output}\", allowed formats are: go-template,go-template-file,json,jsonpath,jsonpath-as-json,jsonpath-file,{kyaml}name,template,templatefile,yaml"
+            );
+        }
+    }
+    let printer = super::get::OutputFormat::from_str(&canonical)?.typed();
+    // `JSONPathPrintFlags.ToPrinter` parses here, before anything is listed
+    // (jsonpath_flags.go); later errors are dropped.
+    if let super::get::OutputFormat::JsonPath(expr)
+    | super::get::OutputFormat::JsonPathAsJson(expr) = &printer
+    {
+        crate::printers::jsonpath::JsonPath::new("out")
+            .parse(expr)
+            .map_err(|e| anyhow::anyhow!("error parsing jsonpath {expr}, {e}"))?;
+    }
+    Ok(printer)
+}
+
+/// `Run` types an item of the list only when its GroupVersionKind is empty as
+/// a whole (`GroupVersionKind.Empty`, schema/group_version.go); a partial one
+/// is kept, and `TypeMeta`'s empty fields are omitted.
+fn listed_event(event: &Value) -> Value {
+    let field = |name| event.get(name).and_then(Value::as_str).unwrap_or("");
+    let (api_version, kind) = (field("apiVersion"), field("kind"));
+    // `FromAPIVersionAndKind`: an `apiVersion` that does not parse
+    // (`ParseGroupVersion`) leaves group and version empty.
+    let no_group_version = matches!(api_version, "" | "/") || api_version.matches('/').count() > 1;
+    if kind.is_empty() && no_group_version {
+        return v1_event(event);
+    }
+    let absent = [("apiVersion", api_version), ("kind", kind)];
+    let mut event = event.clone();
+    if let Some(object) = event.as_object_mut() {
+        for (name, value) in absent {
+            if value.is_empty() {
+                object.remove(name);
+            }
+        }
+    }
+    event
+}
+
+/// The event as a `v1.Event`. A watched one always is: the client's decoder
+/// clears the GroupVersionKind (`WithoutVersionDecoder`, runtime/helper.go)
+/// before `runWatch` sets it.
+fn v1_event(event: &Value) -> Value {
+    let mut event = event.clone();
+    if let Some(object) = event.as_object_mut() {
+        object.insert("apiVersion".into(), "v1".into());
+        object.insert("kind".into(), "Event".into());
+    }
+    event
+}
+
+/// An event as `format` prints it: the JSON and YAML printers are wrapped in
+/// `OmitManagedFieldsPrinter` unless `--show-managed-fields`
+/// (json_yaml_flags.go `ToPrinter`).
+fn printed_event(
+    mut event: Value,
+    format: &super::get::OutputFormat,
+    show_managed_fields: bool,
+) -> Value {
+    use super::get::OutputFormat::{Json, Kyaml, KyamlTyped, Yaml};
+    if !show_managed_fields && matches!(format, Json | Yaml | Kyaml | KyamlTyped) {
+        super::diff::omit_managed_fields(&mut event);
+    }
+    event
 }
 
 /// `decodeResourceTypeName` and the selector of `EventsOptions.Run`
@@ -178,28 +265,72 @@ async fn execute_watch(
     type_filters: &[String],
     mut table: EventPrinter,
     printer: Option<super::get::OutputFormat>,
+    show_managed_fields: bool,
 ) -> Result<()> {
     let watch_path = format!("{}&watch=true", list_path(path, DEFAULT_CHUNK_SIZE, ""));
     let response = client
         .get_stream(&watch_path)
         .await
         .map_err(crate::ops::map_get_error)?;
+    exit_on_termination_signal()?;
     let mut stream = response.bytes_stream();
     let mut buffer = Vec::new();
+    let mut printed = false;
     // `UntilWithoutRetry`'s error is dropped: the watch just ends.
     while let Some(Ok(chunk)) = stream.next().await {
         buffer.extend_from_slice(&chunk);
         while let Some(end) = buffer.iter().position(|b| *b == b'\n') {
             let line: Vec<u8> = buffer.drain(..=end).collect();
-            let Ok(watch_event) = serde_json::from_slice::<Value>(&line) else {
+            if line.iter().all(u8::is_ascii_whitespace) {
                 continue;
+            }
+            // What the decoder refuses ends the watch.
+            let Some(watch_event) = decode_watch_event(&line) else {
+                return Ok(());
             };
             if let Some(event) = watched_event(&watch_event).filter(|e| of_type(e, type_filters)) {
-                print_watched_event(event, &mut table, printer.as_ref())?;
+                print_watched_event(
+                    event,
+                    &mut table,
+                    printer.as_ref(),
+                    show_managed_fields,
+                    &mut printed,
+                );
             }
         }
     }
     Ok(())
+}
+
+/// `interrupt.New(nil, cancel)`, which `runWatch` runs the watch under: a
+/// termination signal ends the process with status 1
+/// (kubectl/pkg/util/interrupt/interrupt.go `Handler.Signal`).
+fn exit_on_termination_signal() -> Result<()> {
+    for kind in [
+        SignalKind::hangup(),
+        SignalKind::interrupt(),
+        SignalKind::terminate(),
+        SignalKind::quit(),
+    ] {
+        let mut signals = signal(kind)?;
+        tokio::spawn(async move {
+            if signals.recv().await.is_some() {
+                std::process::exit(1);
+            }
+        });
+    }
+    Ok(())
+}
+
+/// `Decoder.Decode` (client-go/rest/watch/decoder.go): a watch event of a
+/// known type. `StreamWatcher.receive` stops at anything else.
+fn decode_watch_event(line: &[u8]) -> Option<Value> {
+    let event: Value = serde_json::from_slice(line).ok()?;
+    matches!(
+        event.get("type")?.as_str()?,
+        "ADDED" | "MODIFIED" | "DELETED" | "ERROR" | "BOOKMARK"
+    )
+    .then_some(event)
 }
 
 /// `runWatch`'s guard: deletions (events expire after an hour) and objects
@@ -214,23 +345,60 @@ fn watched_event(watch_event: &Value) -> Option<&Value> {
         .filter(|o| o.get("kind").and_then(Value::as_str).unwrap_or("Event") == "Event")
 }
 
-/// `runWatch`: every event goes through the selected printer, as a `v1.Event`.
+/// `runWatch`: every event goes through the selected printer, as a `v1.Event`,
+/// and is flushed whatever the printer: a template need not end in a newline.
 fn print_watched_event(
     event: &Value,
     table: &mut EventPrinter,
     printer: Option<&super::get::OutputFormat>,
-) -> Result<()> {
-    let Some(format) = printer else {
-        print!("{}", table.print(&[event], Utc::now()));
-        std::io::stdout().flush()?;
-        return Ok(());
-    };
-    let mut event = event.clone();
-    if let Some(object) = event.as_object_mut() {
-        object.entry("apiVersion").or_insert_with(|| "v1".into());
-        object.entry("kind").or_insert_with(|| "Event".into());
+    show_managed_fields: bool,
+    printed: &mut bool,
+) {
+    match printer {
+        None => print!("{}", table.print(&[event], Utc::now())),
+        Some(format) => {
+            // One `YAMLPrinter` separates its documents (`printCount`, yaml.go).
+            if std::mem::replace(printed, true) && matches!(format, super::get::OutputFormat::Yaml)
+            {
+                println!("---");
+            }
+            print_obj(
+                &printed_event(v1_event(event), format, show_managed_fields),
+                format,
+            );
+        }
     }
-    super::get::format_output(&event, format)
+    // `w.Flush()`, whose error `runWatch` drops.
+    let _ = std::io::stdout().flush();
+}
+
+/// `Run` and `runWatch` drop `PrintObj`'s error (events.go): a template that
+/// fails to execute leaves what its printer wrote, and the command goes on.
+fn print_obj(object: &Value, format: &super::get::OutputFormat) {
+    if matches!(format, super::get::OutputFormat::Json) {
+        if let Ok(json) = indented_json(object) {
+            println!("{json}");
+        }
+        return;
+    }
+    let _ = super::get::format_output(object, format);
+}
+
+/// `JSONPrinter.PrintObj` (printers/json.go): `MarshalIndent` with four spaces,
+/// which also escapes what `encoding/json` escapes for HTML. Those characters
+/// only occur inside strings.
+fn indented_json(object: &Value) -> Result<String> {
+    use serde::Serialize;
+    let mut out = Vec::new();
+    let formatter = serde_json::ser::PrettyFormatter::with_indent(b"    ");
+    object.serialize(&mut serde_json::Serializer::with_formatter(
+        &mut out, formatter,
+    ))?;
+    let mut json = String::from_utf8(out)?;
+    for c in ['<', '>', '&', '\u{2028}', '\u{2029}'] {
+        json = json.replace(c, &format!("\\u{:04x}", u32::from(c)));
+    }
+    Ok(json)
 }
 
 /// `cmdutil.DefaultChunkSize` (`kubectl/pkg/cmd/util/helpers.go:55`).
@@ -257,7 +425,7 @@ async fn list_all_events(client: &ApiClient, path: &str) -> Result<Vec<Value>> {
         let page: Value = client
             .get(&list_path(path, DEFAULT_CHUNK_SIZE, &token))
             .await
-            .map_err(|e| anyhow::anyhow!("failed to list events: {}", e))?;
+            .map_err(crate::ops::map_get_error)?;
         if let Some(a) = page.get("items").and_then(|i| i.as_array()) {
             items.extend(a.iter().cloned());
         }
@@ -319,10 +487,11 @@ pub fn interval(event: &Value, now: DateTime<Utc>) -> String {
 }
 
 /// `EventPrinter` (event_printer.go) on a `GetNewTabWriter`: every `print` is
-/// one flush, and the headings are written once.
+/// one flush, the headings are written once and a column never narrows.
 pub struct EventPrinter {
     headings: bool,
     all_namespaces: bool,
+    widths: Vec<usize>,
 }
 
 impl EventPrinter {
@@ -330,6 +499,7 @@ impl EventPrinter {
         Self {
             headings: !no_headers,
             all_namespaces,
+            widths: Vec::new(),
         }
     }
 
@@ -361,6 +531,37 @@ impl EventPrinter {
                 escape_terminal(message.trim()),
             ));
         }
-        tab_format(&out)
+        tab_format_remembering(&out, &mut self.widths)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_listed_event_is_typed_only_when_its_gvk_is_empty() {
+        let v1 = json!({"apiVersion": "v1", "kind": "Event"});
+        for empty in [
+            json!({}),
+            json!({"apiVersion": "", "kind": ""}),
+            json!({"apiVersion": null, "kind": null}),
+            json!({"apiVersion": "a/b/c"}),
+        ] {
+            assert_eq!(listed_event(&empty), v1, "{empty}");
+        }
+        for (partial, printed) in [
+            (
+                json!({"kind": "Event", "apiVersion": ""}),
+                json!({"kind": "Event"}),
+            ),
+            (
+                json!({"apiVersion": "v1", "kind": ""}),
+                json!({"apiVersion": "v1"}),
+            ),
+        ] {
+            assert_eq!(listed_event(&partial), printed, "{partial}");
+        }
     }
 }

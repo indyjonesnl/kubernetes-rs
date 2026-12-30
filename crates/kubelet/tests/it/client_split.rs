@@ -116,6 +116,8 @@ async fn node_events_go_through_the_event_client() {
         )
         .await
         .unwrap();
+    // The recorder queues: let its sink write.
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     assert_eq!(event_count(&t.events), 1, "the event client carried it");
     assert_eq!(event_count(&t.api), 0, "not the API client");
     assert_eq!(event_count(&t.heartbeat), 0, "not the heartbeat client");
@@ -189,6 +191,8 @@ async fn record(k: &Kubelet) {
 async fn the_shared_recorder_goes_through_the_event_client() {
     let t = new_test_kubelet(true).await;
     record(&t.kubelet).await;
+    // The recorder queues: let its sink write.
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     assert_eq!(event_count(&t.events), 1, "the event client carried it");
     assert_eq!(event_count(&t.api), 0, "not the API client");
 }
@@ -200,6 +204,8 @@ async fn the_shared_recorder_goes_through_the_event_client() {
 async fn without_a_split_the_shared_recorder_uses_the_api_backend() {
     let t = new_test_kubelet(false).await;
     record(&t.kubelet).await;
+    // The recorder queues: let its sink write.
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     assert_eq!(event_count(&t.api), 1);
     assert_eq!(event_count(&t.events), 0);
 }

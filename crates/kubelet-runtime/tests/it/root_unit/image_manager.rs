@@ -100,6 +100,8 @@ async fn env() -> Env {
 }
 
 async fn events(e: &Env) -> Vec<(String, String, String)> {
+    // The recorder queues: let its sink write.
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     let mut v: Vec<_> = e
         .storage
         .list::<Event>("/registry/events/ns/")

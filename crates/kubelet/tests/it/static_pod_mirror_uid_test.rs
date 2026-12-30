@@ -333,6 +333,8 @@ async fn a_duplicate_static_pod_name_is_ignored_with_an_event() {
         assert_eq!(pod.spec.as_ref().unwrap().containers[0].image, "busybox");
         pod.metadata.uid.clone()
     };
+    // The recorder queues: let its sink write.
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     let events: Vec<Event> = k
         .storage
         .list(&build_prefix("events", Some("ns-a")))

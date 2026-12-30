@@ -1383,6 +1383,8 @@ fn removed_pod_is_killed_with_its_effective_grace_period() {
 
 /// Events the kubelet wrote with this reason, as (type, message, involved kind).
 async fn events_with_reason(t: &TestKubelet, reason: &str) -> Vec<(String, String, String)> {
+    // The recorder queues: let its sink write.
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     let events: Vec<kubernetes_rs_common::resources::Event> =
         t.storage.list("/registry/events/").await.unwrap();
     events

@@ -436,7 +436,7 @@ impl VolumeManager {
             None => self
                 .storage
                 .as_ref()
-                .map(|s| kubernetes_rs_storage::EventRecorder::new(s.clone())),
+                .map(|s| kubernetes_rs_storage::EventRecorder::new(s.clone()).queued()),
         }
     }
 

@@ -871,6 +871,8 @@ mod tests {
         assert_eq!(ni.machine_id, "mid");
         assert_eq!(ni.kernel_version, "6.9.0-new");
         assert_eq!(ni.os_image, "New OS");
+        // The recorder queues: let its sink write.
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         let events: Vec<kubernetes_rs_common::resources::Event> = storage
             .list(&build_key("events", Some(""), ""))
             .await
@@ -889,6 +891,8 @@ mod tests {
         let storage = std::sync::Arc::new(StorageBackend::new_memory());
         let k = node_ip_kubelet(&dir, storage.clone(), "node-swap", &["10.1.1.1"], false).await;
         k.record_memory_backed_volumes_on_disk().await;
+        // The recorder queues: let its sink write.
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         let events: Vec<kubernetes_rs_common::resources::Event> = storage
             .list(&build_key("events", Some(""), ""))
             .await
@@ -947,6 +951,8 @@ mod tests {
 
         let n = get_node(&storage, "node-reg").await;
         assert_eq!(n.status.unwrap().node_info.unwrap().boot_id, "new-boot");
+        // The recorder queues: let its sink write.
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         let events: Vec<kubernetes_rs_common::resources::Event> = storage
             .list(&build_key("events", Some(""), ""))
             .await
@@ -5093,6 +5099,8 @@ mod sync_pod_fake_cri_tests {
 
             assert_eq!(count(&t.fake, "RunPodSandbox"), 1);
             assert_eq!(count(&t.fake, "CreateContainer"), 0);
+            // The recorder queues: let its sink write.
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
             let events: Vec<kubernetes_rs_common::resources::Event> = t
                 .kubelet
                 .storage
@@ -5685,6 +5693,8 @@ mod sync_pod_fake_cri_tests {
             assert_eq!(sandboxes[0].1, v1::PodSandboxState::SandboxNotready);
 
             // `activeDeadlineHandler.ShouldEvict` (active_deadline.go:70-76).
+            // The recorder queues: let its sink write.
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
             let events: Vec<kubernetes_rs_common::resources::Event> =
                 t.storage.list("/registry/events/ns/").await.unwrap();
             let recorded: Vec<_> = events
@@ -6280,6 +6290,8 @@ mod sync_pod_fake_cri_tests {
             let stored: Pod = t.storage.get("/registry/pods/default/web-0").await.unwrap();
             let status = stored.status.unwrap();
             assert_eq!(status.phase, Some(Phase::Pending));
+            // The recorder queues: let its sink write.
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
             let events: Vec<kubernetes_rs_common::resources::Event> =
                 t.storage.list("/registry/events/default/").await.unwrap();
             let event = events

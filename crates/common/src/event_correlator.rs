@@ -401,13 +401,15 @@ impl<C: PassiveClock> EventLogger<C> {
             }
             event.count = last_observation.count as i32 + 1;
 
-            // JSON merge patch describing the count / lastTimestamp / RV delta.
-            // (Upstream emits a strategic-merge patch; for our single-document
-            // Event the equivalent JSON merge patch carries the same fields.)
+            // The two-way diff from a copy with `count`, `lastTimestamp` and
+            // `message` zeroed: exactly those three fields. No
+            // resourceVersion, so the patch carries no precondition.
             let patch_json = serde_json::json!({
                 "count": event.count,
-                "lastTimestamp": event.last_timestamp.to_rfc3339(),
-                "metadata": { "resourceVersion": event.resource_version },
+                "lastTimestamp": event
+                    .last_timestamp
+                    .to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+                "message": event.message,
             });
             patch = Some(patch_json.to_string().into_bytes());
         }

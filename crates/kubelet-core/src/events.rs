@@ -108,11 +108,36 @@ pub async fn emit_lifecycle_event<S: Storage + ?Sized>(
     event_type: EventType,
     message: &str,
 ) -> kubernetes_rs_common::Result<()> {
+    let (involved, source) = lifecycle_event_target(pod, container_name);
+    recorder
+        .event(&involved, &source, event_type, reason, message)
+        .await
+}
+
+/// [`emit_lifecycle_event`] without waiting for the API server
+/// ([`EventRecorder::queue_event`]).
+pub fn queue_lifecycle_event<S: Storage + ?Sized + 'static>(
+    recorder: &EventRecorder<S>,
+    pod: &Pod,
+    container_name: Option<&str>,
+    reason: &str,
+    event_type: EventType,
+    message: &str,
+) {
+    let (involved, source) = lifecycle_event_target(pod, container_name);
+    recorder.queue_event(&involved, &source, event_type, reason, message);
+}
+
+/// The `involvedObject` and source of a kubelet lifecycle event.
+fn lifecycle_event_target(
+    pod: &Pod,
+    container_name: Option<&str>,
+) -> (ObjectReference, EventSource) {
     let involved = match container_name {
         Some(name) => container_object_reference(pod, name),
         None => pod_object_reference(pod),
     };
-    let source = kubernetes_rs_common::resources::EventSource {
+    let source = EventSource {
         component: KUBELET_COMPONENT.to_string(),
         host: pod
             .spec
@@ -120,9 +145,7 @@ pub async fn emit_lifecycle_event<S: Storage + ?Sized>(
             .and_then(|s| s.node_name.clone())
             .filter(|n| !n.is_empty()),
     };
-    recorder
-        .event(&involved, &source, event_type, reason, message)
-        .await
+    (involved, source)
 }
 
 // --- Pod resize events (pkg/kubelet/events/resize.go, release-1.35) ---

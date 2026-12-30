@@ -119,6 +119,71 @@ mod tests {
         );
     }
 
+    /// `recordToSink` tries a write `maxTriesPerEvent` (12) times, 10s apart,
+    /// then gives the event up and goes on with the next one.
+    #[tokio::test(start_paused = true)]
+    async fn queued_events_are_retried_up_to_the_limit() {
+        let storage = Arc::new(MemoryStorage::new());
+        let recorder = EventRecorder::new(Arc::clone(&storage));
+        let obj = obj_ref("web", "default");
+        let queue = || recorder.queue_event(&obj, &source(), EventType::Normal, "Killing", "m");
+        let count = || async {
+            stored(&storage, "default", "web", "Killing")
+                .await
+                .map(|e| e.count)
+        };
+        let wait = || tokio::time::sleep(std::time::Duration::from_secs(200));
+
+        queue();
+        wait().await;
+        assert_eq!(count().await, Some(1));
+
+        let ev = stored(&storage, "default", "web", "Killing").await.unwrap();
+        let key = format!("/registry/events/default/{}", ev.metadata.name);
+
+        // The eleventh retry still writes.
+        storage.inject_get_errors(&key, 11);
+        queue();
+        wait().await;
+        assert_eq!(count().await, Some(2));
+
+        // Twelve failures give up.
+        storage.inject_get_errors(&key, 12);
+        queue();
+        wait().await;
+        assert_eq!(count().await, Some(2));
+
+        queue();
+        wait().await;
+        assert_eq!(count().await, Some(4));
+
+        // A conflict is `GuaranteedUpdate`'s to retry, inside the patch.
+        storage.inject_conflicts(1);
+        queue();
+        wait().await;
+        assert_eq!(count().await, Some(5));
+    }
+
+    /// `TestUpdateExpiredEvent`: a patch of an event that is gone creates it.
+    #[tokio::test]
+    async fn a_repeat_of_a_deleted_event_is_created_again() {
+        let storage = Arc::new(MemoryStorage::new());
+        let recorder = EventRecorder::new(Arc::clone(&storage));
+        let obj = obj_ref("web", "default");
+        let source = source();
+        let emit = || recorder.event(&obj, &source, EventType::Normal, "Killing", "m");
+
+        emit().await.unwrap();
+        let first = stored(&storage, "default", "web", "Killing").await.unwrap();
+        let key = format!("/registry/events/default/{}", first.metadata.name);
+        storage.delete(&key).await.unwrap();
+        emit().await.unwrap();
+
+        let again = stored(&storage, "default", "web", "Killing").await.unwrap();
+        assert_eq!(again.metadata.name, first.metadata.name);
+        assert_eq!(again.count, 2);
+    }
+
     #[tokio::test]
     async fn first_emission_creates_event_with_source() {
         let storage = Arc::new(MemoryStorage::new());
@@ -146,7 +211,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn recurrence_bumps_count_and_series() {
+    async fn recurrence_bumps_count() {
         let storage = Arc::new(MemoryStorage::new());
         let recorder = EventRecorder::new(Arc::clone(&storage));
         let obj = obj_ref("web", "default");
@@ -163,8 +228,10 @@ mod tests {
         let ev = stored(&storage, "default", "web", "Pulled").await.unwrap();
         assert_eq!(ev.count, 2, "second occurrence bumps count");
         assert_eq!(ev.message, "pulled v1");
-        let series = ev.series.expect("series should track count");
-        assert_eq!(series.count, 2);
+        // `tools/record` never starts a series (event.go `recordEvent`).
+        assert!(ev.series.is_none());
+        assert_eq!(ev.reporting_component.as_deref(), Some("kubelet"));
+        assert_eq!(ev.reporting_instance.as_deref(), Some("node-1"));
     }
 
     #[tokio::test]

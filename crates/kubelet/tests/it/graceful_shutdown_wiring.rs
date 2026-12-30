@@ -1428,10 +1428,16 @@ fn a_failing_pre_stop_hook_records_an_event() {
 
         t.kubelet.runtime.stop_pod_for(&p, 30).await.unwrap();
 
-        assert_eq!(
-            events_with_reason(&t, "FailedPreStopHook").await,
-            vec![warning("PreStopHook failed", "Pod")]
-        );
+        // The event is queued: the stop does not wait for it.
+        let mut events = Vec::new();
+        for _ in 0..100 {
+            events = events_with_reason(&t, "FailedPreStopHook").await;
+            if !events.is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(events, vec![warning("PreStopHook failed", "Pod")]);
     });
 }
 

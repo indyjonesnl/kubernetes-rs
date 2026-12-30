@@ -257,6 +257,28 @@ fn a_create_drops_nulls_but_the_annotation_keeps_them() {
     }
 }
 
+/// `pruneAll` passes `o.Namespace != ""` to `GetRESTMappings` (prune.go), and
+/// `o.Namespace` is "default" when no `-n` is given, so only an explicit
+/// `--prune-allowlist` silences the warning.
+#[test]
+fn prune_without_an_allowlist_warns_with_and_without_a_namespace() {
+    const DEPRECATED: &str = "Deprecated: kubectl apply will no longer prune non-namespaced";
+    let (url, _) = serve(respond);
+    for (extra, warns) in [
+        (&["--prune", "--all"][..], true),
+        (&["--prune", "--all", "-n", "default"][..], true),
+        (
+            &["--prune", "--all", "--prune-allowlist=core/v1/ConfigMap"][..],
+            false,
+        ),
+    ] {
+        let out = apply(&url, extra);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{extra:?}: {stderr}");
+        assert_eq!(stderr.contains(DEPRECATED), warns, "{extra:?}: {stderr}");
+    }
+}
+
 #[test]
 fn prune_needs_all_or_a_selector() {
     let (url, seen) = serve(respond);

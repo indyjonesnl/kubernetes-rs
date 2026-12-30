@@ -2,6 +2,7 @@ mod cgroup_manager;
 mod dirs_unit;
 mod env_sources;
 mod legacy_logs;
+mod master_service_env;
 mod node_container_manager;
 mod pidlimit;
 mod pod_hostname;

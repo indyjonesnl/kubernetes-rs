@@ -1187,9 +1187,10 @@ pub struct CriContainerRuntime {
     /// Records Kubernetes lifecycle events. `None` disables event emission.
     pub event_recorder:
         Option<kubernetes_rs_storage::EventRecorder<kubernetes_rs_storage::StorageBackend>>,
-    /// ClusterIP + port of the default `kubernetes` Service, injected into every
-    /// container as KUBERNETES_SERVICE_HOST/PORT so in-cluster clients (kube-rs,
-    /// client-go) can reach the api-server.
+    /// `KUBERNETES_SERVICE_HOST_OVERRIDE`, a kubernetes-rs-only setting for
+    /// hosts whose pods cannot reach the ClusterIP: host and port injected
+    /// into every container as `KUBERNETES_SERVICE_*` instead of those of the
+    /// `default/kubernetes` Service. Empty (the default) means the Service.
     pub service_host: String,
     pub service_port: String,
     /// Cluster DNS server IPs (`--cluster-dns`) and domain (`--cluster-domain`)
@@ -1400,7 +1401,7 @@ impl CriContainerRuntime {
             prober_start: Utc::now(),
             node_keyring: Arc::new(crate::credentialprovider::NodeKeyring::default()),
             event_recorder: None,
-            service_host: "10.96.0.1".to_string(),
+            service_host: String::new(),
             service_port: "443".to_string(),
             cluster_dns: Vec::new(),
             cluster_domain: "cluster.local".to_string(),
@@ -1631,8 +1632,8 @@ impl CriContainerRuntime {
         self.cri.request_timeout()
     }
 
-    /// Set the `kubernetes` Service host:port injected as KUBERNETES_SERVICE_*
-    /// env into pods (defaults to 10.96.0.1:443).
+    /// Override the `kubernetes` Service host:port injected as KUBERNETES_SERVICE_*
+    /// env into pods. An empty host overrides nothing.
     #[must_use]
     pub fn with_service_host(mut self, host: impl Into<String>, port: impl Into<String>) -> Self {
         self.service_host = host.into();
@@ -3665,13 +3666,9 @@ impl CriContainerRuntime {
         self.services.as_ref().is_none_or(|s| s.has_synced())
     }
 
-    /// `getServiceEnvVarMap` (`pkg/kubelet/kubelet_pods.go`): the
-    /// `kubernetes` master Service's variables, always, and with
-    /// `enableServiceLinks` (default on) those of every Service in the pod's
-    /// namespace. Outside `default`, a namespace Service named `kubernetes`
-    /// replaces the master one. With it, the gate of
-    /// `makeEnvironmentVariables`: a pod that is not static waits for the
-    /// Services to have been read once, with service links or without.
+    /// The service variables of `makeEnvironmentVariables`, behind its gate: a
+    /// pod that is not static waits for the Services to have been read once,
+    /// with service links or without.
     async fn service_env(&self, pod: &Pod) -> std::result::Result<Vec<(String, String)>, String> {
         if !crate::lifecycle_predicate::is_static_pod(pod) && !self.services_have_synced() {
             return Err(
@@ -3679,27 +3676,55 @@ impl CriContainerRuntime {
                     .to_string(),
             );
         }
-        let mut master = service_env_vars(&self.service_host, &self.service_port);
         let enabled = pod
             .spec
             .as_ref()
             .and_then(|s| s.enable_service_links)
             .unwrap_or(true);
-        if !enabled {
-            return Ok(master);
+        Ok(self.service_env_var_map(pod.metadata.namespace.as_deref(), enabled))
+    }
+
+    /// `getServiceEnvVarMap` (`kubelet_pods.go:690-742`): the variables of the
+    /// master Service, `default/kubernetes`, and with `enable_service_links`
+    /// those of the Services in the pod's namespace, one of which replaces the
+    /// master Service of the same name. Only Services with a cluster IP count.
+    fn service_env_var_map(
+        &self,
+        namespace: Option<&str>,
+        enable_service_links: bool,
+    ) -> Vec<(String, String)> {
+        let ns = namespace.unwrap_or("default");
+        let overridden = !self.service_host.is_empty();
+        let list = |ns: &str| {
+            let mut services = self.services.as_ref().map_or_else(Vec::new, |s| s.list(ns));
+            services.retain(|s| {
+                let ip = s.spec.cluster_ip.as_deref().unwrap_or_default();
+                !ip.is_empty() && ip != "None"
+            });
+            services
+        };
+        let is_master = |ns: &str, name: &str| ns == "default" && name == "kubernetes";
+        let mut services = std::collections::BTreeMap::new();
+        if !overridden {
+            for service in list("default") {
+                if is_master("default", &service.metadata.name) {
+                    services.insert(service.metadata.name.clone(), service);
+                }
+            }
         }
-        let ns = pod.metadata.namespace.as_deref().unwrap_or("default");
-        let mut services = self.services.as_ref().map_or_else(Vec::new, |s| s.list(ns));
-        // In `default` that name is the master Service itself.
-        if ns == "default" {
-            services.retain(|s| s.metadata.name != "kubernetes");
+        if enable_service_links {
+            for service in list(ns) {
+                if !is_master(ns, &service.metadata.name) {
+                    services.insert(service.metadata.name.clone(), service);
+                }
+            }
         }
-        let links = translate::service_link_env_vars(&services);
-        if links.iter().any(|(k, _)| k == "KUBERNETES_SERVICE_HOST") {
-            return Ok(links);
+        let replaced = services.contains_key("kubernetes");
+        let mut env = translate::service_link_env_vars(&services.into_values().collect::<Vec<_>>());
+        if overridden && !replaced {
+            env.extend(service_env_vars(&self.service_host, &self.service_port));
         }
-        master.extend(links);
-        Ok(master)
+        env
     }
 
     /// Poll a container until it exits, returning its exit code. Errors with

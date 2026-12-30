@@ -897,11 +897,10 @@ async fn async_main() -> Result<()> {
 
     // --- API Server ---
     // `validateClusterIPFlags`: refuse to start on a bad range.
-    let service_ranges =
-        kubernetes_rs_api_server::registry::core::service::ipranges::ServiceIpRanges::parse(
-            &args.service_cluster_ip_range,
-        )
-        .map_err(|e| anyhow::anyhow!(e))?;
+    let _ = kubernetes_rs_api_server::registry::core::service::ipranges::ServiceIpRanges::parse(
+        &args.service_cluster_ip_range,
+    )
+    .map_err(|e| anyhow::anyhow!(e))?;
     // Thread --event-ttl to every in-process EventRecorder (#3026).
     kubernetes_rs_storage::event_recorder::set_process_event_ttl(args.event_ttl);
     let api_storage = storage.clone();
@@ -1212,7 +1211,7 @@ async fn async_main() -> Result<()> {
             .kubernetes_service_host
             .clone()
             .or_else(|| std::env::var("KUBERNETES_SERVICE_HOST_OVERRIDE").ok())
-            .unwrap_or_else(|| service_ranges.api_server_service_ip().to_string()),
+            .unwrap_or_default(),
     };
     tokio::spawn(async move {
         if let Err(e) = kubernetes_rs_kubelet::run(kubelet_storage, kubelet_config).await {

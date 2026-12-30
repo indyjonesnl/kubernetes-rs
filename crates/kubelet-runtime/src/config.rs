@@ -2710,38 +2710,6 @@ pub struct RuntimeConfig {
     pub kubernetes_service_host: String,
 }
 
-/// Extract the first usable IP address from a CIDR range
-/// For example, "10.96.0.0/12" -> "10.96.0.1"
-fn first_ip_from_cidr(cidr: &str) -> Result<String> {
-    use std::net::IpAddr;
-
-    let parts: Vec<&str> = cidr.split('/').collect();
-    if parts.len() != 2 {
-        anyhow::bail!("Invalid CIDR format: {}", cidr);
-    }
-
-    let base_ip: IpAddr = parts[0]
-        .parse()
-        .with_context(|| format!("Invalid IP address in CIDR: {}", parts[0]))?;
-
-    match base_ip {
-        IpAddr::V4(ipv4) => {
-            // Get the IP as u32, add 1, convert back
-            let ip_u32 = u32::from(ipv4);
-            let first_ip_u32 = ip_u32 + 1;
-            let first_ip = std::net::Ipv4Addr::from(first_ip_u32);
-            Ok(first_ip.to_string())
-        }
-        IpAddr::V6(ipv6) => {
-            // For IPv6, convert to u128, add 1, convert back
-            let ip_u128 = u128::from(ipv6);
-            let first_ip_u128 = ip_u128 + 1;
-            let first_ip = std::net::Ipv6Addr::from(first_ip_u128);
-            Ok(first_ip.to_string())
-        }
-    }
-}
-
 impl RuntimeConfig {
     /// Build RuntimeConfig from multiple sources with proper precedence:
     /// CLI flags > Config file > Environment variables > Defaults
@@ -2806,23 +2774,12 @@ impl RuntimeConfig {
             .or_else(|| std::env::var("RUST_LOG").ok())
             .unwrap_or_else(|| "info".to_string());
 
-        // Determine cluster service CIDR and extract kubernetes service host IP
-        // Precedence: Config > Env > Default (10.96.0.0/12)
-        let cluster_service_cidr = config_file
-            .as_ref()
-            .and_then(|c| c.cluster_service_cidr.clone())
-            .or_else(|| std::env::var("CLUSTER_SERVICE_CIDR").ok())
-            .unwrap_or_else(|| "10.96.0.0/12".to_string());
-
         // Use KUBERNETES_SERVICE_HOST_OVERRIDE if set — this allows the API server
         // address to be configured for environments where ClusterIP routing doesn't
         // work from pod containers (e.g., Podman Machine without br_netfilter).
-        // Falls back to the kubernetes service ClusterIP (10.96.0.1).
-        let kubernetes_service_host = std::env::var("KUBERNETES_SERVICE_HOST_OVERRIDE")
-            .unwrap_or_else(|_| {
-                first_ip_from_cidr(&cluster_service_cidr)
-                    .unwrap_or_else(|_| "10.96.0.1".to_string())
-            });
+        // Unset, containers get the `default/kubernetes` Service's address.
+        let kubernetes_service_host =
+            std::env::var("KUBERNETES_SERVICE_HOST_OVERRIDE").unwrap_or_default();
 
         let config = Self {
             root_dir: PathBuf::from(root_dir),

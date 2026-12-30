@@ -8,9 +8,25 @@
 //! `pkg/apis/resource/v1alpha3/defaults.go` (`SetDefaults_DeviceTaint`).
 
 use axum::http::StatusCode;
+use kubernetes_rs_api_server::upstream_flags::apply_runtime_config;
 use kubernetes_rs_common::feature_gates::{with_feature, Feature};
 use kubernetes_rs_test_support::harness::TestApiServer;
 use serde_json::{json, Value};
+
+/// Restores "no resource config" when the test ends.
+pub(crate) struct RuntimeConfig;
+
+impl Drop for RuntimeConfig {
+    fn drop(&mut self) {
+        kubernetes_rs_discovery::set_runtime_config(None);
+    }
+}
+
+/// `--runtime-config=resource.k8s.io/v1alpha3=true`.
+pub(crate) fn enable_v1alpha3() -> RuntimeConfig {
+    apply_runtime_config(&["resource.k8s.io/v1alpha3=true".to_string()]).unwrap();
+    RuntimeConfig
+}
 
 const DTR: &str = "/apis/resource.k8s.io/v1alpha3/devicetaintrules";
 const APPLY: &str = "application/apply-patch+yaml";
@@ -49,8 +65,7 @@ async fn apply(api: &TestApiServer, uri: &str, manager: &str, b: &Value) -> (Sta
 /// Alpha group-version, off by default: the storage is not installed -> 404.
 #[tokio::test]
 #[serial_test::serial]
-async fn not_served_while_the_gate_is_off() {
-    let _g = with_feature(Feature::DRADeviceTaintRules, false);
+async fn not_served_by_default() {
     let api = TestApiServer::new();
     let (code, _) = api.post(DTR, &rule("a")).await;
     assert_eq!(code, StatusCode::NOT_FOUND);
@@ -58,19 +73,16 @@ async fn not_served_while_the_gate_is_off() {
     assert_eq!(code, StatusCode::NOT_FOUND);
 }
 
-/// The v3 OpenAPI index lists resource.k8s.io/v1alpha3 only while the gate
-/// is on, and its document is upstream's (#3811;
+/// The v3 OpenAPI index lists resource.k8s.io/v1alpha3 only while it is
+/// enabled, and its document is upstream's (#3811;
 /// `api/openapi-spec/v3/apis__resource.k8s.io__v1alpha3_openapi.json`).
 #[tokio::test]
 #[serial_test::serial]
-async fn openapi_v3_publishes_v1alpha3_under_the_gate() {
+async fn openapi_v3_publishes_v1alpha3_while_enabled() {
     let key = "apis/resource.k8s.io/v1alpha3";
-    {
-        let _g = with_feature(Feature::DRADeviceTaintRules, false);
-        let (_, root) = TestApiServer::new().get("/openapi/v3").await;
-        assert!(root["paths"].get(key).is_none());
-    }
-    let _g = with_feature(Feature::DRADeviceTaintRules, true);
+    let (_, root) = TestApiServer::new().get("/openapi/v3").await;
+    assert!(root["paths"].get(key).is_none());
+    let _config = enable_v1alpha3();
     let api = TestApiServer::new();
     let (_, root) = api.get("/openapi/v3").await;
     let url = root["paths"][key]["serverRelativeURL"].as_str().unwrap();
@@ -92,7 +104,7 @@ async fn openapi_v3_publishes_v1alpha3_under_the_gate() {
 #[tokio::test]
 #[serial_test::serial]
 async fn create_clears_status_sets_generation_defaults_time_added() {
-    let _g = with_feature(Feature::DRADeviceTaintRules, true);
+    let _config = enable_v1alpha3();
     let api = TestApiServer::new();
     let mut b = with_status(rule("a"));
     b["metadata"]["generation"] = json!(42);
@@ -107,7 +119,7 @@ async fn create_clears_status_sets_generation_defaults_time_added() {
 #[tokio::test]
 #[serial_test::serial]
 async fn create_validates() {
-    let _g = with_feature(Feature::DRADeviceTaintRules, true);
+    let _config = enable_v1alpha3();
     let api = TestApiServer::new();
     let mut b = rule("a");
     b["spec"]["taint"]["effect"] = json!("Bogus");
@@ -133,7 +145,7 @@ async fn create_validates() {
 #[tokio::test]
 #[serial_test::serial]
 async fn update_keeps_status_and_bumps_generation_on_spec_change() {
-    let _g = with_feature(Feature::DRADeviceTaintRules, true);
+    let _config = enable_v1alpha3();
     let api = TestApiServer::new();
     let (code, out) = api.post(DTR, &rule("a")).await;
     assert_eq!(code, StatusCode::CREATED, "{out}");
@@ -158,7 +170,7 @@ async fn update_keeps_status_and_bumps_generation_on_spec_change() {
 #[tokio::test]
 #[serial_test::serial]
 async fn status_update_keeps_spec_and_validates() {
-    let _g = with_feature(Feature::DRADeviceTaintRules, true);
+    let _config = enable_v1alpha3();
     let api = TestApiServer::new();
     let (code, out) = api.post(DTR, &rule("a")).await;
     assert_eq!(code, StatusCode::CREATED, "{out}");
@@ -193,7 +205,7 @@ async fn status_update_keeps_spec_and_validates() {
 #[tokio::test]
 #[serial_test::serial]
 async fn main_apply_does_not_own_status() {
-    let _g = with_feature(Feature::DRADeviceTaintRules, true);
+    let _config = enable_v1alpha3();
     let api = TestApiServer::new();
     let (code, out) = apply(&api, &format!("{DTR}/b"), "user", &with_status(rule("b"))).await;
     assert_eq!(code, StatusCode::CREATED, "{out}");
@@ -206,7 +218,7 @@ async fn main_apply_does_not_own_status() {
 #[tokio::test]
 #[serial_test::serial]
 async fn status_apply_does_not_own_spec_or_metadata() {
-    let _g = with_feature(Feature::DRADeviceTaintRules, true);
+    let _config = enable_v1alpha3();
     let api = TestApiServer::new();
     let (code, out) = api.post(DTR, &rule("c")).await;
     assert_eq!(code, StatusCode::CREATED, "{out}");
@@ -234,13 +246,12 @@ fn resource_group(groups: &Value) -> Value {
         .clone()
 }
 
-/// storage_resource.go:117-130 (`v1alpha3Storage`): with the gate off no
+/// storage_resource.go (`v1alpha3Storage`): while the version is off no
 /// storage is installed, so the version has no discovery document and the
 /// group does not list it.
 #[tokio::test]
 #[serial_test::serial]
-async fn discovery_hides_v1alpha3_while_the_gate_is_off() {
-    let _g = with_feature(Feature::DRADeviceTaintRules, false);
+async fn discovery_hides_v1alpha3_by_default() {
     let api = TestApiServer::new();
     let (status, _) = api.get("/apis/resource.k8s.io/v1alpha3").await;
     assert_eq!(status, StatusCode::NOT_FOUND);
@@ -249,12 +260,12 @@ async fn discovery_hides_v1alpha3_while_the_gate_is_off() {
     assert_eq!(g["versions"].as_array().unwrap().len(), 1, "{g}");
 }
 
-/// With the gate on, v1alpha3 is advertised next to v1 (v1 stays preferred)
+/// While enabled, v1alpha3 is advertised next to v1 (v1 stays preferred)
 /// and lists devicetaintrules + devicetaintrules/status, cluster-scoped.
 #[tokio::test]
 #[serial_test::serial]
-async fn discovery_serves_v1alpha3_when_the_gate_is_on() {
-    let _g = with_feature(Feature::DRADeviceTaintRules, true);
+async fn discovery_serves_v1alpha3_while_enabled() {
+    let _config = enable_v1alpha3();
     let api = TestApiServer::new();
     let (_, groups) = api.get("/apis").await;
     let g = resource_group(&groups);
@@ -279,4 +290,30 @@ async fn discovery_serves_v1alpha3_when_the_gate_is_on() {
     let (status, group) = api.get("/apis/resource.k8s.io/").await;
     assert_eq!(status, StatusCode::OK, "{group}");
     assert_eq!(group["versions"].as_array().unwrap().len(), 2, "{group}");
+}
+
+/// `v1alpha3Storage` (pkg/registry/resource/rest/storage_resource.go) asks
+/// the resource config only: `--runtime-config` serves devicetaintrules with
+/// the gate off, and the gate without it serves nothing.
+#[tokio::test]
+#[serial_test::serial]
+async fn served_on_runtime_config_alone() {
+    let key = "apis/resource.k8s.io/v1alpha3";
+    let _g = with_feature(Feature::DRADeviceTaintRules, false);
+    let _config = enable_v1alpha3();
+    let api = TestApiServer::new();
+    let (code, out) = api.post(DTR, &rule("a")).await;
+    assert_eq!(code, StatusCode::CREATED, "{out}");
+    let (code, list) = api.get("/apis/resource.k8s.io/v1alpha3").await;
+    assert_eq!(code, StatusCode::OK, "{list}");
+    let (_, root) = api.get("/openapi/v3").await;
+    assert!(root["paths"].get(key).is_some(), "{root}");
+
+    let _g = with_feature(Feature::DRADeviceTaintRules, true);
+    apply_runtime_config(&[]).unwrap();
+    let api = TestApiServer::new();
+    let (code, out) = api.get(DTR).await;
+    assert_eq!(code, StatusCode::NOT_FOUND, "{out}");
+    let (_, root) = api.get("/openapi/v3").await;
+    assert!(root["paths"].get(key).is_none(), "{root}");
 }

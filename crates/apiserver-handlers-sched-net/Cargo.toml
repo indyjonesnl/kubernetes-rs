@@ -15,6 +15,7 @@ test = false
 kubernetes-rs-validation-base = { path = "../validation-base" }
 kubernetes-rs-validation = { path = "../validation" }
 kubernetes-rs-apiserver-core = { path = "../apiserver-core" }
+kubernetes-rs-discovery = { path = "../discovery" }
 kubernetes-rs-apiserver-registry = { path = "../apiserver-registry" }
 kubernetes-rs-apiserver-endpoints = { path = "../apiserver-endpoints" }
 kubernetes-rs-apiserver-defaults = { path = "../apiserver-defaults" }

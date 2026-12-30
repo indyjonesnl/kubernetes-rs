@@ -6,11 +6,11 @@
 //! `pkg/registry/resource/devicetaintrule/storage`.
 //!
 //! Upstream installs the storage whenever `resource.k8s.io/v1alpha3` is
-//! enabled (`pkg/registry/resource/rest/storage_resource.go:117-130`), a
-//! group-version that is in `alphaAPIGroupVersionsDisabledByDefault`
-//! (`pkg/controlplane/instance.go:493`). Every verb is a 404 unless
-//! `--runtime-config` enables the version and the `DRADeviceTaintRules` gate
-//! (alpha, off in v1.35, `pkg/features/kube_features.go:1240`) is on.
+//! enabled (`pkg/registry/resource/rest/storage_resource.go`
+//! `v1alpha3Storage`), a group-version that is in
+//! `alphaAPIGroupVersionsDisabledByDefault` (`pkg/controlplane/instance.go`).
+//! Every verb is a 404 unless `--runtime-config` enables it; the
+//! `DRADeviceTaintRules` feature gate does not take part.
 
 use crate::registry::resource::devicetaintrule;
 use axum::{
@@ -25,7 +25,6 @@ use kubernetes_rs_apiserver_endpoints::state::ApiServerState;
 use kubernetes_rs_common::{
     admission::{GroupVersionKind, GroupVersionResource},
     authz::{Decision, RequestAttributes},
-    feature_gates::{enabled, Feature},
     resources::devicetaintrule::DeviceTaintRule,
     Error, List, Result,
 };
@@ -34,10 +33,10 @@ use kubernetes_rs_storage::build_prefix;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-/// The 404 of a resource whose storage was not installed because the
-/// `DRADeviceTaintRules` gate is off.
+/// The 404 of a resource whose storage was not installed because
+/// `--runtime-config` does not enable it.
 pub fn gate() -> Result<()> {
-    if enabled(Feature::DRADeviceTaintRules) {
+    if kubernetes_rs_discovery::resource_v1alpha3_served() {
         Ok(())
     } else {
         Err(Error::NotFound(

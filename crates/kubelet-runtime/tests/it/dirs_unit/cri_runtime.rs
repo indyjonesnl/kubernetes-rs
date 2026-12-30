@@ -1136,6 +1136,54 @@ mod fake_cri_tests {
         assert_eq!(left, vec!["c-3".to_string()], "the newest survives");
     }
 
+    /// `removeOldestN` (kuberuntime_gc.go) kills a container in unknown state
+    /// through `killContainer`, which restores its preStop hook from the
+    /// container's annotations.
+    #[tokio::test]
+    async fn gc_runs_the_pre_stop_hook_of_a_container_in_unknown_state() {
+        use kubernetes_rs_kubelet_runtime::labels::container_annotations;
+        let fake = FakeCri::new();
+        let (_cri, rt, _tmp) = setup_client(&fake).await;
+        let p: kubernetes_rs_common::resources::Pod = serde_json::from_value(serde_json::json!({
+            "apiVersion": "v1", "kind": "Pod",
+            "metadata": {"name": "web-0", "namespace": "ns", "uid": "uid-gone"},
+            "spec": {"containers": [{
+                "name": "app",
+                "image": "busybox",
+                "lifecycle": {"preStop": {"exec": {"command": ["drain", "now"]}}}
+            }]}
+        }))
+        .unwrap();
+        fake.add_sandbox("sb-1", &[(labels::POD_UID, "uid-gone")]);
+        fake.add_full_container(v1::Container {
+            id: "u-1".into(),
+            pod_sandbox_id: "sb-1".into(),
+            state: ContainerState::ContainerUnknown as i32,
+            created_at: 1,
+            metadata: Some(v1::ContainerMetadata {
+                name: "app".into(),
+                attempt: 0,
+            }),
+            labels: [
+                (labels::POD_UID.to_string(), "uid-gone".to_string()),
+                (labels::CONTAINER_NAME.to_string(), "app".to_string()),
+            ]
+            .into(),
+            annotations: container_annotations(&p, &p.spec.as_ref().unwrap().containers[0]),
+            ..Default::default()
+        });
+
+        rt.garbage_collect_containers(&Default::default(), true, |_| true)
+            .await
+            .unwrap();
+
+        assert_eq!(
+            fake.exec_calls(),
+            vec![("u-1".to_string(), "drain now".to_string())]
+        );
+        assert!(fake.containers().is_empty());
+    }
+
     /// A negative MaxPerPodContainer is "no limit" (GCPolicy docs).
     #[tokio::test]
     async fn gc_negative_max_per_pod_container_is_unlimited() {

@@ -7152,6 +7152,19 @@ impl Kubelet {
                 });
                 continue;
             }
+            if self
+                .runtime
+                .is_container_unknown(&pod.metadata.uid, name)
+                .await
+                .unwrap_or(false)
+            {
+                out.push(RuntimeContainerStatus {
+                    name: name.clone(),
+                    state: RuntimeContainerState::Unknown,
+                    exit_code: 0,
+                });
+                continue;
+            }
             if let Ok(code) = self
                 .runtime
                 .get_container_exit_code(&pod.metadata.uid, name)
@@ -7186,9 +7199,11 @@ impl Kubelet {
                     .filter(|ic| ic.restart_policy.as_deref() == Some("Always")),
             )
             .any(|c| {
-                statuses.iter().any(|s| {
-                    s.name == c.name && s.state == crate::lifecycle::RuntimeContainerState::Exited
-                }) && crate::lifecycle::should_container_be_restarted(c, pod, &statuses)
+                use crate::lifecycle::RuntimeContainerState::{Exited, Unknown};
+                statuses
+                    .iter()
+                    .any(|s| s.name == c.name && matches!(s.state, Exited | Unknown))
+                    && crate::lifecycle::should_container_be_restarted(c, pod, &statuses)
             })
     }
 
@@ -7341,6 +7356,20 @@ impl Kubelet {
             if !killed.contains(&c.name)
                 && !crate::lifecycle::should_container_be_restarted(c, pod, &statuses)
             {
+                continue;
+            }
+
+            // A container in unknown state may still be running: it is killed
+            // first, and not restarted if that fails.
+            if let Err(e) = self
+                .runtime
+                .kill_container_in_unknown_state(pod, &c.name)
+                .await
+            {
+                warn!(
+                    "Failed to kill container {} in pod {}/{}: {}",
+                    c.name, namespace, pod_name, e
+                );
                 continue;
             }
 

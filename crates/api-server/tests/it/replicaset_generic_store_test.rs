@@ -180,3 +180,63 @@ async fn scale_on_a_missing_replicaset_is_a_notfound() {
         .await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{out}");
 }
+
+async fn server_side_apply(api: &TestApiServer, uri: &str, body: &Value) -> (StatusCode, Value) {
+    api.send(
+        "PATCH",
+        uri,
+        Some("application/apply-patch+yaml"),
+        Some(body),
+    )
+    .await
+}
+
+/// `scaleUpdatedObjectInfo` hands the owners of `spec.replicas` to the Scale
+/// and back (`managedfields.NewScaleHandler`, apps/replicaset/storage/storage.go;
+/// util/managedfields/scalehandler.go): the scaler takes the field, so the
+/// applier's next apply conflicts instead of undoing the scale.
+#[tokio::test]
+async fn a_scale_write_takes_ownership_of_replicas() {
+    let api = TestApiServer::new();
+    let uri = format!("{RSS}/r-owner");
+    let apply_uri = format!("{uri}?fieldManager=applier");
+    let body = rs("r-owner");
+    let (status, out) = server_side_apply(&api, &apply_uri, &body).await;
+    assert_eq!(status, StatusCode::CREATED, "{out}");
+
+    let (status, scale) = api.get(&format!("{uri}/scale")).await;
+    assert_eq!(status, StatusCode::OK, "{scale}");
+    assert!(scale["metadata"].get("managedFields").is_none(), "{scale}");
+    let mut scale = scale;
+    scale["spec"]["replicas"] = json!(5);
+    let (status, out) = api
+        .put(&format!("{uri}/scale?fieldManager=scaler"), &scale)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{out}");
+
+    let (_, obj) = api.get(&uri).await;
+    let entries = obj["metadata"]["managedFields"].as_array().unwrap();
+    let entry = |manager: &str| {
+        entries
+            .iter()
+            .find(|e| e["manager"] == manager)
+            .unwrap_or_else(|| panic!("no {manager}: {entries:?}"))
+    };
+    assert!(
+        entry("applier")["fieldsV1"]["f:spec"]
+            .get("f:replicas")
+            .is_none(),
+        "{obj}"
+    );
+    let scaler = entry("scaler");
+    assert_eq!(scaler["subresource"], "scale", "{obj}");
+    assert_eq!(scaler["apiVersion"], "apps/v1", "{obj}");
+    assert_eq!(
+        scaler["fieldsV1"],
+        json!({"f:spec": {"f:replicas": {}}}),
+        "{obj}"
+    );
+
+    let (status, out) = server_side_apply(&api, &apply_uri, &body).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{out}");
+}

@@ -279,6 +279,7 @@ pub fn new_scale_rest(storage: Arc<StorageBackend>) -> ScaleRest<Deployment> {
         Scalable {
             to_scale: scale_from_deployment,
             set_replicas: |deployment, replicas| deployment.spec.replicas = Some(replicas),
+            api_versions: kubernetes_rs_apiserver_registry::scale::APPS_SCALE_VERSIONS,
         },
     )
 }

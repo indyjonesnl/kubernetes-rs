@@ -303,6 +303,7 @@ pub fn new_scale_rest(storage: Arc<StorageBackend>) -> ScaleRest<ReplicationCont
         Scalable {
             to_scale: scale_from_rc,
             set_replicas: |rc, replicas| rc.spec.replicas = Some(replicas),
+            api_versions: &["v1"],
         },
     )
 }

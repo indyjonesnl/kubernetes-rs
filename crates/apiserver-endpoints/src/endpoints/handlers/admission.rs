@@ -60,9 +60,9 @@ pub struct Admission<'a> {
     pub resource: &'a GroupVersionResource,
     pub subresource: Option<&'a str>,
     pub namespace: Option<&'a str>,
-    /// The request name, from the URL (`NewAttributesRecord`'s `name`): empty
-    /// on a create of a whole object (create.go:151-154 takes the object's)
-    /// and on DELETECOLLECTION (delete.go:327). Read it through
+    /// The request name (`NewAttributesRecord`'s `name`): from the URL, or on
+    /// a create of a whole object the decoded object's (create.go:151-154).
+    /// Empty under `generateName` and on DELETECOLLECTION (delete.go:327). Read it through
     /// [`Admission::request_name`].
     pub name: &'a str,
     pub user: &'a UserInfo,

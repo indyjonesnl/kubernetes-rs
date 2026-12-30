@@ -1143,8 +1143,8 @@ enum Commands {
 
     /// Attach to a running container
     Attach {
-        /// Pod name, or TYPE/NAME
-        pod_name: String,
+        /// Pod name, TYPE/NAME, or TYPE NAME
+        resources: Vec<String>,
 
         /// The length of time (like 5s, 2m, or 3h, higher than zero) to wait until at least one pod is running
         #[arg(long = "pod-running-timeout", default_value = commands::attach::DEFAULT_POD_ATTACH_TIMEOUT)]
@@ -3390,7 +3390,7 @@ async fn run() -> Result<()> {
             commands::expose::execute(&client, &options, &mut std::io::stdout()).await?;
         }
         Commands::Attach {
-            pod_name,
+            resources,
             pod_running_timeout,
             quiet,
             container,
@@ -3399,8 +3399,9 @@ async fn run() -> Result<()> {
             stdin,
         } => {
             let timeout = commands::exec::pod_running_timeout(&pod_running_timeout)?;
+            let resource_name = commands::attach::resource_name(&resources)?;
             let target = commands::exec::Target {
-                resource_name: Some(&pod_name),
+                resource_name: Some(&resource_name),
                 filenames: &[],
                 namespace: namespace.as_deref().unwrap_or(&default_namespace),
                 timeout,

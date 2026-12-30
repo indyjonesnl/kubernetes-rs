@@ -1,17 +1,60 @@
 //! `kubectl attach` (release-1.35 `staging/src/k8s.io/kubectl/pkg/cmd/attach/attach.go`
-//! `AttachOptions.Run`): `POD | TYPE/NAME` target resolved like `exec`
+//! `AttachOptions.Run`): `POD | TYPE/NAME | TYPE NAME` target resolved like `exec`
 //! (`commands::exec::resolve_pod`), completed-pod check, container
 //! defaulting, `-q` and `--pod-running-timeout`.
 
 use crate::commands::exec::{check_pod_running, find_or_default_container, resolve_pod, Target};
 use crate::websocket;
-use anyhow::Result;
+use anyhow::{anyhow, bail, Result};
 use kubernetes_rs_client::http::ApiClient;
 use serde_json::Value;
 use std::io::IsTerminal;
 
 /// `defaultPodAttachTimeout`.
 pub const DEFAULT_POD_ATTACH_TIMEOUT: &str = "1m0s";
+
+/// `AttachOptions.Validate`'s argument count, and `Run`'s
+/// `ResourceNames("pods", POD)` / `ResourceNames(TYPE, NAME)` as the one
+/// `TYPE/NAME` (or pod name) that `resolve_pod` takes.
+pub fn resource_name(args: &[String]) -> Result<String> {
+    match args {
+        [] => bail!("at least 1 argument is required for attach"),
+        [name] => Ok(name.clone()),
+        // A name in `TYPE/NAME` form carries its own type.
+        [_, name] if name.contains('/') => Ok(name.clone()),
+        [kind, _] if kind.contains('/') => {
+            bail!("the server doesn't have a resource type \"{kind}\"")
+        }
+        [kind, name] => Ok(format!("{kind}/{name}")),
+        more => bail!(
+            "expected POD, TYPE/NAME, or TYPE NAME, (at most 2 arguments) saw {}: [{}]",
+            more.len(),
+            more.join(" ")
+        ),
+    }
+}
+
+/// `AttachOptions.reattachMessage`.
+pub fn reattach_message(
+    pod: &Value,
+    container: &str,
+    raw_tty: bool,
+    stdin: bool,
+    quiet: bool,
+) -> Option<String> {
+    if quiet || !stdin || !raw_tty || pod["spec"]["restartPolicy"] != "Always" {
+        return None;
+    }
+    let name = pod["metadata"]["name"].as_str().unwrap_or_default();
+    let ephemeral = pod["spec"]["ephemeralContainers"]
+        .as_array()
+        .is_some_and(|cs| cs.iter().any(|c| c["name"] == container));
+    Some(if ephemeral {
+        format!("Session ended, the ephemeral container will not be restarted but may be reattached using 'kubectl attach {name} -c {container} -i -t' if it is still running")
+    } else {
+        format!("Session ended, resume using 'kubectl attach {name} -c {container} -i -t' command when the pod is running")
+    })
+}
 
 /// Attach to a running container in a pod.
 ///
@@ -42,7 +85,8 @@ pub(crate) async fn attach_pod(
     quiet: bool,
 ) -> Result<()> {
     let container_name =
-        find_or_default_container(pod, container.unwrap_or(""), quiet, &mut std::io::stderr())?;
+        find_or_default_container(pod, container.unwrap_or(""), quiet, &mut std::io::stderr())
+            .map_err(|e| anyhow!("cannot attach to the container: {e}"))?;
     let pod_name = pod
         .pointer("/metadata/name")
         .and_then(Value::as_str)
@@ -103,5 +147,10 @@ pub(crate) async fn attach_pod(
 
     // Execute with WebSocket streaming, through the client's own connection
     // settings (CA, client certificate, Authorization header).
-    websocket::attach_stream(client, &url_path, stdin, tty).await
+    websocket::attach_stream(client, &url_path, stdin, tty).await?;
+
+    if let Some(message) = reattach_message(pod, &container_name, tty, stdin, quiet) {
+        println!("{message}");
+    }
+    Ok(())
 }

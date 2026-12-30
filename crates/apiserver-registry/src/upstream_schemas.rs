@@ -63,6 +63,9 @@ pub fn upstream_v3_schemas(
         ("flowcontrol.apiserver.k8s.io", "v1") => include_str!(
             "../../api-server/openapi/upstream/v1.35/flowcontrol.apiserver.k8s.io__v1.schemas.json"
         ),
+        ("internal.apiserver.k8s.io", "v1alpha1") => include_str!(
+            "../../api-server/openapi/upstream/v1.35/internal.apiserver.k8s.io__v1alpha1.schemas.json"
+        ),
         ("networking.k8s.io", "v1") => {
             include_str!("../../api-server/openapi/upstream/v1.35/networking.k8s.io__v1.schemas.json")
         }

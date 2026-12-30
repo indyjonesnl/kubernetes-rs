@@ -23,7 +23,7 @@ pub fn routes() -> Router<Arc<ApiServerState>> {
                 .delete(crate::storageclass::delete_storageclass),
         )
         // Internal v1alpha1 API - StorageVersions (cluster-scoped; 404 unless
-        // the StorageVersionAPI gate is on)
+        // --runtime-config enables the version)
         .route(
             "/apis/internal.apiserver.k8s.io/v1alpha1/storageversions",
             get(crate::storageversion::list)

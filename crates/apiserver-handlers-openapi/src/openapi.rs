@@ -333,6 +333,8 @@ fn local_root_paths(crds: &[serde_json::Value]) -> serde_json::Map<String, serde
         ("policy", "v1"),
         ("resource.k8s.io", "v1"),
         ("events.k8s.io", "v1"),
+        // StorageVersion, dropped below unless it is served.
+        ("internal.apiserver.k8s.io", "v1alpha1"),
     ] {
         let key = format!("apis/{}/{}", group, version);
         if openapi_path_served(&key) {
@@ -805,6 +807,9 @@ fn upstream_v3_paths(group: &str, version: &str) -> Option<serde_json::Value> {
         ("flowcontrol.apiserver.k8s.io", "v1") => {
             include_str!("../../api-server/openapi/upstream/v1.35/flowcontrol.apiserver.k8s.io__v1.paths.json")
         }
+        ("internal.apiserver.k8s.io", "v1alpha1") => include_str!(
+            "../../api-server/openapi/upstream/v1.35/internal.apiserver.k8s.io__v1alpha1.paths.json"
+        ),
         ("networking.k8s.io", "v1") => {
             include_str!("../../api-server/openapi/upstream/v1.35/networking.k8s.io__v1.paths.json")
         }
@@ -936,6 +941,14 @@ pub(crate) fn upstream_v2_definitions() -> &'static serde_json::Map<String, serd
 /// :54-70), and upstream drops a group version with no storage, so its
 /// documents go with it (the same gate `discovery` applies).
 fn openapi_path_served(path: &str) -> bool {
+    // `storageversions` is the group's only resource; with no storage the
+    // group goes too (pkg/registry/apiserverinternal/rest/storage.go).
+    if (path == "apis/internal.apiserver.k8s.io"
+        || path.starts_with("apis/internal.apiserver.k8s.io/"))
+        && !kubernetes_rs_discovery::internal_apiserver_v1alpha1_served()
+    {
+        return false;
+    }
     if path == "apis/storagemigration.k8s.io" || path.starts_with("apis/storagemigration.k8s.io/") {
         return kubernetes_rs_common::feature_gates::enabled(
             kubernetes_rs_common::feature_gates::Feature::StorageVersionMigrator,

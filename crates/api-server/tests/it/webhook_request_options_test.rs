@@ -23,6 +23,7 @@ use kubernetes_rs_common::{
     types::ObjectMeta,
 };
 use kubernetes_rs_storage::{build_key, Storage, StorageBackend};
+use kubernetes_rs_test_support::harness::TestApiServer;
 use kubernetes_rs_test_support::mock_http::*;
 use serde_json::{json, Value};
 use std::sync::{Arc, Mutex};
@@ -297,4 +298,80 @@ async fn scenario() {
     // No options (CONNECT's nil) -> `options` is absent.
     let got = run(OperationOptions::None, Operation::Create, &seen, &state).await;
     assert_eq!(got, vec![None, None]);
+}
+
+/// `createHandler` takes the request name from the decoded object before
+/// mutating admission (endpoints/handlers/create.go:151-154), and
+/// `AdmissionToValidateObjectFunc` keeps it unless it is empty
+/// (registry/rest/create.go:196-203). A webhook that renames the object does
+/// not change the name validating admission is told.
+#[tokio::test]
+async fn a_create_keeps_the_decoded_name_after_a_mutating_rename() {
+    use base64::Engine as _;
+
+    let names: Arc<Mutex<Vec<String>>> = Arc::default();
+    let sink = names.clone();
+    let rename = mock_post(|review: AdmissionReview| {
+        let request = review.request.expect("request");
+        let mut response = AdmissionReviewResponse::allow(request.uid);
+        response.patch = Some(base64::engine::general_purpose::STANDARD.encode(
+            json!([{"op": "replace", "path": "/metadata/name", "value": "renamed"}]).to_string(),
+        ));
+        response.patch_type = Some("JSONPatch".to_string());
+        reply_json(&AdmissionReview {
+            api_version: "admission.k8s.io/v1".to_string(),
+            kind: "AdmissionReview".to_string(),
+            request: None,
+            response: Some(response),
+        })
+    });
+    let capture = mock_post(move |review: AdmissionReview| {
+        let request = review.request.expect("request");
+        sink.lock().unwrap().push(request.name.clone());
+        reply_json(&AdmissionReview {
+            api_version: "admission.k8s.io/v1".to_string(),
+            kind: "AdmissionReview".to_string(),
+            request: None,
+            response: Some(AdmissionReviewResponse::allow(request.uid)),
+        })
+    });
+    let rename = serve_graceful(rename, std::future::pending::<()>());
+    let capture = serve_graceful(capture, std::future::pending::<()>());
+
+    let api = TestApiServer::new();
+    for (kind, addr) in [("mutating", rename), ("validating", capture)] {
+        let configuration = json!({
+            "apiVersion": "admissionregistration.k8s.io/v1",
+            "kind": if kind == "mutating" {
+                "MutatingWebhookConfiguration"
+            } else {
+                "ValidatingWebhookConfiguration"
+            },
+            "metadata": {"name": kind},
+            "webhooks": [{
+                "name": format!("{kind}.example.com"),
+                "clientConfig": {"url": format!("http://{addr}")},
+                "rules": rules(),
+                "sideEffects": "None",
+                "admissionReviewVersions": ["v1"],
+            }],
+        });
+        api.storage
+            .create(
+                &build_key(&format!("{kind}webhookconfigurations"), None, kind),
+                &configuration,
+            )
+            .await
+            .unwrap();
+    }
+
+    let (status, body) = api
+        .post(
+            "/api/v1/namespaces/default/configmaps",
+            &json!(config_map()),
+        )
+        .await;
+    assert_eq!(status.as_u16(), 201, "{body}");
+    assert_eq!(body["metadata"]["name"], "renamed", "{body}");
+    assert_eq!(*names.lock().unwrap(), ["cm"]);
 }

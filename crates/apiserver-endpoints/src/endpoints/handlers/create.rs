@@ -76,13 +76,19 @@ pub async fn create_resource<T: Object>(
         obj.metadata_mut(),
     )?;
 
+    // create.go:151-154 "On create, get name from new object if unset": the
+    // attributes keep the decoded name whatever mutating admission makes of
+    // it. Empty under `generateName`, where `Admission::request_name` reads
+    // the generated one (`AdmissionToValidateObjectFunc`, create.go:196-203).
+    let name = obj.metadata().name.clone();
+
     let admission = Admission {
         state,
         kind: &scope.kind,
         resource: &scope.resource,
         subresource: scope.subresource,
         namespace,
-        name: "",
+        name: &name,
         user,
         dry_run,
         forbid_create: scope.forbid_create,

@@ -77,8 +77,7 @@ impl<S: Storage + 'static> ClusterRoleAggregationController<S> {
                     continue;
                 }
             };
-            let mut resync = tokio::time::interval(crate::resync_period());
-            resync.tick().await;
+            let mut resync = crate::ResyncTicker::new(crate::resync_period());
             loop {
                 tokio::select! {
                     event = watch.next() => match event {

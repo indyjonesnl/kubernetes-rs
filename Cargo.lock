@@ -3723,6 +3723,7 @@ dependencies = [
  "async-trait",
  "futures",
  "kubernetes-rs-common",
+ "kubernetes-rs-controller-core",
  "kubernetes-rs-storage",
  "prometheus",
  "serde_json",

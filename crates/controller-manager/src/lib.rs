@@ -61,6 +61,7 @@ use controllers::{
 };
 use flags_concurrent_syncs::workers;
 use kubernetes_rs_client::http::ApiClient;
+use kubernetes_rs_controller_core::BuiltControllers;
 use kubernetes_rs_middleware::healthz::MutableHealthzHandler;
 use kubernetes_rs_storage::{Storage, StorageBackend};
 use leader_migration::FilterResult;
@@ -483,7 +484,7 @@ where
     // `storage_for` is called for each controller that is built.
     let clients = std::sync::Mutex::new(Vec::new());
     let facts = crate::healthz::BuildFacts::from(&config);
-    let handles = try_spawn_controllers_in_group(
+    let built = construct_controllers_in_group(
         |name| {
             clients.lock().unwrap().push(name);
             storage_for(name)
@@ -499,7 +500,8 @@ where
             &facts,
         ));
     }
-    Ok(handles)
+    // `RunControllers`, once all are built.
+    Ok(built.run())
 }
 
 /// Spawn every controller, one task each, returning the task handles.
@@ -549,9 +551,28 @@ where
     S: Storage + Send + Sync + 'static,
     F: Fn(&'static str) -> Arc<S>,
 {
+    Ok(construct_controllers_in_group(storage_for, config, group, migration_ready)?.run())
+}
+
+/// `BuildControllers` (cmd/kube-controller-manager/app/controllermanager.go):
+/// construct the controllers of [`try_spawn_controllers_in_group`] without
+/// running any.
+fn construct_controllers_in_group<S, F>(
+    storage_for: F,
+    config: ControllerManagerConfig,
+    group: Option<(
+        &leader_migration::LeaderMigrator,
+        leader_migration::FilterResult,
+    )>,
+    migration_ready: Option<Arc<tokio::sync::Notify>>,
+) -> anyhow::Result<BuiltControllers>
+where
+    S: Storage + Send + Sync + 'static,
+    F: Fn(&'static str) -> Arc<S>,
+{
     let interval = config.sync_interval;
     let hpa_metrics_cfg = config.metrics_config.unwrap_or_default();
-    let mut handles = Vec::new();
+    let mut built = BuiltControllers::default();
 
     // `IsControllerEnabled` (controllermanager.go). The library's enabling
     // booleans take a controller out of `ControllersDisabledByDefault`.
@@ -574,11 +595,9 @@ where
     // The two CSR roles are separate upstream controllers (certificates.go:40-125);
     // with both off nothing is constructed.
     //
-    // It is built (and validated) before ANY controller task is spawned:
-    // upstream `BuildControllers` constructs every controller first and only
-    // then `RunControllers` starts any, so a constructor error (e.g. an
-    // unreadable signer CA, certificates.go:75-78) aborts before anything runs
-    // (cmd/kube-controller-manager/app/controllermanager.go:255-269, :564-648).
+    // A constructor error (e.g. an unreadable signer CA,
+    // certificates.go:75-78) returns before `BuiltControllers::run`, so nothing
+    // has run.
     let mut csr_signing = config.csr_signing.clone();
     csr_signing.signing_enabled &= selector.csr_signing_enabled();
     csr_signing.approving_enabled &= selector.csr_approving_enabled();
@@ -615,121 +634,118 @@ where
     // Spawn all controllers
     if let Some(s) = client("Deployment", "Deployment controller") {
         let deployment_workers = workers(config.concurrent_syncs.concurrent_deployment_syncs);
-        handles.push(tokio::spawn(async move {
-            let c =
-                Arc::new(DeploymentController::new(s, interval).with_workers(deployment_workers));
+        let c = Arc::new(DeploymentController::new(s, interval).with_workers(deployment_workers));
+        built.add(async move {
             if let Err(e) = c.run().await {
                 error!("Deployment controller error: {}", e);
             }
-        }));
+        });
     }
 
     if let Some(s) = client("ReplicationController", "ReplicationController controller") {
         let rc_workers = workers(config.concurrent_syncs.concurrent_rc_syncs);
-        handles.push(tokio::spawn(async move {
-            let c = Arc::new(
-                ReplicationControllerController::new(s, interval).with_workers(rc_workers),
-            );
+        let c =
+            Arc::new(ReplicationControllerController::new(s, interval).with_workers(rc_workers));
+        built.add(async move {
             if let Err(e) = c.run().await {
                 error!("ReplicationController controller error: {}", e);
             }
-        }));
+        });
     }
 
     if let Some(s) = client("ReplicaSet", "ReplicaSet controller") {
         let replicaset_workers = workers(config.concurrent_syncs.concurrent_replicaset_syncs);
-        handles.push(tokio::spawn(async move {
-            let c =
-                Arc::new(ReplicaSetController::new(s, interval).with_workers(replicaset_workers));
+        let c = Arc::new(ReplicaSetController::new(s, interval).with_workers(replicaset_workers));
+        built.add(async move {
             if let Err(e) = c.run().await {
                 error!("ReplicaSet controller error: {}", e);
             }
-        }));
+        });
     }
 
     if let Some(s) = client("StatefulSet", "StatefulSet controller") {
         let statefulset_workers = workers(config.concurrent_syncs.concurrent_statefulset_syncs);
-        handles.push(tokio::spawn(async move {
-            let c = Arc::new(StatefulSetController::new(s).with_workers(statefulset_workers));
+        let c = Arc::new(StatefulSetController::new(s).with_workers(statefulset_workers));
+        built.add(async move {
             if let Err(e) = c.run().await {
                 error!("StatefulSet controller error: {}", e);
             }
-        }));
+        });
     }
 
     if let Some(s) = client("DaemonSet", "DaemonSet controller") {
         let daemonset_workers = workers(config.concurrent_syncs.concurrent_daemonset_syncs);
-        handles.push(tokio::spawn(async move {
-            let c = Arc::new(DaemonSetController::new(s).with_workers(daemonset_workers));
+        let c = Arc::new(DaemonSetController::new(s).with_workers(daemonset_workers));
+        built.add(async move {
             if let Err(e) = c.run().await {
                 error!("DaemonSet controller error: {}", e);
             }
-        }));
+        });
     }
 
     if let Some(s) = client("Job", "Job controller") {
         let job_workers = workers(config.concurrent_syncs.concurrent_job_syncs);
-        handles.push(tokio::spawn(async move {
-            let c = Arc::new(JobController::new(s).with_workers(job_workers));
+        let c = Arc::new(JobController::new(s).with_workers(job_workers));
+        built.add(async move {
             if let Err(e) = c.run().await {
                 error!("Job controller error: {}", e);
             }
-        }));
+        });
     }
 
     if let Some(s) = client("CronJob", "CronJob controller") {
         let cron_job_workers = workers(config.concurrent_syncs.concurrent_cron_job_syncs);
-        handles.push(tokio::spawn(async move {
-            let c = Arc::new(CronJobController::new(s).with_workers(cron_job_workers));
+        let c = Arc::new(CronJobController::new(s).with_workers(cron_job_workers));
+        built.add(async move {
             if let Err(e) = c.run().await {
                 error!("CronJob controller error: {}", e);
             }
-        }));
+        });
     }
 
     if let Some(s) = client("PVBinder", "PV/PVC Binder controller") {
         let pv_recycler = config.pv_recycler.clone();
         let pv_dynamic_provisioning = config.pv_dynamic_provisioning;
         let pv_sync_period = config.sync_periods.pv_claim_binder_sync_period();
-        handles.push(tokio::spawn(async move {
-            let c = Arc::new(
-                PVBinderController::new(s)
-                    .with_recycler_config(pv_recycler)
-                    .with_dynamic_provisioning(pv_dynamic_provisioning)
-                    .with_sync_period(pv_sync_period),
-            );
+        let c = Arc::new(
+            PVBinderController::new(s)
+                .with_recycler_config(pv_recycler)
+                .with_dynamic_provisioning(pv_dynamic_provisioning)
+                .with_sync_period(pv_sync_period),
+        );
+        built.add(async move {
             if let Err(e) = c.run().await {
                 error!("PV/PVC Binder controller error: {}", e);
             }
-        }));
+        });
     }
 
     if let Some(s) = client("PvcProtection", "PVC protection controller") {
-        handles.push(tokio::spawn(async move {
-            let c = Arc::new(PvcProtectionController::new(s));
+        let c = Arc::new(PvcProtectionController::new(s));
+        built.add(async move {
             if let Err(e) = c.run().await {
                 error!("PVC protection controller error: {}", e);
             }
-        }));
+        });
     }
 
     if let Some(s) = client("EphemeralVolume", "Ephemeral volume controller") {
         let ephemeral_workers = workers(config.concurrent_syncs.concurrent_ephemeralvolume_syncs);
-        handles.push(tokio::spawn(async move {
-            let c = Arc::new(EphemeralVolumeController::new(s).with_workers(ephemeral_workers));
+        let c = Arc::new(EphemeralVolumeController::new(s).with_workers(ephemeral_workers));
+        built.add(async move {
             if let Err(e) = c.run().await {
                 error!("Ephemeral volume controller error: {}", e);
             }
-        }));
+        });
     }
 
     if let Some(s) = client("PvProtection", "PV protection controller") {
-        handles.push(tokio::spawn(async move {
-            let c = Arc::new(PvProtectionController::new(s));
+        let c = Arc::new(PvProtectionController::new(s));
+        built.add(async move {
             if let Err(e) = c.run().await {
                 error!("PV protection controller error: {}", e);
             }
-        }));
+        });
     }
 
     // `vacprotection.NewVACProtectionController` (cmd/kube-controller-manager/
@@ -737,22 +753,22 @@ where
     // a VolumeAttributesClass keeps `kubernetes.io/vac-protection` forever and
     // its DELETE never completes (#4367). cli.rs already starts it.
     if let Some(s) = client("VacProtection", "VAC protection controller") {
-        handles.push(tokio::spawn(async move {
-            let c = Arc::new(VacProtectionController::new(s));
+        let c = Arc::new(VacProtectionController::new(s));
+        built.add(async move {
             if let Err(e) = c.run().await {
                 error!("VAC protection controller error: {}", e);
             }
-        }));
+        });
     }
 
     if selector.is_enabled("Dynamic Provisioner controller") {
         let s = storage_for("DynamicProvisioner");
-        handles.push(tokio::spawn(async move {
-            let c = Arc::new(DynamicProvisionerController::new(s));
+        let c = Arc::new(DynamicProvisionerController::new(s));
+        built.add(async move {
             if let Err(e) = c.run().await {
                 error!("Dynamic Provisioner controller error: {}", e);
             }
-        }));
+        });
     }
 
     // One CSI external-attacher per driver (#3128), mirroring the standalone
@@ -772,7 +788,7 @@ where
                     kubernetes_rs_csi::controller_client::ATTACHER_DRIVER_NAME_TIMEOUT,
                 ),
         ));
-        handles.push(tokio::spawn(async move {
+        built.add(async move {
             if let Err(e) = attacher.run().await {
                 // csi-attacher main.go: `klog.FlushAndExit(.., 1)`; the supervisor
                 // restarts the process rather than leaving the attacher dead.
@@ -782,7 +798,7 @@ where
                     1,
                 );
             }
-        }));
+        });
     }
 
     if selector.is_enabled("AttachDetach controller") {
@@ -799,31 +815,31 @@ where
                     options.flags.disable_attach_detach_reconcile_sync,
                 ),
         );
-        handles.push(tokio::spawn(async move {
+        built.add(async move {
             if let Err(e) = c.run().await {
                 error!("AttachDetach controller error: {e}");
             }
-        }));
+        });
     }
 
     // `newBootstrapSignerController` (bootstrap.go:30-53), disabled by default.
     if let Some(s) = client("BootstrapSigner", "BootstrapSigner controller") {
         let c = Arc::new(controllers::bootstrap_signer::Signer::new(s));
-        handles.push(tokio::spawn(async move {
+        built.add(async move {
             if let Err(e) = c.run().await {
                 error!("BootstrapSigner controller error: {e}");
             }
-        }));
+        });
     }
 
     // `newTokenCleanerController` (bootstrap.go:55-80), disabled by default.
     if let Some(s) = client("TokenCleaner", "TokenCleaner controller") {
         let c = Arc::new(controllers::bootstrap_token_cleaner::TokenCleaner::new(s));
-        handles.push(tokio::spawn(async move {
+        built.add(async move {
             if let Err(e) = c.run().await {
                 error!("TokenCleaner controller error: {e}");
             }
-        }));
+        });
     }
 
     // `newSELinuxWarningControllerDescriptor` (core.go:1107), disabled by default.
@@ -834,50 +850,50 @@ where
         let c = Arc::new(controllers::selinux_warning::SELinuxWarningController::new(
             s,
         ));
-        handles.push(tokio::spawn(async move {
+        built.add(async move {
             if let Err(e) = c.run().await {
                 error!("SELinux warning controller error: {e}");
             }
-        }));
+        });
     }
 
     if let Some(s) = client("VolumeExpansion", "Volume Expansion controller") {
-        handles.push(tokio::spawn(async move {
-            let c = Arc::new(VolumeExpansionController::new(s));
+        let c = Arc::new(VolumeExpansionController::new(s));
+        built.add(async move {
             if let Err(e) = c.run().await {
                 error!("Volume Expansion controller error: {}", e);
             }
-        }));
+        });
     }
 
     if selector.is_enabled("StorageClass controller") {
         let s = storage_for("StorageClass");
-        handles.push(tokio::spawn(async move {
-            let c = Arc::new(StorageClassController::new(s));
+        let c = Arc::new(StorageClassController::new(s));
+        built.add(async move {
             if let Err(e) = c.run().await {
                 error!("StorageClass controller error: {}", e);
             }
-        }));
+        });
     }
 
     if let Some(s) = client("Endpoints", "Endpoints controller") {
         let options = config.endpoints;
-        handles.push(tokio::spawn(async move {
-            let c = Arc::new(EndpointsController::with_options(s, options));
+        let c = Arc::new(EndpointsController::with_options(s, options));
+        built.add(async move {
             if let Err(e) = c.run().await {
                 error!("Endpoints controller error: {}", e);
             }
-        }));
+        });
     }
 
     if let Some(s) = client("EndpointSlice", "EndpointSlice controller") {
         let options = config.endpointslice;
-        handles.push(tokio::spawn(async move {
-            let c = Arc::new(EndpointSliceController::with_options(s, options));
+        let c = Arc::new(EndpointSliceController::with_options(s, options));
+        built.add(async move {
             if let Err(e) = c.run().await {
                 error!("EndpointSlice controller error: {}", e);
             }
-        }));
+        });
     }
 
     // `newEndpointSliceMirroringControllerDescriptor`
@@ -887,37 +903,37 @@ where
         "EndpointSliceMirroring controller",
     ) {
         let options = config.endpointslice_mirroring;
-        handles.push(tokio::spawn(async move {
-            let c = Arc::new(EndpointSliceMirroringController::with_options(s, options));
+        let c = Arc::new(EndpointSliceMirroringController::with_options(s, options));
+        built.add(async move {
             if let Err(e) = c.run().await {
                 error!("EndpointSliceMirroring controller error: {}", e);
             }
-        }));
+        });
     }
 
     if let Some(s) = client("ResourceQuota", "ResourceQuota controller") {
         let resource_quota_workers =
             workers(config.concurrent_syncs.concurrent_resource_quota_syncs);
         let resource_quota_resync = config.sync_periods.resource_quota_resync_period();
-        handles.push(tokio::spawn(async move {
-            let c = Arc::new(
-                ResourceQuotaController::new(s)
-                    .with_workers(resource_quota_workers)
-                    .with_resync_period(resource_quota_resync),
-            );
+        let c = Arc::new(
+            ResourceQuotaController::new(s)
+                .with_workers(resource_quota_workers)
+                .with_resync_period(resource_quota_resync),
+        );
+        built.add(async move {
             if let Err(e) = c.run().await {
                 error!("ResourceQuota controller error: {}", e);
             }
-        }));
+        });
     }
 
     if config.enable_garbage_collector {
         if let Some(s) = client("GarbageCollector", "Garbage Collector") {
             let gc_workers = workers(config.concurrent_syncs.concurrent_gc_syncs);
-            handles.push(tokio::spawn(async move {
-                let c = GarbageCollector::new(s).with_workers(gc_workers);
+            let c = GarbageCollector::new(s).with_workers(gc_workers);
+            built.add(async move {
                 c.run().await;
-            }));
+            });
         }
     }
 
@@ -928,85 +944,84 @@ where
                 .concurrent_horizontal_pod_autoscaler_syncs,
         );
         let hpa = config.hpa;
-        handles.push(tokio::spawn(async move {
-            let c = Arc::new(
-                HorizontalPodAutoscalerController::with_config(s, hpa_metrics_cfg)
-                    .with_tolerance(hpa.tolerance)
-                    .with_sync_period(hpa.sync_period)
-                    .with_timing(
-                        hpa.downscale_stabilization,
-                        hpa.cpu_initialization_period,
-                        hpa.initial_readiness_delay,
-                    )
-                    .with_workers(horizontal_pod_autoscaler_workers),
-            );
+        let c = Arc::new(
+            HorizontalPodAutoscalerController::with_config(s, hpa_metrics_cfg)
+                .with_tolerance(hpa.tolerance)
+                .with_sync_period(hpa.sync_period)
+                .with_timing(
+                    hpa.downscale_stabilization,
+                    hpa.cpu_initialization_period,
+                    hpa.initial_readiness_delay,
+                )
+                .with_workers(horizontal_pod_autoscaler_workers),
+        );
+        built.add(async move {
             if let Err(e) = c.run().await {
                 error!("HPA controller error: {}", e);
             }
-        }));
+        });
     }
 
     if let Some(s) = client("TTLController", "TTL controller") {
-        handles.push(tokio::spawn(async move {
-            let c = Arc::new(TtlController::new(s));
+        let c = Arc::new(TtlController::new(s));
+        built.add(async move {
             if let Err(e) = c.run().await {
                 error!("TTL controller error: {}", e);
             }
-        }));
+        });
     }
 
     if let Some(s) = client("TTL", "TTL after finished controller") {
         let ttl_after_finished_workers =
             workers(config.concurrent_syncs.concurrent_ttl_after_finished_syncs);
-        handles.push(tokio::spawn(async move {
-            let c = Arc::new(
-                TTLAfterFinishedController::new(s).with_workers(ttl_after_finished_workers),
-            );
+        let c =
+            Arc::new(TTLAfterFinishedController::new(s).with_workers(ttl_after_finished_workers));
+        built.add(async move {
             if let Err(e) = c.run().await {
                 error!("TTL after finished controller error: {}", e);
             }
-        }));
+        });
     }
 
     if let Some(s) = client("PodDisruptionBudget", "PodDisruptionBudget controller") {
-        handles.push(tokio::spawn(async move {
-            let c = Arc::new(PodDisruptionBudgetController::new(s));
+        let c = Arc::new(PodDisruptionBudgetController::new(s));
+        built.add(async move {
             if let Err(e) = c.run().await {
                 error!("PodDisruptionBudget controller error: {}", e);
             }
-        }));
+        });
     }
 
     if selector.is_enabled("StalePodDisruption controller") {
         let s = storage_for("StalePodDisruption");
-        handles.push(tokio::spawn(async move {
-            let c = Arc::new(StalePodDisruptionController::new(s));
+        let c = Arc::new(StalePodDisruptionController::new(s));
+        built.add(async move {
             if let Err(e) = c.run().await {
                 error!("StalePodDisruption controller error: {}", e);
             }
-        }));
+        });
     }
 
     // Same construction as the storage-direct binary (certificates.go:40-125).
     if let Some(csr_controller) = csr_controller {
-        handles.push(tokio::spawn(async move {
-            let c = Arc::new(csr_controller);
+        let c = Arc::new(csr_controller);
+        built.add(async move {
             if let Err(e) = c.run().await {
                 error!("CertificateSigningRequest controller error: {}", e);
             }
-        }));
+        });
     }
 
     // `newPodGarbageCollectorController`
     // (cmd/kube-controller-manager/app/core.go:564-576).
     if let Some(s) = client("PodGarbageCollector", "PodGC controller") {
         let threshold = config.terminated_pod_gc_threshold;
-        handles.push(tokio::spawn(async move {
-            let c = Arc::new(controllers::podgc::PodGcController::new(s, threshold));
+        let c = Arc::new(controllers::podgc::PodGcController::new(s, threshold));
+        built.add(async move {
             if let Err(e) = c.run().await {
                 error!("PodGC controller error: {}", e);
             }
-        }));
+        });
     }
 
     // `newDeviceTaintEvictionController` (cmd/kube-controller-manager/app/
@@ -1021,13 +1036,12 @@ where
                 .concurrent_syncs
                 .concurrent_device_taint_eviction_syncs,
         );
-        handles.push(tokio::spawn(async move {
-            let c =
-                Arc::new(controllers::device_taint_eviction::DeviceTaintEvictionController::new(s));
+        let c = Arc::new(controllers::device_taint_eviction::DeviceTaintEvictionController::new(s));
+        built.add(async move {
             if let Err(e) = c.run(device_taint_workers).await {
                 error!("DeviceTaintEviction controller error: {}", e);
             }
-        }));
+        });
     }
 
     // `newSVMController` (cmd/kube-controller-manager/app/
@@ -1038,11 +1052,11 @@ where
         && selector.is_enabled("Storage version migrator")
     {
         let s = storage_for("StorageVersionMigrator");
-        handles.push(tokio::spawn(async move {
+        built.add(async move {
             if let Err(e) = controllers::storage_version_migrator::run_controllers(s).await {
                 error!("StorageVersionMigrator controller error: {}", e);
             }
-        }));
+        });
     }
 
     // `newResourceClaimController` (cmd/kube-controller-manager/app/core.go:463-499),
@@ -1051,26 +1065,26 @@ where
         && selector.is_enabled("ResourceClaim controller")
     {
         let s = storage_for("ResourceClaim");
-        handles.push(tokio::spawn(async move {
-            let c = Arc::new(controllers::resourceclaim::ResourceClaimController::new(
-                s,
-                controllers::resourceclaim::Features::from_gates(),
-            ));
+        let c = Arc::new(controllers::resourceclaim::ResourceClaimController::new(
+            s,
+            controllers::resourceclaim::Features::from_gates(),
+        ));
+        built.add(async move {
             if let Err(e) = c.run().await {
                 error!("ResourceClaim controller error: {}", e);
             }
-        }));
+        });
     }
 
     // `newCertificateSigningRequestCleanerController`
     // (cmd/kube-controller-manager/app/certificates.go:217-230).
     if let Some(s) = client("CertificateSigningRequestCleaner", "CSR cleaner controller") {
-        handles.push(tokio::spawn(async move {
-            let c = Arc::new(controllers::csr_cleaner::CsrCleanerController::new(s));
+        let c = Arc::new(controllers::csr_cleaner::CsrCleanerController::new(s));
+        built.add(async move {
             if let Err(e) = c.run().await {
                 error!("CSR cleaner controller error: {}", e);
             }
-        }));
+        });
     }
 
     // `newKubeAPIServerSignerClusterTrustBundledPublisherController`
@@ -1087,11 +1101,11 @@ where
         ) {
             Ok(Some(c)) => {
                 let c = Arc::new(c);
-                handles.push(tokio::spawn(async move {
+                built.add(async move {
                     if let Err(e) = c.run().await {
                         error!("ClusterTrustBundle publisher error: {}", e);
                     }
-                }));
+                });
             }
             Ok(None) => {}
             Err(e) => error!("ClusterTrustBundle publisher not started: {}", e),
@@ -1106,12 +1120,12 @@ where
     ) && selector.is_enabled("PodCertificateRequest cleaner controller")
     {
         let s = storage_for("PodCertificateRequestCleaner");
-        handles.push(tokio::spawn(async move {
-            let c = Arc::new(controllers::pcr_cleaner::PcrCleanerController::new(s));
+        let c = Arc::new(controllers::pcr_cleaner::PcrCleanerController::new(s));
+        built.add(async move {
             if let Err(e) = c.run().await {
                 error!("PodCertificateRequest cleaner controller error: {}", e);
             }
-        }));
+        });
     }
 
     // `newValidatingAdmissionPolicyStatusController`
@@ -1126,30 +1140,30 @@ where
                 .concurrent_syncs
                 .concurrent_validating_admission_policy_status_syncs,
         );
-        handles.push(tokio::spawn(async move {
-            let c = Arc::new(
-                controllers::vap_status::VapStatusController::new(s)
-                    .with_workers(validating_admission_policy_status_workers),
-            );
+        let c = Arc::new(
+            controllers::vap_status::VapStatusController::new(s)
+                .with_workers(validating_admission_policy_status_workers),
+        );
+        built.add(async move {
             if let Err(e) = c.run().await {
                 error!("ValidatingAdmissionPolicy status controller error: {}", e);
             }
-        }));
+        });
     }
 
     if let Some(s) = client(NAMESPACE_CONTROLLER_CLIENT, "Namespace controller") {
         let namespace_workers = workers(config.concurrent_syncs.concurrent_namespace_syncs);
         let namespace_resync = config.sync_periods.namespace_resync_period();
-        handles.push(tokio::spawn(async move {
-            let c = Arc::new(
-                NamespaceController::new(s)
-                    .with_workers(namespace_workers)
-                    .with_resync_period(namespace_resync),
-            );
+        let c = Arc::new(
+            NamespaceController::new(s)
+                .with_workers(namespace_workers)
+                .with_resync_period(namespace_resync),
+        );
+        built.add(async move {
             if let Err(e) = c.run().await {
                 error!("Namespace controller error: {}", e);
             }
-        }));
+        });
     }
 
     // newRootCACertificatePublisherController
@@ -1157,31 +1171,30 @@ where
     let root_ca = config.ca_cert_pem.clone().filter(|c| !c.is_empty());
     if let Some(root_ca) = root_ca.filter(|_| selector.is_enabled("Root CA cert publisher")) {
         let s = storage_for("RootCACertPublisher");
-        handles.push(tokio::spawn(async move {
-            let c =
-                Arc::new(controllers::root_ca_cert_publisher::RootCACertPublisher::new(s, root_ca));
+        let c = Arc::new(controllers::root_ca_cert_publisher::RootCACertPublisher::new(s, root_ca));
+        built.add(async move {
             if let Err(e) = c.run().await {
                 error!("Root CA cert publisher error: {}", e);
             }
-        }));
+        });
     }
 
     if let Some(s) = client("TaintEviction", "TaintEviction controller") {
-        handles.push(tokio::spawn(async move {
-            let c = Arc::new(controllers::taint_eviction::TaintEvictionController::new(s));
+        let c = Arc::new(controllers::taint_eviction::TaintEvictionController::new(s));
+        built.add(async move {
             if let Err(e) = c.run().await {
                 error!("TaintEviction controller error: {}", e);
             }
-        }));
+        });
     }
 
     if let Some(s) = client("ClusterRoleAggregation", "ClusterRoleAggregator controller") {
-        handles.push(tokio::spawn(async move {
-            let c = Arc::new(ClusterRoleAggregationController::new(s));
+        let c = Arc::new(ClusterRoleAggregationController::new(s));
+        built.add(async move {
             if let Err(e) = c.run().await {
                 error!("ClusterRoleAggregator controller error: {}", e);
             }
-        }));
+        });
     }
 
     // `newServiceAccountTokenController`: always under the main lock and
@@ -1196,13 +1209,13 @@ where
                 .concurrent_serviceaccount_token_syncs,
         );
         let sa_ca = config.ca_cert_pem.clone();
-        handles.push(tokio::spawn(async move {
-            let c = Arc::new(
-                ServiceAccountController::new(s)
-                    .with_token_workers(token_workers)
-                    .with_ca_cert(sa_ca)
-                    .with_signing_key(key),
-            );
+        let c = Arc::new(
+            ServiceAccountController::new(s)
+                .with_token_workers(token_workers)
+                .with_ca_cert(sa_ca)
+                .with_signing_key(key),
+        );
+        built.add(async move {
             // `close(leaderMigrator.MigrationReady)` right before `ctrl.Run`.
             if let Some(ready) = migration_ready {
                 ready.notify_one();
@@ -1210,7 +1223,7 @@ where
             if let Err(e) = c.run_tokens_controller().await {
                 error!("ServiceAccount token controller error: {}", e);
             }
-        }));
+        });
     } else {
         if tokens_selected {
             info!("ServiceAccount token controller is disabled because there is no private key");
@@ -1222,12 +1235,12 @@ where
     }
 
     if let Some(s) = client("ServiceAccount", "ServiceAccount controller") {
-        handles.push(tokio::spawn(async move {
-            let c = Arc::new(ServiceAccountController::new(s));
+        let c = Arc::new(ServiceAccountController::new(s));
+        built.add(async move {
             if let Err(e) = c.run_service_accounts_controller().await {
                 error!("ServiceAccount controller error: {}", e);
             }
-        }));
+        });
     }
 
     // `newLegacyServiceAccountTokenCleanerController`
@@ -1237,98 +1250,98 @@ where
         "LegacyServiceAccountTokenCleaner controller",
     ) {
         let clean_up_period = config.legacy_sa_token_clean_up_period;
-        handles.push(tokio::spawn(async move {
-            let options =
+        let options =
             controllers::legacy_serviceaccount_token_cleaner::LegacySATokenCleanerOptions {
                 clean_up_period,
                 sync_interval:
                     controllers::legacy_serviceaccount_token_cleaner::DEFAULT_CLEANER_SYNC_INTERVAL,
             };
-            match controllers::legacy_serviceaccount_token_cleaner::LegacySATokenCleaner::new(
-                s, options,
-            ) {
-                Ok(c) => {
-                    if let Err(e) = Arc::new(c).run().await {
+        match controllers::legacy_serviceaccount_token_cleaner::LegacySATokenCleaner::new(
+            s, options,
+        ) {
+            Ok(c) => {
+                let c = Arc::new(c);
+                built.add(async move {
+                    if let Err(e) = c.run().await {
                         error!("LegacyServiceAccountTokenCleaner controller error: {}", e);
                     }
-                }
-                Err(e) => error!("failed to init the legacy service account token cleaner: {e}"),
+                });
             }
-        }));
+            Err(e) => error!("failed to init the legacy service account token cleaner: {e}"),
+        }
     }
 
     if selector.is_enabled("Service controller") {
         let s = storage_for("Service");
         let service_range = config.service_cluster_ip_range.clone();
-        handles.push(tokio::spawn(async move {
-            let c = match ServiceController::new(s).with_service_cluster_ip_range(&service_range) {
-                Ok(c) => Arc::new(c),
-                Err(e) => {
-                    error!("Service controller: invalid --service-cluster-ip-range: {e}");
-                    return;
-                }
-            };
-            if let Err(e) = c.run().await {
-                error!("Service controller error: {}", e);
+        match ServiceController::new(s).with_service_cluster_ip_range(&service_range) {
+            Ok(c) => {
+                let c = Arc::new(c);
+                built.add(async move {
+                    if let Err(e) = c.run().await {
+                        error!("Service controller error: {}", e);
+                    }
+                });
             }
-        }));
+            Err(e) => error!("Service controller: invalid --service-cluster-ip-range: {e}"),
+        }
     }
 
     if let Some(s) = client("Node", "Node controller") {
         let node_lifecycle = config.node_lifecycle.clone();
         let node_eviction = config.node_eviction;
-        handles.push(tokio::spawn(async move {
-            let c = Arc::new(
-                NodeController::with_eviction_config(s, node_eviction)
-                    .with_grace_periods(
-                        node_lifecycle.node_startup_grace_period,
-                        node_lifecycle.node_monitor_grace_period,
-                    )
-                    .with_monitor_period(node_lifecycle.node_monitor_period),
-            );
+        let c = Arc::new(
+            NodeController::with_eviction_config(s, node_eviction)
+                .with_grace_periods(
+                    node_lifecycle.node_startup_grace_period,
+                    node_lifecycle.node_monitor_grace_period,
+                )
+                .with_monitor_period(node_lifecycle.node_monitor_period),
+        );
+        built.add(async move {
             if let Err(e) = c.run().await {
                 error!("Node controller error: {}", e);
             }
-        }));
+        });
     }
 
     let ipam = config.node_ipam.clone();
     if let Some(ipam) = ipam.filter(|_| selector.is_enabled("Node IPAM controller")) {
         let s = storage_for("NodeIPAM");
-        handles.push(tokio::spawn(async move {
+        built.add(async move {
             if let Err(e) = controllers::node_ipam::run_node_ipam(s, ipam).await {
                 error!("Node IPAM controller error: {}", e);
             }
-        }));
+        });
     }
 
     if selector.is_enabled("PriorityClass controller") {
         let s = storage_for("PriorityClass");
-        handles.push(tokio::spawn(async move {
-            let c = Arc::new(PriorityClassController::new(s));
+        let c = Arc::new(PriorityClassController::new(s));
+        built.add(async move {
             if let Err(e) = c.run().await {
                 error!("PriorityClass controller error: {}", e);
             }
-        }));
+        });
     }
 
     if selector.is_enabled("APIService availability controller") {
         let s = storage_for("APIServiceAvailability");
-        handles.push(tokio::spawn(async move {
-            let c = Arc::new(APIServiceAvailabilityController::new(s));
+        let c = Arc::new(APIServiceAvailabilityController::new(s));
+        built.add(async move {
             if let Err(e) = c.run().await {
                 error!("APIService availability controller error: {}", e);
             }
-        }));
+        });
     }
 
     if let Some(s) = client("ServiceCIDR", "ServiceCIDR controller") {
-        handles.push(tokio::spawn(async move {
-            let c = Arc::new(ServiceCIDRController::new(s));
+        let c = Arc::new(ServiceCIDRController::new(s));
+        built.add(async move {
             if let Err(e) = c.run().await {
                 error!("ServiceCIDR controller error: {}", e);
             }
-        }));
+        });
     }
 
     // Upstream `storage-version-garbage-collector-controller` requires both
@@ -1337,13 +1350,13 @@ where
         && selector.is_enabled("StorageVersionGC controller")
     {
         let s = storage_for("StorageVersionGC");
-        handles.push(tokio::spawn(async move {
-            let c = Arc::new(StorageVersionGCController::new(s));
+        let c = Arc::new(StorageVersionGCController::new(s));
+        built.add(async move {
             if let Err(e) = c.run().await {
                 error!("StorageVersionGC controller error: {}", e);
             }
-        }));
+        });
     }
 
-    Ok(handles)
+    Ok(built)
 }

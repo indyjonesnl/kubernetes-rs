@@ -141,8 +141,9 @@ impl<S: Storage + 'static> ReplicationControllerController<S> {
             // A watch gap re-enters the outer loop, whose `enqueue_all` replays
             // every object, as the reflector's relist does. Same change as
             // `endpointslice` (#2258).
-            let mut resync = tokio::time::interval(kubernetes_rs_controller_core::resync_period());
-            resync.tick().await; // consume first immediate tick
+            let mut resync = kubernetes_rs_controller_core::ResyncTicker::new(
+                kubernetes_rs_controller_core::resync_period(),
+            );
 
             let mut watch_broken = false;
             while !watch_broken {

@@ -663,6 +663,16 @@ pub struct Args {
     #[arg(long)]
     pub service_account_private_key_file: Option<String>,
 
+    /// Upstream `--min-resync-period` (`options/generic.go:60`): the informers
+    /// resync every `MinResyncPeriod` to twice that.
+    #[arg(long, default_value = "12h", value_parser = parse_clean_up_period)]
+    pub min_resync_period: std::time::Duration,
+
+    /// Upstream `--controller-start-interval` (`options/generic.go:64`): each
+    /// controller waits this long, jittered, before it runs.
+    #[arg(long, default_value = "0s", value_parser = parse_clean_up_period)]
+    pub controller_start_interval: std::time::Duration,
+
     /// Upstream `--cluster-signing-duration`
     /// (`options/csrsigningcontroller.go:48`, default 365 days): the longest
     /// lifetime signed certificates are given.
@@ -1558,6 +1568,8 @@ async fn run_controller_manager(
         .map_err(|e| e.exit())
         .unwrap();
     args.version.print_and_exit_if_requested();
+    kubernetes_rs_controller_core::set_min_resync_period(args.min_resync_period);
+    kubernetes_rs_controller_core::set_controller_start_interval(args.controller_start_interval);
     let effective_version = apply_feature_gates(&args)?;
 
     let _log_flush = kubernetes_rs_logging::init_from_flags(
@@ -1758,7 +1770,11 @@ async fn run_controller_manager(
     // The healthz check names of the CSR roles being spawned.
     let mut csr_names: Vec<&str> = Vec::new();
 
-    // Macro to spawn controllers with leader election support
+    // `BuildControllers`, then `RunControllers` (controllermanager.go:255-269):
+    // nothing runs until every controller below is constructed.
+    let mut built = kubernetes_rs_controller_core::BuiltControllers::default();
+
+    // Macro to build controllers with leader election support
     macro_rules! spawn_controller {
         ($name:expr, $elector:expr, $fut:expr) => {{
             // Our additions have no upstream name and stay under the main lock.
@@ -1800,7 +1816,7 @@ async fn run_controller_manager(
                 let add_checks = move || {
                     healthz.add_health_checkers(crate::healthz::named_ping_checks(&check_names))
                 };
-                tokio::spawn(async move {
+                built.add_undelayed(async move {
                     // Wait until we're the leader (if leader election is enabled)
                     if let Some(ref elector) = elector_clone {
                         loop {
@@ -1809,6 +1825,10 @@ async fn run_controller_manager(
                             }
                             info!("{} starting (leader acquired)", $name);
                             add_checks();
+                            tokio::time::sleep(
+                                kubernetes_rs_controller_core::controller_start_delay(),
+                            )
+                            .await;
 
                             // Run controller under crash supervision: a panic inside
                             // tokio::spawn is otherwise swallowed and the controller
@@ -1830,6 +1850,8 @@ async fn run_controller_manager(
                         }
                     } else {
                         add_checks();
+                        tokio::time::sleep(kubernetes_rs_controller_core::controller_start_delay())
+                            .await;
                         // No leader election, run directly — still supervised, so a
                         // panicking controller is logged and restarted rather than
                         // disappearing (#1775: a futures Unfold panic killed the
@@ -2966,6 +2988,7 @@ async fn run_controller_manager(
         });
     }
 
+    built.run();
     info!("All controllers started successfully");
 
     // Keep the main thread alive until SIGTERM/SIGINT (see `run_cli`).

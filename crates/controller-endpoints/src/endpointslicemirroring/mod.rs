@@ -169,8 +169,7 @@ impl<S: Storage + 'static> EndpointSliceMirroringController<S> {
         }
         self.relist().await?;
         let mut events = futures::stream::select_all(watches);
-        let mut resync = tokio::time::interval(resync);
-        resync.tick().await;
+        let mut resync = kubernetes_rs_controller_core::ResyncTicker::new(resync);
         loop {
             tokio::select! {
                 next = events.next() => match next {

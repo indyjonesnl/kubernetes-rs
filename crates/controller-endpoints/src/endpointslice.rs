@@ -676,8 +676,7 @@ impl<S: Storage + 'static> EndpointSliceController<S> {
                     (key, SliceLabels::of(s))
                 })
                 .collect();
-            let mut resync = tokio::time::interval(resync_period());
-            resync.tick().await;
+            let mut resync = kubernetes_rs_controller_core::ResyncTicker::new(resync_period());
 
             let mut watch_broken = false;
             while !watch_broken {

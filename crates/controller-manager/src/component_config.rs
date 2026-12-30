@@ -86,9 +86,9 @@ fn generic(args: &Args) -> Value {
     json!({
         "Port": 0,
         "Address": "0.0.0.0",
-        "MinResyncPeriod": "12h0m0s",
+        "MinResyncPeriod": duration(args.min_resync_period),
         "ClientConnection": client_connection,
-        "ControllerStartInterval": "0s",
+        "ControllerStartInterval": duration(args.controller_start_interval),
         "LeaderElection": leader_election,
         "Controllers": controllers,
         "Debugging": {

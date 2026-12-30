@@ -561,10 +561,6 @@ fn aggregate(errs: &[String]) -> String {
 /// `eventBroadcaster.NewRecorder(..., EventSource{Component: "selinux_warning"})`.
 const EVENT_COMPONENT: &str = "selinux_warning";
 
-/// Safety-net full resync. Upstream relies on the shared informer's resync
-/// period; a re-list also happens whenever the watch is re-established.
-const RESYNC: Duration = Duration::from_secs(600);
-
 /// `ControllerDescriptor.requiredFeatureGates` of the controller
 /// (`core.go:1112-1114`): `SELinuxChangePolicy`. Upstream skips a controller
 /// whose gates are off and logs why; so does this.
@@ -1003,8 +999,9 @@ impl<S: Storage + 'static> SELinuxWarningController<S> {
                     continue;
                 }
             };
-            let mut resync = tokio::time::interval(RESYNC);
-            resync.tick().await;
+            let mut resync = kubernetes_rs_controller_core::ResyncTicker::new(
+                kubernetes_rs_controller_core::resync_period(),
+            );
             loop {
                 tokio::select! {
                     ev = pods.next() => match ev {

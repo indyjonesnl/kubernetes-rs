@@ -345,8 +345,7 @@ impl<S: Storage + 'static> EndpointsController<S> {
             // Informer resync (`ResyncPeriod`,
             // cmd/kube-controller-manager/app/controllermanager.go): only the
             // Service handler acts on it.
-            let mut resync = tokio::time::interval(resync_period());
-            resync.tick().await;
+            let mut resync = kubernetes_rs_controller_core::ResyncTicker::new(resync_period());
 
             let mut watch_broken = false;
             while !watch_broken {

@@ -6809,27 +6809,71 @@ impl CriContainerRuntime {
         start.elapsed().as_secs() as i64
     }
 
-    /// Gracefully stop a pod by name: stop its containers with the grace period,
-    /// then stop and remove the sandbox. No-op if the pod has no sandbox.
+    /// Kill the runtime pods of this name whose spec is gone (`killPod` with no
+    /// `v1.Pod`): each running container is killed with `grace_period_seconds`
+    /// by `killContainer`, preStop hook included, from the specs its
+    /// annotations restore; the sandboxes are then stopped and removed. No-op
+    /// if there is no sandbox. A failed kill leaves that pod's sandboxes for
+    /// the next pass.
+    ///
+    /// A runtime pod is one UID (`GetPods`, kuberuntime_manager.go), so the
+    /// pods that held this name are restored and killed independently.
     pub async fn stop_pod_with_grace_period(
         &self,
         namespace: &str,
         pod_name: &str,
         grace_period_seconds: i64,
     ) -> Result<()> {
-        let Some(sandbox_id) = self.sandbox_id_for_namespaced(namespace, pod_name).await? else {
-            return Ok(());
-        };
         let mut cri = self.cri.clone();
-        let filter = v1::ContainerFilter {
-            pod_sandbox_id: sandbox_id.clone(),
-            ..Default::default()
-        };
-        for c in cri.list_containers(Some(filter)).await? {
-            let _ = cri.stop_container(&c.id, grace_period_seconds).await;
+        let filter = sandbox_filter_by_namespaced_name(namespace, pod_name, None);
+        let mut pods: std::collections::HashMap<String, Vec<v1::PodSandbox>> = Default::default();
+        for sandbox in cri.list_pod_sandbox(Some(filter)).await? {
+            let uid = sandbox.metadata.as_ref().map(|m| m.uid.clone());
+            pods.entry(uid.unwrap_or_default())
+                .or_default()
+                .push(sandbox);
         }
-        cri.stop_pod_sandbox(&sandbox_id).await?;
-        cri.remove_pod_sandbox(&sandbox_id).await?;
+        futures::future::join_all(pods.iter().map(|(uid, sandboxes)| {
+            self.kill_runtime_pod(namespace, pod_name, uid, sandboxes, grace_period_seconds)
+        }))
+        .await
+        .into_iter()
+        .collect()
+    }
+
+    /// One runtime pod of [`Self::stop_pod_with_grace_period`].
+    async fn kill_runtime_pod(
+        &self,
+        namespace: &str,
+        pod_name: &str,
+        uid: &str,
+        sandboxes: &[v1::PodSandbox],
+        grace_period_seconds: i64,
+    ) -> Result<()> {
+        let mut cri = self.cri.clone();
+        let mut running = Vec::new();
+        for sandbox in sandboxes {
+            // The specs come from the containers being killed, never from a
+            // dead instance (`killContainer` restores by the container's ID).
+            let filter = v1::ContainerFilter {
+                pod_sandbox_id: sandbox.id.clone(),
+                state: Some(v1::ContainerStateValue {
+                    state: v1::ContainerState::ContainerRunning as i32,
+                }),
+                ..Default::default()
+            };
+            running.extend(cri.list_containers(Some(filter)).await?);
+        }
+        let pod = crate::labels::restore_pod_from_containers(namespace, pod_name, uid, &running)
+            .map_err(|e| CriRuntimeError::KillPod {
+                pod_uid: uid.to_string(),
+                message: format!("failed to restore the pod from its containers: {e}"),
+            })?;
+        self.kill_containers_and_sandboxes(&pod, sandboxes, grace_period_seconds)
+            .await?;
+        for sandbox in sandboxes {
+            cri.remove_pod_sandbox(&sandbox.id).await?;
+        }
         Ok(())
     }
 

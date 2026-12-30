@@ -221,7 +221,7 @@ mod fake_cri_tests {
 
     use kubernetes_rs_cri::v1;
     use kubernetes_rs_cri::CriClient;
-    use kubernetes_rs_kubelet_runtime::cri_runtime::translate::sandbox_config;
+    use kubernetes_rs_kubelet_runtime::cri_runtime::translate::{container_config, sandbox_config};
 
     fn pod(ns: &str, name: &str, uid: &str) -> kubernetes_rs_common::resources::Pod {
         let mut p = kubernetes_rs_common::resources::Pod::new(name, Default::default());
@@ -641,6 +641,95 @@ mod fake_cri_tests {
             "{called:?}"
         );
         assert!(fake.sandboxes().is_empty() && fake.containers().is_empty());
+    }
+
+    /// A runtime pod with no spec left is killed by `killContainer` from the
+    /// specs its container annotations restore (`restoreSpecsFromContainerLabels`,
+    /// kuberuntime_container.go:801-841), so the preStop hook still runs.
+    #[tokio::test]
+    async fn an_orphaned_pod_is_stopped_with_its_pre_stop_hook() {
+        let fake = FakeCri::new();
+        let (mut cri, rt, _tmp) = setup_client(&fake).await;
+        let p: kubernetes_rs_common::resources::Pod = serde_json::from_value(serde_json::json!({
+            "apiVersion": "v1", "kind": "Pod",
+            "metadata": {"name": "web-0", "namespace": "ns", "uid": "uid-1"},
+            "spec": {"containers": [{
+                "name": "app",
+                "image": "busybox",
+                "lifecycle": {"preStop": {"exec": {"command": ["drain", "now"]}}}
+            }]}
+        }))
+        .unwrap();
+        let sb_cfg = sandbox_config(&p, "/tmp/fake-logs");
+        let sb = cri.run_pod_sandbox(sb_cfg.clone(), "").await.unwrap();
+        let spec = &p.spec.as_ref().unwrap().containers[0];
+        let cfg = container_config(
+            &p,
+            spec,
+            "busybox",
+            &Default::default(),
+            &Default::default(),
+            &Default::default(),
+        )
+        .unwrap();
+        let cid = cri.create_container(&sb, cfg, sb_cfg).await.unwrap();
+        cri.start_container(&cid).await.unwrap();
+
+        rt.stop_pod_with_grace_period("ns", "web-0", 1)
+            .await
+            .unwrap();
+
+        assert_eq!(fake.exec_calls(), vec![(cid, "drain now".to_string())]);
+        let called = fake.called();
+        let pos = |n: &str| called.iter().position(|c| c == n).unwrap();
+        assert!(pos("ExecSync") < pos("StopContainer"), "{called:?}");
+        assert!(fake.sandboxes().is_empty());
+    }
+
+    /// A runtime pod is one UID (`GetPods`, kuberuntime_manager.go): two that
+    /// held the same name are each killed with their own preStop hook.
+    #[tokio::test]
+    async fn orphaned_pods_of_one_name_keep_their_own_pre_stop_hooks() {
+        let fake = FakeCri::new();
+        let (mut cri, rt, _tmp) = setup_client(&fake).await;
+        let mut expected = Vec::new();
+        for (uid, arg) in [("uid-old", "old"), ("uid-new", "new")] {
+            let p: kubernetes_rs_common::resources::Pod =
+                serde_json::from_value(serde_json::json!({
+                    "apiVersion": "v1", "kind": "Pod",
+                    "metadata": {"name": "web-0", "namespace": "ns", "uid": uid},
+                    "spec": {"containers": [{
+                        "name": "app",
+                        "image": "busybox",
+                        "lifecycle": {"preStop": {"exec": {"command": ["drain", arg]}}}
+                    }]}
+                }))
+                .unwrap();
+            let sb_cfg = sandbox_config(&p, "/tmp/fake-logs");
+            let sb = cri.run_pod_sandbox(sb_cfg.clone(), "").await.unwrap();
+            let cfg = container_config(
+                &p,
+                &p.spec.as_ref().unwrap().containers[0],
+                "busybox",
+                &Default::default(),
+                &Default::default(),
+                &Default::default(),
+            )
+            .unwrap();
+            let cid = cri.create_container(&sb, cfg, sb_cfg).await.unwrap();
+            cri.start_container(&cid).await.unwrap();
+            expected.push((cid, format!("drain {arg}")));
+        }
+
+        rt.stop_pod_with_grace_period("ns", "web-0", 1)
+            .await
+            .unwrap();
+
+        let mut calls = fake.exec_calls();
+        calls.sort();
+        expected.sort();
+        assert_eq!(calls, expected);
+        assert!(fake.sandboxes().is_empty());
     }
 
     /// `wasGracePeriodShortened` (pod_workers.go:991-995): the running stop is

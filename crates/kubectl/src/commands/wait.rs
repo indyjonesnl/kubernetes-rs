@@ -1,6 +1,6 @@
-use crate::commands::get::urlencoding;
+use crate::commands::get::{urlencoding, OutputFormat};
 use crate::discovery::RestMapper;
-use crate::ops::{build_path, resource_label};
+use crate::ops::build_path;
 use crate::printers::custom_columns::relaxed_json_path_expression;
 use crate::printers::jsonpath::JsonPath;
 use crate::resource_builder::{aggregate, build_targets, Selection, Target};
@@ -13,6 +13,7 @@ use kubernetes_rs_client::watch_until::{
     until_with_sync, Context as WaitContext, UntilError, WatchItem,
 };
 use serde_json::Value;
+use std::io::Write;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -224,6 +225,8 @@ pub struct WaitArgs<'a> {
     pub selector: Option<&'a str>,
     /// `-o` (`PrintFlags`): empty is the default "condition met" name printer.
     pub output: &'a str,
+    /// `--show-managed-fields` (`JSONYamlPrintFlags`).
+    pub show_managed_fields: bool,
 }
 
 /// `ToOptions` timeout rules: `--timeout` is a `DurationVar` (Go
@@ -268,9 +271,12 @@ fn equal_fold(a: &str, b: &str) -> bool {
 
 /// Wait for a specific condition on resources (`WaitOptions.RunWait`).
 pub async fn execute(client: &ApiClient, args: &WaitArgs<'_>) -> Result<()> {
-    if args.for_condition.is_empty() {
-        anyhow::bail!("--for must be specified");
-    }
+    // `WaitFlags.ToOptions` (wait.go): the printer, then the condition func,
+    // so a bad `-o` never costs a wait.
+    // `RunWait` prints with this same printer.
+    let format = super::create_common::create_printer(args.output)?;
+    // `YAMLPrinter.printCount` (printers/yaml.go) of that one printer.
+    let mut printed = 0;
     let cond = parse_for(args.for_condition)?;
     let timeout = parse_duration(args.timeout)?;
     let deadline = Instant::now() + timeout;
@@ -338,11 +344,23 @@ pub async fn execute(client: &ApiClient, args: &WaitArgs<'_>) -> Result<()> {
         // `RunWait` creates ONE `ContextWithOptionalTimeout(o.Timeout)` that
         // bounds every condition func: one overall deadline for all targets.
         match wait_for_target(client, t, &cond, timeout, deadline).await {
-            Ok(Some(o)) if !args.output.is_empty() => print!(
-                "{}",
-                super::create_common::print_obj_with_operation(&o, args.output, "condition met")?
-            ),
-            Ok(Some(_)) => println!("{} condition met", resource_label(&t.mapping, &t.name)),
+            Ok(Some(o)) => {
+                let mut out = Vec::new();
+                if matches!(format, Some(OutputFormat::Yaml)) && printed > 0 {
+                    out.extend_from_slice(b"---\n");
+                }
+                printed += 1;
+                // `RunWait` drops `PrintObj`'s error; what was written stays.
+                let _ = super::patch::print_object(
+                    &mut out,
+                    format.as_ref(),
+                    o,
+                    "condition met",
+                    "none",
+                    args.show_managed_fields,
+                );
+                std::io::stdout().write_all(&out)?;
+            }
             Ok(None) => {}
             Err(e) => errs.push(e),
         }

@@ -1548,9 +1548,14 @@ enum Commands {
         #[arg(short = 'l', long)]
         selector: Option<String>,
 
-        /// Output format. One of: (json, yaml, name).
+        /// Output format. One of: (json, yaml, kyaml, name, go-template, go-template-file,
+        /// template, templatefile, jsonpath, jsonpath-as-json, jsonpath-file).
         #[arg(short = 'o', long = "output")]
         output: Option<String>,
+
+        /// If true, keep the managedFields when printing objects in JSON or YAML format.
+        #[arg(long)]
+        show_managed_fields: bool,
     },
 
     /// Show difference between current and applied configuration
@@ -3621,6 +3626,7 @@ async fn run() -> Result<()> {
             timeout,
             selector,
             output,
+            show_managed_fields,
         } => {
             commands::wait::execute(
                 &client,
@@ -3637,6 +3643,7 @@ async fn run() -> Result<()> {
                     timeout: &timeout,
                     selector: selector.as_deref(),
                     output: output.as_deref().unwrap_or(""),
+                    show_managed_fields,
                 },
             )
             .await?;

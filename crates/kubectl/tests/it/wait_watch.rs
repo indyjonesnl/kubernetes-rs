@@ -286,3 +286,61 @@ fn an_object_met_from_the_list_prints_its_type() {
         run.stdout
     );
 }
+
+/// `WaitFlags.ToOptions` (wait.go) builds the printer, then the condition func:
+/// both fail before the builder asks the server for anything.
+#[test]
+fn a_bad_printer_or_condition_fails_before_waiting() {
+    for (args, message) in [
+        (
+            &["pod/a", "--for=condition=Ready", "-o", "wide"][..],
+            "unable to match a printer suitable for the output format \"wide\"",
+        ),
+        // The printer is built first.
+        (
+            &["pod/a", "--for=bogus", "-o", "wide"],
+            "unable to match a printer suitable",
+        ),
+        (&["pod/a"], "unrecognized condition: \"\""),
+        // `custom-columns` belongs to `get`'s PrintFlags only.
+        (
+            &["pod/a", READY, "-o", "custom-columns=NAME:.metadata.name"],
+            "unable to match a printer suitable",
+        ),
+    ] {
+        let run = wait(ready_on_the_watch, args);
+        assert!(!run.ok, "{args:?}");
+        assert!(run.stderr.contains(message), "{args:?}: {}", run.stderr);
+        assert!(run.requests.is_empty(), "{args:?}: {:?}", run.requests);
+    }
+}
+
+/// `RunWait` prints with the printer `ToOptions` built: every `PrintFlags`
+/// format works.
+#[test]
+fn the_printer_built_up_front_prints_the_object() {
+    for output in [
+        &["-o", "jsonpath={.metadata.name}"][..],
+        &["-o", "jsonpath", "--template={.metadata.name}"],
+        &["-o", "go-template={{.metadata.name}}"],
+    ] {
+        let mut args = vec!["pod/web", READY, "--timeout=10s"];
+        args.extend_from_slice(output);
+        let run = wait(ready_in_the_list, &args);
+        assert!(run.ok, "{output:?}: {}", run.stderr);
+        assert_eq!(run.stdout, "web", "{output:?}");
+    }
+}
+
+/// One `YAMLPrinter` serves every object, so documents are separated
+/// (printers/yaml.go `printCount`).
+#[test]
+fn yaml_documents_of_several_objects_are_separated() {
+    let run = wait(
+        ready_in_the_list,
+        &["pod/web", "pod/web", READY, "--timeout=10s", "-o", "yaml"],
+    );
+    assert!(run.ok, "{}", run.stderr);
+    assert_eq!(run.stdout.matches("---\n").count(), 1, "{}", run.stdout);
+    assert!(!run.stdout.starts_with("---"), "{}", run.stdout);
+}

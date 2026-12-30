@@ -164,6 +164,42 @@ mod tests {
         assert_eq!(count().await, Some(5));
     }
 
+    /// A queued recorder's `AnnotatedEventf` returns before anything is
+    /// written, and the sink task keeps the annotations.
+    #[tokio::test]
+    async fn a_queued_recorder_writes_after_returning() {
+        let storage = Arc::new(MemoryStorage::new());
+        let recorder = EventRecorder::new(Arc::clone(&storage)).queued();
+        let annotations = std::collections::HashMap::from([("a".to_string(), "b".to_string())]);
+
+        recorder
+            .annotated_event(
+                &obj_ref("web", "default"),
+                &source(),
+                EventType::Normal,
+                "Killing",
+                "m",
+                annotations.clone(),
+            )
+            .await
+            .unwrap();
+        assert!(stored(&storage, "default", "web", "Killing")
+            .await
+            .is_none());
+
+        let event = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                if let Some(e) = stored(&storage, "default", "web", "Killing").await {
+                    break e;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the queued event is written");
+        assert_eq!(event.metadata.annotations, Some(annotations));
+    }
+
     /// `TestUpdateExpiredEvent`: a patch of an event that is gone creates it.
     #[tokio::test]
     async fn a_repeat_of_a_deleted_event_is_created_again() {

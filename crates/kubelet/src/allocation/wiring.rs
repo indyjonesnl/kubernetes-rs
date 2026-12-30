@@ -562,7 +562,7 @@ pub fn build_resize_lifecycle<S: kubernetes_rs_storage::Storage + ?Sized + 'stat
     let recorder: Arc<dyn EventSink> = match &w.event_recorder {
         Some(shared) => shared.clone(),
         None => Arc::new(crate::events::RecorderEventSink(Arc::new(
-            kubernetes_rs_storage::EventRecorder::new(w.storage.clone()),
+            kubernetes_rs_storage::EventRecorder::new(w.storage.clone()).queued(),
         ))),
     };
     let actuated: Arc<dyn State> = if gates.in_place_pod_vertical_scaling {

@@ -171,6 +171,8 @@ async fn probe_kill_of_a_sidecar_records_killing() {
     // Recording does not block the kill, so wait for the event.
     let mut killing: Vec<String> = Vec::new();
     for _ in 0..100 {
+        // The recorder queues: let its sink write.
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         let events: Vec<Event> = storage.list("/registry/events/default/").await.unwrap();
         killing = events
             .into_iter()

@@ -629,6 +629,8 @@ async fn the_evicted_event_names_the_starved_resource() {
             }]);
         })
         .await;
+    // The recorder queues: let its sink write.
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     let events: Vec<Event> = storage.list("/registry/events/default/").await.unwrap();
     let event = events.iter().find(|e| e.reason == "Evicted").unwrap();
     let annotations = event.metadata.annotations.as_ref().unwrap();

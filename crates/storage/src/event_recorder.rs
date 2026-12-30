@@ -54,6 +54,7 @@ const DEFAULT_SLEEP_DURATION: Duration = Duration::from_secs(10);
 /// An event on its way to the sink, made by the caller of
 /// [`EventRecorder::queue_event`].
 struct QueuedEvent {
+    annotations: HashMap<String, String>,
     involved: ObjectReference,
     source: EventSource,
     event_type: EventType,
@@ -189,6 +190,9 @@ pub struct EventRecorder<S: Storage + ?Sized> {
     /// The `tools/record` queue behind [`Self::queue_event`]; its sink task
     /// starts with the first event.
     queue: Arc<OnceLock<mpsc::Sender<QueuedEvent>>>,
+    /// Set by [`Self::queued`]: every event goes through the queue. A function
+    /// pointer, so that only the constructor needs `S: 'static`.
+    enqueue: Option<fn(&Self, QueuedEvent)>,
 }
 
 impl<S: Storage + ?Sized> Clone for EventRecorder<S> {
@@ -199,6 +203,7 @@ impl<S: Storage + ?Sized> Clone for EventRecorder<S> {
             event_ttl: self.event_ttl,
             events: Arc::clone(&self.events),
             queue: Arc::clone(&self.queue),
+            enqueue: self.enqueue,
         }
     }
 }
@@ -213,6 +218,7 @@ impl<S: Storage + ?Sized> EventRecorder<S> {
             event_ttl: process_event_ttl(),
             events: Arc::default(),
             queue: Arc::default(),
+            enqueue: None,
         }
     }
 
@@ -285,6 +291,19 @@ impl<S: Storage + ?Sized> EventRecorder<S> {
             return Ok(());
         }
         let event = build_correlator_event(involved, source, &event_type, reason, message);
+        if let Some(enqueue) = self.enqueue {
+            enqueue(
+                self,
+                QueuedEvent {
+                    involved: involved.clone(),
+                    source: source.clone(),
+                    event_type,
+                    event,
+                    annotations,
+                },
+            );
+            return Ok(());
+        }
         self.record_once(involved, source, event_type, event, annotations)
             .await
     }
@@ -343,9 +362,16 @@ impl<S: Storage + ?Sized> EventRecorder<S> {
         source: &EventSource,
         event_type: EventType,
         event: CorrelatorEvent,
+        annotations: HashMap<String, String>,
     ) {
         let Some(correlated) = self.correlate(&event) else {
             return;
+        };
+        // A rewritten message means this is the aggregate, a new object.
+        let annotations = if correlated.0.message == event.message {
+            annotations
+        } else {
+            HashMap::new()
         };
         let what = format!(
             "{} {}/{}",
@@ -359,7 +385,7 @@ impl<S: Storage + ?Sized> EventRecorder<S> {
                     source,
                     event_type.clone(),
                     &correlated,
-                    HashMap::new(),
+                    annotations.clone(),
                 )
                 .await
             else {
@@ -448,6 +474,16 @@ impl<S: Storage + ?Sized> EventRecorder<S> {
 }
 
 impl<S: Storage + ?Sized + 'static> EventRecorder<S> {
+    /// Make [`Self::event`] and [`Self::annotated_event`] queue as
+    /// [`Self::queue_event`] does, and return at once: client-go's
+    /// `tools/record` recorder never writes on the caller's task
+    /// (`Eventf`, `AnnotatedEventf`, tools/record/event.go).
+    #[must_use]
+    pub fn queued(mut self) -> Self {
+        self.enqueue = Some(Self::enqueue);
+        self
+    }
+
     /// [`Self::event`] as client-go's `tools/record` recorder does it
     /// (`recorderImpl.generateEvent`): the event is made now and queued, and
     /// the caller never waits for the API server. A full queue drops it
@@ -466,12 +502,17 @@ impl<S: Storage + ?Sized + 'static> EventRecorder<S> {
         if !is_valid_event_type(&event_type) {
             return;
         }
-        let queued = QueuedEvent {
+        self.enqueue(QueuedEvent {
             event: build_correlator_event(involved, source, &event_type, reason, message),
             involved: involved.clone(),
             source: source.clone(),
             event_type,
-        };
+            annotations: HashMap::new(),
+        });
+    }
+
+    /// Hand `queued` to the sink task, starting it with the first event.
+    fn enqueue(&self, queued: QueuedEvent) {
         let queue = self.queue.get_or_init(|| {
             let (tx, mut rx) = mpsc::channel::<QueuedEvent>(MAX_QUEUED_EVENTS);
             // Its own `queue` cell: holding this one would keep the channel
@@ -482,13 +523,20 @@ impl<S: Storage + ?Sized + 'static> EventRecorder<S> {
             };
             tokio::spawn(async move {
                 while let Some(q) = rx.recv().await {
-                    sink.record_to_sink(&q.involved, &q.source, q.event_type, q.event)
-                        .await;
+                    sink.record_to_sink(
+                        &q.involved,
+                        &q.source,
+                        q.event_type,
+                        q.event,
+                        q.annotations,
+                    )
+                    .await;
                 }
             });
             tx
         });
-        if queue.try_send(queued).is_err() {
+        if let Err(e) = queue.try_send(queued) {
+            let reason = e.into_inner().event.reason;
             tracing::error!("Unable to record event: too many queued events, dropped {reason}");
         }
     }

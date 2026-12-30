@@ -1847,6 +1847,37 @@ mod tests {
             .starts_with("Readiness probe warning: Probe terminated redirects, Response body:"));
     }
 
+    /// The kubelet's recorder queues (client-go `tools/record`): the caller
+    /// never waits for the API server.
+    #[tokio::test]
+    async fn emit_event_does_not_write_on_the_callers_task() {
+        let storage = Arc::new(StorageBackend::new_memory());
+        let runtime = CriContainerRuntime::connect(
+            "/tmp/kubernetes-rs-test-missing-cri.sock",
+            "/tmp/kubernetes-rs-test-logs",
+        )
+        .await
+        .unwrap()
+        .with_event_recorder(Arc::clone(&storage));
+        let mut pod = Pod::new("queued-event", PodSpec::default());
+        pod.metadata.namespace = Some("default".to_string());
+
+        runtime
+            .emit_event(
+                &pod,
+                None,
+                "Queued",
+                kubernetes_rs_common::resources::EventType::Normal,
+                "m",
+            )
+            .await;
+
+        let written: Vec<Event> = storage.list("/registry/events/default/").await.unwrap();
+        assert!(written.is_empty(), "written inline");
+        let obj = kubernetes_rs_kubelet_core::events::pod_object_reference(&pod);
+        assert!(recorded(&storage, &obj, "Queued").await.is_some());
+    }
+
     /// The `Unhealthy` event `prober.probe` records for one probe of `pod`.
     async fn unhealthy_message(probe_type: ProbeType, probe: &Probe) -> Option<String> {
         let storage = Arc::new(StorageBackend::new_memory());

@@ -1438,7 +1438,7 @@ impl Kubelet {
         // recorder every component below records through. It starts over the
         // API backend and `with_event_storage` points it at the event client.
         let event_recorder = crate::events::SharedEventRecorder::new(
-            kubernetes_rs_storage::EventRecorder::new(storage.clone()),
+            kubernetes_rs_storage::EventRecorder::new(storage.clone()).queued(),
         );
         let (pod_certificate_manager, pod_certificate_issuing) =
             crate::podcertificate::wiring::new_pod_certificate_manager(
@@ -1557,7 +1557,8 @@ impl Kubelet {
         // in `fs.go::GetFsInfoForPath`.
         crate::eviction::log_statvfs_path(&eviction_root_dir);
 
-        let node_event_recorder = kubernetes_rs_storage::EventRecorder::new(storage.clone());
+        let node_event_recorder =
+            kubernetes_rs_storage::EventRecorder::new(storage.clone()).queued();
         let pod_workers: PodWorkerSenders = Arc::new(Mutex::new(HashMap::new()));
         let resize = crate::allocation::wiring::build_resize_lifecycle(
             crate::allocation::wiring::ResizeWiring {
@@ -1716,9 +1717,10 @@ impl Kubelet {
         let Some(storage) = storage else {
             return self;
         };
-        self.node_event_recorder = kubernetes_rs_storage::EventRecorder::new(storage.clone());
+        self.node_event_recorder =
+            kubernetes_rs_storage::EventRecorder::new(storage.clone()).queued();
         self.event_recorder
-            .set(kubernetes_rs_storage::EventRecorder::new(storage.clone()));
+            .set(kubernetes_rs_storage::EventRecorder::new(storage.clone()).queued());
         Arc::get_mut(&mut self.runtime)
             .expect("with_event_storage runs before the runtime is shared")
             .set_event_recorder(storage.clone());
@@ -1874,7 +1876,8 @@ impl Kubelet {
             }),
             self.volume_stats_agg_period,
             Arc::new(crate::server_stats::StoragePodEvents {
-                recorder: kubernetes_rs_storage::EventRecorder::new(self.event_storage.clone()),
+                recorder: kubernetes_rs_storage::EventRecorder::new(self.event_storage.clone())
+                    .queued(),
                 node_name: self.node_name.clone(),
             }),
         )
@@ -2885,7 +2888,7 @@ impl Kubelet {
                     })
                     .collect(),
                 Arc::new(crate::image_gc_cri::NodeEvents::new(
-                    kubernetes_rs_storage::EventRecorder::new(self.event_storage.clone()),
+                    kubernetes_rs_storage::EventRecorder::new(self.event_storage.clone()).queued(),
                     &self.node_name,
                 )),
                 policy,

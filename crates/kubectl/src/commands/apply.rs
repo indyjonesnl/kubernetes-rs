@@ -253,7 +253,13 @@ pub async fn execute_with_options(client: &ApiClient, options: &ApplyOptions) ->
 
     // `PrintAndPrunePostProcessor`: print, then prune.
     if options.prune {
-        if options.namespace.is_some() && options.prune_allowlist.is_empty() {
+        // `GetRESTMappings(..., o.Namespace != "")` (cmd/apply/prune.go
+        // `pruneAll`). `o.Namespace` is not the `-n` flag: it is
+        // `ToRawKubeConfigLoader().Namespace()` (apply.go `ToOptions`), which
+        // answers "default" when nothing is set (`DirectClientConfig.Namespace`,
+        // clientcmd/client_config.go). "Was -n given" is `EnforceNamespace`.
+        // So the warning only depends on the allowlist.
+        if options.prune_allowlist.is_empty() {
             eprintln!("Deprecated: kubectl apply will no longer prune non-namespaced resources by default when used with the --namespace flag in a future release. To preserve the current behaviour, list the resources you want to target explicitly in the --prune-allowlist flag.");
         }
         let pruner = apply_prune::Pruner {

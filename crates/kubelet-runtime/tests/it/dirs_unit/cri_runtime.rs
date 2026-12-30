@@ -1828,6 +1828,45 @@ mod fake_cri_tests {
         (fake, result)
     }
 
+    /// An init container in the unknown state is killed through
+    /// `killContainer` before it is started again
+    /// (`computeInitContainerActions`, kuberuntime_container.go).
+    #[tokio::test]
+    async fn start_pod_records_killing_for_an_unknown_init_container() {
+        use kubernetes_rs_storage::Storage;
+
+        let fake = FakeCri::new();
+        fake.add_image("busybox");
+        fake.add_image("busybox:latest");
+        let (mut cri, rt, _tmp) = setup_client(&fake).await;
+        let storage = std::sync::Arc::new(kubernetes_rs_storage::StorageBackend::new_memory());
+        let rt = rt.with_event_recorder(storage.clone());
+        let mut pod = restart_pod();
+        pod.spec.as_mut().unwrap().init_containers.as_mut().unwrap()[0].restart_policy =
+            Some("Always".into());
+        run_sandbox_only(&mut cri, &pod).await;
+        instance(&fake, "s0", "init", ContainerState::ContainerUnknown, 1);
+
+        rt.start_pod(&pod).await.unwrap();
+
+        let message = "Init container is in \"unknown\" state, try killing it before restart";
+        let mut messages = Vec::new();
+        for _ in 0..100 {
+            let events: Vec<kubernetes_rs_common::resources::Event> =
+                storage.list("/registry/events/default/").await.unwrap();
+            messages = events
+                .into_iter()
+                .filter(|e| e.reason == "Killing")
+                .map(|e| e.message)
+                .collect();
+            if !messages.is_empty() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert_eq!(messages, [message]);
+    }
+
     /// A running plain init container is waited for, not created again
     /// (`computeInitContainerActions`, kuberuntime_container.go).
     #[tokio::test]

@@ -54,6 +54,24 @@ mod tests {
         );
     }
 
+    /// `recordEvent` abandons an event the server answered with a status and
+    /// retries one that did not reach it.
+    #[test]
+    fn ttl_writes_keep_a_server_status_apart_from_a_transport_error() {
+        let refused = anyhow::Error::new(kubernetes_rs_client::api_status::ApiStatusError {
+            code: 500,
+            reason: "InternalError".into(),
+            message: "m".into(),
+            retry_after_seconds: None,
+            causes: Vec::new(),
+            cause_messages: Vec::new(),
+            details: None,
+        });
+        assert!(matches!(map_ttl_write_err(refused), Error::Status(_)));
+        let unreachable = anyhow::anyhow!("connection refused");
+        assert!(matches!(map_ttl_write_err(unreachable), Error::Storage(_)));
+    }
+
     #[test]
     fn delete_forces_zero_grace_period() {
         let q = force_delete_query();

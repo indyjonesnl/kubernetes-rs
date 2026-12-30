@@ -310,6 +310,23 @@ pub trait Storage: Send + Sync {
         patch_via_update(self, key, patch).await
     }
 
+    /// [`Storage::patch_strategic_merge`] of a key with a TTL: the event sink's
+    /// `Patch` (client-go `tools/record/event.go` `recordEvent`), whose write
+    /// the event store gives `--event-ttl` again
+    /// (`pkg/registry/core/event/storage/storage.go` `TTLFunc`). `ApiStorage`
+    /// sends a real PATCH and the server applies its own TTL.
+    async fn patch_strategic_merge_with_ttl<T>(
+        &self,
+        key: &str,
+        patch: &serde_json::Value,
+        ttl: u64,
+    ) -> Result<T>
+    where
+        T: Serialize + DeserializeOwned + Send + Sync,
+    {
+        patch_via_update_with_preconditions(self, key, patch, None, Some(ttl)).await
+    }
+
     /// [`Storage::patch_strategic_merge`] guarded by [`Preconditions`]: the
     /// patch only lands if the object CURRENTLY stored has the given UID
     /// and/or resourceVersion. This is `GuaranteedUpdate(..., preconditions,
@@ -335,7 +352,7 @@ pub trait Storage: Send + Sync {
     where
         T: Serialize + DeserializeOwned + Send + Sync,
     {
-        patch_via_update_with_preconditions(self, key, patch, Some(preconditions)).await
+        patch_via_update_with_preconditions(self, key, patch, Some(preconditions), None).await
     }
 
     /// Server-side apply `apply_config` as `field_manager`: the client-go
@@ -1126,7 +1143,7 @@ where
     S: Storage + ?Sized,
     T: Serialize + DeserializeOwned + Send + Sync,
 {
-    patch_via_update_with_preconditions(storage, key, patch, None).await
+    patch_via_update_with_preconditions(storage, key, patch, None, None).await
 }
 
 /// Body of the default [`Storage::patch_strategic_merge_with_preconditions`]:
@@ -1140,6 +1157,7 @@ async fn patch_via_update_with_preconditions<S, T>(
     key: &str,
     patch: &serde_json::Value,
     preconditions: Option<&Preconditions>,
+    ttl: Option<u64>,
 ) -> Result<T>
 where
     S: Storage + ?Sized,
@@ -1163,7 +1181,15 @@ where
         )
         .map_err(|e| Error::InvalidResource(format!("invalid patch for {key}: {e}")))?;
         let stale = names_other_revision(&current, &patched);
-        match storage.update::<serde_json::Value>(key, &patched).await {
+        let written = match ttl {
+            Some(ttl) => {
+                storage
+                    .update_with_ttl::<serde_json::Value>(key, &patched, ttl)
+                    .await
+            }
+            None => storage.update::<serde_json::Value>(key, &patched).await,
+        };
+        match written {
             Ok(updated) => return serde_json::from_value(updated).map_err(Error::Serialization),
             Err(Error::Conflict(_)) if !stale => continue,
             Err(e) => return Err(e),
@@ -1482,6 +1508,20 @@ impl<S: Storage> Storage for std::sync::Arc<S> {
         T: Serialize + DeserializeOwned + Send + Sync,
     {
         (**self).patch_strategic_merge(key, patch).await
+    }
+
+    async fn patch_strategic_merge_with_ttl<T>(
+        &self,
+        key: &str,
+        patch: &serde_json::Value,
+        ttl: u64,
+    ) -> Result<T>
+    where
+        T: Serialize + DeserializeOwned + Send + Sync,
+    {
+        (**self)
+            .patch_strategic_merge_with_ttl(key, patch, ttl)
+            .await
     }
 
     async fn patch_strategic_merge_with_preconditions<T>(
@@ -2490,6 +2530,30 @@ impl Storage for StorageBackend {
         .await
     }
 
+    /// `Api` sends a real PATCH; every other variant patches in place and
+    /// writes with the TTL.
+    async fn patch_strategic_merge_with_ttl<T>(
+        &self,
+        key: &str,
+        patch: &serde_json::Value,
+        ttl: u64,
+    ) -> Result<T>
+    where
+        T: Serialize + DeserializeOwned + Send + Sync,
+    {
+        prepare_key(RESOURCE_PREFIX, key, false)?;
+        cancellable(async {
+            match self {
+                #[cfg(feature = "api-client")]
+                StorageBackend::Api(s) => {
+                    Storage::patch_strategic_merge_with_ttl(s, key, patch, ttl).await
+                }
+                _ => patch_via_update_with_preconditions(self, key, patch, None, Some(ttl)).await,
+            }
+        })
+        .await
+    }
+
     /// `Api` sends the preconditions in the PATCH body; every other variant
     /// checks them inside the default CAS loop.
     async fn patch_strategic_merge_with_preconditions<T>(
@@ -2510,7 +2574,8 @@ impl Storage for StorageBackend {
                         .await
                 }
                 _ => {
-                    patch_via_update_with_preconditions(self, key, patch, Some(preconditions)).await
+                    patch_via_update_with_preconditions(self, key, patch, Some(preconditions), None)
+                        .await
                 }
             }
         })

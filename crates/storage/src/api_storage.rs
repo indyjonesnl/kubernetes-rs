@@ -47,6 +47,7 @@ use crate::{
 };
 use async_trait::async_trait;
 use futures::StreamExt;
+use kubernetes_rs_client::api_status::ApiStatusError;
 use kubernetes_rs_client::api_status::{
     is_already_exists, is_bad_request, is_conflict, is_forbidden, is_gone, is_invalid,
     is_not_found, is_resource_expired, is_unsupported_media_type,
@@ -694,6 +695,23 @@ pub fn map_write_err(e: anyhow::Error) -> Error {
     }
 }
 
+/// [`map_write_err`] for the writes with a TTL, which only event recorders make
+/// over the API: a status the api-server answered that no variant names stays
+/// an [`Error::Status`], apart from a request that never reached it
+/// (client-go tools/record `recordEvent` retries only the latter).
+pub fn map_ttl_write_err(e: anyhow::Error) -> Error {
+    let status = e
+        .chain()
+        .find_map(|c| c.downcast_ref::<ApiStatusError>())
+        .map(|s| (s.reason.clone(), s.code));
+    match (map_write_err(e), status) {
+        (Error::Storage(message), Some((reason, code))) => Error::Status(Box::new(
+            kubernetes_rs_common::types::Status::failure(message, reason, code),
+        )),
+        (error, _) => error,
+    }
+}
+
 /// The items of a LIST response, each with the list's `apiVersion` and
 /// `kind` (less `List`) when it carries none, as the items of a built-in
 /// list do not. The controllers build owner references out of them, where
@@ -778,14 +796,28 @@ impl Storage for ApiStorage {
     where
         T: Serialize + DeserializeOwned + Send + Sync,
     {
-        self.create(key, value).await
+        let path = self.collection_for_object(key).await?;
+        let body = serde_json::to_value(value).map_err(Error::Serialization)?;
+        let created: Value = self
+            .client
+            .post(&path, &body)
+            .await
+            .map_err(map_ttl_write_err)?;
+        serde_json::from_value(created).map_err(Error::Serialization)
     }
 
     async fn update_with_ttl<T>(&self, key: &str, value: &T, _ttl: u64) -> Result<T>
     where
         T: Serialize + DeserializeOwned + Send + Sync,
     {
-        self.update(key, value).await
+        let path = self.object_path(key).await?;
+        let body = serde_json::to_value(value).map_err(Error::Serialization)?;
+        let updated: Value = self
+            .client
+            .put(&path, &body)
+            .await
+            .map_err(map_ttl_write_err)?;
+        serde_json::from_value(updated).map_err(Error::Serialization)
     }
 
     async fn update_subresource<T>(&self, key: &str, subresource: &str, value: &T) -> Result<T>
@@ -1067,6 +1099,24 @@ impl Storage for ApiStorage {
             .patch(&path, patch, "application/strategic-merge-patch+json")
             .await
             .map_err(map_write_err)?;
+        serde_json::from_value(patched).map_err(Error::Serialization)
+    }
+
+    async fn patch_strategic_merge_with_ttl<T>(
+        &self,
+        key: &str,
+        patch: &Value,
+        _ttl: u64,
+    ) -> Result<T>
+    where
+        T: Serialize + DeserializeOwned + Send + Sync,
+    {
+        let path = self.object_path(key).await?;
+        let patched: Value = self
+            .client
+            .patch(&path, patch, "application/strategic-merge-patch+json")
+            .await
+            .map_err(map_ttl_write_err)?;
         serde_json::from_value(patched).map_err(Error::Serialization)
     }
 

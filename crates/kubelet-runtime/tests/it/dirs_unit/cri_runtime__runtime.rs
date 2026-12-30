@@ -39,16 +39,24 @@ mod tests {
         involved: &kubernetes_rs_common::resources::ObjectReference,
         reason: &str,
     ) -> Option<Event> {
-        storage
-            .list::<Event>("/registry/events/default/")
-            .await
-            .unwrap()
-            .into_iter()
-            .find(|e| {
-                e.reason == reason
-                    && e.involved_object.name == involved.name
-                    && e.involved_object.field_path == involved.field_path
-            })
+        // Some events are queued: wait for the recorder's sink.
+        for _ in 0..100 {
+            let found = storage
+                .list::<Event>("/registry/events/default/")
+                .await
+                .unwrap()
+                .into_iter()
+                .find(|e| {
+                    e.reason == reason
+                        && e.involved_object.name == involved.name
+                        && e.involved_object.field_path == involved.field_path
+                });
+            if found.is_some() {
+                return found;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        None
     }
 
     /// Regression for the in-place-resize specs: the resize was silently
@@ -2417,10 +2425,8 @@ mod tests {
 
         // The CRI socket is absent, so the best-effort kill fails silently — the
         // event + returned error contract is what matters here.
-        let mut cri = runtime.cri.clone();
         let err = runtime
             .fail_post_start_hook(
-                &mut cri,
                 &pod,
                 &container,
                 "container-abc123",
@@ -2757,5 +2763,117 @@ mod tests {
         };
         create_sub_path_dirs("c", &host_paths, &cfg);
         assert!(!missing.exists());
+    }
+}
+
+/// `killContainer` (`kuberuntime_container.go:844-909`), for a pod kill and for
+/// the failed postStart hook of `startContainer` (`:319-335`).
+mod kill_container_events {
+    use kubernetes_rs_common::resources::pod::{ExecAction, Lifecycle, LifecycleHandler, PodSpec};
+    use kubernetes_rs_common::resources::{Container, Event, Pod};
+    use kubernetes_rs_cri::fake::FakeCri;
+    use kubernetes_rs_cri::v1;
+    use kubernetes_rs_kubelet_runtime::cri_runtime::runtime::CriContainerRuntime;
+    use kubernetes_rs_storage::{Storage, StorageBackend};
+    use std::sync::Arc;
+
+    fn pod(lifecycle: Option<Lifecycle>) -> Pod {
+        let mut pod = Pod::new(
+            "p",
+            PodSpec {
+                containers: vec![Container {
+                    name: "app".to_string(),
+                    image: "busybox".to_string(),
+                    lifecycle,
+                    ..Default::default()
+                }],
+                termination_grace_period_seconds: Some(30),
+                ..Default::default()
+            },
+        );
+        pod.metadata.namespace = Some("default".to_string());
+        pod.metadata.uid = "uid-1".to_string();
+        pod
+    }
+
+    async fn runtime() -> (
+        FakeCri,
+        CriContainerRuntime,
+        Arc<StorageBackend>,
+        tempfile::TempDir,
+    ) {
+        let fake = FakeCri::new();
+        let labels = [
+            ("io.kubernetes.pod.uid", "uid-1"),
+            ("io.kubernetes.pod.name", "p"),
+            ("io.kubernetes.pod.namespace", "default"),
+            ("io.kubernetes.container.name", "app"),
+        ];
+        fake.add_sandbox("sb", &labels[..3]);
+        fake.add_container_in_sandbox("c1", "sb", &labels, v1::ContainerState::ContainerRunning);
+        let tmp = tempfile::tempdir().unwrap();
+        let sock = tmp.path().join("fake-cri.sock");
+        fake.serve(&sock);
+        let storage = Arc::new(StorageBackend::new_memory());
+        let rt = CriContainerRuntime::connect(&sock, tmp.path().to_str().unwrap())
+            .await
+            .unwrap()
+            .with_event_recorder(storage.clone());
+        (fake, rt, storage, tmp)
+    }
+
+    /// The messages of the stored `Killing` events; recording does not block
+    /// the kill, so wait for them.
+    async fn killing(storage: &StorageBackend) -> Vec<String> {
+        for _ in 0..100 {
+            let events: Vec<Event> = storage.list("/registry/events/default/").await.unwrap();
+            let messages: Vec<String> = events
+                .into_iter()
+                .filter(|e| e.reason == "Killing")
+                .map(|e| e.message)
+                .collect();
+            if !messages.is_empty() {
+                return messages;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        Vec::new()
+    }
+
+    #[tokio::test]
+    async fn a_pod_kill_records_killing() {
+        let (_fake, rt, storage, _tmp) = runtime().await;
+
+        rt.stop_pod_for(&pod(None), 30).await.unwrap();
+
+        assert_eq!(killing(&storage).await, ["Stopping container app"]);
+    }
+
+    #[tokio::test]
+    async fn a_failed_post_start_hook_kills_with_kill_container() {
+        let (fake, rt, storage, _tmp) = runtime().await;
+        let pod = pod(Some(Lifecycle {
+            pre_stop: Some(LifecycleHandler {
+                exec: Some(ExecAction {
+                    command: vec!["/bin/prestop".to_string()],
+                }),
+                http_get: None,
+                tcp_socket: None,
+                sleep: None,
+            }),
+            post_start: None,
+            stop_signal: None,
+        }));
+        let container = pod.spec.as_ref().unwrap().containers[0].clone();
+
+        rt.fail_post_start_hook(&pod, &container, "c1", anyhow::anyhow!("boom"))
+            .await;
+
+        assert!(
+            fake.called().contains(&"ExecSync".to_string()),
+            "the preStop hook runs"
+        );
+        assert_eq!(fake.stop_timeouts(), [30]);
+        assert_eq!(killing(&storage).await, ["FailedPostStartHook"]);
     }
 }

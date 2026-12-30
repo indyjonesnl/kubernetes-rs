@@ -168,12 +168,20 @@ async fn probe_kill_of_a_sidecar_records_killing() {
 
     rt.check_liveness(&pod).await.unwrap();
 
-    let events: Vec<Event> = storage.list("/registry/events/default/").await.unwrap();
-    let killing: Vec<&str> = events
-        .iter()
-        .filter(|e| e.reason == "Killing")
-        .map(|e| e.message.as_str())
-        .collect();
+    // Recording does not block the kill, so wait for the event.
+    let mut killing: Vec<String> = Vec::new();
+    for _ in 0..100 {
+        let events: Vec<Event> = storage.list("/registry/events/default/").await.unwrap();
+        killing = events
+            .into_iter()
+            .filter(|e| e.reason == "Killing")
+            .map(|e| e.message)
+            .collect();
+        if !killing.is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
     assert_eq!(killing, ["Init container sidecar failed startup probe"]);
 }
 

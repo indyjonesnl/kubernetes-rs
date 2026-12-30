@@ -2026,6 +2026,28 @@ impl CriContainerRuntime {
         .await;
     }
 
+    /// [`Self::emit_event`] for a container on the termination path: queued,
+    /// so that the kill never waits for the API server.
+    fn queue_container_event(
+        &self,
+        pod: &Pod,
+        container_name: &str,
+        reason: &str,
+        event_type: kubernetes_rs_common::resources::EventType,
+        message: &str,
+    ) {
+        if let Some(recorder) = &self.event_recorder {
+            crate::events::queue_lifecycle_event(
+                recorder,
+                pod,
+                Some(container_name),
+                reason,
+                event_type,
+                message,
+            );
+        }
+    }
+
     async fn emit_warning(&self, pod: &Pod, reason: &str, message: &str) {
         let warning = kubernetes_rs_common::resources::EventType::Warning;
         self.emit_event(pod, None, reason, warning, message).await;
@@ -3554,10 +3576,9 @@ impl CriContainerRuntime {
             if let Err(e) =
                 boxed(|| self.run_lifecycle_handler(pod, container, &container_id, ps)).await
             {
-                return Err(boxed(|| {
-                    self.fail_post_start_hook(cri, pod, container, &container_id, e)
-                })
-                .await);
+                return Err(
+                    boxed(|| self.fail_post_start_hook(pod, container, &container_id, e)).await,
+                );
             }
         }
         Ok(container_id)
@@ -3570,31 +3591,39 @@ impl CriContainerRuntime {
     ///    message (`"PostStartHook failed"`) — upstream deliberately keeps the
     ///    handler error out of the event so a hook can't leak Secret data into
     ///    the event stream;
-    /// 2. kill the container (best-effort) so it does not keep running after its
-    ///    postStart contract was violated;
+    /// 2. `killContainer` (best-effort), preStop hook included, so it does not
+    ///    keep running after its postStart contract was violated;
     /// 3. return `PostStartHookError` so `create_and_start_container` fails and
     ///    the pod worker restarts the container per its restart policy
     ///    (upstream returns `ErrPostStartHook`).
     pub async fn fail_post_start_hook(
         &self,
-        cri: &mut CriClient,
         pod: &Pod,
         container: &kubernetes_rs_common::resources::pod::Container,
         container_id: &str,
         err: anyhow::Error,
     ) -> anyhow::Error {
         warn!("container {}: postStart hook failed: {err}", container.name);
-        self.emit_event(
+        self.queue_container_event(
             pod,
-            Some(&container.name),
+            &container.name,
             crate::events::FAILED_POST_START_HOOK,
             kubernetes_rs_common::resources::EventType::Warning,
             "PostStartHook failed",
-        )
-        .await;
+        );
         // gracePeriodOverride is nil upstream.
         let grace = set_termination_grace_period(pod, None);
-        if let Err(kill_err) = cri.stop_container(container_id, grace).await {
+        let running = v1::Container {
+            id: container_id.to_string(),
+            state: v1::ContainerState::ContainerRunning as i32,
+            metadata: Some(v1::ContainerMetadata {
+                name: container.name.clone(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let kill = boxed(|| self.kill_container(pod, &running, "FailedPostStartHook", grace, None));
+        if let Err(kill_err) = kill.await {
             warn!(
                 "container {}: failed to kill after postStart failure: {kill_err}",
                 container.name
@@ -4012,7 +4041,9 @@ impl CriContainerRuntime {
                     InitStep::Wait(id) => id,
                     InitStep::Start { kill } => {
                         if let Some(id) = kill {
-                            boxed(|| cri.stop_container(&id, 0)).await?;
+                            boxed(|| self.kill_unknown_init_container(pod, container, id))
+                                .await
+                                .map_err(anyhow::Error::msg)?;
                         }
                         boxed(|| {
                             self.create_and_start_container(
@@ -5535,16 +5566,9 @@ impl CriContainerRuntime {
         if c.id != failure.container_id || c.state != v1::ContainerState::ContainerRunning as i32 {
             return false;
         }
-        self.emit_event(
-            pod,
-            Some(&failure.container),
-            crate::events::KILLING_CONTAINER,
-            kubernetes_rs_common::resources::EventType::Normal,
-            &probe_kill_message(pod, failure),
-        )
-        .await;
+        let message = probe_kill_message(pod, failure);
         if let Err(e) = self
-            .kill_container(pod, &c, failure.grace_period_seconds, None)
+            .kill_container(pod, &c, &message, failure.grace_period_seconds, None)
             .await
         {
             warn!("{e}");
@@ -5573,16 +5597,9 @@ impl CriContainerRuntime {
         }) else {
             return Ok(());
         };
-        self.emit_event(
-            pod,
-            Some(container_name),
-            crate::events::KILLING_CONTAINER,
-            kubernetes_rs_common::resources::EventType::Normal,
-            &format!("Container {container_name} resize requires restart"),
-        )
-        .await;
+        let message = format!("Container {container_name} resize requires restart");
         let grace = set_termination_grace_period(pod, None);
-        self.kill_container(pod, &c, grace, None).await
+        self.kill_container(pod, &c, &message, grace, None).await
     }
 
     /// The probe half of `computePodActions` (kuberuntime_manager.go): the
@@ -6711,7 +6728,7 @@ impl CriContainerRuntime {
         let results = futures::future::join_all(
             containers
                 .iter()
-                .map(|c| self.kill_container(pod, c, grace_period_seconds, ordering.as_ref())),
+                .map(|c| self.kill_container(pod, c, "", grace_period_seconds, ordering.as_ref())),
         )
         .await;
         let mut errors: Vec<String> = results.into_iter().filter_map(|r| r.err()).collect();
@@ -6792,9 +6809,11 @@ impl CriContainerRuntime {
         Ok(statuses)
     }
 
-    /// `killContainer` (kuberuntime_container.go:844-909) for one container of
-    /// a pod being killed, `grace_period` playing `gracePeriodOverride`:
+    /// `killContainer` (kuberuntime_container.go:844-909) for one container,
+    /// `grace_period` playing `gracePeriodOverride`:
     ///
+    /// 0. `Killing` is recorded with `message`, or `Stopping container <name>`
+    ///    when the caller has none;
     /// 1. the preStop hook runs bounded by the grace period, and the time it
     ///    took is subtracted from it (`executePreStopHook`);
     /// 2. a sidecar waits for its dependents within what is left
@@ -6806,10 +6825,14 @@ impl CriContainerRuntime {
         &self,
         pod: &Pod,
         c: &v1::Container,
+        message: &str,
         grace_period: i64,
         ordering: Option<&TerminationOrdering>,
     ) -> std::result::Result<(), String> {
         let name = container_spec_name(c);
+        if let Some(name) = name.as_deref() {
+            self.record_killing(pod, name, message);
+        }
         let mut grace = grace_period;
         if c.state == v1::ContainerState::ContainerRunning as i32 {
             if let Some(spec_c) = name.as_deref().and_then(|n| find_container(pod, n)) {
@@ -6844,6 +6867,48 @@ impl CriContainerRuntime {
         Ok(())
     }
 
+    /// The kill of an init container in the unknown state, which may still be
+    /// running (`computeInitContainerActions`,
+    /// kuberuntime_container.go:1186-1240).
+    async fn kill_unknown_init_container(
+        &self,
+        pod: &Pod,
+        container: &Container,
+        id: String,
+    ) -> std::result::Result<(), String> {
+        // Running, so that the preStop hook runs as in `killContainer`.
+        let unknown = v1::Container {
+            id,
+            state: v1::ContainerState::ContainerRunning as i32,
+            metadata: Some(v1::ContainerMetadata {
+                name: container.name.clone(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let message = "Init container is in \"unknown\" state, try killing it before restart";
+        let grace = set_termination_grace_period(pod, None);
+        self.kill_container(pod, &unknown, message, grace, None)
+            .await
+    }
+
+    /// The `Killing` event of `killContainer`, recorded before the preStop
+    /// hook (`recordContainerEvent`).
+    fn record_killing(&self, pod: &Pod, name: &str, message: &str) {
+        let message = if message.is_empty() {
+            format!("Stopping container {name}")
+        } else {
+            message.to_string()
+        };
+        self.queue_container_event(
+            pod,
+            name,
+            crate::events::KILLING_CONTAINER,
+            kubernetes_rs_common::resources::EventType::Normal,
+            &message,
+        );
+    }
+
     /// `executePreStopHook` (kuberuntime_container.go:764-791): run the hook,
     /// wait for it for at most `grace_period` seconds and return the whole
     /// seconds waited. A failing or overrunning hook never blocks the stop.
@@ -6875,15 +6940,13 @@ impl CriContainerRuntime {
                 warn!("container {}: preStop hook failed: {e}", spec_c.name);
                 // The error stays out of the event so it cannot leak Secret
                 // data (kuberuntime_container.go:775-777).
-                runtime
-                    .emit_event(
-                        &pod,
-                        Some(&spec_c.name),
-                        crate::events::FAILED_PRE_STOP_HOOK,
-                        kubernetes_rs_common::resources::EventType::Warning,
-                        "PreStopHook failed",
-                    )
-                    .await;
+                runtime.queue_container_event(
+                    &pod,
+                    &spec_c.name,
+                    crate::events::FAILED_PRE_STOP_HOOK,
+                    kubernetes_rs_common::resources::EventType::Warning,
+                    "PreStopHook failed",
+                );
             }
         });
         if tokio::time::timeout(budget, hook).await.is_err() {

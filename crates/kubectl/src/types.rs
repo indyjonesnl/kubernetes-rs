@@ -197,7 +197,7 @@ pub enum CreateCommands {
         /// Name of the PDB
         name: String,
         /// Label selector
-        #[arg(long)]
+        #[arg(long, default_value = "")]
         selector: String,
         /// Minimum available pods (number or percentage)
         #[arg(long)]

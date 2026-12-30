@@ -20,7 +20,7 @@ use anyhow::{anyhow, Context, Result};
 use base64::Engine;
 use kubernetes_rs_client::http::ApiClient;
 use kubernetes_rs_common::go_duration::parse_go_duration;
-use kubernetes_rs_common::label_selector::LabelSelector;
+use kubernetes_rs_common::label_selector::{LabelOperator, LabelSelector};
 use kubernetes_rs_validation_base::metav1::{is_dns1123_subdomain, is_valid_port_name};
 use serde_json::{json, Value};
 use std::fs;
@@ -800,6 +800,8 @@ pub fn job_from_cronjob(name: &str, namespace: &str, cronjob: &Value) -> Value {
     })
 }
 
+/// `PodDisruptionBudgetOpts.Validate` and `createPodDisruptionBudgets`
+/// (create_pdb.go). An empty value is an unset flag.
 pub fn build_pdb(
     name: &str,
     namespace: &str,
@@ -807,25 +809,30 @@ pub fn build_pdb(
     min_available: Option<&str>,
     max_unavailable: Option<&str>,
 ) -> Result<Value> {
-    if min_available.is_none() && max_unavailable.is_none() {
-        anyhow::bail!("One of --min-available or --max-unavailable must be specified");
+    if selector.is_empty() {
+        anyhow::bail!("a selector must be specified");
     }
-    if min_available.is_some() && max_unavailable.is_some() {
-        anyhow::bail!("--min-available and --max-unavailable cannot both be specified");
+    let min_available = min_available.filter(|v| !v.is_empty());
+    let max_unavailable = max_unavailable.filter(|v| !v.is_empty());
+    let (field, flag, value) = match (min_available, max_unavailable) {
+        (None, None) => anyhow::bail!("one of min-available or max-unavailable must be specified"),
+        (Some(_), Some(_)) => {
+            anyhow::bail!("min-available and max-unavailable cannot be both specified")
+        }
+        (Some(v), None) => ("minAvailable", "min-available", v),
+        (None, Some(v)) => ("maxUnavailable", "max-unavailable", v),
+    };
+    // `^[0-9]+%?$`
+    let digits = value.strip_suffix('%').unwrap_or(value);
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        anyhow::bail!("invalid format specified for {flag}");
     }
 
-    let label_selector = parse_label_selector(selector);
-
-    let mut spec = json!({
-        "selector": label_selector,
-    });
-
-    if let Some(min) = min_available {
-        spec["minAvailable"] = parse_int_or_string(min);
-    }
-    if let Some(max) = max_unavailable {
-        spec["maxUnavailable"] = parse_int_or_string(max);
-    }
+    let mut spec = json!({ "selector": parse_to_label_selector(selector)? });
+    // `intstr.Parse`: an int32, or else the string.
+    spec[field] = value
+        .parse::<i32>()
+        .map_or_else(|_| json!(value), |n| json!(n));
 
     Ok(json!({
         "apiVersion": "policy/v1",
@@ -1445,15 +1452,50 @@ fn validate_env_file(env: &[String], literals: &[String], files: &[String]) -> R
     Ok(())
 }
 
-pub fn parse_label_selector(selector: &str) -> Value {
+/// `metav1.ParseToLabelSelector` (apimachinery meta/v1/helpers.go:107).
+pub fn parse_to_label_selector(selector: &str) -> Result<Value> {
+    let parsed = LabelSelector::parse(selector)
+        .map_err(|e| anyhow!("couldn't parse the selector string \"{selector}\": {e}"))?;
     let mut match_labels = serde_json::Map::new();
-    for part in selector.split(',') {
-        let kv: Vec<&str> = part.splitn(2, '=').collect();
-        if kv.len() == 2 {
-            match_labels.insert(kv[0].trim().to_string(), json!(kv[1].trim()));
+    let mut match_expressions = Vec::new();
+    for requirement in parsed.requirements {
+        let mut values = requirement.values.unwrap_or_default();
+        values.sort();
+        values.dedup();
+        let operator = match requirement.operator {
+            LabelOperator::Equals | LabelOperator::DoubleEquals => {
+                let [value] = values.as_slice() else {
+                    anyhow::bail!("equals operator must have exactly one value");
+                };
+                match_labels.insert(requirement.key, json!(value));
+                continue;
+            }
+            LabelOperator::In => "In",
+            LabelOperator::NotIn => "NotIn",
+            LabelOperator::Exists => "Exists",
+            LabelOperator::DoesNotExist => "DoesNotExist",
+            LabelOperator::GreaterThan => {
+                anyhow::bail!("\"gt\" isn't supported in label selectors")
+            }
+            LabelOperator::LessThan => anyhow::bail!("\"lt\" isn't supported in label selectors"),
+            LabelOperator::NotEquals => {
+                anyhow::bail!("\"!=\" is not a valid label selector operator")
+            }
+        };
+        let mut expression = json!({"key": requirement.key, "operator": operator});
+        if !values.is_empty() {
+            expression["values"] = json!(values);
         }
+        match_expressions.push(expression);
     }
-    json!({ "matchLabels": match_labels })
+    let mut out = json!({});
+    if !match_labels.is_empty() {
+        out["matchLabels"] = Value::Object(match_labels);
+    }
+    if !match_expressions.is_empty() {
+        out["matchExpressions"] = Value::Array(match_expressions);
+    }
+    Ok(out)
 }
 
 pub fn parse_int_or_string(s: &str) -> Value {

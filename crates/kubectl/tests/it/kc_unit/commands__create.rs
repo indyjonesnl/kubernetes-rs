@@ -310,8 +310,8 @@ mod tests {
     }
 
     #[test]
-    fn test_parse_label_selector() {
-        let result = parse_label_selector("app=nginx,env=prod");
+    fn test_parse_to_label_selector() {
+        let result = parse_to_label_selector("app=nginx,env=prod").unwrap();
         let labels = result["matchLabels"].as_object().unwrap();
         assert_eq!(labels["app"], "nginx");
         assert_eq!(labels["env"], "prod");

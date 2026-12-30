@@ -1162,6 +1162,7 @@ pub enum ConfigCommands {
         output: Option<String>,
     },
     /// Set a context
+    #[command(alias = "use")]
     UseContext {
         /// Context name
         name: String,

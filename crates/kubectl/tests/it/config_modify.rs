@@ -227,3 +227,28 @@ fn every_file_is_locked_while_writing() {
     assert_eq!(f.text("a"), A);
     assert!(!Path::new(&f.path("a.lock")).exists());
 }
+
+/// `use_context.go`: `Aliases: []string{"use"}`.
+#[test]
+fn use_is_an_alias_of_use_context() {
+    let f = Files::new();
+    let (out, _) = f.ok(&["use", "xa"]);
+    assert_eq!(out, "Switched to context \"xa\".\n");
+    assert_eq!(f.load("a").current_context, "xa");
+}
+
+/// `RenameContextOptions.Validate` (rename_context.go) runs before the config
+/// is read.
+#[test]
+fn rename_context_refuses_an_empty_new_name() {
+    for old in ["xb", "nope"] {
+        let f = Files::new();
+        let (ok, out, err) = f.run_with(&["a", "sub/b"], &["rename-context", old, ""]);
+        assert!(!ok, "{out}");
+        assert_eq!(
+            err,
+            "error: You must specify a new non-empty context name\n"
+        );
+        assert_eq!(f.text("sub/b"), B);
+    }
+}

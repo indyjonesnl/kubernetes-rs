@@ -507,6 +507,24 @@ async fn node_summary(
     Ok(node)
 }
 
+fn stats_from_cri() -> bool {
+    kubernetes_rs_common::feature_gates::gate_enabled("PodAndContainerStatsFromCRI")
+        .unwrap_or(false)
+}
+
+/// The host side of the CRI stats provider.
+fn host_stats(kubelet: &Kubelet) -> std::io::Result<crate::host_stats_provider::HostStats> {
+    crate::host_stats_provider::HostStats::new(
+        &kubelet.eviction_root_dir.to_string_lossy(),
+        kubelet
+            .runtime
+            .volumes
+            .as_ref()
+            .map(|v| v.volumes_base_path.as_str()),
+        &kubelet.runtime.log_root,
+    )
+}
+
 /// Pod summaries from CRI stats. `None` without a kubelet, and for
 /// `only_cpu_and_memory` when the stats are not available strictly from CRI
 /// (that cAdvisor-merging fallback is not ported, #5539). Any CRI error other
@@ -519,8 +537,7 @@ async fn cri_pod_summaries(
     let Some(kubelet) = state.kubelet.as_ref() else {
         return Ok(None);
     };
-    let from_cri = kubernetes_rs_common::feature_gates::gate_enabled("PodAndContainerStatsFromCRI")
-        .unwrap_or(false);
+    let from_cri = stats_from_cri();
     let mut cri = kubelet.runtime.cri_client();
     let analyzer = kubelet.resource_analyzer.get();
     let volume_stats = |uid: &str| analyzer.and_then(|a| a.get_pod_volume_stats(uid));
@@ -532,16 +549,8 @@ async fn cri_pod_summaries(
             None => return Ok(None),
         }
     } else {
-        let host = crate::host_stats_provider::HostStats::new(
-            &kubelet.eviction_root_dir.to_string_lossy(),
-            kubelet
-                .runtime
-                .volumes
-                .as_ref()
-                .map(|v| v.volumes_base_path.as_str()),
-            &kubelet.runtime.log_root,
-        )
-        .map_err(|e| kubernetes_rs_cri::CriError::Invalid(e.to_string()))?;
+        let host =
+            host_stats(kubelet).map_err(|e| kubernetes_rs_cri::CriError::Invalid(e.to_string()))?;
         crate::cri_stats_provider::list_pod_stats(&mut cri, from_cri, &host, &|uid| {
             volume_stats(uid).map_or_else(Vec::new, |v| v.ephemeral_volumes)
         })
@@ -1175,6 +1184,32 @@ pub struct ServerRouterOptions {
     pub logs_root: std::path::PathBuf,
 }
 
+/// `/metrics`: the component registry and the volume stats collector, which
+/// reads the resource analyzer at scrape time.
+async fn handle_metrics(
+    metrics: Arc<kubernetes_rs_common::observability::MetricsRegistry>,
+    state: ServerState,
+) -> String {
+    let mut body = metrics.gather();
+    if let Some(kubelet) = state.kubelet.as_ref() {
+        let mut cri = kubelet.runtime.cri_client();
+        let analyzer = kubelet.resource_analyzer.get();
+        match host_stats(kubelet) {
+            Ok(host) => body.push_str(
+                &crate::server_volume_stats_metrics::collect(
+                    &mut cri,
+                    stats_from_cri(),
+                    &host,
+                    &|uid| analyzer.and_then(|a| a.get_pod_volume_stats(uid)),
+                )
+                .await,
+            ),
+            Err(e) => tracing::debug!("volume stats metrics: {e}"),
+        }
+    }
+    body
+}
+
 /// The handler installation of `NewServer` (server.go:311-328), up to and
 /// including `installStatusZ`: `InstallAuthNotRequiredHandlers`, then
 /// `InstallAuthRequiredHandlers` + `InstallSystemLogHandler` +
@@ -1198,8 +1233,12 @@ pub fn build_server_router(
         .kubelet
         .as_ref()
         .and_then(|k| k.node_capacity_info.machine_info.clone());
+    let volume_stats_state = state.clone();
     let app = Router::new()
-        .route("/metrics", get(|| async move { metrics.gather() }))
+        .route(
+            "/metrics",
+            get(move || handle_metrics(metrics.clone(), volume_stats_state.clone())),
+        )
         .merge(crate::server_metrics_endpoints::router())
         .merge(crate::server_resource_metrics::router(cri.clone()))
         .merge(crate::server_cri_metrics::router(cri.clone(), machine_info))

@@ -63,8 +63,13 @@ fn serve(name: &'static str, listed: Value, watched: Value) -> (String, Seen) {
             }
             let mut body = vec![0; len];
             reader.read_exact(&mut body).unwrap();
-            seen.lock().unwrap().push(format!("{method} {target}"));
-            let reply = if target.contains("/log?") {
+            let discovery = crate::debug_targets::discovery(&target);
+            if discovery.is_none() {
+                seen.lock().unwrap().push(format!("{method} {target}"));
+            }
+            let reply = if let Some(discovery) = discovery {
+                discovery.to_string()
+            } else if target.contains("/log?") {
                 "from the logs\n".to_string()
             } else if target.contains("watch=true") {
                 format!(

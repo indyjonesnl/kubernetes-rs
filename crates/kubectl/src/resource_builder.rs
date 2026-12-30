@@ -112,10 +112,22 @@ pub(crate) fn check_selection(s: &Selection<'_>) -> Result<()> {
 /// parsed goes to `errs` and the others are still visited (`ContinueOnError`:
 /// `visitByPaths` with `EagerVisitorList`).
 pub fn read_objects(s: &Selection<'_>, errs: &mut Vec<anyhow::Error>) -> Result<Vec<Value>> {
+    Ok(read_sources(s, errs)?
+        .into_iter()
+        .map(|(_, object)| object)
+        .collect())
+}
+
+/// [`read_objects`], each with where it came from (`Info.Source`).
+pub(crate) fn read_sources(
+    s: &Selection<'_>,
+    errs: &mut Vec<anyhow::Error>,
+) -> Result<Vec<(String, Value)>> {
     check_selection(s)?;
     if let Some(dir) = s.kustomize {
         let yaml = crate::commands::kustomize::build_yaml_preferring_external(dir.as_ref())?;
-        return crate::manifest::parse_objects(&yaml);
+        let objects = crate::manifest::parse_objects(&yaml)?;
+        return Ok(objects.into_iter().map(|o| (dir.to_string(), o)).collect());
     }
     let mut out = Vec::new();
     for f in crate::commands::apply::collect_files(s.filenames, s.recursive)? {
@@ -124,7 +136,12 @@ pub fn read_objects(s: &Selection<'_>, errs: &mut Vec<anyhow::Error>) -> Result<
             Err(e) => (Vec::new(), Some(e)),
         };
         // `StreamVisitor.Visit`: the documents before a bad one are kept.
-        out.extend(documents.into_iter().flat_map(crate::manifest::flatten));
+        out.extend(
+            documents
+                .into_iter()
+                .flat_map(crate::manifest::flatten)
+                .map(|object| (f.clone(), object)),
+        );
         if let Some(e) = error {
             errs.push(anyhow!("error parsing {f}: {e:#}"));
         }
@@ -234,8 +251,21 @@ pub async fn build_targets(
         }
         return Ok((targets, errs));
     }
-    let pairs = resource_requests(s.args)?;
-    let slash_form = s.args.first().is_some_and(|a| a.contains('/'));
+    // `ResourceTypeOrNameArgs`: several types with names become `TYPE/NAME`;
+    // otherwise categories (`all`) are expanded in the type argument.
+    let mut args = normalize_multiple_resources_args(s.args);
+    let slash_form = args.iter().any(|a| a.contains('/'));
+    if let [first, names @ ..] = args.as_mut_slice() {
+        if !slash_form {
+            let replaced = mapper.replace_aliases(first);
+            // `visitByName`.
+            if replaced != *first && !names.is_empty() && replaced.contains(',') {
+                bail!("you must specify only one resource");
+            }
+            *first = replaced;
+        }
+    }
+    let pairs = resource_requests(&args)?;
     // builder.go:visitBySelector: a selector (or --all, which is the
     // everything-selector) cannot be combined with names or resource/name.
     let non_empty = |v: Option<&str>| v.is_some_and(|v| !v.trim().is_empty());
@@ -262,6 +292,8 @@ Example resource specifications include:
             bail!("name cannot be provided when a selector is specified");
         }
     }
+    // `resourceMappings`: a kind named twice (`pods,pod`) is listed once.
+    let mut listed: Vec<(String, String)> = Vec::new();
     for (t, name) in pairs {
         let m = mapper
             .resolve_or_refresh(client, &t)
@@ -279,9 +311,15 @@ Example resource specifications include:
                 object: None,
             }),
             None => {
-                if !s.all && s.selector.is_none() && !non_empty(s.field_selector) {
+                // An empty `-l` is no selector (`LabelSelectorParam`).
+                if !by_selector {
                     bail!("resource(s) were provided, but no name was specified");
                 }
+                let kind = (m.group.clone(), m.kind.clone());
+                if listed.contains(&kind) {
+                    continue;
+                }
+                listed.push(kind);
                 let mut q = label_selector_query(s.selector);
                 if let Some(f) = s.field_selector.map(str::trim).filter(|f| !f.is_empty()) {
                     q.push(if q.is_empty() { '?' } else { '&' });

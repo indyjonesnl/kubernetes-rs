@@ -6,14 +6,14 @@ use std::io::{Read, Write};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-struct Reply {
+pub(crate) struct Reply {
     code: u16,
     body: String,
     /// Send the response head and then nothing: an idle watch.
     hold: bool,
 }
 
-fn reply(code: u16, body: &str) -> Reply {
+pub(crate) fn reply(code: u16, body: &str) -> Reply {
     Reply {
         code,
         body: body.to_string(),
@@ -22,7 +22,7 @@ fn reply(code: u16, body: &str) -> Reply {
 }
 
 /// Serves each connection on its own thread, so a watch can stay open.
-fn spawn_server(respond: fn(&str, &str) -> Reply) -> (String, Arc<Mutex<Vec<String>>>) {
+pub(crate) fn spawn_server(respond: fn(&str, &str) -> Reply) -> (String, Arc<Mutex<Vec<String>>>) {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let seen = Arc::new(Mutex::new(Vec::new()));
@@ -68,7 +68,7 @@ const POD: &str = r#"{"kind":"Pod","apiVersion":"v1","metadata":{"name":"web","n
 const LIST: &str = r#"{"kind":"PodList","apiVersion":"v1","metadata":{"resourceVersion":"5"},"items":[{"kind":"Pod","apiVersion":"v1","metadata":{"name":"web","namespace":"default","uid":"u1","resourceVersion":"4"}}]}"#;
 
 /// Everything but the list and the watch of the pod.
-fn common(method: &str, target: &str) -> Reply {
+pub(crate) fn common(method: &str, target: &str) -> Reply {
     match target.split('?').next().unwrap_or("/") {
         "/api" => reply(200, CORE),
         "/apis" => reply(200, APPS),

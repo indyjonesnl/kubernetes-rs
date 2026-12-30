@@ -79,7 +79,7 @@ fn drop_disabled_fields(new: &mut ResourceSlice, old: Option<&ResourceSlice>) {
     if !feature_gates::enabled(Feature::DRAPartitionableDevices)
         && !partitionable_devices_in_use(old)
     {
-        new.spec.shared_counters.clear();
+        new.spec.shared_counters = Default::default();
         new.spec.per_device_node_selection = None;
         for d in &mut new.spec.devices {
             d.consumes_counters.clear();

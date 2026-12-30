@@ -113,9 +113,9 @@ mod tests {
                 node_name: Some("node1".to_string()),
                 node_selector: None,
                 all_nodes: None,
-                devices: vec![],
+                devices: Default::default(),
                 per_device_node_selection: None,
-                shared_counters: vec![],
+                shared_counters: Default::default(),
             },
         };
 

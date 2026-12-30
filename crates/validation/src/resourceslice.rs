@@ -2,29 +2,25 @@
 //! Kubernetes `pkg/apis/resource/validation/validation.go::ValidateResourceSlice`
 //! (release-1.35).
 //!
-//! Scope (create path): `driver` (CSI driver name, via
-//! `corevalidation.ValidateCSIDriverName`), `pool` (name segments +
-//! generation/resourceSliceCount bounds), the exactly-one node-selection rule
-//! (`nodeName` via `ValidateNodeName`/`nodeSelector`/`allNodes`/
-//! `perDeviceNodeSelection`), the `devices` set (size cap + unique names, each
-//! a DNS-1123 label), each device's `taints` and `consumesCounters`, and the
-//! spec's `sharedCounters`. Deep `nodeSelector` term validation and the
-//! attribute/capacity maps are tracked in #1442. ObjectMeta is validated
-//! separately.
+//! CEL compilation is not involved: `ResourceSlice` has no expressions.
+//! ObjectMeta is validated separately.
 
 use crate::csinode::validate_csi_driver_name;
-use crate::field::{Error, ErrorList, Path};
+use crate::field::{BadValue, Error, ErrorList, Path};
 use crate::metav1::{
-    is_dns1123_label, is_dns1123_subdomain, is_valid_label_value, validate_label_name,
+    is_dns1123_label, is_dns1123_subdomain, is_valid_label_value, regex_error, validate_label_name,
 };
+use crate::pod::validate_node_selector;
 use crate::resourceclaim::too_many_max_items;
 use kubernetes_rs_resources::dra::{
-    CapacityRequestPolicy, CapacityRequestPolicyRange, CounterSet, Device, DeviceCapacity,
-    DeviceCounterConsumption, DeviceTaint, DeviceTaintEffect,
+    CapacityRequestPolicy, CapacityRequestPolicyRange, CounterSet, Device, DeviceAttribute,
+    DeviceCapacity, DeviceCounterConsumption, DeviceTaint, DeviceTaintEffect,
 };
+use kubernetes_rs_resources::pod::{NodeSelector, NodeSelectorRequirement};
 use kubernetes_rs_resources::{ResourceSlice, ResourceSliceSpec};
 use kubernetes_rs_types::quantity::Quantity;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
+use std::sync::LazyLock;
 
 /// Port of upstream `validateNodeName` (resource/validation): node names use
 /// `corevalidation.ValidateNodeName`, which is `NameIsDNSSubdomain` — a
@@ -51,45 +47,50 @@ const DEVICE_TAINT_EFFECTS: &[&str] = &["NoExecute", "NoSchedule", "None"];
 const RESOURCE_SLICE_MAX_DEVICES: usize = 128;
 /// `ResourceSliceMaxCounterSets` (`pkg/apis/resource/types.go:259`).
 const RESOURCE_SLICE_MAX_COUNTER_SETS: usize = 8;
-const RESOURCE_SLICE_MAX_DEVICES_WITH_COUNTERS: usize = 64;
+/// `ResourceSliceMaxDevicesWithTaintsOrConsumesCounters` (`types.go:252`).
+const RESOURCE_SLICE_MAX_DEVICES_WITH_TAINTS_OR_COUNTERS: usize = 64;
+/// `ResourceSliceMaxAttributesAndCapacitiesPerDevice` (`types.go:549`).
+const MAX_ATTRIBUTES_AND_CAPACITIES_PER_DEVICE: usize = 32;
+/// `DeviceMaxDomainLength`, `DeviceMaxIDLength` and
+/// `DeviceAttributeMaxValueLength` (`types.go:573-611`).
+const DEVICE_MAX_DOMAIN_LENGTH: usize = 63;
+const DEVICE_MAX_ID_LENGTH: usize = 32;
+const DEVICE_ATTRIBUTE_MAX_VALUE_LENGTH: usize = 64;
+/// `attributeAndCapacityMaxKeyLength` (`validation.go:79`).
+const ATTRIBUTE_AND_CAPACITY_MAX_KEY_LENGTH: usize =
+    DEVICE_MAX_DOMAIN_LENGTH + 1 + DEVICE_MAX_ID_LENGTH;
+/// `validation.DNS1123LabelMaxLength`, the counter key truncation length.
+const COUNTER_MAX_KEY_LENGTH: usize = 63;
 
-/// Validate a `ResourceSlice` on create. Mirrors upstream `ValidateResourceSlice`
-/// (minus ObjectMeta and the deeper nodeSelector/per-device checks).
+/// `semverRe` (`validation.go:887-905`), with ASCII digits as Go's `\d`.
+static SEMVER_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
+    regex::Regex::new(concat!(
+        r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)",
+        r"(-(0|[1-9][0-9]*|[0-9]*[a-zA-Z-][0-9a-zA-Z-]*)",
+        r"(\.(0|[1-9][0-9]*|[0-9]*[a-zA-Z-][0-9a-zA-Z-]*))*)?",
+        r"(\+[0-9a-zA-Z-]+(\.[0-9a-zA-Z-]+)*)?$",
+    ))
+    .expect("semver regex")
+});
+
+/// Validate a `ResourceSlice` on create. Mirrors upstream
+/// `ValidateResourceSlice` (minus ObjectMeta).
 pub fn validate_resource_slice(slice: &ResourceSlice) -> ErrorList {
-    validate_resource_slice_spec(&slice.spec, &Path::new("spec"))
+    validate_resource_slice_spec(&slice.spec, None, &Path::new("spec"))
 }
 
 /// Validate a `ResourceSlice` on update. Mirrors upstream
-/// `ValidateResourceSliceUpdate`: re-run the create validation, then enforce
-/// that `pool.name`, `driver`, and `nodeName` are immutable.
+/// `ValidateResourceSliceUpdate`.
 pub fn validate_resource_slice_update(new: &ResourceSlice, old: &ResourceSlice) -> ErrorList {
-    let mut errs = validate_resource_slice(new);
-    let spec = Path::new("spec");
-    if new.spec.pool.name != old.spec.pool.name {
-        errs.push(Error::invalid(
-            &spec.child("pool").child("name"),
-            new.spec.pool.name.clone(),
-            "field is immutable",
-        ));
-    }
-    if new.spec.driver != old.spec.driver {
-        errs.push(Error::invalid(
-            &spec.child("driver"),
-            new.spec.driver.clone(),
-            "field is immutable",
-        ));
-    }
-    if new.spec.node_name != old.spec.node_name {
-        errs.push(Error::invalid(
-            &spec.child("nodeName"),
-            new.spec.node_name.clone().unwrap_or_default(),
-            "field is immutable",
-        ));
-    }
-    errs
+    validate_resource_slice_spec(&new.spec, Some(&old.spec), &Path::new("spec"))
 }
 
-fn validate_resource_slice_spec(spec: &ResourceSliceSpec, fld_path: &Path) -> ErrorList {
+/// `validateResourceSliceSpec` (`validation.go:649-730`).
+fn validate_resource_slice_spec(
+    spec: &ResourceSliceSpec,
+    old_spec: Option<&ResourceSliceSpec>,
+    fld_path: &Path,
+) -> ErrorList {
     let mut errs: ErrorList = Vec::new();
 
     // driver — CSI driver name (upstream `validateDriverName` =
@@ -119,6 +120,31 @@ fn validate_resource_slice_spec(spec: &ResourceSliceSpec, fld_path: &Path) -> Er
         ));
     }
 
+    // `pool.name`, `driver` and `nodeName` are immutable.
+    if let Some(old) = old_spec {
+        if spec.pool.name != old.pool.name {
+            errs.push(Error::invalid(
+                &pool_path.child("name"),
+                spec.pool.name.clone(),
+                "field is immutable",
+            ));
+        }
+        if spec.driver != old.driver {
+            errs.push(Error::invalid(
+                &driver_path,
+                spec.driver.clone(),
+                "field is immutable",
+            ));
+        }
+        if spec.node_name != old.node_name {
+            errs.push(Error::invalid(
+                &fld_path.child("nodeName"),
+                spec.node_name.clone().unwrap_or_default(),
+                "field is immutable",
+            ));
+        }
+    }
+
     // Exactly one of nodeName / nodeSelector / allNodes / perDeviceNodeSelection.
     let mut set_fields: Vec<&str> = Vec::new();
     if let Some(node_name) = &spec.node_name {
@@ -133,8 +159,18 @@ fn validate_resource_slice_spec(spec: &ResourceSliceSpec, fld_path: &Path) -> Er
             errs.extend(validate_node_name(node_name, &fld_path.child("nodeName")));
         }
     }
-    if spec.node_selector.is_some() {
+    if let Some(selector) = &spec.node_selector {
         set_fields.push("`nodeSelector`");
+        let path = fld_path.child("nodeSelector");
+        errs.extend(validate_node_selector(selector, &path));
+        // One term simplifies merging the selectors of different slices.
+        if selector.node_selector_terms.len() != 1 {
+            errs.push(Error::invalid(
+                &path.child("nodeSelectorTerms"),
+                node_selector_terms_bad_value(selector),
+                "must have exactly one node selector term",
+            ));
+        }
     }
     if let Some(all_nodes) = spec.all_nodes {
         if all_nodes {
@@ -171,11 +207,23 @@ fn validate_resource_slice_spec(spec: &ResourceSliceSpec, fld_path: &Path) -> Er
         ));
     }
 
-    // devices: size cap + unique non-empty names.
+    // Presence, not length (`!= nil`): an explicit `[]` counts.
+    if spec.shared_counters.is_present() && spec.devices.is_present() {
+        errs.push(Error::invalid(
+            fld_path,
+            String::new(),
+            "only one of `sharedCounters` or `devices` is allowed",
+        ));
+    }
+
+    // devices (`validateSet`, :1193-1220: the size check short-circuits).
     let devices_path = fld_path.child("devices");
-    let has_counters = spec.devices.iter().any(|d| !d.consumes_counters.is_empty());
-    let max_devices = if has_counters {
-        RESOURCE_SLICE_MAX_DEVICES_WITH_COUNTERS
+    let has_taints_or_counters = spec
+        .devices
+        .iter()
+        .any(|d| !d.taints.is_empty() || !d.consumes_counters.is_empty());
+    let max_devices = if has_taints_or_counters {
+        RESOURCE_SLICE_MAX_DEVICES_WITH_TAINTS_OR_COUNTERS
     } else {
         RESOURCE_SLICE_MAX_DEVICES
     };
@@ -185,14 +233,26 @@ fn validate_resource_slice_spec(spec: &ResourceSliceSpec, fld_path: &Path) -> Er
             spec.devices.len(),
             max_devices,
         ));
-    }
-    let mut seen: HashSet<&str> = HashSet::new();
-    for (i, device) in spec.devices.iter().enumerate() {
-        let dp = devices_path.index(i);
-        if !device.name.is_empty() && !seen.insert(device.name.as_str()) {
-            errs.push(Error::duplicate(&dp.child("name"), device.name.clone()));
+    } else {
+        for (i, device) in spec.devices.iter().enumerate() {
+            let old_device =
+                old_spec.and_then(|o| o.devices.iter().find(|d| d.name == device.name));
+            errs.extend(validate_device(
+                device,
+                old_device,
+                &devices_path.index(i),
+                spec.per_device_node_selection == Some(true),
+            ));
         }
-        errs.extend(validate_device(device, &dp));
+        let mut seen: HashSet<&str> = HashSet::new();
+        for (i, device) in spec.devices.iter().enumerate() {
+            if !seen.insert(device.name.as_str()) {
+                errs.push(Error::duplicate(
+                    &devices_path.index(i),
+                    device.name.clone(),
+                ));
+            }
+        }
     }
 
     // sharedCounters (upstream `validateResourceSliceSpec` runs `validateSet`
@@ -207,37 +267,80 @@ fn validate_resource_slice_spec(spec: &ResourceSliceSpec, fld_path: &Path) -> Er
         ));
         return errs;
     }
+    for (i, set) in spec.shared_counters.iter().enumerate() {
+        errs.extend(validate_counter_set(set, &shared_path.index(i)));
+    }
     let mut seen_sets: HashSet<&str> = HashSet::new();
     for (i, set) in spec.shared_counters.iter().enumerate() {
-        let sp = shared_path.index(i);
-        if !set.name.is_empty() && !seen_sets.insert(set.name.as_str()) {
-            errs.push(Error::duplicate(&sp.child("name"), set.name.clone()));
+        if !seen_sets.insert(set.name.as_str()) {
+            errs.push(Error::duplicate(&shared_path.index(i), set.name.clone()));
         }
-        errs.extend(validate_counter_set(set, &sp));
     }
 
     errs
 }
 
 /// Port of upstream `validateDevice`
-/// (`pkg/apis/resource/validation/validation.go:801-870`), covering the parts
-/// that need no CEL environment: the name, the taints and the counter
-/// consumptions and the capacity request policies. The attribute map, the capacity keys and the per-device node-selection
-/// coupling stay in #1442. The binding conditions are validated too
-/// (`validation.go:867`).
-fn validate_device(device: &Device, fld_path: &Path) -> ErrorList {
+/// (`pkg/apis/resource/validation/validation.go:801-870`).
+fn validate_device(
+    device: &Device,
+    old_device: Option<&Device>,
+    fld_path: &Path,
+    per_device_node_selection: bool,
+) -> ErrorList {
     let mut errs = validate_device_name(&device.name, &fld_path.child("name"));
 
-    let taints_path = fld_path.child("taints");
-    if device.taints.len() > DEVICE_TAINTS_MAX_LENGTH {
-        errs.push(too_many_max_items(
-            &taints_path,
-            device.taints.len(),
-            DEVICE_TAINTS_MAX_LENGTH,
+    let count = device.attributes.as_ref().map_or(0, BTreeMap::len)
+        + device.capacity.as_ref().map_or(0, BTreeMap::len);
+    if count > MAX_ATTRIBUTES_AND_CAPACITIES_PER_DEVICE {
+        errs.push(Error::invalid(
+            fld_path,
+            BadValue::I64(count as i64),
+            format!(
+                "the total number of attributes and capacities must not exceed {MAX_ATTRIBUTES_AND_CAPACITIES_PER_DEVICE}"
+            ),
         ));
     }
-    for (i, taint) in device.taints.iter().enumerate() {
-        errs.extend(validate_device_taint(taint, None, &taints_path.index(i)));
+
+    let attributes_path = fld_path.child("attributes");
+    for (key, attribute) in device.attributes.iter().flatten() {
+        let key_path = attributes_path.key(truncate_if_too_long(
+            key,
+            ATTRIBUTE_AND_CAPACITY_MAX_KEY_LENGTH,
+        ));
+        errs.extend(validate_qualified_name(key, &key_path));
+        errs.extend(validate_device_attribute(attribute, &key_path));
+    }
+
+    let allow_multiple = device.allow_multiple_allocations == Some(true);
+    let capacity_path = fld_path.child("capacity");
+    for (key, cap) in device.capacity.iter().flatten() {
+        let key_path = capacity_path.key(truncate_if_too_long(
+            key,
+            ATTRIBUTE_AND_CAPACITY_MAX_KEY_LENGTH,
+        ));
+        errs.extend(validate_qualified_name(key, &key_path));
+        if allow_multiple {
+            errs.extend(validate_multi_allocatable_device_capacity(cap, &key_path));
+        } else {
+            errs.extend(validate_single_allocatable_device_capacity(cap, &key_path));
+        }
+    }
+
+    // Unchanged taints are not validated again.
+    if old_device.is_none_or(|old| old.taints != device.taints) {
+        let taints_path = fld_path.child("taints");
+        if device.taints.len() > DEVICE_TAINTS_MAX_LENGTH {
+            errs.push(too_many_max_items(
+                &taints_path,
+                device.taints.len(),
+                DEVICE_TAINTS_MAX_LENGTH,
+            ));
+        } else {
+            for (i, taint) in device.taints.iter().enumerate() {
+                errs.extend(validate_device_taint(taint, None, &taints_path.index(i)));
+            }
+        }
     }
 
     let consumes_path = fld_path.child("consumesCounters");
@@ -247,35 +350,30 @@ fn validate_device(device: &Device, fld_path: &Path) -> ErrorList {
             device.consumes_counters.len(),
             MAX_COUNTER_CONSUMPTIONS_PER_DEVICE,
         ));
-    }
-    let mut seen: HashSet<&str> = HashSet::new();
-    for (i, consumption) in device.consumes_counters.iter().enumerate() {
-        let cp = consumes_path.index(i);
-        // Upstream keys the set on `counterSet` (validation.go:830-833).
-        if !consumption.counter_set.is_empty() && !seen.insert(consumption.counter_set.as_str()) {
-            errs.push(Error::duplicate(
-                &cp.child("counterSet"),
-                consumption.counter_set.clone(),
+    } else {
+        for (i, consumption) in device.consumes_counters.iter().enumerate() {
+            errs.extend(validate_device_counter_consumption(
+                consumption,
+                &consumes_path.index(i),
             ));
         }
-        errs.extend(validate_device_counter_consumption(consumption, &cp));
-    }
-
-    // validation.go:812-817: the capacity map, validated as multi- or
-    // single-allocatable. The map key validator (`validateQualifiedName`) and the
-    // attributes stay in #1442.
-    let allow_multiple = device.allow_multiple_allocations == Some(true);
-    if let Some(capacity) = &device.capacity {
-        let cap_path = fld_path.child("capacity");
-        for (key, cap) in capacity {
-            let key_path = cap_path.key(key.clone());
-            if allow_multiple {
-                errs.extend(validate_multi_allocatable_device_capacity(cap, &key_path));
-            } else {
-                errs.extend(validate_single_allocatable_device_capacity(cap, &key_path));
+        // Upstream keys the set on `counterSet` (validation.go:830-833).
+        let mut seen: HashSet<&str> = HashSet::new();
+        for (i, consumption) in device.consumes_counters.iter().enumerate() {
+            if !seen.insert(consumption.counter_set.as_str()) {
+                errs.push(Error::duplicate(
+                    &consumes_path.index(i),
+                    consumption.counter_set.clone(),
+                ));
             }
         }
     }
+
+    errs.extend(validate_device_node_selection(
+        device,
+        fld_path,
+        per_device_node_selection,
+    ));
 
     errs.extend(validate_device_binding_parameters(
         &device.binding_conditions,
@@ -724,7 +822,11 @@ fn validate_device_counter_consumption(
 ) -> ErrorList {
     let mut errs = validate_counter_name(&consumption.counter_set, &fld_path.child("counterSet"));
     errs.extend(validate_counters(
-        consumption.counters.as_ref().map(|c| c.len()).unwrap_or(0),
+        consumption
+            .counters
+            .iter()
+            .flatten()
+            .map(|(k, _)| k.as_str()),
         &fld_path.child("counters"),
     ));
     errs
@@ -735,25 +837,241 @@ fn validate_device_counter_consumption(
 fn validate_counter_set(set: &CounterSet, fld_path: &Path) -> ErrorList {
     let mut errs = validate_counter_name(&set.name, &fld_path.child("name"));
     errs.extend(validate_counters(
-        set.counters.as_ref().map(|c| c.len()).unwrap_or(0),
+        set.counters.iter().flatten().map(|(k, _)| k.as_str()),
         &fld_path.child("counters"),
     ));
     errs
 }
 
-/// The `counters` half both counter validators share: required, and capped at
-/// upstream's per-set limit. Individual counter *values* need no check —
-/// upstream's `validateDeviceCounter` is "any parsed quantity is valid"
-/// (`pkg/apis/resource/validation/validation.go:1087-1090`), and a
+/// The `counters` half both counter validators share: required, capped at
+/// upstream's per-set limit, and keyed by counter names (`validateMap`).
+/// Upstream's `validateDeviceCounter` accepts any parsed quantity, and a
 /// non-quantity fails to decode here.
-fn validate_counters(len: usize, fld_path: &Path) -> ErrorList {
-    if len == 0 {
+fn validate_counters<'a>(keys: impl Iterator<Item = &'a str>, fld_path: &Path) -> ErrorList {
+    let keys: Vec<&str> = keys.collect();
+    if keys.is_empty() {
         return vec![Error::required(fld_path, "")];
     }
-    if len > MAX_COUNTERS_PER_SET {
-        return vec![Error::too_many(fld_path, len, MAX_COUNTERS_PER_SET)];
+    if keys.len() > MAX_COUNTERS_PER_SET {
+        return vec![Error::too_many(fld_path, keys.len(), MAX_COUNTERS_PER_SET)];
     }
-    Vec::new()
+    keys.into_iter()
+        .flat_map(|key| {
+            let key_path = fld_path.key(truncate_if_too_long(key, COUNTER_MAX_KEY_LENGTH));
+            validate_counter_name(key, &key_path)
+        })
+        .collect()
+}
+
+/// `truncateIfTooLong` (`validation.go:1258-1270`). `max_len` is at least 16.
+fn truncate_if_too_long(value: &str, max_len: usize) -> String {
+    if value.len() <= max_len {
+        return value.to_string();
+    }
+    let remaining = max_len - "...".len();
+    let bytes = value.as_bytes();
+    format!(
+        "{}...{}",
+        String::from_utf8_lossy(&bytes[..remaining.div_ceil(2)]),
+        String::from_utf8_lossy(&bytes[bytes.len() - remaining / 2..]),
+    )
+}
+
+/// `validateQualifiedName` (`validation.go:1100-1130`). As upstream, a name with
+/// more than one slash is accepted.
+fn validate_qualified_name(name: &str, fld_path: &Path) -> ErrorList {
+    let parts: Vec<&str> = name.split('/').collect();
+    match parts.as_slice() {
+        [id] => validate_c_identifier(id, fld_path),
+        [domain, id] => {
+            let mut errs = if domain.is_empty() {
+                vec![Error::invalid(
+                    fld_path,
+                    String::new(),
+                    "the domain must not be empty",
+                )]
+            } else {
+                validate_csi_driver_name(domain, fld_path)
+            };
+            if id.is_empty() {
+                errs.push(Error::invalid(
+                    fld_path,
+                    String::new(),
+                    "the name must not be empty",
+                ));
+            } else {
+                errs.extend(validate_c_identifier(id, fld_path));
+            }
+            errs
+        }
+        _ => ErrorList::new(),
+    }
+}
+
+/// `validateCIdentifier` (`validation.go:1140-1150`) with
+/// `content.IsCIdentifier`.
+fn validate_c_identifier(id: &str, fld_path: &Path) -> ErrorList {
+    let mut errs = ErrorList::new();
+    if id.len() > DEVICE_MAX_ID_LENGTH {
+        errs.push(Error::too_long(fld_path, DEVICE_MAX_ID_LENGTH));
+    }
+    let valid = id
+        .bytes()
+        .next()
+        .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+        && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
+    if !valid {
+        errs.push(Error::invalid(
+            fld_path,
+            id.to_string(),
+            regex_error(
+                "a valid C identifier must start with alphabetic character or '_', followed by a string of alphanumeric characters or '_'",
+                "[A-Za-z_][A-Za-z0-9_]*",
+                &["my_name", "MY_NAME", "MyName"],
+            ),
+        ));
+    }
+    errs
+}
+
+/// `validateDeviceAttribute` (`validation.go:908-954`).
+fn validate_device_attribute(attribute: &DeviceAttribute, fld_path: &Path) -> ErrorList {
+    let mut errs = ErrorList::new();
+    let mut num_fields =
+        usize::from(attribute.bool_value.is_some()) + usize::from(attribute.int_value.is_some());
+    if let Some(value) = &attribute.string_value {
+        num_fields += 1;
+        if value.len() > DEVICE_ATTRIBUTE_MAX_VALUE_LENGTH {
+            errs.push(Error::too_long(
+                &fld_path.child("string"),
+                DEVICE_ATTRIBUTE_MAX_VALUE_LENGTH,
+            ));
+        }
+    }
+    if let Some(value) = &attribute.version_value {
+        num_fields += 1;
+        let path = fld_path.child("version");
+        if !SEMVER_RE.is_match(value) {
+            errs.push(Error::invalid(
+                &path,
+                value.clone(),
+                "must be a string compatible with semver.org spec 2.0.0",
+            ));
+        }
+        if value.len() > DEVICE_ATTRIBUTE_MAX_VALUE_LENGTH {
+            errs.push(Error::too_long(&path, DEVICE_ATTRIBUTE_MAX_VALUE_LENGTH));
+        }
+    }
+    let bad_value: BadValue = match num_fields {
+        1 => return errs,
+        0 => String::new().into(),
+        // The internal type has no JSON tags.
+        _ => serde_json::json!({
+            "IntValue": attribute.int_value,
+            "BoolValue": attribute.bool_value,
+            "StringValue": attribute.string_value,
+            "VersionValue": attribute.version_value,
+        })
+        .into(),
+    };
+    errs.push(Error::invalid(
+        fld_path,
+        bad_value,
+        "exactly one value must be specified",
+    ));
+    errs
+}
+
+/// The per-device node selection half of `validateDevice`
+/// (`validation.go:835-864`).
+fn validate_device_node_selection(
+    device: &Device,
+    fld_path: &Path,
+    per_device_node_selection: bool,
+) -> ErrorList {
+    let mut errs = ErrorList::new();
+    if !per_device_node_selection {
+        if device.node_name.is_some()
+            || device.node_selector.is_some()
+            || device.all_nodes.is_some()
+        {
+            errs.push(Error::invalid(
+                fld_path,
+                BadValue::Json(serde_json::Value::Null),
+                "`nodeName`, `nodeSelector` and `allNodes` can only be set if `perDeviceNodeSelection` is set to true in the ResourceSlice spec",
+            ));
+        }
+        return errs;
+    }
+    const ONE_OF: &str = "exactly one of `nodeName`, `nodeSelector`, or `allNodes` is required when `perDeviceNodeSelection` is set to true in the ResourceSlice spec";
+    let mut set_fields: Vec<&str> = Vec::new();
+    if let Some(node_name) = &device.node_name {
+        if node_name.is_empty() {
+            errs.push(Error::invalid(
+                &fld_path.child("nodeName"),
+                String::new(),
+                "must not be empty",
+            ));
+        } else {
+            set_fields.push("`nodeName`");
+            errs.extend(validate_node_name(node_name, &fld_path.child("nodeName")));
+        }
+    }
+    if let Some(selector) = &device.node_selector {
+        set_fields.push("`nodeSelector`");
+        errs.extend(validate_node_selector(
+            selector,
+            &fld_path.child("nodeSelector"),
+        ));
+    }
+    if let Some(all_nodes) = device.all_nodes {
+        if all_nodes {
+            set_fields.push("`allNodes`");
+        } else {
+            errs.push(Error::invalid(
+                &fld_path.child("allNodes"),
+                false,
+                "must be either unset or set to true",
+            ));
+        }
+    }
+    match set_fields.len() {
+        0 => errs.push(Error::required(fld_path, ONE_OF)),
+        1 => {}
+        _ => errs.push(Error::invalid(
+            fld_path,
+            format!("{{{}}}", set_fields.join(", ")),
+            ONE_OF,
+        )),
+    }
+    errs
+}
+
+/// `spec.nodeSelector.nodeSelectorTerms` as Go renders the internal type,
+/// which has no JSON tags.
+fn node_selector_terms_bad_value(selector: &NodeSelector) -> BadValue {
+    let requirements = |list: &Option<Vec<NodeSelectorRequirement>>| {
+        list.as_ref().map(|list| {
+            list.iter()
+                .map(|r| {
+                    serde_json::json!({"Key": r.key, "Operator": r.operator, "Values": r.values})
+                })
+                .collect::<Vec<_>>()
+        })
+    };
+    serde_json::Value::Array(
+        selector
+            .node_selector_terms
+            .iter()
+            .map(|t| {
+                serde_json::json!({
+                    "MatchExpressions": requirements(&t.match_expressions),
+                    "MatchFields": requirements(&t.match_fields),
+                })
+            })
+            .collect(),
+    )
+    .into()
 }
 
 /// Upstream `validateCounterName` = `ValidateDNS1123Label`

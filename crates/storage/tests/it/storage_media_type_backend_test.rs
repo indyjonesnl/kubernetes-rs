@@ -131,8 +131,11 @@ async fn delete_of_undecodable_value_fails_bus_subscribers() {
         .await
         .expect("raw create");
 
-    // The delete itself succeeds: the row is gone.
-    storage.delete(key).await.expect("delete commits");
+    // Only a delete that ignores store read errors removes such a value
+    // (`conditionalDelete`, etcd3/store.go); it succeeds and the row is gone.
+    kubernetes_rs_storage::corrupt_obj::ignoring_store_read_error(storage.delete(key))
+        .await
+        .expect("delete commits");
 
     let first = tokio::time::timeout(std::time::Duration::from_secs(10), watch.next())
         .await

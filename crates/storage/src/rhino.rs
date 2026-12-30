@@ -605,6 +605,14 @@ impl<B: Backend + Send + Sync + 'static> Storage for RhinoStorage<B> {
     }
 
     async fn delete(&self, key: &str) -> Result<()> {
+        // `conditionalDelete` (etcd3/store.go) reads and decodes the value it
+        // removes, so one nothing can read stays, unless the delete ignores
+        // store read errors (`DeleteOptions.IgnoreStoreReadError`).
+        if !crate::corrupt_obj::store_read_error_ignored() {
+            return self
+                .delete_with_preconditions(key, &crate::Preconditions::default())
+                .await;
+        }
         match self.delete_at(key, 0).await? {
             Ok(_) => Ok(()),
             // Revision 0 is unconditional, so the backend never reports a

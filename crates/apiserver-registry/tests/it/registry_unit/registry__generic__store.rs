@@ -953,6 +953,33 @@ mod tests {
             .is_err());
     }
 
+    /// The store knows the type, so it decodes into it before deleting, as
+    /// `getState` does into `newFunc()` (etcd3/store.go): a JSON object that
+    /// is not a ConfigMap stays.
+    #[tokio::test]
+    async fn delete_keeps_an_object_that_does_not_decode_into_the_type() {
+        let storage = Arc::new(MemoryStorage::new());
+        let registry: Store<ConfigMap, MemoryStorage> = Store::new(
+            storage.clone(),
+            GroupResource::new("", "configmaps"),
+            Arc::new(TestStrategy::default()),
+        );
+        let key = build_key("configmaps", Some("test"), "foo");
+        let bad = serde_json::json!({
+            "apiVersion": "v1", "kind": "ConfigMap",
+            "metadata": {"name": "foo", "namespace": "test"},
+            "data": 5,
+        });
+        storage.create(&key, &bad).await.unwrap();
+
+        assert!(registry
+            .delete(&ctx(), "foo", None, zero_delete_options())
+            .await
+            .is_err());
+        let kept: serde_json::Value = storage.get(&key).await.unwrap();
+        assert_eq!(kept["data"], 5);
+    }
+
     /// Delete admission sees the stored object and can refuse.
     /// Rewrites the object during the first delete validation, so the guarded
     /// delete loses to that write.

@@ -98,6 +98,9 @@ pub struct VolumeManager {
     /// The cell behind `VolumeHost::get_node_name`, shared with the host the
     /// plugins were built with.
     node_name_cell: Arc<std::sync::RwLock<String>>,
+    /// The kubelet's `nodeLister`, behind `GetAttachedVolumesFromNodeStatus`.
+    /// Set by [`VolumeManager::with_node_name`].
+    node_lister: Option<crate::volume_manager::node_lister::NodeLister>,
     /// The kubelet's shared event recorder (`kubeDeps.Recorder`,
     /// `pkg/kubelet/kubelet.go:996-1006`), set by
     /// [`VolumeManager::with_event_recorder`]. Without it the events go through
@@ -373,6 +376,7 @@ impl VolumeManager {
             plugin_mgr,
             node_name: String::new(),
             node_name_cell,
+            node_lister: None,
             event_recorder: None,
             mounted: Arc::default(),
             pod_certificate_manager,
@@ -453,6 +457,17 @@ impl VolumeManager {
                 Arc::clone(&self.plugin_mgr),
             ),
         );
+        // `kubeInformers.Core().V1().Nodes()` selecting this node
+        // (`kubelet.go:473-480`). A standalone kubelet has none.
+        if let (Some(storage), Ok(rt)) =
+            (self.storage.clone(), tokio::runtime::Handle::try_current())
+        {
+            let lister = crate::volume_manager::node_lister::NodeLister::default();
+            let l = lister.clone();
+            let node_name = self.node_name.clone();
+            rt.spawn(async move { l.run(storage, node_name).await });
+            self.node_lister = Some(lister);
+        }
         self
     }
 
@@ -1692,15 +1707,32 @@ impl VolumeManager {
     /// waits until `node.status.volumesInUse` lists it (`ReportedInUse`), so
     /// the attach/detach controller cannot detach it while it is mounted.
     ///
-    /// Upstream first refuses on the informer's cached node, without a backoff
-    /// (`:1397-1405`). The kubelet keeps no node cache, so it goes straight to
-    /// the API read, as upstream does when the cached node is unavailable.
+    /// An attachable volume the cached node does not list is refused before
+    /// any operation starts, so without a backoff (`:1397-1405`). Without a
+    /// cached node the operation reads it from the API.
     pub async fn verify_controller_attached_volume(
         &self,
         volume_to_mount: &crate::volume_plugins::util::operation_executor::VolumeToMount,
     ) -> Result<()> {
         if self.asw.volume_exists(&volume_to_mount.volume_name) {
             return Ok(());
+        }
+        if volume_to_mount.plugin_is_attachable {
+            // `GetAttachedVolumesFromNodeStatus` (`volume_host.go:280-293`).
+            if let Some(node) = self.node_lister.as_ref().and_then(|l| l.get()) {
+                let listed = node
+                    .status
+                    .and_then(|s| s.volumes_attached)
+                    .unwrap_or_default()
+                    .iter()
+                    .any(|a| a.name == volume_to_mount.volume_name.0);
+                if !listed {
+                    anyhow::bail!(
+                        "volume {} is not yet in node's status",
+                        volume_to_mount.volume_name
+                    );
+                }
+            }
         }
         let run = self
             .pending_operations

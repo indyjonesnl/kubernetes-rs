@@ -6,6 +6,7 @@
 //! for the first mount and for unmounting.
 
 pub use kubernetes_rs_kubelet_volume::volume_manager::cache;
+pub(crate) mod node_lister;
 pub mod populator;
 pub mod reconciler;
 pub mod reconstruct;

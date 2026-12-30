@@ -235,3 +235,55 @@ async fn an_attachable_volume_is_not_verified_without_an_api_client() {
         .expect_err("verified without reading the node");
     assert!(err.to_string().contains("no API server client"), "{err}");
 }
+
+/// `GenerateVerifyControllerAttachedVolumeFunc`
+/// (`operation_generator.go:1397-1405`): a volume the cached node does not list
+/// is refused before any operation starts, so it is not charged an exponential
+/// backoff. The cache holds the kubelet's own node only
+/// (`kubelet.go:473-475`).
+#[tokio::test]
+async fn a_volume_the_cached_node_does_not_list_is_refused_without_backoff() {
+    let (storage, manager, _dir) = fixture(false).await;
+    // Another node, whose name starts with ours, does list the volume.
+    let mut other = node(true);
+    other["metadata"]["name"] = json!(format!("{NODE}0"));
+    storage
+        .create(&build_key("nodes", None, &format!("{NODE}0")), &other)
+        .await
+        .unwrap();
+    let mut volume = manager
+        .desired_state_of_world
+        .get_volumes_to_mount()
+        .remove(0);
+    volume.reported_in_use = true;
+
+    let dir = tempfile::tempdir().unwrap();
+    let mounter = kubernetes_rs_kubelet_runtime::volumes::VolumeManager::new(
+        dir.path().display().to_string(),
+        Some(storage.clone()),
+        kubernetes_rs_common::auth::TokenManager::new_auto(b"test-secret"),
+    )
+    .with_node_name(NODE);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    let err = mounter
+        .verify_controller_attached_volume(&volume)
+        .await
+        .expect_err("verified although the node does not list it");
+    assert!(
+        err.to_string().contains("is not yet in node's status"),
+        "{err}"
+    );
+
+    storage
+        .update(&build_key("nodes", None, NODE), &node(true))
+        .await
+        .unwrap();
+    // Well inside `initialDurationBeforeRetry` (500ms): a started operation
+    // would still be backing off.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    mounter
+        .verify_controller_attached_volume(&volume)
+        .await
+        .expect("the refusal charged no backoff");
+}

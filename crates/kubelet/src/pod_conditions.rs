@@ -50,7 +50,11 @@ fn status_of<'a>(statuses: &'a [ContainerStatus], name: &str) -> Option<&'a Cont
     statuses.iter().find(|s| s.name == name)
 }
 
-fn terminal_phase_condition(pod: &Pod, condition_type: &str, phase: &Phase) -> PodCondition {
+pub(crate) fn terminal_phase_condition(
+    pod: &Pod,
+    condition_type: &str,
+    phase: &Phase,
+) -> PodCondition {
     let reason = match phase {
         Phase::Failed => Some(POD_FAILED),
         Phase::Succeeded => Some(POD_COMPLETED),

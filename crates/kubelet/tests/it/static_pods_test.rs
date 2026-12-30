@@ -579,3 +579,30 @@ async fn deletes_the_orphaned_mirror_of_another_namespace() {
         .await
         .is_err());
 }
+
+/// The status resent to a mirror of a terminated static pod is terminal; such a
+/// mirror is kept, or it would be replaced on every pass.
+#[tokio::test]
+async fn keeps_the_terminal_mirror_of_a_terminated_static_pod() {
+    use kubernetes_rs_common::resources::{Pod, PodStatus};
+    use kubernetes_rs_common::types::Phase;
+    let storage = MemoryStorage::new();
+    let mut desired = static_pod("sch", ":v1");
+    let status = PodStatus {
+        phase: Some(Phase::Succeeded),
+        ..Default::default()
+    };
+    let mut mirror = make_mirror_pod(&desired);
+    mirror.metadata.uid = "mirror-uid".into();
+    mirror.status = Some(status.clone());
+    let key = build_key("pods", Some("kube-system"), &mirror.metadata.name);
+    storage.create(&key, &mirror).await.unwrap();
+    desired.status = Some(status);
+
+    reconcile_mirror_pods(&storage, "node-1", std::slice::from_ref(&desired))
+        .await
+        .unwrap();
+
+    let kept: Pod = storage.get(&key).await.unwrap();
+    assert_eq!(kept.metadata.uid, "mirror-uid");
+}

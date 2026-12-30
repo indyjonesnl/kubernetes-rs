@@ -11,7 +11,9 @@
 //! migrated. Slice 2 (#3901): create-error, app-start-error and init-failure
 //! writes too, plus reason/message preservation.
 
+use crate::pod_conditions::terminal_phase_condition;
 use kubernetes_rs_common::{
+    podutil::update_pod_condition,
     resources::{pod::HostIP, ContainerStatus, Pod, PodCondition, PodIP, PodStatus},
     types::Phase,
 };
@@ -35,6 +37,105 @@ const POD_CONDITIONS_BY_KUBELET: &[&str] = &[
 /// is not.
 pub fn pod_condition_by_kubelet(condition_type: &str) -> bool {
     POD_CONDITIONS_BY_KUBELET.contains(&condition_type)
+}
+
+/// `kubetypes.PodConditionSharedByKubelet` (pod_status.go:55-58).
+fn pod_condition_shared_by_kubelet(condition_type: &str) -> bool {
+    condition_type == "DisruptionTarget"
+}
+
+/// `isPodStatusByKubeletEqual` (status_manager.go:209-237): the conditions of
+/// others are not compared.
+pub fn is_pod_status_by_kubelet_equal(old: &PodStatus, new: &PodStatus) -> bool {
+    let owned = |status: &PodStatus| {
+        status
+            .conditions
+            .iter()
+            .flatten()
+            .filter(|c| {
+                pod_condition_by_kubelet(&c.condition_type)
+                    || pod_condition_shared_by_kubelet(&c.condition_type)
+            })
+            .map(|c| {
+                let value = (c.status.clone(), c.message.clone(), c.reason.clone());
+                (c.condition_type.clone(), value)
+            })
+            .collect::<std::collections::BTreeMap<_, _>>()
+    };
+    if owned(old) != owned(new) {
+        return false;
+    }
+    let mut old = old.clone();
+    old.conditions = new.conditions.clone();
+    serde_json::to_value(&old).ok() == serde_json::to_value(new).ok()
+}
+
+/// `mergePodStatus` (status_manager.go:1240-1310): `new`, the kubelet's status
+/// of `pod`, over `old`, the one the API holds.
+pub fn merge_pod_status(
+    pod: &Pod,
+    old: &PodStatus,
+    mut new: PodStatus,
+    could_have_running_containers: bool,
+) -> PodStatus {
+    let terminal = |phase: &Option<Phase>| matches!(phase, Some(Phase::Failed | Phase::Succeeded));
+    let transitioning = !terminal(&old.phase) && terminal(&new.phase);
+
+    let mut conditions: Vec<PodCondition> = old
+        .conditions
+        .iter()
+        .flatten()
+        .filter(|c| !pod_condition_by_kubelet(&c.condition_type))
+        .cloned()
+        .collect();
+    for mut c in new.conditions.take().unwrap_or_default() {
+        if pod_condition_by_kubelet(&c.condition_type) {
+            conditions.push(c);
+        } else if pod_condition_shared_by_kubelet(&c.condition_type)
+            && transitioning
+            && !could_have_running_containers
+        {
+            // `updateLastTransitionTime` (:127-142).
+            let previous = old
+                .conditions
+                .iter()
+                .flatten()
+                .find(|o| o.condition_type == c.condition_type && o.status == c.status);
+            c.last_transition_time = match previous {
+                Some(o) => o.last_transition_time,
+                None => Some(chrono::Utc::now()),
+            };
+            match conditions
+                .iter_mut()
+                .find(|o| o.condition_type == c.condition_type)
+            {
+                Some(o) => *o = c,
+                None => conditions.push(c),
+            }
+        }
+    }
+    new.conditions = Some(conditions);
+    new.resource_claim_statuses = old.resource_claim_statuses.clone();
+    new.extended_resource_claim_status = old.extended_resource_claim_status.clone();
+
+    // No terminal phase while containers could still be running.
+    if transitioning && could_have_running_containers {
+        new.phase = old.phase.clone();
+        new.reason = old.reason.clone();
+        new.message = old.message.clone();
+    }
+
+    // "explicitly set ready conditions to false if the phase is terminal"
+    let ready = new.conditions.iter().flatten().any(|c| {
+        matches!(c.condition_type.as_str(), "Ready" | "ContainersReady") && c.status == "True"
+    });
+    if let Some(phase) = new.phase.clone().filter(|_| terminal(&new.phase) && ready) {
+        for condition_type in ["ContainersReady", "Ready"] {
+            let condition = terminal_phase_condition(pod, condition_type, &phase);
+            update_pod_condition(&mut new, condition);
+        }
+    }
+    new
 }
 
 /// `PodResizePending` / `PodResizeInProgress`: owned by the allocation

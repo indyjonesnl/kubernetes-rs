@@ -41,7 +41,6 @@ mod latency_trackers;
 mod leaderelection;
 mod names;
 mod observability;
-mod pagination;
 mod patch;
 mod patch__gojson;
 mod patch__mergepatch;

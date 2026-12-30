@@ -411,6 +411,8 @@ pub async fn list(
     }
 
     let mut list = List::new("ReplicaSetList", "apps/v1", replicasets);
+    kubernetes_rs_apiserver_core::list_options::paginate_list(&mut list.items, &params)?
+        .apply(&mut list.metadata);
     list.metadata.resource_version = Some(resource_version);
     Ok(kubernetes_rs_apiserver_core::audit::json_response(list).into_response())
 }
@@ -500,6 +502,8 @@ pub async fn list_all_replicasets(
     }
 
     let mut list = List::new("ReplicaSetList", "apps/v1", replicasets);
+    kubernetes_rs_apiserver_core::list_options::paginate_list(&mut list.items, &params)?
+        .apply(&mut list.metadata);
     list.metadata.resource_version = Some(resource_version);
     Ok(kubernetes_rs_apiserver_core::audit::json_response(list).into_response())
 }

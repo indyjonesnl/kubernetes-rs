@@ -236,10 +236,6 @@ pub async fn list(
         kubernetes_rs_common::field_label::ResourceType::new("", "v1", "ConfigMap"),
     )?;
 
-    // Deterministic sort by name so `?continue` chains are stable
-    // regardless of underlying storage iteration order.
-    configmaps.sort_by(|a, b| a.metadata.name.cmp(&b.metadata.name));
-
     paginate_configmaps_response(&state, configmaps, &params, "ConfigMapList").await
 }
 
@@ -297,76 +293,25 @@ pub async fn list_all_configmaps(
         kubernetes_rs_common::field_label::ResourceType::new("", "v1", "ConfigMap"),
     )?;
 
-    // Cluster-scoped LIST sorts by (namespace, name) so paginated
-    // chains across namespaces are deterministic.
-    configmaps.sort_by(|a, b| {
-        a.metadata
-            .namespace
-            .cmp(&b.metadata.namespace)
-            .then_with(|| a.metadata.name.cmp(&b.metadata.name))
-    });
-
     paginate_configmaps_response(&state, configmaps, &params, "ConfigMapList").await
 }
 
-/// Apply `?limit` / `?continue` semantics over an already-sorted slice
-/// of ConfigMaps and wrap the response as a `ConfigMapList` with
-/// `metadata.continue`, `metadata.remainingItemCount`, and
-/// `metadata.resourceVersion`. Mirrors the pattern used by the Pod
-/// handler.
+/// The page of `configmaps` the request asks for, as a `ConfigMapList`.
 async fn paginate_configmaps_response(
     state: &Arc<ApiServerState>,
-    configmaps: Vec<ConfigMap>,
+    mut configmaps: Vec<ConfigMap>,
     params: &HashMap<String, String>,
     list_kind: &str,
 ) -> Result<axum::response::Response> {
-    let limit = params.get("limit").and_then(|l| l.parse::<i64>().ok());
-    let continue_token = params.get("continue").cloned();
-
-    let pagination_params = kubernetes_rs_common::PaginationParams {
-        limit,
-        continue_token,
-    };
-
-    // The list RV must never fall below an item this same list returns.
-    // Upstream gets both from one etcd range response; here the store
-    // revision and the items are read separately, so take the max (#1825).
     let resource_version = kubernetes_rs_apiserver_core::list_options::list_resource_version(
         &state.storage,
         params,
         &configmaps,
     )
     .await;
-
-    let paginated =
-        match kubernetes_rs_common::paginate(configmaps, pagination_params, &resource_version) {
-            Ok(p) => p,
-            Err(e) => {
-                if e.message.contains("410 Gone") {
-                    let mut status =
-                        kubernetes_rs_common::Status::failure(&e.message, "Expired", 410);
-                    if let Some(token) = e.fresh_continue_token {
-                        status.metadata = Some(kubernetes_rs_common::ListMeta {
-                            resource_version: Some(resource_version),
-                            continue_token: Some(token),
-                            remaining_item_count: None,
-                        });
-                    }
-                    return Ok((
-                        axum::http::StatusCode::GONE,
-                        kubernetes_rs_apiserver_core::audit::json_response(status),
-                    )
-                        .into_response());
-                }
-                // Malformed continue token / encoding error -> 400 BadRequest
-                // Status object (kind=Status), matching upstream apiserver.
-                return Err(kubernetes_rs_common::Error::BadRequest(e.message));
-            }
-        };
-
-    let mut list = List::new(list_kind, "v1", paginated.items);
-    list.metadata.continue_token = paginated.continue_token;
-    list.metadata.remaining_item_count = paginated.remaining_item_count;
-    list.metadata.resource_version = Some(paginated.resource_version);
+    let page = kubernetes_rs_apiserver_core::list_options::paginate_list(&mut configmaps, params)?;
+    let mut list = List::new(list_kind, "v1", configmaps);
+    page.apply(&mut list.metadata);
+    list.metadata.resource_version = Some(resource_version);
     Ok(kubernetes_rs_apiserver_core::audit::json_response(list).into_response())
 }

@@ -393,7 +393,7 @@ impl Error {
             Error::Conflict(_) => "Conflict",
             Error::TooManyRequests(_) => "TooManyRequests",
             Error::Gone(_) => "Gone",
-            Error::GoneWithContinue { .. } => "Gone",
+            Error::GoneWithContinue { .. } => "Expired",
             Error::UnsupportedMediaType(_) => "UnsupportedMediaType",
             Error::NotAcceptable(_) => "NotAcceptable",
             Error::Internal(_) => "InternalError",
@@ -596,7 +596,7 @@ impl axum::response::IntoResponse for Error {
                 continue_token,
             } => {
                 continue_meta = Some(continue_token);
-                (StatusCode::GONE, message, "Gone", None)
+                (StatusCode::GONE, message, "Expired", None)
             }
             Error::Storage(msg) | Error::StorageTooLarge(msg) => (
                 StatusCode::INTERNAL_SERVER_ERROR,

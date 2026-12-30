@@ -308,6 +308,8 @@ pub async fn list_pvcs(
     )?;
 
     let mut list = List::new("PersistentVolumeClaimList", "v1", pvcs);
+    kubernetes_rs_apiserver_core::list_options::paginate_list(&mut list.items, &params)?
+        .apply(&mut list.metadata);
     list.metadata.resource_version = Some(
         kubernetes_rs_apiserver_core::list_options::list_resource_version(
             &state.storage,
@@ -385,6 +387,8 @@ pub async fn list_all_pvcs(
     )?;
 
     let mut list = List::new("PersistentVolumeClaimList", "v1", pvcs);
+    kubernetes_rs_apiserver_core::list_options::paginate_list(&mut list.items, &params)?
+        .apply(&mut list.metadata);
     list.metadata.resource_version = Some(
         kubernetes_rs_apiserver_core::list_options::list_resource_version(
             &state.storage,

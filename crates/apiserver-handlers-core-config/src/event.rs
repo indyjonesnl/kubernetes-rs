@@ -390,11 +390,15 @@ pub async fn list(
         kubernetes_rs_common::field_label::ResourceType::new("", "v1", "Event"),
     )?;
 
+    let page = kubernetes_rs_apiserver_core::list_options::paginate_list(&mut events, &params)?;
+    let mut metadata = kubernetes_rs_common::types::ListMeta::default();
+    page.apply(&mut metadata);
+
     Ok(
         kubernetes_rs_apiserver_core::audit::json_response(EventList {
             api_version: "v1".to_string(),
             kind: "EventList".to_string(),
-            metadata: kubernetes_rs_common::types::ListMeta::default(),
+            metadata,
             items: events,
         })
         .into_response(),
@@ -452,11 +456,15 @@ pub async fn list_all(
         kubernetes_rs_common::field_label::ResourceType::new("", "v1", "Event"),
     )?;
 
+    let page = kubernetes_rs_apiserver_core::list_options::paginate_list(&mut events, &params)?;
+    let mut metadata = kubernetes_rs_common::types::ListMeta::default();
+    page.apply(&mut metadata);
+
     Ok(
         kubernetes_rs_apiserver_core::audit::json_response(EventList {
             api_version: "v1".to_string(),
             kind: "EventList".to_string(),
-            metadata: kubernetes_rs_common::types::ListMeta::default(),
+            metadata,
             items: events,
         })
         .into_response(),
@@ -532,11 +540,15 @@ pub async fn list_events_v1(
 
     // Answer in the events.k8s.io/v1 schema, not the stored core one with a
     // rewritten `apiVersion` (#1926).
+    let page = kubernetes_rs_apiserver_core::list_options::paginate_list(&mut events, &params)?;
+    let mut metadata = kubernetes_rs_common::types::ListMeta::default();
+    page.apply(&mut metadata);
+
     Ok(
         kubernetes_rs_apiserver_core::audit::json_response(EventV1List {
             api_version: "events.k8s.io/v1".to_string(),
             kind: "EventList".to_string(),
-            metadata: kubernetes_rs_common::types::ListMeta::default(),
+            metadata,
             items: events.iter().map(Event::to_events_v1).collect(),
         })
         .into_response(),
@@ -591,11 +603,15 @@ pub async fn list_all_events_v1(
         kubernetes_rs_common::field_label::ResourceType::new("events.k8s.io", "v1", "Event"),
     )?;
 
+    let page = kubernetes_rs_apiserver_core::list_options::paginate_list(&mut events, &params)?;
+    let mut metadata = kubernetes_rs_common::types::ListMeta::default();
+    page.apply(&mut metadata);
+
     Ok(
         kubernetes_rs_apiserver_core::audit::json_response(EventV1List {
             api_version: "events.k8s.io/v1".to_string(),
             kind: "EventList".to_string(),
-            metadata: kubernetes_rs_common::types::ListMeta::default(),
+            metadata,
             items: events.iter().map(Event::to_events_v1).collect(),
         })
         .into_response(),

@@ -406,7 +406,7 @@ mod continue_token_tests {
         let next = next.expect("two items and limit=1 must leave a second page");
         assert_eq!(
             next,
-            encode_default_token("default/bbb", 42),
+            encode_default_token("default/aaa\0", 42),
             "the pin must be threaded through, not re-read from current_revision() \
              (which this fixture reports as 1000)"
         );
@@ -428,7 +428,7 @@ mod continue_token_tests {
         assert_eq!(items[0]["metadata"]["name"], "aaa");
         assert_eq!(
             next.expect("a second page is owed"),
-            encode_default_token("default/bbb", 1000),
+            encode_default_token("default/aaa\0", 1000),
             "the first page must stamp the revision it was read at"
         );
     }

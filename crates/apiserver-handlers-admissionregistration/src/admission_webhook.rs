@@ -22,7 +22,7 @@ use kubernetes_rs_common::{
     List, Result,
 };
 use kubernetes_rs_middleware::AuthContext;
-use kubernetes_rs_storage::{build_prefix, Storage};
+use kubernetes_rs_storage::build_prefix;
 use std::sync::Arc;
 use tracing::debug;
 
@@ -270,10 +270,11 @@ crate::registry::admissionregistration::webhookconfiguration::validating::conver
     // ValidateListOptions + the resourceVersion floor (#2683).
     kubernetes_rs_apiserver_core::list_options::prepare_list(&*state.storage, &params).await?;
 
-    let mut configs = state
-        .storage
-        .list::<ValidatingWebhookConfiguration>(&prefix)
-        .await?;
+    let mut configs = kubernetes_rs_apiserver_core::list_options::list_items::<
+        ValidatingWebhookConfiguration,
+        _,
+    >(&*state.storage, &prefix, &params)
+    .await?;
     // The storage codec defaults every object it decodes (#6087).
     configs.iter_mut().for_each(validating::convert_to_internal);
 
@@ -293,6 +294,8 @@ crate::registry::admissionregistration::webhookconfiguration::validating::conver
         "admissionregistration.k8s.io/v1",
         configs,
     );
+    kubernetes_rs_apiserver_core::list_options::paginate_list(&mut list.items, &params)?
+        .apply(&mut list.metadata);
     list.metadata.resource_version = Some(
         kubernetes_rs_apiserver_core::list_options::list_resource_version(
             &state.storage,
@@ -385,10 +388,11 @@ crate::registry::admissionregistration::webhookconfiguration::mutating::convert_
     // ValidateListOptions + the resourceVersion floor (#2683).
     kubernetes_rs_apiserver_core::list_options::prepare_list(&*state.storage, &params).await?;
 
-    let mut configs = state
-        .storage
-        .list::<MutatingWebhookConfiguration>(&prefix)
-        .await?;
+    let mut configs = kubernetes_rs_apiserver_core::list_options::list_items::<
+        MutatingWebhookConfiguration,
+        _,
+    >(&*state.storage, &prefix, &params)
+    .await?;
     // The storage codec defaults every object it decodes (#6087).
     configs.iter_mut().for_each(mutating::convert_to_internal);
 
@@ -408,6 +412,8 @@ crate::registry::admissionregistration::webhookconfiguration::mutating::convert_
         "admissionregistration.k8s.io/v1",
         configs,
     );
+    kubernetes_rs_apiserver_core::list_options::paginate_list(&mut list.items, &params)?
+        .apply(&mut list.metadata);
     list.metadata.resource_version = Some(
         kubernetes_rs_apiserver_core::list_options::list_resource_version(
             &state.storage,

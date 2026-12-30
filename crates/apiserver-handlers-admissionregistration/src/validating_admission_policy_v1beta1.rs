@@ -216,6 +216,8 @@ crate::registry::admissionregistration::validatingadmissionpolicy::convert_to_in
     )?;
 
     let mut list = List::new("ValidatingAdmissionPolicyList", SERVED_API_VERSION, items);
+    kubernetes_rs_apiserver_core::list_options::paginate_list(&mut list.items, &params)?
+        .apply(&mut list.metadata);
     list.metadata.resource_version = Some(
         kubernetes_rs_apiserver_core::list_options::list_resource_version(
             &state.storage,
@@ -395,6 +397,8 @@ crate::registry::admissionregistration::validatingadmissionpolicybinding::conver
         SERVED_API_VERSION,
         items,
     );
+    kubernetes_rs_apiserver_core::list_options::paginate_list(&mut list.items, &params)?
+        .apply(&mut list.metadata);
     list.metadata.resource_version = Some(
         kubernetes_rs_apiserver_core::list_options::list_resource_version(
             &state.storage,

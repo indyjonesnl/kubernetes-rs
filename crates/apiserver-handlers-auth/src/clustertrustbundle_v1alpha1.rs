@@ -273,6 +273,8 @@ pub async fn list_clustertrustbundles(
     )?;
 
     let mut list = List::new("ClusterTrustBundleList", SERVED_API_VERSION, items);
+    kubernetes_rs_apiserver_core::list_options::paginate_list(&mut list.items, &params)?
+        .apply(&mut list.metadata);
     list.metadata.resource_version = Some(
         kubernetes_rs_apiserver_core::list_options::list_resource_version(
             &state.storage,

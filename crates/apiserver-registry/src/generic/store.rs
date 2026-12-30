@@ -1985,7 +1985,7 @@ impl<T: Object, S: Storage + Send + Sync + 'static> crate::rest::RestStorage<T> 
                 &self.qualified_resource.resource,
             ),
         )?;
-        let page = page_for_delete_collection(items, list_options, revision)?;
+        let page = page_by_key(items, list_options, revision)?;
         let items =
             Store::delete_collection(self, ctx, page.items, delete_validation, options).await?;
         Ok(DeletedCollection {
@@ -2003,7 +2003,7 @@ impl<T: Object, S: Storage + Send + Sync + 'static> crate::rest::RestStorage<T> 
 /// 410 whose `ListMeta.Continue` is a fresh `rv=-1` token for the same key.
 /// An `rv=-1` token (`INCONSISTENT_CONTINUE_RV`) reads at the latest revision
 /// and is never rejected (storage/interfaces.go `ValidateListOptions`).
-/// A malformed token is left for [`page_for_delete_collection`] to report.
+/// A malformed token is left for [`page_by_key`] to report.
 pub async fn reject_compacted_continue<S: Storage>(
     storage: &S,
     list_options: &std::collections::HashMap<String, String>,
@@ -2026,7 +2026,8 @@ pub async fn reject_compacted_continue<S: Storage>(
 }
 
 /// `storage.PrepareContinueToken` (apiserver/pkg/storage/continue.go:100-120)
-/// and the `limit`/`continue` part of `DeleteCollection`'s list loop
+/// and the `limit`/`continue` part of a LIST and of `DeleteCollection`'s list
+/// loop
 /// (registry/generic/registry/store.go:1298-1301, :1343-1346, :1355).
 ///
 /// `items` are the selector-filtered matches. A `continue` token resumes at
@@ -2038,7 +2039,7 @@ pub async fn reject_compacted_continue<S: Storage>(
 /// without `limit` deletes everything after the token.
 ///
 /// The token's pinned revision is checked by [`reject_compacted_continue`].
-pub fn page_for_delete_collection<T: Object>(
+pub fn page_by_key<T: Object>(
     mut items: Vec<T>,
     list_options: &std::collections::HashMap<String, String>,
     revision: i64,
@@ -2078,10 +2079,12 @@ pub fn page_for_delete_collection<T: Object>(
     let mut page = DeletedCollection::from(items);
     if limit > 0 && page.items.len() > limit as usize {
         let rest = page.items.split_off(limit as usize);
-        page.continue_token = Some(kubernetes_rs_storage::encode_default_token(
-            &key(&rest[0]),
-            revision,
-        ));
+        // `EncodeContinue(keyLastItem+"\x00", ...)`: resume immediately after
+        // the last returned key, so that an `rv=-1` token also finds objects
+        // created between it and the next one.
+        page.continue_token = page.items.last().map(|last| {
+            kubernetes_rs_storage::encode_default_token(&format!("{}\0", key(last)), revision)
+        });
         if empty_predicate {
             page.remaining_item_count = Some(rest.len() as i64);
         }

@@ -24,7 +24,7 @@ use kubernetes_rs_common::{
     List, Result,
 };
 use kubernetes_rs_middleware::AuthContext;
-use kubernetes_rs_storage::{build_prefix, Storage};
+use kubernetes_rs_storage::build_prefix;
 use std::collections::HashMap;
 use std::sync::Arc;
 use tracing::debug;
@@ -217,10 +217,11 @@ kubernetes_rs_apiserver_registry::flowcontrol::prioritylevelconfiguration::conve
     // ValidateListOptions + the resourceVersion floor (#2683).
     kubernetes_rs_apiserver_core::list_options::prepare_list(&*state.storage, &params).await?;
 
-    let mut items = state
-        .storage
-        .list::<PriorityLevelConfiguration>(&prefix)
-        .await?;
+    let mut items = kubernetes_rs_apiserver_core::list_options::list_items::<
+        PriorityLevelConfiguration,
+        _,
+    >(&*state.storage, &prefix, &params)
+    .await?;
     // The storage codec defaults every object it decodes (#6087).
     items
         .iter_mut()
@@ -242,6 +243,8 @@ kubernetes_rs_apiserver_registry::flowcontrol::prioritylevelconfiguration::conve
         "flowcontrol.apiserver.k8s.io/v1",
         items,
     );
+    kubernetes_rs_apiserver_core::list_options::paginate_list(&mut list.items, &params)?
+        .apply(&mut list.metadata);
     list.metadata.resource_version = Some(
         kubernetes_rs_apiserver_core::list_options::list_resource_version(
             &state.storage,
@@ -510,6 +513,8 @@ pub async fn list_flow_schemas(
     )?;
 
     let mut list = List::new("FlowSchemaList", "flowcontrol.apiserver.k8s.io/v1", items);
+    kubernetes_rs_apiserver_core::list_options::paginate_list(&mut list.items, &params)?
+        .apply(&mut list.metadata);
     list.metadata.resource_version = Some(
         kubernetes_rs_apiserver_core::list_options::list_resource_version(
             &state.storage,

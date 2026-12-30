@@ -158,6 +158,8 @@ pub async fn list_volumeattachments(
     )?;
 
     let mut list = List::new("VolumeAttachmentList", "storage.k8s.io/v1", vas);
+    kubernetes_rs_apiserver_core::list_options::paginate_list(&mut list.items, &params)?
+        .apply(&mut list.metadata);
     list.metadata.resource_version = Some(
         kubernetes_rs_apiserver_core::list_options::list_resource_version(
             &state.storage,

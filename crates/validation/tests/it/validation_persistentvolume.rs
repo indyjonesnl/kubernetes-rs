@@ -304,3 +304,70 @@ fn zero_capacity_is_not_positive() {
         "{errs:?}"
     );
 }
+
+/// `validatePvNodeAffinity` (validation.go:9274-9309); cases from upstream
+/// `TestValidatePersistentVolumeAffinityUpdate`'s table.
+fn affinity_update_errs(old_key: &str, new_key: &str) -> Vec<String> {
+    let pv = |key: &str| -> kubernetes_rs_common::resources::volume::PersistentVolume {
+        serde_json::from_value(serde_json::json!({
+            "apiVersion": "v1",
+            "kind": "PersistentVolume",
+            "metadata": {"name": "pv", "resourceVersion": "1"},
+            "spec": {
+                "capacity": {"storage": "1Gi"},
+                "accessModes": ["ReadWriteOnce"],
+                "hostPath": {"path": "/data"},
+                "nodeAffinity": {"required": {"nodeSelectorTerms": [
+                    {"matchExpressions": [{"key": key, "operator": "In", "values": ["bar"]}]}
+                ]}}
+            }
+        }))
+        .expect("must decode")
+    };
+    kubernetes_rs_validation::persistentvolume::validate_persistent_volume_update(
+        &pv(new_key),
+        &pv(old_key),
+    )
+    .iter()
+    .map(|e| e.to_string())
+    .filter(|e| e.starts_with("nodeAffinity: "))
+    .collect()
+}
+
+const BETA_TO_GA: [(&str, &str); 5] = [
+    (
+        "failure-domain.beta.kubernetes.io/zone",
+        "topology.kubernetes.io/zone",
+    ),
+    (
+        "failure-domain.beta.kubernetes.io/region",
+        "topology.kubernetes.io/region",
+    ),
+    ("beta.kubernetes.io/os", "kubernetes.io/os"),
+    ("beta.kubernetes.io/arch", "kubernetes.io/arch"),
+    (
+        "beta.kubernetes.io/instance-type",
+        "node.kubernetes.io/instance-type",
+    ),
+];
+
+#[test]
+fn node_affinity_may_move_from_a_beta_label_to_its_ga_label() {
+    for (beta, ga) in BETA_TO_GA {
+        assert!(affinity_update_errs(beta, ga).is_empty(), "{beta} -> {ga}");
+    }
+}
+
+#[test]
+fn other_node_affinity_key_changes_are_refused() {
+    for (beta, ga) in BETA_TO_GA {
+        for (old, new) in [(ga, beta), (beta, "foo")] {
+            let errs = affinity_update_errs(old, new);
+            assert_eq!(errs.len(), 1, "{old} -> {new}: {errs:?}");
+            assert!(
+                errs[0].ends_with("field is immutable, except for updating from beta label to GA"),
+                "{errs:?}"
+            );
+        }
+    }
+}

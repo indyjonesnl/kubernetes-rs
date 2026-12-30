@@ -357,8 +357,8 @@ mod update_tests {
         ]}})).unwrap();
         let errs = validate_persistent_volume_update(&changed, &old);
         assert!(
-            errs.iter()
-                .any(|e| e.field.ends_with("nodeAffinity") && e.detail == "field is immutable"),
+            errs.iter().any(|e| e.field == "nodeAffinity"
+                && e.detail == "field is immutable, except for updating from beta label to GA"),
             "{errs:?}"
         );
     }

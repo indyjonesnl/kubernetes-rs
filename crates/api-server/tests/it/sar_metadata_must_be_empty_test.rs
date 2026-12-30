@@ -82,7 +82,11 @@ async fn a_subject_access_review_namespace_is_cleared_not_faulted() {
         )
         .await;
     assert_eq!(status.as_u16(), 201, "{body}");
-    assert_eq!(body["metadata"], json!({}), "{body}");
+    // Only the field manager's entry is left (create.go:199), which
+    // `ValidateSubjectAccessReview` ignores.
+    assert!(body["metadata"]["namespace"].is_null(), "{body}");
+    let left: Vec<_> = body["metadata"].as_object().unwrap().keys().collect();
+    assert_eq!(left, ["managedFields"], "{body}");
 
     // `WipeObjectMetaSystemFields` clears the uid too (oracle `sar/metadata-uid-wiped`).
     let (status, body) = api

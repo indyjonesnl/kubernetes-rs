@@ -3336,6 +3336,14 @@ impl<S: Storage> AdmissionWebhookManager<S> {
                     resource: derived_resource.clone(),
                 });
 
+        // `shouldIgnoreResource` (generic/plugin.go).
+        if crate::webhook_match::is_excluded_from_admission_policies(
+            &request_resource.group,
+            &request_resource.resource,
+        ) {
+            return Ok(());
+        }
+
         // `Dispatch` runs every binding of a policy (`for _, binding := range
         // hook.Bindings`, policy_dispatcher.go:Dispatch), each with its own
         // `BindingMatches`, `CollectParams` and `parameterNotFoundAction`.

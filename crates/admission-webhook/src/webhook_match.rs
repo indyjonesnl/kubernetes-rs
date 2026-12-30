@@ -154,6 +154,34 @@ pub fn webhook_denial_message(
     format!("{denied_by} without explanation")
 }
 
+/// The resources the CEL admission policies never see, whatever their rules:
+/// the admission configuration itself (`admissionResources`,
+/// apiserver/pkg/admission/plugin/policy/generic/plugin.go) and the review
+/// resources kube-apiserver adds (`exclusion.Excluded()`,
+/// pkg/kubeapiserver/admission/exclusion/resources.go). Every version of the
+/// group resource.
+pub fn is_excluded_from_admission_policies(group: &str, resource: &str) -> bool {
+    matches!(
+        (group, resource),
+        (
+            "admissionregistration.k8s.io",
+            "validatingadmissionpolicies"
+                | "validatingadmissionpolicybindings"
+                | "mutatingadmissionpolicies"
+                | "mutatingadmissionpolicybindings"
+        ) | (
+            "authentication.k8s.io",
+            "selfsubjectreviews" | "tokenreviews"
+        ) | (
+            "authorization.k8s.io",
+            "localsubjectaccessreviews"
+                | "selfsubjectaccessreviews"
+                | "selfsubjectrulesreviews"
+                | "subjectaccessreviews"
+        )
+    )
+}
+
 /// Port of `IsExemptAdmissionConfigurationResource`
 /// (staging/src/k8s.io/apiserver/pkg/admission/plugin/webhook/predicates/rules/rules.go:119):
 /// admission of the webhook/policy configuration kinds in group

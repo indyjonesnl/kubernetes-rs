@@ -262,6 +262,12 @@ pub async fn subject_access_review_status(
     authorizer: &dyn Authorizer,
     sar: &SubjectAccessReview,
 ) -> Result<SubjectAccessReviewStatus> {
+    check_subject_access_review(sar)?;
+    review_status(authorizer, &authorization_attributes_from(&sar.spec)).await
+}
+
+/// `subjectaccessreview.REST.Create`'s checks ahead of `createValidation`.
+pub fn check_subject_access_review(sar: &SubjectAccessReview) -> Result<()> {
     let errs = kubernetes_rs_validation::authorization::validate_subject_access_review(sar);
     if !errs.is_empty() {
         // `NewInvalid(Kind(sar.Kind), ...)`: the decoded internal object has
@@ -269,7 +275,7 @@ pub async fn subject_access_review_status(
         // qualified kind is `.authorization.k8s.io`.
         return Err(Error::new_invalid("authorization.k8s.io", "", "", errs));
     }
-    review_status(authorizer, &authorization_attributes_from(&sar.spec)).await
+    Ok(())
 }
 
 /// `localsubjectaccessreview.REST.Create` (rest.go:63-105). `namespace` is
@@ -279,6 +285,16 @@ pub async fn local_subject_access_review_status(
     namespace: &str,
     lsar: &LocalSubjectAccessReview,
 ) -> Result<SubjectAccessReviewStatus> {
+    check_local_subject_access_review(namespace, lsar)?;
+    review_status(authorizer, &authorization_attributes_from(&lsar.spec)).await
+}
+
+/// `localsubjectaccessreview.REST.Create`'s checks ahead of
+/// `createValidation`.
+pub fn check_local_subject_access_review(
+    namespace: &str,
+    lsar: &LocalSubjectAccessReview,
+) -> Result<()> {
     let errs = kubernetes_rs_validation::authorization::validate_local_subject_access_review(
         lsar, namespace,
     );
@@ -295,7 +311,16 @@ pub async fn local_subject_access_review_status(
             "spec.resourceAttributes.namespace must match namespace: {namespace}"
         )));
     }
-    review_status(authorizer, &authorization_attributes_from(&lsar.spec)).await
+    Ok(())
+}
+
+/// `selfsubjectaccessreview.REST.Create`'s checks ahead of `createValidation`.
+pub fn check_self_subject_access_review(ssar: &SelfSubjectAccessReview) -> Result<()> {
+    let errs = kubernetes_rs_validation::authorization::validate_self_subject_access_review(ssar);
+    if !errs.is_empty() {
+        return Err(Error::new_invalid("authorization.k8s.io", "", "", errs));
+    }
+    Ok(())
 }
 
 /// `selfsubjectaccessreview.REST.Create` (rest.go:62-105): the user to check
@@ -305,10 +330,7 @@ pub async fn self_subject_access_review_status(
     user: &UserInfo,
     ssar: &SelfSubjectAccessReview,
 ) -> Result<SubjectAccessReviewStatus> {
-    let errs = kubernetes_rs_validation::authorization::validate_self_subject_access_review(ssar);
-    if !errs.is_empty() {
-        return Err(Error::new_invalid("authorization.k8s.io", "", "", errs));
-    }
+    check_self_subject_access_review(ssar)?;
     let attrs = if let Some(resource) = &ssar.spec.resource_attributes {
         resource_attributes_from(user.clone(), resource)
     } else {

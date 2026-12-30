@@ -327,7 +327,7 @@ pub struct SelfSubjectRulesReviewSpec {
     /// `no namespace on request`
     /// (`pkg/registry/authorization/selfsubjectrulesreview/rest.go:70-73`),
     /// the same shape as `TokenReviewSpec.token`.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub namespace: String,
 }
 

@@ -363,7 +363,7 @@ fn target_kind<T>() -> String {
 /// data is shown as text and truncated with a trailing " ...", anything else is
 /// hex-encoded so a binary body cannot smuggle control characters into an error
 /// message.
-fn summarize_data(data: &[u8], max_length: usize) -> String {
+pub fn summarize_data(data: &[u8], max_length: usize) -> String {
     if data.is_empty() {
         return "<empty>".to_string();
     }

@@ -532,10 +532,11 @@ pub async fn reconcile_mirror_pods<S: Storage>(
         }
     }
 
-    // Delete stale mirrors: mirror-annotated pods on this node whose name is
-    // no longer in the desired set.
-    let desired_names: std::collections::HashSet<&str> =
-        desired.iter().map(|p| p.metadata.name.as_str()).collect();
+    // Delete orphaned mirrors: mirror-annotated pods on this node whose full
+    // name no static pod has (`GetPodsAndMirrorPods`, pod_manager.go:221-231;
+    // `HandlePodCleanups`, kubelet_pods.go).
+    let desired_names: std::collections::HashSet<String> =
+        desired.iter().map(pod_full_name).collect();
     let all: Vec<Pod> = storage.list(&build_prefix("pods", None)).await?;
     for pod in all {
         let on_node = pod
@@ -544,7 +545,7 @@ pub async fn reconcile_mirror_pods<S: Storage>(
             .and_then(|s| s.node_name.as_deref())
             .map(|n| n == node_name)
             .unwrap_or(false);
-        if on_node && is_mirror_pod(&pod) && !desired_names.contains(pod.metadata.name.as_str()) {
+        if on_node && is_mirror_pod(&pod) && !desired_names.contains(&pod_full_name(&pod)) {
             let ns = pod.metadata.namespace.as_deref().unwrap_or("default");
             let _ = storage
                 .delete(&build_key("pods", Some(ns), &pod.metadata.name))
@@ -557,11 +558,11 @@ pub async fn reconcile_mirror_pods<S: Storage>(
 /// Merge storage-sourced pods with file-sourced static pods for one node.
 /// Mirror copies of static pods are dropped in favor of the file version
 /// (the file source is authoritative; upstream never runs mirror pods).
+/// Pods are told apart by full name, as the pod manager's indexes are
+/// (`updatePodsInternal`, pod_manager.go:174-196).
 pub fn merge_node_pods(storage_pods: &[Pod], static_pods: Vec<Pod>, node_name: &str) -> Vec<Pod> {
-    let static_names: std::collections::HashSet<String> = static_pods
-        .iter()
-        .map(|p| p.metadata.name.clone())
-        .collect();
+    let static_names: std::collections::HashSet<String> =
+        static_pods.iter().map(pod_full_name).collect();
     // Only this node's pods are cloned: the list holds every pod in the
     // cluster and is scanned each sync pass.
     let mut merged: Vec<Pod> = storage_pods
@@ -573,7 +574,7 @@ pub fn merge_node_pods(storage_pods: &[Pod], static_pods: Vec<Pod>, node_name: &
                 .map(|n| n == node_name)
                 .unwrap_or(false)
         })
-        .filter(|p| !(is_mirror_pod(p) || static_names.contains(&p.metadata.name)))
+        .filter(|p| !(is_mirror_pod(p) || static_names.contains(&pod_full_name(p))))
         .cloned()
         .collect();
     // The file-sourced pod carries no status of its own, so after a restart

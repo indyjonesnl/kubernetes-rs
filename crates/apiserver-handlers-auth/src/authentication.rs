@@ -1,16 +1,22 @@
-use crate::review_admission::ReviewCreate;
+use crate::review_admission::{check_group_version_kind, ReviewCreate};
 use axum::{
     body::Bytes,
     extract::{Path, Query, State},
     Extension, Json,
 };
+use kubernetes_rs_apiserver_defaults::validation::validate_strict_fields_of;
 use kubernetes_rs_apiserver_endpoints::endpoints::handlers::{
     admission::{Admission, OperationOptions},
     create::checked_create_options,
+    rest::decode_versioned,
 };
 use kubernetes_rs_apiserver_endpoints::state::ApiServerState;
+use kubernetes_rs_apiserver_registry::fieldmanager::{
+    manager_or_user_agent, schemas, FieldManager,
+};
 use kubernetes_rs_apiserver_registry::rest::RequestContext;
 use kubernetes_rs_common::admission::{GroupVersionKind, GroupVersionResource, Operation};
+use kubernetes_rs_common::dump::go_decodable_text;
 use kubernetes_rs_common::{
     authz::{Decision, RequestAttributes},
     resources::{
@@ -103,17 +109,34 @@ pub async fn create_token_request(
     Query(params): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<(axum::http::StatusCode, Json<TokenRequest>)> {
-    // Parse the body manually — the K8s client may send protobuf or JSON with extra
-    // fields that Axum's Json<T> extractor rejects with a 422, which is not a proper
-    // Kubernetes Status error.  Manual parsing gives us control over the error response.
-    let mut token_request: TokenRequest = serde_json::from_slice(&body).map_err(|e| {
-        warn!(
-            "Failed to decode TokenRequest body ({} bytes): {}",
-            body.len(),
-            e
-        );
-        kubernetes_rs_common::Error::InvalidResource(format!("failed to decode: {}", e))
-    })?;
+    // `createHandler` (endpoints/handlers/create.go): the options, then the
+    // decode, with `fieldValidation`'s strictness and `AcceptsGroupVersion`
+    // (only `authentication.k8s.io/v1`; `TokenREST` accepts no other).
+    let options = checked_create_options(&params)?;
+    // A protobuf body is already JSON here (`normalize_content_type_middleware`,
+    // `NegotiateInputSerializer`).
+    const API_VERSION: &str = "authentication.k8s.io/v1";
+    let text = go_decodable_text(&body);
+    // A body that is not JSON is left to the decode.
+    if let Ok(value) = serde_json::from_str(&text) {
+        check_group_version_kind(&value, "authentication.k8s.io", "TokenRequest", &body)?;
+    }
+    let (mut token_request, merged) =
+        decode_versioned::<TokenRequest>(API_VERSION, "TokenRequest", &text, |_| Ok(()))
+            .inspect_err(|e| {
+                warn!(
+                    "Failed to decode TokenRequest body ({} bytes): {}",
+                    body.len(),
+                    e
+                );
+            })?;
+    let merged = merged.as_deref().map_or(&body[..], str::as_bytes);
+    for warning in validate_strict_fields_of(&params, &body, merged, &token_request)? {
+        kubernetes_rs_middleware::warning::add_warning_to_current_request("", &warning);
+    }
+    // `gvkWithDefaults`: an omitted TypeMeta is the scope's.
+    token_request.api_version = API_VERSION.to_string();
+    token_request.kind = "TokenRequest".to_string();
     // SetDefaults_TokenRequestSpec (authentication/v1/defaults.go:28): scheme
     // defaulting runs inside the decoder (create.go:~150), i.e. before
     // `audit.LogRequestObject` (create.go:161), so the audited and echoed
@@ -153,7 +176,6 @@ pub async fn create_token_request(
     // `createHandler` (endpoints/handlers/create.go) runs mutating admission
     // ahead of `TokenREST.Create`, and hands it validating admission as
     // `createValidation`.
-    let options = checked_create_options(&params)?;
     let kind = GroupVersionKind {
         group: "authentication.k8s.io".to_string(),
         version: "v1".to_string(),
@@ -182,6 +204,15 @@ pub async fn create_token_request(
             options.field_validation.clone(),
         ),
     };
+    // create.go: the request's fields are recorded as the caller's before
+    // mutating admission, against an empty live object.
+    let token_request = FieldManager::new(API_VERSION, Some("token"), Default::default())
+        .with_schema(schemas::builtin(API_VERSION, "TokenRequest"))
+        .update_no_errors(
+            None,
+            token_request,
+            &manager_or_user_agent(options.field_manager.as_deref()),
+        );
     let mut token_request = admission
         .admit(Operation::Create, token_request, None)
         .await?;

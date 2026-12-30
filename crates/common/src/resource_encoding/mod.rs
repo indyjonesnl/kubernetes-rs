@@ -37,6 +37,28 @@ use std::collections::BTreeMap;
 /// `runtime.APIVersionInternal`.
 pub const API_VERSION_INTERNAL: &str = "__internal";
 
+/// The kinds `metav1.AddToGroupVersion` adds to every external group version
+/// (`apimachinery/pkg/apis/meta/v1/register.go:65-73`).
+const META_GROUP_VERSION_KINDS: &[&str] = &[
+    "WatchEvent",
+    "ListOptions",
+    "GetOptions",
+    "DeleteOptions",
+    "CreateOptions",
+    "UpdateOptions",
+    "PatchOptions",
+];
+
+/// Its `AddUnversionedTypes` (:75-81), which `Scheme.New` creates by kind alone
+/// (`unversionedKinds`, `apimachinery/pkg/runtime/scheme.go`).
+const UNVERSIONED_KINDS: &[&str] = &[
+    "Status",
+    "APIVersions",
+    "APIGroupList",
+    "APIGroup",
+    "APIResourceList",
+];
+
 /// `schema.GroupVersion`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Default)]
 pub struct GroupVersion {
@@ -211,6 +233,19 @@ impl Scheme {
             .get(group)
             .and_then(|g| g.versions.iter().find(|v| v.version == version))
             .is_some_and(|v| v.kinds.iter().any(|(k, _)| k == kind))
+    }
+
+    /// The Go type, as `reflect.Type.String` names it, of what
+    /// `Scheme.New(gvk)` returns; `None` for its not-registered error. Covers
+    /// the meta types too, which [`Self::recognizes`] does not.
+    pub fn new_type_name(&self, group: &str, version: &str, kind: &str) -> Option<String> {
+        if self.recognizes(group, version, kind) {
+            return Some(format!("{version}.{kind}"));
+        }
+        let meta = UNVERSIONED_KINDS.contains(&kind)
+            || (META_GROUP_VERSION_KINDS.contains(&kind)
+                && self.is_version_registered(group, version));
+        meta.then(|| format!("v1.{kind}"))
     }
 
     /// `PrioritizedVersionsAllGroups`.

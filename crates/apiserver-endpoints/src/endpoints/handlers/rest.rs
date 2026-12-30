@@ -237,6 +237,59 @@ pub fn is_dry_run(dry_run: Option<&[String]>) -> bool {
     dry_run.is_some_and(|d| !d.is_empty())
 }
 
+/// The JSON half of `decoder.Decode` (create.go:~140): `body` (already
+/// [`go_decodable_text`]) as a `T`, merging the occurrences of a duplicated
+/// key as Go decodes them. `check` judges the parsed document before the typed
+/// decode. The second value is the merged document, when a key was duplicated.
+pub fn decode_versioned<T: serde::de::DeserializeOwned>(
+    api_version: &str,
+    kind: &str,
+    text: &str,
+    check: impl FnOnce(&serde_json::Value) -> Result<()>,
+) -> Result<(T, Option<String>)> {
+    let body = text.as_bytes();
+    // A generic JSON parse keeps the last of a duplicated key, where a typed
+    // parse refuses the document. Upstream's strict decoder reports the
+    // duplicate as a strict error, which Warn only warns about, so parse
+    // generically first and let `validate_strict_fields` judge duplicates
+    // from the raw bytes.
+    let value: serde_json::Value = match serde_json::from_slice(body) {
+        Ok(v) => v,
+        Err(e) => {
+            return Err(decode_request_body::<T>(body)
+                .err()
+                .unwrap_or_else(|| Error::BadRequest(e.to_string())))
+        }
+    };
+
+    check(&value)?;
+
+    // With a duplicated key the last-wins `value` neither holds every member
+    // upstream decodes, merges repeated ones, nor keeps their order.
+    let duplicated = !find_all_duplicate_json_keys(text).is_empty();
+    let value = if duplicated {
+        merged_document(api_version, kind, body)?
+    } else {
+        value
+    };
+    let typed = serde_json::from_value::<T>(value.clone());
+    if duplicated {
+        decode_in_document_order::<T>(api_version, kind, body, &value, typed.is_err())?;
+    }
+    let obj = match typed {
+        Ok(obj) => obj,
+        // The typed decode of the original bytes fails the same way, and its
+        // error quotes the body as the client sent it.
+        Err(e) => {
+            return Err(decode_request_body::<T>(body)
+                .err()
+                .filter(|raw| !duplicated || !raw.to_string().contains("duplicate field"))
+                .unwrap_or_else(|| Error::BadRequest(e.to_string())));
+        }
+    };
+    Ok((obj, duplicated.then(|| value.to_string())))
+}
+
 /// Decode a create/update body the way `createHandler` and `UpdateResource`
 /// do (create.go:116-148, update.go:104-136): into the typed object, with
 /// unknown and duplicate fields rejected, warned about or ignored per
@@ -255,67 +308,30 @@ pub(super) fn decode<T: Object>(
     // both, so decode the replaced text.
     let text = go_decodable_text(body);
     let body = text.as_bytes();
-    // A generic JSON parse keeps the last of a duplicated key, where a typed
-    // parse refuses the document. Upstream's strict decoder reports the
-    // duplicate as a strict error, which Warn only warns about, so parse
-    // generically first and let `validate_strict_fields` judge duplicates
-    // from the raw bytes.
-    let value: serde_json::Value = match serde_json::from_slice(body) {
-        Ok(v) => v,
-        Err(e) => {
-            return Err(decode_request_body::<T>(body)
-                .err()
-                .unwrap_or_else(|| Error::BadRequest(e.to_string())))
-        }
-    };
-
-    if let Some(api_version) = value
-        .get("apiVersion")
-        .and_then(|v| v.as_str())
-        .filter(|v| !v.is_empty())
-    {
-        let expected = scope.api_version();
-        if api_version != expected {
-            return Err(Error::BadRequest(format!(
-                "the API version in the data ({api_version}) does not match the expected API version ({expected})"
-            )));
-        }
-    }
-
-    // With a duplicated key the last-wins `value` neither holds every member
-    // upstream decodes, merges repeated ones, nor keeps their order.
-    let duplicated = !find_all_duplicate_json_keys(&text).is_empty();
-    let value = if duplicated {
-        merged_document(&scope.api_version(), &scope.kind.kind, body)?
-    } else {
-        value
-    };
-    let typed = serde_json::from_value::<T>(value.clone());
-    if duplicated {
-        decode_in_document_order::<T>(
-            &scope.api_version(),
-            &scope.kind.kind,
-            body,
-            &value,
-            typed.is_err(),
-        )?;
-    }
-    let mut obj = match typed {
-        Ok(obj) => obj,
-        // The typed decode of the original bytes fails the same way, and its
-        // error quotes the body as the client sent it.
-        Err(e) => {
-            return Err(decode_request_body::<T>(body)
-                .err()
-                .filter(|raw| !duplicated || !raw.to_string().contains("duplicate field"))
-                .unwrap_or_else(|| Error::BadRequest(e.to_string())));
-        }
-    };
+    let (mut obj, merged) = decode_versioned::<T>(
+        &scope.api_version(),
+        &scope.kind.kind,
+        &text,
+        |value| {
+            if let Some(api_version) = value
+                .get("apiVersion")
+                .and_then(|v| v.as_str())
+                .filter(|v| !v.is_empty())
+            {
+                let expected = scope.api_version();
+                if api_version != expected {
+                    return Err(Error::BadRequest(format!(
+                        "the API version in the data ({api_version}) does not match the expected API version ({expected})"
+                    )));
+                }
+            }
+            Ok(())
+        },
+    )?;
 
     // Strictness judges the body against the served version's fields, so it
     // runs before conversion drops any of them.
     // Unknown fields are those of the merged document: every occurrence's.
-    let merged = duplicated.then(|| value.to_string());
     let mut warnings = kubernetes_rs_apiserver_defaults::validation::validate_strict_fields_of(
         params,
         body,

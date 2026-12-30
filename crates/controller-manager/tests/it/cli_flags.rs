@@ -1120,3 +1120,23 @@ fn cluster_name_defaults_to_upstream() {
     let args = Args::try_parse_from(["controller-manager"]).unwrap();
     assert_eq!(args.cluster_name, "kubernetes");
 }
+
+mod generic_timing_flag_tests {
+    use super::*;
+
+    /// `--min-resync-period` and `--controller-start-interval`
+    /// (`staging/src/k8s.io/controller-manager/options/generic.go:60,64`) are
+    /// accepted and reported on `/configz`.
+    #[test]
+    fn min_resync_period_and_controller_start_interval_reach_configz() {
+        let args = Args::try_parse_from([
+            "controller-manager",
+            "--min-resync-period=1h30m",
+            "--controller-start-interval=2s",
+        ])
+        .unwrap();
+        let config = kubernetes_rs_controller_manager::component_config::component_config(&args);
+        assert_eq!(config["Generic"]["MinResyncPeriod"], "1h30m0s");
+        assert_eq!(config["Generic"]["ControllerStartInterval"], "2s");
+    }
+}

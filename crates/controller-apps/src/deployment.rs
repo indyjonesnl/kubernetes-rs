@@ -251,8 +251,9 @@ impl<S: Storage + 'static> DeploymentController<S> {
             // Informer resync only (`ResyncPeriod`,
             // cmd/kube-controller-manager/app/controllermanager.go): the
             // handlers below and the progress check wake a Deployment.
-            let mut resync = tokio::time::interval(kubernetes_rs_controller_core::resync_period());
-            resync.tick().await; // consume first immediate tick
+            let mut resync = kubernetes_rs_controller_core::ResyncTicker::new(
+                kubernetes_rs_controller_core::resync_period(),
+            );
 
             let mut watch_broken = false;
             while !watch_broken {

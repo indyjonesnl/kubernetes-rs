@@ -10,6 +10,7 @@ description = "Ephemeral-volume and SELinux-warning controllers"
 anyhow.workspace = true
 async-trait = { workspace = true }
 futures.workspace = true
+kubernetes-rs-controller-core = { path = "../controller-core" }
 kubernetes-rs-common = { path = "../common", features = ["axum-support", "clap-support"] }
 kubernetes-rs-storage = { path = "../storage", features = ["api-client"] }
 prometheus.workspace = true

@@ -158,8 +158,7 @@ impl<S: Storage + 'static> PodDisruptionBudgetController<S> {
             // Informer resync only (`ResyncPeriod`,
             // cmd/kube-controller-manager/app/controllermanager.go). Every
             // budget a resynced pod could enqueue is in this list.
-            let mut resync = tokio::time::interval(resync_period());
-            resync.tick().await;
+            let mut resync = kubernetes_rs_controller_core::ResyncTicker::new(resync_period());
 
             let mut watch_broken = false;
             while !watch_broken {
@@ -1300,8 +1299,7 @@ impl<S: Storage + 'static> StalePodDisruptionController<S> {
                 continue;
             }
             // Informer resync only, as for the budgets.
-            let mut resync = tokio::time::interval(resync_period());
-            resync.tick().await;
+            let mut resync = kubernetes_rs_controller_core::ResyncTicker::new(resync_period());
             loop {
                 tokio::select! {
                     event = pod_watch.next() => match event {

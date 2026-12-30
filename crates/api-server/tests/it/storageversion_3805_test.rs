@@ -51,11 +51,34 @@ async fn apply(api: &TestApiServer, uri: &str, manager: &str, b: &Value) -> (Sta
     .await
 }
 
-/// Alpha group-version, off by default: the storage is not installed -> 404.
+/// Installs `--runtime-config` for one test; the setting is process-wide.
+struct RuntimeConfig;
+
+impl RuntimeConfig {
+    fn new(flags: &[&str]) -> Self {
+        let flags: Vec<String> = flags.iter().map(|f| f.to_string()).collect();
+        apply_runtime_config(&flags).unwrap();
+        Self
+    }
+
+    fn enabled() -> Self {
+        Self::new(&["internal.apiserver.k8s.io/v1alpha1=true"])
+    }
+}
+
+impl Drop for RuntimeConfig {
+    fn drop(&mut self) {
+        kubernetes_rs_discovery::set_runtime_config(None);
+    }
+}
+
+/// Alpha group-version, off by default: the storage is not installed -> 404,
+/// whatever the `StorageVersionAPI` gate says.
 #[tokio::test]
 #[serial_test::serial]
-async fn not_served_while_the_gate_is_off() {
-    let _g = with_feature(Feature::StorageVersionAPI, false);
+async fn not_served_by_default() {
+    let _g = with_feature(Feature::StorageVersionAPI, true);
+    let _c = RuntimeConfig::new(&[]);
     let api = TestApiServer::new();
     let (code, _) = api.post(SV, &sv("core.pods")).await;
     assert_eq!(code, StatusCode::NOT_FOUND);
@@ -67,7 +90,7 @@ async fn not_served_while_the_gate_is_off() {
 #[tokio::test]
 #[serial_test::serial]
 async fn create_clears_status() {
-    let _g = with_feature(Feature::StorageVersionAPI, true);
+    let _c = RuntimeConfig::enabled();
     let api = TestApiServer::new();
     let (code, out) = api.post(SV, &with_status(sv("core.pods"))).await;
     assert_eq!(code, StatusCode::CREATED, "{out}");
@@ -79,7 +102,7 @@ async fn create_clears_status() {
 #[tokio::test]
 #[serial_test::serial]
 async fn create_validates_name() {
-    let _g = with_feature(Feature::StorageVersionAPI, true);
+    let _c = RuntimeConfig::enabled();
     let api = TestApiServer::new();
     let (code, out) = api.post(SV, &sv("pods")).await;
     assert_eq!(code, StatusCode::UNPROCESSABLE_ENTITY, "{out}");
@@ -93,7 +116,7 @@ async fn create_validates_name() {
 #[tokio::test]
 #[serial_test::serial]
 async fn update_keeps_status() {
-    let _g = with_feature(Feature::StorageVersionAPI, true);
+    let _c = RuntimeConfig::enabled();
     let api = TestApiServer::new();
     let (code, out) = api.post(SV, &sv("core.pods")).await;
     assert_eq!(code, StatusCode::CREATED, "{out}");
@@ -111,7 +134,7 @@ async fn update_keeps_status() {
 #[tokio::test]
 #[serial_test::serial]
 async fn status_update_keeps_meta_and_validates() {
-    let _g = with_feature(Feature::StorageVersionAPI, true);
+    let _c = RuntimeConfig::enabled();
     let api = TestApiServer::new();
     let (code, out) = api.post(SV, &sv("core.pods")).await;
     assert_eq!(code, StatusCode::CREATED, "{out}");
@@ -139,7 +162,7 @@ async fn status_update_keeps_meta_and_validates() {
 #[tokio::test]
 #[serial_test::serial]
 async fn main_apply_does_not_own_status() {
-    let _g = with_feature(Feature::StorageVersionAPI, true);
+    let _c = RuntimeConfig::enabled();
     let api = TestApiServer::new();
     let (code, out) = apply(
         &api,
@@ -157,7 +180,7 @@ async fn main_apply_does_not_own_status() {
 #[tokio::test]
 #[serial_test::serial]
 async fn status_apply_does_not_own_spec_or_metadata() {
-    let _g = with_feature(Feature::StorageVersionAPI, true);
+    let _c = RuntimeConfig::enabled();
     let api = TestApiServer::new();
     let (code, out) = api.post(SV, &sv("core.nodes")).await;
     assert_eq!(code, StatusCode::CREATED, "{out}");
@@ -199,11 +222,12 @@ fn aggregated_group(list: &Value) -> Option<&Value> {
 }
 
 /// A group whose storage map is empty is not installed
-/// (rest/storage_apiserver.go), so it is in no discovery document.
+/// (pkg/controlplane/apiserver/apis.go `InstallAPIs`), so it is in no
+/// discovery document.
 #[tokio::test]
 #[serial_test::serial]
-async fn not_discoverable_while_the_gate_is_off() {
-    let _g = with_feature(Feature::StorageVersionAPI, false);
+async fn not_discoverable_by_default() {
+    let _c = RuntimeConfig::new(&[]);
     let api = TestApiServer::new();
     let (_, groups) = api.get("/apis").await;
     assert!(named(&groups["groups"], "internal.apiserver.k8s.io").is_none());
@@ -216,8 +240,8 @@ async fn not_discoverable_while_the_gate_is_off() {
 
 #[tokio::test]
 #[serial_test::serial]
-async fn discoverable_while_the_gate_is_on() {
-    let _g = with_feature(Feature::StorageVersionAPI, true);
+async fn discoverable_while_enabled() {
+    let _c = RuntimeConfig::enabled();
     let api = TestApiServer::new();
     let version = json!({"groupVersion": "internal.apiserver.k8s.io/v1alpha1",
                          "version": "v1alpha1"});
@@ -260,12 +284,12 @@ async fn discoverable_while_the_gate_is_on() {
 }
 
 /// With `DefaultAPIResourceConfigSource` installed, as at server start, the
-/// gate alone is not enough: the alpha version also needs `--runtime-config`.
+/// alpha version is served exactly when `--runtime-config` enables it.
 /// No discovery document may advertise a version whose paths are 404.
 #[tokio::test]
 #[serial_test::serial]
 async fn discovery_follows_runtime_config() {
-    let _g = with_feature(Feature::StorageVersionAPI, true);
+    let _g = with_feature(Feature::StorageVersionAPI, false);
     let api = TestApiServer::new();
     for (flags, served) in [
         (vec![], false),
@@ -313,6 +337,64 @@ async fn discovery_follows_runtime_config() {
             aggregated_group(&aggregated).is_some(),
             served,
             "aggregated discovery with {flags:?}"
+        );
+    }
+    // The runtime config is process-wide.
+    kubernetes_rs_discovery::set_runtime_config(None);
+}
+
+/// Upstream builds OpenAPI from the installed web services, so
+/// `internal.apiserver.k8s.io/v1alpha1` is in both documents exactly while it
+/// is served (`api/openapi-spec/v3/apis__internal.apiserver.k8s.io__v1alpha1_openapi.json`).
+#[tokio::test]
+#[serial_test::serial]
+async fn openapi_publishes_the_version_while_it_is_served() {
+    const GV: &str = "apis/internal.apiserver.k8s.io/v1alpha1";
+    const GROUP_DOC: &str = "apis/internal.apiserver.k8s.io";
+    const PATH: &str = "/apis/internal.apiserver.k8s.io/v1alpha1/storageversions";
+    const DEFINITION: &str = "io.k8s.api.apiserverinternal.v1alpha1.StorageVersion";
+    for (gate, flags, served) in [
+        (false, vec![], false),
+        (true, vec![], false),
+        (false, vec!["internal.apiserver.k8s.io/v1alpha1=true"], true),
+        (true, vec!["internal.apiserver.k8s.io/v1alpha1=true"], true),
+        (
+            true,
+            vec![
+                "internal.apiserver.k8s.io/v1alpha1=true",
+                "internal.apiserver.k8s.io/v1alpha1/storageversions=false",
+            ],
+            false,
+        ),
+    ] {
+        let _g = with_feature(Feature::StorageVersionAPI, gate);
+        let api = TestApiServer::new();
+        let flags: Vec<String> = flags.into_iter().map(String::from).collect();
+        apply_runtime_config(&flags).unwrap();
+        let case = format!("gate {gate}, {flags:?}");
+
+        let (_, root) = api.get("/openapi/v3").await;
+        for key in [GV, GROUP_DOC] {
+            assert_eq!(root["paths"].get(key).is_some(), served, "{key}: {case}");
+        }
+        let (code, doc) = api.get(&format!("/openapi/v3/{GV}")).await;
+        assert_eq!(code == StatusCode::OK, served, "{case}: {code}");
+        if served {
+            assert!(doc["paths"].get(PATH).is_some(), "{case}");
+            let schema = &doc["components"]["schemas"][DEFINITION];
+            assert_eq!(
+                schema["x-kubernetes-group-version-kind"][0]["kind"],
+                "StorageVersion"
+            );
+        }
+
+        let (code, v2) = api.get("/openapi/v2").await;
+        assert_eq!(code, StatusCode::OK);
+        assert_eq!(v2["paths"].get(PATH).is_some(), served, "v2 paths: {case}");
+        assert_eq!(
+            v2["definitions"].get(DEFINITION).is_some(),
+            served,
+            "v2 definitions: {case}"
         );
     }
     // The runtime config is process-wide.

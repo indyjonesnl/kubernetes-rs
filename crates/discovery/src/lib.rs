@@ -845,17 +845,18 @@ fn resource_v1alpha3_served() -> bool {
     )
 }
 
-/// The gate half of serving `internal.apiserver.k8s.io/v1alpha1`: its only
-/// resource, `storageversions` (+ `/status`), is installed under the
-/// `StorageVersionAPI` gate. Upstream also needs the alpha version enabled
-/// through `--runtime-config` (`v1alpha1Storage`, `ResourceEnabled`,
-/// pkg/registry/apiserverinternal/rest/storage.go), which
-/// [`served_versions`] applies; it cannot be checked here, as
-/// [`config_serves_version`] reads the resource list this guards.
-fn internal_apiserver_v1alpha1_gate() -> bool {
-    kubernetes_rs_common::feature_gates::enabled(
-        kubernetes_rs_common::feature_gates::Feature::StorageVersionAPI,
-    )
+/// Whether `internal.apiserver.k8s.io/v1alpha1` is served. Its storage is
+/// installed by `apiResourceConfigSource.ResourceEnabled(storageversions)`
+/// alone (pkg/registry/apiserverinternal/rest/storage.go `v1alpha1Storage`);
+/// the `StorageVersionAPI` gate does not take part (it guards the storage
+/// version manager, genericapiserver.go `installAPIResources`). The default
+/// resource config disables this alpha version
+/// (pkg/controlplane/instance.go `alphaAPIGroupVersionsDisabledByDefault`),
+/// so it stays off while none is installed.
+pub fn internal_apiserver_v1alpha1_served() -> bool {
+    runtime_config().is_some_and(|c| {
+        !c.resource_disabled("internal.apiserver.k8s.io", "v1alpha1", "storageversions")
+    })
 }
 
 /// Whether `storagemigration.k8s.io/v1beta1` is served: its only resource,
@@ -1462,7 +1463,7 @@ fn raw_api_group_names() -> Vec<(&'static str, &'static str)> {
     if storagemigration_v1beta1_served() {
         groups.push(("storagemigration.k8s.io", "v1beta1"));
     }
-    if internal_apiserver_v1alpha1_gate() {
+    if internal_apiserver_v1alpha1_served() {
         groups.push(("internal.apiserver.k8s.io", "v1alpha1"));
     }
     groups
@@ -2437,19 +2438,14 @@ fn get_aggregated_resources_for_group_unfiltered(
             )]
         }
         // pkg/registry/apiserverinternal/rest/storage.go `v1alpha1Storage`.
-        "internal.apiserver.k8s.io" => {
-            if !internal_apiserver_v1alpha1_gate() {
-                return Vec::new();
-            }
-            vec![res(
-                "storageversions",
-                "storageversion",
-                "StorageVersion",
-                false,
-                all_verbs,
-                vec![sub("status", "StorageVersion", status_verbs)],
-            )]
-        }
+        "internal.apiserver.k8s.io" => vec![res(
+            "storageversions",
+            "storageversion",
+            "StorageVersion",
+            false,
+            all_verbs,
+            vec![sub("status", "StorageVersion", status_verbs)],
+        )],
         "events.k8s.io" => vec![res_with_short(
             "events",
             "event",
@@ -3096,12 +3092,10 @@ pub async fn get_storagemigration_v1beta1_resources() -> Response {
 }
 
 /// GET /apis/internal.apiserver.k8s.io/v1alpha1
-/// Returns `storageversions` and `storageversions/status` (404 while the
-/// `StorageVersionAPI` gate is off). While `--runtime-config` disables the
-/// version, the api-server's `runtime_config_gate` answers 404 before this
-/// handler, as for every other version's resource list.
+/// Returns `storageversions` and `storageversions/status`; 404 unless
+/// [`internal_apiserver_v1alpha1_served`].
 pub async fn get_internal_apiserver_v1alpha1_resources() -> Response {
-    if !internal_apiserver_v1alpha1_gate() {
+    if !internal_apiserver_v1alpha1_served() {
         return (
             StatusCode::NOT_FOUND,
             Json(serde_json::json!({

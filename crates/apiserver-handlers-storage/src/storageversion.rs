@@ -10,9 +10,8 @@
 //! `v1alpha1Storage`), a group-version that is in
 //! `alphaAPIGroupVersionsDisabledByDefault`
 //! (`pkg/controlplane/instance.go:487-497`), so it needs `--runtime-config`
-//! (the api-server's runtime-config gate). kubernetes-rs also requires the
-//! `StorageVersionAPI` gate (alpha, off in v1.35,
-//! `pkg/features/kube_features.go:2084`); with either off every verb is a 404.
+//! (the api-server's runtime-config gate); without it every verb is a 404.
+//! The `StorageVersionAPI` gate does not affect serving.
 
 use crate::registry::apiserverinternal::storageversion;
 use axum::{
@@ -27,7 +26,6 @@ use kubernetes_rs_apiserver_endpoints::state::ApiServerState;
 use kubernetes_rs_common::{
     admission::{GroupVersionKind, GroupVersionResource},
     authz::{Decision, RequestAttributes},
-    feature_gates::{enabled, Feature},
     resources::storageversion::StorageVersion,
     Error, List, Result,
 };
@@ -36,10 +34,10 @@ use kubernetes_rs_storage::build_prefix;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-/// The 404 of a resource whose storage was not installed because the
-/// `StorageVersionAPI` gate is off.
+/// The 404 of a resource whose storage was not installed because
+/// `--runtime-config` does not enable it.
 pub fn gate() -> Result<()> {
-    if enabled(Feature::StorageVersionAPI) {
+    if kubernetes_rs_discovery::internal_apiserver_v1alpha1_served() {
         Ok(())
     } else {
         Err(Error::NotFound(

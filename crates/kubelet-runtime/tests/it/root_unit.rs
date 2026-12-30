@@ -30,6 +30,7 @@ mod memory_throttling_factor;
 mod node_ip;
 mod restart_rules;
 mod runtime_state;
+mod sandbox_attempt;
 mod sandbox_changed;
 mod server_metrics_endpoints;
 mod userns;

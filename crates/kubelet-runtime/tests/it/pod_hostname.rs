@@ -295,7 +295,7 @@ async fn pod_ips_are_those_of_the_newest_ready_sandbox() {
     p.metadata.uid = "uid-1".into();
     let labels = [("io.kubernetes.pod.uid", "uid-1")];
     // Listed oldest first, as a runtime may.
-    fake.add_sandbox_created_at("old", &labels, SandboxReady, 1, &["10.0.0.1"]);
+    fake.add_sandbox_created_at("old", &labels, SandboxNotready, 1, &["10.0.0.1"]);
     fake.add_sandbox_created_at("new", &labels, SandboxReady, 2, &["10.0.0.2"]);
 
     assert_eq!(runtime.get_pod_ips(&p).await.unwrap(), ["10.0.0.2"]);

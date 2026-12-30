@@ -953,6 +953,8 @@ pub struct Kubelet {
     /// `lastStatusReportTime` + `delayAfterNodeStatusChange`
     /// (pkg/kubelet/kubelet.go:1374, :1370).
     pub status_report_state: Mutex<StatusReportState>,
+    /// `nodeStartupLatencyTracker`.
+    node_startup_latency_tracker: crate::node_startup_latency_tracker::NodeStartupLatencyTracker,
     /// Current file-sourced static pods, keyed by (suffixed) pod name.
     /// Workers consult this before storage so static pods survive
     /// mirror-pod deletion.
@@ -1685,6 +1687,7 @@ impl Kubelet {
             node_status_max_images: 50,
             local_storage_capacity_isolation: true,
             status_report_state: Mutex::new(StatusReportState::default()),
+            node_startup_latency_tracker: Default::default(),
             static_pods,
             pod_statuses: Arc::default(),
             sysctl_allowlist: crate::sysctl::Allowlist::new(&allowed_unsafe_sysctls),
@@ -3797,6 +3800,9 @@ impl Kubelet {
         if !self.register_node {
             return Ok(());
         }
+        // `registerWithAPIServer` (kubelet_node_status.go:57).
+        self.node_startup_latency_tracker
+            .record_attempt_register_node();
         info!("Registering node: {}", self.node_name);
 
         let node = self.initial_node();
@@ -3814,7 +3820,12 @@ impl Kubelet {
         // create/PUT strips `.status` through the api-server (storage mode is
         // unaffected — its update_status grafts the same status).
         match self.storage.create(&key, &node).await {
-            Ok(_) => info!("Node registered successfully"),
+            Ok(_) => {
+                // Only a node object this kubelet created (`:92`).
+                self.node_startup_latency_tracker
+                    .record_registered_new_node();
+                info!("Node registered successfully")
+            }
             Err(kubernetes_rs_common::Error::AlreadyExists(_)) => {
                 // Kubelet restart: the Node object already exists. Re-GET it to
                 // carry its current resourceVersion + UID, then graft our
@@ -4219,10 +4230,19 @@ impl Kubelet {
                 kind: "Node".to_string(),
                 api_version: "v1".to_string(),
             };
-            let _: Node = self
+            let updated: Node = self
                 .heartbeat_storage
                 .patch_status_strategic_merge(&key, &patch, &node)
                 .await?;
+            // `patchNodeStatus` (kubelet_node_status.go:601-605).
+            let ready = updated
+                .status
+                .iter()
+                .flat_map(|s| s.conditions.iter().flatten())
+                .any(|c| c.condition_type == "Ready" && c.status == "True");
+            if ready {
+                self.node_startup_latency_tracker.record_node_ready();
+            }
             self.status_report_state.lock().unwrap().last_report = Some(std::time::Instant::now());
         }
         // `markVolumesFromNode` (kubelet_node_status.go), patched or not: a

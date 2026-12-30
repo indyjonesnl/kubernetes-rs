@@ -5,9 +5,6 @@
 //! Upstream repeats this per resource (Deployment, ReplicaSet, StatefulSet,
 //! ReplicationController) with only `scaleFrom<Resource>` and the replicas
 //! field differing; here the resource supplies those two as a [`Scalable`].
-//!
-//! Not ported: `managedfields.NewScaleHandler`, which maps the parent's
-//! `spec.replicas` managedFields entries to and from the Scale (#1996).
 
 use async_trait::async_trait;
 use kubernetes_rs_common::deletion::Preconditions;
@@ -16,6 +13,7 @@ use kubernetes_rs_common::{Error, Result};
 use kubernetes_rs_storage::StorageBackend;
 use kubernetes_rs_validation::hpa::validate_scale;
 
+use crate::fieldmanager::scale_handler::{replicas_path, ResourcePathMappings, ScaleHandler};
 use crate::generic::{Store, UpdateOptions};
 use crate::rest::{
     conflict, not_found, GroupResource, Object, RequestContext, RestStorage, UpdatedObjectInfo,
@@ -30,7 +28,13 @@ pub struct Scalable<P> {
     /// Moves `Scale.spec.replicas` onto the object (`deployment.Spec.Replicas
     /// = scale.Spec.Replicas`).
     pub set_replicas: fn(&mut P, i32),
+    /// The group/versions of `replicasPathIn<Resource>` (storage.go), each
+    /// mapping to `spec.replicas`; the last is the one served.
+    pub api_versions: &'static [&'static str],
 }
+
+/// `replicasPathInDeployment`, `-ReplicaSet` and `-StatefulSet`.
+pub const APPS_SCALE_VERSIONS: &[&str] = &["apps/v1beta1", "apps/v1beta2", "apps/v1"];
 
 /// `ScaleREST`: `store` is the resource's main store, so a scale runs the
 /// main update strategy — it is a spec change.
@@ -80,7 +84,20 @@ impl<P: Object> UpdatedObjectInfo<P> for ScaleUpdatedObjectInfo<'_, P> {
             return Err(not_found(&self.rest.scale_resource, self.name));
         };
         let mut obj = old.clone();
-        let old_scale = self.rest.to_scale(&obj)?;
+        let versions = self.rest.scalable.api_versions;
+        let mappings: ResourcePathMappings = versions
+            .iter()
+            .map(|v| (v.to_string(), Some(replicas_path(["spec", "replicas"]))))
+            .collect();
+        let parent_entries = obj.metadata().managed_fields.clone().unwrap_or_default();
+        let managed_fields = ScaleHandler::new(
+            &parent_entries,
+            versions.last().copied().unwrap_or_default(),
+            &mappings,
+        );
+        let mut old_scale = self.rest.to_scale(&obj)?;
+        old_scale.metadata.managed_fields =
+            managed_fields.to_subresource().map_err(Error::Internal)?;
         let scale = self.request.updated_object(ctx, Some(&old_scale)).await?;
 
         let errs = validate_scale(&scale);
@@ -111,6 +128,9 @@ impl<P: Object> UpdatedObjectInfo<P> for ScaleUpdatedObjectInfo<'_, P> {
 
         (self.rest.scalable.set_replicas)(&mut obj, scale.spec.replicas);
         obj.metadata_mut().resource_version = scale.metadata.resource_version.clone();
+        obj.metadata_mut().managed_fields = managed_fields
+            .to_parent(scale.metadata.managed_fields.as_deref().unwrap_or_default())
+            .map_err(Error::Internal)?;
         Ok(obj)
     }
 }

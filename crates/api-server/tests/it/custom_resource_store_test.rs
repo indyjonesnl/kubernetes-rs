@@ -867,3 +867,47 @@ async fn warn_mode_is_silent_for_a_preserving_custom_resource() {
     assert_eq!(status, StatusCode::CREATED);
     assert_eq!(headers.get_all("warning").iter().count(), 0, "{headers:?}");
 }
+
+async fn server_side_apply(api: &TestApiServer, uri: &str, body: &Value) -> (StatusCode, Value) {
+    api.send(
+        "PATCH",
+        uri,
+        Some("application/apply-patch+yaml"),
+        Some(body),
+    )
+    .await
+}
+
+/// `scaleUpdatedObjectInfo` (etcd.go:311-375) moves ownership of
+/// `specReplicasPath` through `managedfields.NewScaleHandler`, so the applier's
+/// next apply conflicts instead of undoing the scale.
+#[tokio::test]
+async fn a_scale_write_takes_ownership_of_the_spec_replicas_path() {
+    let api = TestApiServer::new();
+    install(&api, &scalable_crd("widgets")).await;
+    let uri = format!("{}/owned", ns_path("widgets"));
+    let apply_uri = format!("{uri}?fieldManager=applier");
+    let body = scaled_widget("owned");
+    let (status, out) = server_side_apply(&api, &apply_uri, &body).await;
+    assert_eq!(status, StatusCode::CREATED, "{out}");
+
+    let (status, out) = api
+        .patch(
+            &format!("{uri}/scale?fieldManager=scaler"),
+            &json!({"spec": {"replicas": 5}}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{out}");
+
+    let (_, obj) = api.get(&uri).await;
+    let entries = obj["metadata"]["managedFields"].as_array().unwrap();
+    let scaler = entries
+        .iter()
+        .find(|e| e["manager"] == "scaler")
+        .unwrap_or_else(|| panic!("no scaler: {entries:?}"));
+    assert_eq!(scaler["subresource"], "scale", "{obj}");
+    assert_eq!(scaler["apiVersion"], format!("{GROUP}/v1"), "{obj}");
+
+    let (status, out) = server_side_apply(&api, &apply_uri, &body).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{out}");
+}

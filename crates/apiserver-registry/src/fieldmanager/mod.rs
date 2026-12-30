@@ -38,6 +38,7 @@
 //! version has no per-manager `versionConverter` (the identity); a custom
 //! resource with several versions gets one (#2736).
 
+pub mod scale_handler;
 pub mod schemas;
 
 pub use kubernetes_rs_common::fieldmanager::{

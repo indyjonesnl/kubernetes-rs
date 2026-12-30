@@ -48,6 +48,9 @@
 //! of the root `metadata` (:1415-1421), the webhook converter (#3305), the
 //! objectmeta coercion (#3304) and PATCH warnings (#3306).
 
+use kubernetes_rs_apiserver_registry::fieldmanager::scale_handler::{
+    replicas_path, ResourcePathMappings, ScaleHandler,
+};
 use kubernetes_rs_common::nested_field::{
     nested_i64, nested_string, set_nested_field, split_replicas_path,
 };
@@ -1411,6 +1414,11 @@ pub struct CustomResourceScaleRest {
     scale: CustomResourceSubresourceScale,
     /// `<plural>/scale`, as `scaleUpdatedObjectInfo`'s errors name it.
     scale_resource: GroupResource,
+    /// `replicasPathInCustomResource` (customresource_handler.go:706-725): the
+    /// replicas path of every version of the CRD, `None` without `/scale`.
+    replicas_paths: ResourcePathMappings,
+    /// `parentGV`: the served group/version.
+    api_version: String,
 }
 
 /// `NewStorage`'s `if scale := strategy.scale; scale != nil` (etcd.go:82-100):
@@ -1431,10 +1439,29 @@ pub fn new_scale_rest(
         .clone()?;
     let scale_resource =
         GroupResource::new(&crd.spec.group, &format!("{}/scale", crd.spec.names.plural));
+    let api_version = format!("{}/{version}", crd.spec.group);
+    let replicas_paths = crd
+        .spec
+        .versions
+        .iter()
+        .map(|v| {
+            let path = v
+                .subresources
+                .as_ref()
+                .and_then(|s| s.scale.as_ref())
+                .map(|s| {
+                    let fields = s.spec_replicas_path.trim_start_matches('.');
+                    replicas_path(fields.split('.'))
+                });
+            (format!("{}/{}", crd.spec.group, v.name), path)
+        })
+        .collect();
     Some(CustomResourceScaleRest {
         rest: CustomResourceRest::new(storage, crd, version, false, StrictMode::Off),
         scale,
         scale_resource,
+        replicas_paths,
+        api_version,
     })
 }
 
@@ -1444,9 +1471,7 @@ impl CustomResourceScaleRest {
     }
 }
 
-/// `scaleUpdatedObjectInfo` (etcd.go:311-375). Not ported: the
-/// `managedfields.NewScaleHandler` mapping of the parent's managedFields to
-/// and from the Scale (#1996, as for the in-tree scalables).
+/// `scaleUpdatedObjectInfo` (etcd.go:311-375).
 struct CrScaleUpdatedObjectInfo<'a> {
     name: &'a str,
     request: &'a dyn UpdatedObjectInfo<Scale>,
@@ -1471,11 +1496,19 @@ impl UpdatedObjectInfo<CustomResource> for CrScaleUpdatedObjectInfo<'_> {
             ));
         };
         let spec_path = &self.rest.scale.spec_replicas_path;
+        let parent_entries = old.metadata.managed_fields.clone().unwrap_or_default();
+        let managed_fields = ScaleHandler::new(
+            &parent_entries,
+            &self.rest.api_version,
+            &self.rest.replicas_paths,
+        );
         let (mut old_scale, found) = self.rest.scale_from(old)?;
         if !found {
             // "signal that this was not set before"
             old_scale.spec.replicas = INVALID_SPEC_REPLICAS;
         }
+        old_scale.metadata.managed_fields =
+            managed_fields.to_subresource().map_err(Error::Internal)?;
         let scale = self.request.updated_object(ctx, Some(&old_scale)).await?;
         if scale.spec.replicas == INVALID_SPEC_REPLICAS {
             return Err(Error::BadRequest(format!(
@@ -1502,6 +1535,9 @@ impl UpdatedObjectInfo<CustomResource> for CrScaleUpdatedObjectInfo<'_> {
             // precondition and return any conflict errors to the client."
             cr.metadata.resource_version = scale.metadata.resource_version.clone();
         }
+        cr.metadata.managed_fields = managed_fields
+            .to_parent(scale.metadata.managed_fields.as_deref().unwrap_or_default())
+            .map_err(Error::Internal)?;
         Ok(cr)
     }
 }

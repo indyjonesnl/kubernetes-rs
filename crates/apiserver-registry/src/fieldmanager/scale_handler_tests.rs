@@ -1,0 +1,717 @@
+//! `scalehandler_test.go` (release-1.35), case for case.
+
+use super::*;
+use chrono::{TimeZone, Utc};
+
+fn e(
+    manager: &str,
+    operation: &str,
+    api_version: &str,
+    fields: &str,
+    subresource: &str,
+) -> ManagedFieldsEntry {
+    ManagedFieldsEntry {
+        manager: Some(manager.to_string()),
+        operation: Some(operation.to_string()),
+        api_version: Some(api_version.to_string()),
+        time: None,
+        fields_type: Some("FieldsV1".to_string()),
+        fields_v1: Some(serde_json::from_str(fields).unwrap()),
+        subresource: Some(subresource.to_string()).filter(|s| !s.is_empty()),
+    }
+}
+
+fn timed(mut entry: ManagedFieldsEntry) -> ManagedFieldsEntry {
+    entry.time = Some(Utc.with_ymd_and_hms(2013, 2, 3, 0, 0, 0).unwrap());
+    entry
+}
+
+fn default_mappings() -> ResourcePathMappings {
+    ResourcePathMappings::from([(
+        "apps/v1".to_string(),
+        Some(replicas_path(["spec", "replicas"])),
+    )])
+}
+
+/// Entry order is the encoder's; an empty list is `None`.
+fn check(
+    desc: &str,
+    got: Result<Option<Vec<ManagedFieldsEntry>>, String>,
+    expected: &[ManagedFieldsEntry],
+) {
+    let got = serde_json::to_value(got.unwrap().unwrap_or_default()).unwrap();
+    assert_eq!(got, serde_json::to_value(expected).unwrap(), "{desc}");
+}
+
+#[test]
+fn transform_managed_fields_to_subresource() {
+    let mappings = default_mappings();
+    check(
+        "filter one entry and transform it into a subresource entry",
+        ScaleHandler::new(
+            &[
+                e(
+                    "manager-1",
+                    "Apply",
+                    "apps/v1",
+                    r#"{"f:spec":{"f:another-field":{}}}"#,
+                    "",
+                ),
+                timed(e(
+                    "manager-2",
+                    "Apply",
+                    "apps/v1",
+                    r#"{"f:spec":{"f:replicas":{}}}"#,
+                    "",
+                )),
+            ],
+            "apps/v1",
+            &mappings,
+        )
+        .to_subresource(),
+        &[timed(e(
+            "manager-2",
+            "Apply",
+            "autoscaling/v1",
+            r#"{"f:spec":{"f:replicas":{}}}"#,
+            "",
+        ))],
+    );
+    check(
+        "transform all entries",
+        ScaleHandler::new(
+            &[
+                e(
+                    "manager-1",
+                    "Apply",
+                    "apps/v1",
+                    r#"{"f:spec":{"f:replicas":{}}}"#,
+                    "",
+                ),
+                e(
+                    "manager-2",
+                    "Apply",
+                    "apps/v1",
+                    r#"{"f:spec":{"f:replicas":{}}}"#,
+                    "",
+                ),
+                e(
+                    "manager-3",
+                    "Apply",
+                    "apps/v1",
+                    r#"{"f:spec":{"f:replicas":{}}}"#,
+                    "scale",
+                ),
+            ],
+            "apps/v1",
+            &mappings,
+        )
+        .to_subresource(),
+        &[
+            e(
+                "manager-1",
+                "Apply",
+                "autoscaling/v1",
+                r#"{"f:spec":{"f:replicas":{}}}"#,
+                "",
+            ),
+            e(
+                "manager-2",
+                "Apply",
+                "autoscaling/v1",
+                r#"{"f:spec":{"f:replicas":{}}}"#,
+                "",
+            ),
+            e(
+                "manager-3",
+                "Apply",
+                "autoscaling/v1",
+                r#"{"f:spec":{"f:replicas":{}}}"#,
+                "scale",
+            ),
+        ],
+    );
+    check(
+        "drops fields if the api version is unknown",
+        ScaleHandler::new(
+            &[e(
+                "manager-1",
+                "Apply",
+                "apps/v10",
+                r#"{"f:spec":{"f:replicas":{}}}"#,
+                "",
+            )],
+            "apps/v1",
+            &mappings,
+        )
+        .to_subresource(),
+        &[],
+    );
+}
+
+#[test]
+fn transforming_managed_fields_to_parent() {
+    let mappings = default_mappings();
+    check(
+        "different-managers: apply -> update",
+        ScaleHandler::new(
+            &[e(
+                "test",
+                "Apply",
+                "apps/v1",
+                r#"{"f:spec":{"f:replicas":{},"f:selector":{}}}"#,
+                "",
+            )],
+            "apps/v1",
+            &mappings,
+        )
+        .to_parent(&[e(
+            "scale",
+            "Update",
+            "autoscaling/v1",
+            r#"{"f:spec":{"f:replicas":{}}}"#,
+            "scale",
+        )]),
+        &[
+            e(
+                "test",
+                "Apply",
+                "apps/v1",
+                r#"{"f:spec":{"f:selector":{}}}"#,
+                "",
+            ),
+            e(
+                "scale",
+                "Update",
+                "apps/v1",
+                r#"{"f:spec":{"f:replicas":{}}}"#,
+                "scale",
+            ),
+        ],
+    );
+    check(
+        "different-managers: apply -> apply",
+        ScaleHandler::new(
+            &[e(
+                "test",
+                "Apply",
+                "apps/v1",
+                r#"{"f:spec":{"f:replicas":{},"f:selector":{}}}"#,
+                "",
+            )],
+            "apps/v1",
+            &mappings,
+        )
+        .to_parent(&[e(
+            "scale",
+            "Apply",
+            "autoscaling/v1",
+            r#"{"f:spec":{"f:replicas":{}}}"#,
+            "scale",
+        )]),
+        &[
+            e(
+                "scale",
+                "Apply",
+                "apps/v1",
+                r#"{"f:spec":{"f:replicas":{}}}"#,
+                "scale",
+            ),
+            e(
+                "test",
+                "Apply",
+                "apps/v1",
+                r#"{"f:spec":{"f:selector":{}}}"#,
+                "",
+            ),
+        ],
+    );
+    check(
+        "different-managers: update -> update",
+        ScaleHandler::new(
+            &[e(
+                "test",
+                "Update",
+                "apps/v1",
+                r#"{"f:spec":{"f:replicas":{},"f:selector":{}}}"#,
+                "",
+            )],
+            "apps/v1",
+            &mappings,
+        )
+        .to_parent(&[e(
+            "scale",
+            "Update",
+            "autoscaling/v1",
+            r#"{"f:spec":{"f:replicas":{}}}"#,
+            "scale",
+        )]),
+        &[
+            e(
+                "scale",
+                "Update",
+                "apps/v1",
+                r#"{"f:spec":{"f:replicas":{}}}"#,
+                "scale",
+            ),
+            e(
+                "test",
+                "Update",
+                "apps/v1",
+                r#"{"f:spec":{"f:selector":{}}}"#,
+                "",
+            ),
+        ],
+    );
+    check(
+        "different-managers: update -> apply",
+        ScaleHandler::new(
+            &[e(
+                "test",
+                "Update",
+                "apps/v1",
+                r#"{"f:spec":{"f:replicas":{},"f:selector":{}}}"#,
+                "",
+            )],
+            "apps/v1",
+            &mappings,
+        )
+        .to_parent(&[e(
+            "scale",
+            "Apply",
+            "autoscaling/v1",
+            r#"{"f:spec":{"f:replicas":{}}}"#,
+            "scale",
+        )]),
+        &[
+            e(
+                "scale",
+                "Apply",
+                "apps/v1",
+                r#"{"f:spec":{"f:replicas":{}}}"#,
+                "scale",
+            ),
+            e(
+                "test",
+                "Update",
+                "apps/v1",
+                r#"{"f:spec":{"f:selector":{}}}"#,
+                "",
+            ),
+        ],
+    );
+    check(
+        "same manager: apply -> apply",
+        ScaleHandler::new(
+            &[e(
+                "test",
+                "Apply",
+                "apps/v1",
+                r#"{"f:spec":{"f:replicas":{},"f:selector":{}}}"#,
+                "",
+            )],
+            "apps/v1",
+            &mappings,
+        )
+        .to_parent(&[e(
+            "test",
+            "Apply",
+            "autoscaling/v1",
+            r#"{"f:spec":{"f:replicas":{}}}"#,
+            "scale",
+        )]),
+        &[
+            e(
+                "test",
+                "Apply",
+                "apps/v1",
+                r#"{"f:spec":{"f:selector":{}}}"#,
+                "",
+            ),
+            e(
+                "test",
+                "Apply",
+                "apps/v1",
+                r#"{"f:spec":{"f:replicas":{}}}"#,
+                "scale",
+            ),
+        ],
+    );
+    check(
+        "same manager: update -> update",
+        ScaleHandler::new(
+            &[e(
+                "test",
+                "Update",
+                "apps/v1",
+                r#"{"f:spec":{"f:replicas":{},"f:selector":{}}}"#,
+                "",
+            )],
+            "apps/v1",
+            &mappings,
+        )
+        .to_parent(&[e(
+            "test",
+            "Update",
+            "autoscaling/v1",
+            r#"{"f:spec":{"f:replicas":{}}}"#,
+            "scale",
+        )]),
+        &[
+            e(
+                "test",
+                "Update",
+                "apps/v1",
+                r#"{"f:spec":{"f:selector":{}}}"#,
+                "",
+            ),
+            e(
+                "test",
+                "Update",
+                "apps/v1",
+                r#"{"f:spec":{"f:replicas":{}}}"#,
+                "scale",
+            ),
+        ],
+    );
+    check(
+        "same manager: update -> apply",
+        ScaleHandler::new(
+            &[e(
+                "test",
+                "Update",
+                "apps/v1",
+                r#"{"f:spec":{"f:replicas":{},"f:selector":{}}}"#,
+                "",
+            )],
+            "apps/v1",
+            &mappings,
+        )
+        .to_parent(&[e(
+            "test",
+            "Apply",
+            "autoscaling/v1",
+            r#"{"f:spec":{"f:replicas":{}}}"#,
+            "scale",
+        )]),
+        &[
+            e(
+                "test",
+                "Apply",
+                "apps/v1",
+                r#"{"f:spec":{"f:replicas":{}}}"#,
+                "scale",
+            ),
+            e(
+                "test",
+                "Update",
+                "apps/v1",
+                r#"{"f:spec":{"f:selector":{}}}"#,
+                "",
+            ),
+        ],
+    );
+    check(
+        "same manager: apply -> update",
+        ScaleHandler::new(
+            &[e(
+                "test",
+                "Apply",
+                "apps/v1",
+                r#"{"f:spec":{"f:replicas":{},"f:selector":{}}}"#,
+                "",
+            )],
+            "apps/v1",
+            &mappings,
+        )
+        .to_parent(&[e(
+            "test",
+            "Update",
+            "autoscaling/v1",
+            r#"{"f:spec":{"f:replicas":{}}}"#,
+            "scale",
+        )]),
+        &[
+            e(
+                "test",
+                "Apply",
+                "apps/v1",
+                r#"{"f:spec":{"f:selector":{}}}"#,
+                "",
+            ),
+            e(
+                "test",
+                "Update",
+                "apps/v1",
+                r#"{"f:spec":{"f:replicas":{}}}"#,
+                "scale",
+            ),
+        ],
+    );
+    check(
+        "subresource doesn't own the path anymore",
+        ScaleHandler::new(
+            &[e(
+                "test",
+                "Apply",
+                "apps/v1",
+                r#"{"f:spec":{"f:selector":{}}}"#,
+                "",
+            )],
+            "apps/v1",
+            &mappings,
+        )
+        .to_parent(&[e(
+            "scale",
+            "Update",
+            "autoscaling/v1",
+            r#"{"f:status":{"f:replicas":{}}}"#,
+            "scale",
+        )]),
+        &[e(
+            "test",
+            "Apply",
+            "apps/v1",
+            r#"{"f:spec":{"f:selector":{}}}"#,
+            "",
+        )],
+    );
+    check(
+        "Subresource steals all the fields of the parent resource",
+        ScaleHandler::new(
+            &[e(
+                "test",
+                "Apply",
+                "apps/v1",
+                r#"{"f:spec":{"f:replicas":{}}}"#,
+                "",
+            )],
+            "apps/v1",
+            &mappings,
+        )
+        .to_parent(&[e(
+            "scale",
+            "Update",
+            "autoscaling/v1",
+            r#"{"f:spec":{"f:replicas":{}}}"#,
+            "scale",
+        )]),
+        &[e(
+            "scale",
+            "Update",
+            "apps/v1",
+            r#"{"f:spec":{"f:replicas":{}}}"#,
+            "scale",
+        )],
+    );
+    check(
+        "apply without stealing",
+        ScaleHandler::new(
+            &[e(
+                "test",
+                "Apply",
+                "apps/v1",
+                r#"{"f:spec":{"f:replicas":{},"f:selector":{}}}"#,
+                "",
+            )],
+            "apps/v1",
+            &mappings,
+        )
+        .to_parent(&[
+            e(
+                "test",
+                "Apply",
+                "autoscaling/v1",
+                r#"{"f:spec":{"f:replicas":{}}}"#,
+                "",
+            ),
+            e(
+                "test",
+                "Apply",
+                "autoscaling/v1",
+                r#"{"f:spec":{"f:replicas":{}}}"#,
+                "scale",
+            ),
+        ]),
+        &[
+            e(
+                "test",
+                "Apply",
+                "apps/v1",
+                r#"{"f:spec":{"f:replicas":{},"f:selector":{}}}"#,
+                "",
+            ),
+            e(
+                "test",
+                "Apply",
+                "apps/v1",
+                r#"{"f:spec":{"f:replicas":{}}}"#,
+                "scale",
+            ),
+        ],
+    );
+    check(
+        "drops the entry if the api version is unknown",
+        ScaleHandler::new(
+            &[
+                e(
+                    "test",
+                    "Apply",
+                    "apps/v1",
+                    r#"{"f:spec":{"f:replicas":{}}}"#,
+                    "",
+                ),
+                e(
+                    "another-manager",
+                    "Apply",
+                    "apps/v10",
+                    r#"{"f:spec":{"f:selector":{}}}"#,
+                    "",
+                ),
+            ],
+            "apps/v1",
+            &mappings,
+        )
+        .to_parent(&[e(
+            "scale",
+            "Update",
+            "autoscaling/v1",
+            r#"{"f:spec":{"f:replicas":{}}}"#,
+            "",
+        )]),
+        &[e(
+            "scale",
+            "Update",
+            "apps/v1",
+            r#"{"f:spec":{"f:replicas":{}}}"#,
+            "",
+        )],
+    );
+}
+
+#[test]
+fn transforming_managed_fields_to_parent_multi_version() {
+    let mappings = ResourcePathMappings::from([
+        (
+            "apps/v1".to_string(),
+            Some(replicas_path(["spec", "the-replicas"])),
+        ),
+        (
+            "apps/v2".to_string(),
+            Some(replicas_path(["spec", "not-the-replicas"])),
+        ),
+    ]);
+    check(
+        "multi-version",
+        ScaleHandler::new(
+            &[
+                e(
+                    "test",
+                    "Apply",
+                    "apps/v1",
+                    r#"{"f:spec":{"f:the-replicas":{},"f:selector":{}}}"#,
+                    "",
+                ),
+                e(
+                    "test-other",
+                    "Apply",
+                    "apps/v2",
+                    r#"{"f:spec":{"f:not-the-replicas":{},"f:selector":{}}}"#,
+                    "",
+                ),
+            ],
+            "apps/v1",
+            &mappings,
+        )
+        .to_parent(&[e(
+            "scale",
+            "Update",
+            "autoscaling/v1",
+            r#"{"f:spec":{"f:replicas":{}}}"#,
+            "scale",
+        )]),
+        &[
+            e(
+                "test",
+                "Apply",
+                "apps/v1",
+                r#"{"f:spec":{"f:selector":{}}}"#,
+                "",
+            ),
+            e(
+                "test-other",
+                "Apply",
+                "apps/v2",
+                r#"{"f:spec":{"f:selector":{}}}"#,
+                "",
+            ),
+            e(
+                "scale",
+                "Update",
+                "apps/v1",
+                r#"{"f:spec":{"f:the-replicas":{}}}"#,
+                "scale",
+            ),
+        ],
+    );
+    let mappings = ResourcePathMappings::from([
+        (
+            "mygroup/v1".to_string(),
+            Some(replicas_path(["spec", "the-replicas"])),
+        ),
+        ("mygroup/v2".to_string(), None),
+    ]);
+    check(
+        "Custom resource without scale subresource, scaling a version with `scale`",
+        ScaleHandler::new(
+            &[
+                e(
+                    "test",
+                    "Apply",
+                    "mygroup/v1",
+                    r#"{"f:spec":{"f:the-replicas":{},"f:selector":{}}}"#,
+                    "",
+                ),
+                e(
+                    "test-other",
+                    "Apply",
+                    "mygroup/v2",
+                    r#"{"f:spec":{"f:test-other":{}}}"#,
+                    "",
+                ),
+            ],
+            "mygroup/v1",
+            &mappings,
+        )
+        .to_parent(&[e(
+            "scale",
+            "Update",
+            "autoscaling/v1",
+            r#"{"f:spec":{"f:replicas":{}}}"#,
+            "scale",
+        )]),
+        &[
+            e(
+                "test",
+                "Apply",
+                "mygroup/v1",
+                r#"{"f:spec":{"f:selector":{}}}"#,
+                "",
+            ),
+            e(
+                "test-other",
+                "Apply",
+                "mygroup/v2",
+                r#"{"f:spec":{"f:test-other":{}}}"#,
+                "",
+            ),
+            e(
+                "scale",
+                "Update",
+                "mygroup/v1",
+                r#"{"f:spec":{"f:the-replicas":{}}}"#,
+                "scale",
+            ),
+        ],
+    );
+}

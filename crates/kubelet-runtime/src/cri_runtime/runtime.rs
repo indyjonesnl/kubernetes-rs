@@ -4893,19 +4893,26 @@ impl CriContainerRuntime {
     }
 
     /// Whether the newest instance of container `container_name` of the pod
-    /// (`FindContainerStatusByName`) is CREATED or RUNNING. Older instances are
-    /// not looked at.
+    /// (`FindContainerStatusByName`) is RUNNING. Older instances are not looked
+    /// at.
     pub async fn is_container_running(&self, pod_uid: &str, container_name: &str) -> Result<bool> {
-        // "Alive" = CREATED or RUNNING. Counting CREATED (not just RUNNING) is
-        // essential: during the create→running window a container is CREATED,
-        // and a concurrent reconcile that treated it as dead would start a
-        // duplicate (port collision → crash-loop). Only EXITED is restartable.
-        let created = v1::ContainerState::ContainerCreated as i32;
+        // A pod is synced by its one worker, so an instance seen here as created
+        // is not one being started: its start never happened.
         let running = v1::ContainerState::ContainerRunning as i32;
         Ok(self
             .newest_container(pod_uid, container_name)
             .await?
-            .is_some_and(|c| c.state == running || c.state == created))
+            .is_some_and(|c| c.state == running))
+    }
+
+    /// Whether the newest instance of the container was created but never
+    /// started (`ContainerStateCreated`).
+    pub async fn is_container_created(&self, pod_uid: &str, container_name: &str) -> Result<bool> {
+        let created = v1::ContainerState::ContainerCreated as i32;
+        Ok(self
+            .newest_container(pod_uid, container_name)
+            .await?
+            .is_some_and(|c| c.state == created))
     }
 
     /// True if the pod's sandbox exists on this runtime (the `pause`-equivalent
@@ -6292,7 +6299,8 @@ impl CriContainerRuntime {
             .unwrap_or(false)
     }
 
-    /// Whether the current instance of any of the pod's containers has exited.
+    /// Whether the current instance of any of the pod's containers is one that
+    /// may be due a restart: exited, unknown, or created and never started.
     pub async fn has_terminated_containers(&self, pod: &Pod) -> bool {
         let filter = v1::ContainerFilter {
             label_selector: std::collections::HashMap::from([(
@@ -6303,14 +6311,15 @@ impl CriContainerRuntime {
         };
         let mut cri = self.cri.clone();
         let exited = v1::ContainerState::ContainerExited as i32;
-        // One in the unknown state is restarted too.
+        // One in the unknown or created state is restarted too.
         let unknown = v1::ContainerState::ContainerUnknown as i32;
+        let created = v1::ContainerState::ContainerCreated as i32;
         cri.list_containers(Some(filter))
             .await
             .map(|cs| {
                 containers_by_name(cs)
                     .values()
-                    .any(|instances| [exited, unknown].contains(&instances[0].state))
+                    .any(|instances| [exited, unknown, created].contains(&instances[0].state))
             })
             .unwrap_or(false)
     }

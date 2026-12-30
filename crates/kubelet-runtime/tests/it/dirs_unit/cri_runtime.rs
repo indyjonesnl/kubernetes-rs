@@ -160,7 +160,7 @@ mod fake_cri_tests {
     }
 
     #[tokio::test]
-    async fn is_container_running_counts_created_not_exited_and_scopes_by_uid() {
+    async fn is_container_running_counts_only_running_and_scopes_by_uid() {
         let fake = FakeCri::new();
         let l = |uid: &'static str, name: &'static str| {
             [(labels::POD_UID, uid), (labels::CONTAINER_NAME, name)]
@@ -173,8 +173,9 @@ mod fake_cri_tests {
         // Old incarnation's running container is invisible to the new uid.
         assert!(rt.is_container_running("uid-old", "app").await.unwrap());
         assert!(!rt.is_container_running("uid-new", "app").await.unwrap());
-        // CREATED counts as alive (create->running window; avoids a duplicate start).
-        assert!(rt.is_container_running("uid-new", "init").await.unwrap());
+        // CREATED was never started (`ShouldContainerBeRestarted` restarts it).
+        assert!(!rt.is_container_running("uid-new", "init").await.unwrap());
+        assert!(rt.is_container_created("uid-new", "init").await.unwrap());
         // EXITED is restartable, i.e. not alive.
         assert!(!rt.is_container_running("uid-new", "done").await.unwrap());
     }

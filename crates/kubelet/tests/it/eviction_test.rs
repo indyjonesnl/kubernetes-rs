@@ -591,6 +591,25 @@ async fn evict_once_keeping_storage(
     Pod,
     std::sync::Arc<kubernetes_rs_storage::StorageBackend>,
 ) {
+    let (mut passes, pod, storage) = evict_passes(1, fail_kill, signal, arrange).await;
+    (passes.remove(0), pod, storage)
+}
+
+/// `passes` eviction passes in a row, and what each evicted.
+async fn evict_passes(
+    passes: usize,
+    fail_kill: bool,
+    signal: EvictionSignal,
+    arrange: impl FnOnce(
+        &kubernetes_rs_cri::fake::FakeCri,
+        &kubernetes_rs_kubelet::kubelet::Kubelet,
+        &std::path::Path,
+    ),
+) -> (
+    Vec<Vec<Pod>>,
+    Pod,
+    std::sync::Arc<kubernetes_rs_storage::StorageBackend>,
+) {
     use kubernetes_rs_storage::{Storage, StorageBackend};
     let dir = tempfile::tempdir().unwrap();
     let sock = dir.path().join("fake-cri.sock");
@@ -654,9 +673,36 @@ async fn evict_once_keeping_storage(
     }
 
     arrange(&fake, &kubelet, dir.path());
-    let evicted = kubelet.synchronize_eviction().await;
+    let mut evicted = Vec::new();
+    for _ in 0..passes {
+        evicted.push(kubelet.synchronize_eviction().await);
+    }
     let pod: Pod = storage.get("/registry/pods/default/b-low").await.unwrap();
     (evicted, pod, storage)
+}
+
+/// `synchronize` evicts only on statistics collected since the previous pass
+/// (`thresholdsUpdatedStats`, helpers.go): the runtime repeating its
+/// `ImageFsInfo` timestamp is not new information.
+#[tokio::test]
+async fn a_repeated_image_fs_timestamp_evicts_no_second_pod() {
+    let (evicted, _, _) = evict_passes(
+        2,
+        false,
+        EvictionSignal::ImageFsAvailable,
+        |fake, _, dir| {
+            fake.set_image_filesystems(vec![kubernetes_rs_cri::v1::FilesystemUsage {
+                timestamp: 1_700_000_000_000_000_000,
+                fs_id: Some(kubernetes_rs_cri::v1::FilesystemIdentifier {
+                    mountpoint: dir.display().to_string(),
+                }),
+                ..Default::default()
+            }]);
+        },
+    )
+    .await;
+    let evicted: Vec<usize> = evicted.iter().map(Vec::len).collect();
+    assert_eq!(evicted, [1, 0]);
 }
 
 /// `evictPod` records the eviction with `AnnotatedEventf`

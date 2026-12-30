@@ -1343,6 +1343,57 @@ mod tests {
 }
 
 /// `localStorageEviction` (pkg/kubelet/eviction/eviction_manager.go:508-609).
+mod updated_stats_tests {
+    use kubernetes_rs_kubelet_runtime::eviction::*;
+    use std::time::{Duration, SystemTime};
+
+    /// `TestThresholdsUpdatedStats` (pkg/kubelet/eviction/helpers_test.go):
+    /// the pass keeps a met threshold only for new statistics.
+    #[test]
+    fn a_met_threshold_needs_updated_stats() {
+        let signal = EvictionSignal::PidAvailable;
+        let stats = NodeStats {
+            memory: None,
+            nodefs: None,
+            pid: Some((1, 100)),
+            imagefs: None,
+            allocatable_memory: None,
+        };
+        let at = |secs| Some(SystemTime::UNIX_EPOCH + Duration::from_secs(secs));
+        // (previous pass, this pass, kept)
+        for (name, last, observed, kept) in [
+            ("no-time", None, None, true),
+            ("no-last-observation", None, at(60), true),
+            ("time-machine", Some(at(120)), at(60), false),
+            ("same-observation", Some(at(60)), at(60), false),
+            ("new-observation", Some(at(60)), at(120), true),
+        ] {
+            let mut manager = EvictionManager::with_config(
+                vec![EvictionThreshold {
+                    signal,
+                    hard: Some(EvictionValue::bytes(50)),
+                    soft: None,
+                    grace_period: None,
+                }],
+                Duration::from_secs(300),
+            );
+            let times = |time: Option<SystemTime>| {
+                time.map(|t| (signal, t))
+                    .into_iter()
+                    .collect::<ObservationTimes>()
+            };
+            if let Some(last) = last {
+                manager.check_eviction_needed(&stats);
+                manager.thresholds_updated_stats(&stats, &times(last));
+            }
+            let conditions = manager.check_eviction_needed(&stats);
+            manager.thresholds_updated_stats(&stats, &times(observed));
+            assert_eq!(!manager.eviction_signals().is_empty(), kept, "{name}");
+            assert_eq!(conditions, [signal], "{name}: the condition stays");
+        }
+    }
+}
+
 mod local_storage_eviction_tests {
     use super::__parent::*;
     use kubernetes_rs_kubelet_runtime::eviction::*;

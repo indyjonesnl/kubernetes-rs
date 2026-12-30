@@ -127,6 +127,10 @@ pub async fn execute(command: ConfigCommands, kubeconfig_path: Option<&str>) -> 
             println!("deleted user {name} from {config_file}");
         }
         ConfigCommands::RenameContext { old_name, new_name } => {
+            // `RenameContextOptions.Validate` (rename_context.go).
+            if new_name.is_empty() {
+                anyhow::bail!("You must specify a new non-empty context name");
+            }
             access.modify(true, |config, origins| {
                 let Some(index) = config.contexts.iter().position(|c| c.name == old_name) else {
                     anyhow::bail!(

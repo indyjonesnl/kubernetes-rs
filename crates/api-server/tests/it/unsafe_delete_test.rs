@@ -261,3 +261,144 @@ async fn an_undecryptable_object_survives_all_but_the_unsafe_delete() {
     let (status, body) = s.get(&uri).await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
 }
+
+const CRDS: &str = "/apis/apiextensions.k8s.io/v1/customresourcedefinitions";
+const CRD: &str = "widgets.stable.example.com";
+const WIDGETS: &str = "/apis/stable.example.com/v1/namespaces/default/widgets";
+const WIDGET_PREFIX: &str = "/registry/stable_example_com_widgets/default";
+
+async fn install_widgets(s: &TestApiServer) {
+    let crd = json!({
+        "apiVersion": "apiextensions.k8s.io/v1",
+        "kind": "CustomResourceDefinition",
+        "metadata": {"name": CRD},
+        "spec": {
+            "group": "stable.example.com",
+            "scope": "Namespaced",
+            "names": {"plural": "widgets", "kind": "Widget"},
+            "versions": [{"name": "v1", "served": true, "storage": true, "schema": {
+                "openAPIV3Schema": {"type": "object",
+                    "x-kubernetes-preserve-unknown-fields": true}}}]
+        }
+    });
+    let (status, body) = s.post(CRDS, &crd).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    s.wait_crd_established(CRD).await;
+}
+
+/// A stored value no decoder takes for an object.
+async fn put_undecodable(s: &TestApiServer, key: &str) {
+    s.storage.create(key, &json!([1])).await.unwrap();
+}
+
+fn refused_readable(resource: &str, name: &str) -> String {
+    format!(
+        "{resource} \"{name}\" is invalid: {UNSAFE}: Invalid value: true: is exclusively \
+         used to delete corrupt object(s), try again by removing this option"
+    )
+}
+
+/// A corrupt object at `uri` fails GET and DELETE and goes with the unsafe one.
+async fn assert_only_the_unsafe_delete_removes(s: &TestApiServer, uri: &str) {
+    for (status, body) in [s.get(uri).await, s.delete(uri).await] {
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+        assert!(
+            body["message"].as_str().unwrap().contains("corrupt object"),
+            "{body}"
+        );
+    }
+    let (status, body) = s.delete(&format!("{uri}?{UNSAFE}=true")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["status"], "Success", "{body}");
+    let (status, body) = s.get(uri).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn a_corrupt_custom_resource_is_deleted_only_on_request() {
+    let _gate = gate(true);
+    let s = TestApiServer::new();
+    install_widgets(&s).await;
+    put_undecodable(&s, &format!("{WIDGET_PREFIX}/bad")).await;
+
+    assert_only_the_unsafe_delete_removes(&s, &format!("{WIDGETS}/bad")).await;
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn a_readable_custom_resource_is_refused_the_unsafe_delete() {
+    let _gate = gate(true);
+    let s = TestApiServer::new();
+    install_widgets(&s).await;
+    let widget = json!({"apiVersion": "stable.example.com/v1", "kind": "Widget",
+        "metadata": {"name": "good"}});
+    let (status, body) = s.post(WIDGETS, &widget).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+
+    let uri = format!("{WIDGETS}/good");
+    let (status, body) = s.delete(&format!("{uri}?{UNSAFE}=true")).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(
+        body["message"],
+        refused_readable("widgets.stable.example.com", "good")
+    );
+    let (status, body) = s.get(&uri).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn the_unsafe_delete_of_a_custom_resource_needs_its_own_verb() {
+    let _gate = gate(true);
+    let s = TestApiServer::builder()
+        .authorizer(Arc::new(NoUnsafeVerb))
+        .build();
+    install_widgets(&s).await;
+    let key = format!("{WIDGET_PREFIX}/bad");
+    put_undecodable(&s, &key).await;
+
+    let (status, body) = s.delete(&format!("{WIDGETS}/bad?{UNSAFE}=true")).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert!(
+        body["message"]
+            .as_str()
+            .unwrap()
+            .contains("no at version v1"),
+        "{body}"
+    );
+    assert!(s.storage.get::<serde_json::Value>(&key).await.is_ok());
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn a_corrupt_crd_is_deleted_only_on_request() {
+    let _gate = gate(true);
+    let s = TestApiServer::new();
+    let name = "bad.stable.example.com";
+    put_undecodable(
+        &s,
+        &kubernetes_rs_storage::build_key("customresourcedefinitions", None, name),
+    )
+    .await;
+
+    assert_only_the_unsafe_delete_removes(&s, &format!("{CRDS}/{name}")).await;
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn a_readable_crd_is_refused_the_unsafe_delete() {
+    let _gate = gate(true);
+    let s = TestApiServer::new();
+    install_widgets(&s).await;
+
+    let uri = format!("{CRDS}/{CRD}");
+    let (status, body) = s.delete(&format!("{uri}?{UNSAFE}=true")).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(
+        body["message"],
+        refused_readable("customresourcedefinitions.apiextensions.k8s.io", CRD)
+    );
+    let (status, body) = s.get(&uri).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}

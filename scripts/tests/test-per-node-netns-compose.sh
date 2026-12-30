@@ -144,6 +144,17 @@ test_runtimes_do_not_share_volumes() {
     assert_eq "0" "$snap" "containerd2 must not share node-1's snapshotter root"
 }
 
+# The runtime reports the image filesystem mountpoint in its own mount
+# namespace, and the kubelet stats that path: without the volume
+# /stats/summary fails.
+test_kubelets_see_their_runtimes_image_store() {
+    local n1 n2
+    n1="$(service_block kubelet | awk '$1 == "source:" {print $2}' | grep -c '^containerd-data$' || true)"
+    n2="$(service_block kubelet2 | awk '$1 == "source:" {print $2}' | grep -c '^containerd-data2$' || true)"
+    assert_eq "1" "$n1" "node-1 kubelet mounts its runtime's image store"
+    assert_eq "1" "$n2" "node-2 kubelet mounts its runtime's image store"
+}
+
 # The image's cluster-wide fallback conflist must be dropped on both runtimes:
 # with two nodes over one 10.244.0.0/16, host-local hands out the same addresses
 # on both, so a pod could come up with an IP another node owns.

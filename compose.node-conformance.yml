@@ -152,6 +152,9 @@ services:
       # CRI socket shared from the containerd service — the kubelet drives pod
       # lifecycle over CRI v1, not a Docker/Podman socket.
       - containerd-run:/run/containerd
+      # The runtime's image store, so the kubelet can stat the image filesystem
+      # mountpoint the runtime reports, as on a real node where they share it.
+      - containerd-data:/var/lib/containerd:ro
       # rshared so the tmpfs mounts the kubelet makes for Memory-medium emptyDir
       # propagate out to the host daemon and into pod containers — otherwise the
       # pod sees the underlying (ext4) bind dir and the emptyDir-tmpfs
@@ -179,7 +182,10 @@ services:
     # already be above kubelet's default disk-pressure thresholds. Keep memory
     # eviction enabled, but disable disk-based eviction for this harness so the
     # suite exercises pod behavior instead of host free-space variance.
-    command: ["--hostname-override", "node-1", "--fail-swap-on=false", "--etcd-servers", "http://rhino:2379", "--cluster-dns", "10.96.0.10", "--cluster-domain", "cluster.local", "--port", "10250", "--sync-interval", "3", "--eviction-hard", "memory.available<100Mi"]
+    # Disk eviction and image GC stay off, as kind configures its nodes
+    # (pkg/cluster/internal/kubeadm/config.go): the image filesystem here is the
+    # host's disk, which the kubelet must not try to reclaim.
+    command: ["--hostname-override", "node-1", "--fail-swap-on=false", "--etcd-servers", "http://rhino:2379", "--cluster-dns", "10.96.0.10", "--cluster-domain", "cluster.local", "--port", "10250", "--sync-interval", "3", "--eviction-hard", "memory.available<100Mi", "--image-gc-high-threshold", "100"]
 
   scheduler:
     build:

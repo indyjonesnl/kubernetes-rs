@@ -43,16 +43,13 @@ pub fn root_fs_stats(root_dir: &str, time: DateTime<Utc>) -> io::Result<FsStats>
     })
 }
 
-/// `criStatsProvider.getFsInfo` (`cri_stats_provider.go:564-584`):
-/// `None` for a filesystem this node does not know, so the stats are
-/// omitted. A mountpoint that does not exist here (a runtime in another
-/// mount namespace) is cAdvisor's `ErrNoSuchDevice` case.
+/// `criStatsProvider.getFsInfo` (`cri_stats_provider.go:564-584`). A
+/// mountpoint that cannot be read, a missing one included, is an error:
+/// cAdvisor's `GetDirFsDevice` reports a failed `stat` as none of the errors
+/// `getFsInfo` tolerates. `None` is for a filesystem cAdvisor does not know,
+/// which is not detected yet (#7091).
 pub(crate) fn dir_fs_info(mountpoint: &str) -> io::Result<Option<FsStats>> {
-    match statfs(mountpoint) {
-        Ok(info) => Ok(Some(info)),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e),
-    }
+    statfs(mountpoint).map(Some)
 }
 
 /// The host stats of one summary request.

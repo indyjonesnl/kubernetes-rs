@@ -1492,58 +1492,22 @@ pub fn get_qos_class(pod: &Pod) -> QoSClass {
     kubernetes_rs_common::qos::compute_pod_qos(pod)
 }
 
-/// Get filesystem stats for the path that hosts the kubelet's root dir.
-///
-/// Tries the configured `root_dir` first, then its parent, then `/`. Returns
-/// (available_bytes, total_bytes, inodes_free, inodes_total, resolved_path).
-///
-/// Mirrors `google/cadvisor/fs/fs.go::GetFsInfoForPath` semantics: walk up
-/// looking for a directory that exists, then `statfs` it. Unlike sysinfo's
-/// per-mount enumeration, this works correctly inside containers because
-/// `statvfs` resolves the underlying mount automatically.
+/// `statvfs` of the kubelet root directory, as `(available bytes, total
+/// bytes, free inodes, total inodes, path)`. No other directory stands in for
+/// an unreadable one: a failed `RootFsInfo` fails the stats
+/// (`Provider.RootFsStats`, pkg/kubelet/stats/provider.go).
 pub fn statvfs_for_root_dir(root_dir: &Path) -> Result<(u64, u64, u64, u64, PathBuf)> {
-    let candidates = candidate_paths(root_dir);
-    let mut last_err: Option<anyhow::Error> = None;
-    for path in candidates {
-        if !path.exists() {
-            continue;
-        }
-        match rustix::fs::statvfs(&path) {
-            Ok(stat) => {
-                // `f_frsize` is the fundamental block size in bytes.
-                let frsize = stat.f_frsize;
-                let available_bytes = stat.f_bavail.saturating_mul(frsize);
-                let total_bytes = stat.f_blocks.saturating_mul(frsize);
-                let inodes_free = stat.f_favail;
-                let inodes_total = stat.f_files;
-                return Ok((
-                    available_bytes,
-                    total_bytes,
-                    inodes_free,
-                    inodes_total,
-                    path,
-                ));
-            }
-            Err(e) => {
-                last_err = Some(anyhow!("statvfs({}): {}", path.display(), e));
-            }
-        }
-    }
-    Err(last_err.unwrap_or_else(|| anyhow!("no valid path for statvfs")))
-}
-
-fn candidate_paths(root_dir: &Path) -> Vec<PathBuf> {
-    let mut out = Vec::with_capacity(3);
-    out.push(root_dir.to_path_buf());
-    if let Some(parent) = root_dir.parent() {
-        if !parent.as_os_str().is_empty() {
-            out.push(parent.to_path_buf());
-        }
-    }
-    out.push(PathBuf::from("/"));
-    // Deduplicate while preserving order.
-    let mut seen = HashSet::new();
-    out.into_iter().filter(|p| seen.insert(p.clone())).collect()
+    let stat = rustix::fs::statvfs(root_dir)
+        .map_err(|e| anyhow!("statvfs({}): {e}", root_dir.display()))?;
+    // `f_frsize` is the fundamental block size in bytes.
+    let frsize = stat.f_frsize;
+    Ok((
+        stat.f_bavail.saturating_mul(frsize),
+        stat.f_blocks.saturating_mul(frsize),
+        stat.f_favail,
+        stat.f_files,
+        root_dir.to_path_buf(),
+    ))
 }
 
 /// Get node resource statistics.

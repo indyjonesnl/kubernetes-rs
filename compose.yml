@@ -191,6 +191,9 @@ services:
     volumes:
       # CRI socket shared from the containerd service.
       - containerd-run:/run/containerd
+      # The runtime's image store, so the kubelet can stat the image filesystem
+      # mountpoint the runtime reports, as on a real node where they share it.
+      - containerd-data:/var/lib/containerd:ro
       - local-path-storage:/var/lib/kubernetes-rs/storage
       # Share volume directory so ConfigMap/Secret volumes can be mounted into pods.
       # rshared so kubelet tmpfs mounts (Memory-medium emptyDir) propagate to the
@@ -208,7 +211,10 @@ services:
       - CONTAINER_RUNTIME_ENDPOINT=unix:///run/containerd/containerd.sock
       - KUBELET_VOLUMES_PATH=${KUBELET_VOLUMES_PATH}/node-1
       - KUBERNETES_RS_DUMP_PAYLOADS=${KUBERNETES_RS_DUMP_PAYLOADS:-}
-    command: ["--hostname-override", "node-1", "--fail-swap-on=false", "--api-server-url", "https://api-server:6443", "--kubeconfig", "/root/.kubernetes-rs/certs/kubelet-node-1.conf", "--cluster-dns", "10.96.0.10", "--cluster-domain", "cluster.local", "--port", "10250", "--sync-interval", "3", "--pod-manifest-path", "/etc/kubernetes-rs/manifests"]
+    # Disk eviction and image GC stay off, as kind configures its nodes
+    # (pkg/cluster/internal/kubeadm/config.go): the image filesystem here is the
+    # host's disk, which the kubelet must not try to reclaim.
+    command: ["--hostname-override", "node-1", "--fail-swap-on=false", "--api-server-url", "https://api-server:6443", "--kubeconfig", "/root/.kubernetes-rs/certs/kubelet-node-1.conf", "--cluster-dns", "10.96.0.10", "--cluster-domain", "cluster.local", "--port", "10250", "--sync-interval", "3", "--pod-manifest-path", "/etc/kubernetes-rs/manifests", "--eviction-hard", "memory.available<100Mi", "--image-gc-high-threshold", "100"]
 
   # Kubelet 2 - second node agent for multi-node conformance tests
   kubelet2:
@@ -229,6 +235,9 @@ services:
     volumes:
       # CRI socket shared from the containerd service.
       - containerd-run:/run/containerd
+      # The runtime's image store, so the kubelet can stat the image filesystem
+      # mountpoint the runtime reports, as on a real node where they share it.
+      - containerd-data:/var/lib/containerd:ro
       - local-path-storage:/var/lib/kubernetes-rs/storage
       # rshared so Memory-medium emptyDir tmpfs mounts propagate to the host
       # mount namespace and survive container restarts (#445).
@@ -239,7 +248,10 @@ services:
       - CONTAINER_RUNTIME_ENDPOINT=unix:///run/containerd/containerd.sock
       - KUBELET_VOLUMES_PATH=${KUBELET_VOLUMES_PATH}/node-2
       - KUBERNETES_RS_DUMP_PAYLOADS=${KUBERNETES_RS_DUMP_PAYLOADS:-}
-    command: ["--hostname-override", "node-2", "--fail-swap-on=false", "--api-server-url", "https://api-server:6443", "--kubeconfig", "/root/.kubernetes-rs/certs/kubelet-node-2.conf", "--cluster-dns", "10.96.0.10", "--cluster-domain", "cluster.local", "--port", "10250", "--sync-interval", "3"]
+    # Disk eviction and image GC stay off, as kind configures its nodes
+    # (pkg/cluster/internal/kubeadm/config.go): the image filesystem here is the
+    # host's disk, which the kubelet must not try to reclaim.
+    command: ["--hostname-override", "node-2", "--fail-swap-on=false", "--api-server-url", "https://api-server:6443", "--kubeconfig", "/root/.kubernetes-rs/certs/kubelet-node-2.conf", "--cluster-dns", "10.96.0.10", "--cluster-domain", "cluster.local", "--port", "10250", "--sync-interval", "3", "--eviction-hard", "memory.available<100Mi", "--image-gc-high-threshold", "100"]
 
   # Kube-proxy runs INSIDE the containerd service's network namespace
   # (network_mode: service:containerd) so its iptables Service rules live where

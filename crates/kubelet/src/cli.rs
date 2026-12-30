@@ -697,11 +697,13 @@ pub fn load_configuration(args: &Args) -> Result<Option<KubeletConfiguration>> {
     let Some(dir) = args.config_dir.as_deref().filter(|d| !d.is_empty()) else {
         return match file {
             Some(path) => load_config_file(args, path).map(Some),
-            // Without a file the flags go over the defaults.
-            None if !args.config_flags.is_empty() => {
-                apply_flag_precedence(args, KubeletConfiguration::default(), "the command line")
-                    .map(Some)
-            }
+            // Without a file the flags go over the flag defaults.
+            None if !args.config_flags.is_empty() => apply_flag_precedence(
+                args,
+                KubeletConfiguration::flag_defaults(),
+                "the command line",
+            )
+            .map(Some),
             None => Ok(None),
         };
     };

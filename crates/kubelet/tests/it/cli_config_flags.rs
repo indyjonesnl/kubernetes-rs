@@ -200,6 +200,22 @@ fn node_status_update_frequency_flag_leaves_the_report_frequency() {
     );
 }
 
+/// Without a config file the flags go over `NewKubeletConfiguration`, which
+/// applies the legacy defaults (cmd/kubelet/app/options/options.go:195-222): a
+/// configuration flag must not turn on webhook authentication or authorization.
+#[test]
+fn flags_without_a_config_file_keep_the_legacy_auth_defaults() {
+    let config = load(&["--image-gc-high-threshold=100"]);
+    let (authn, authz) =
+        kubernetes_rs_kubelet::server_auth::resolve_auth_config(Some(&config), &Default::default());
+    assert!(authn.anonymous_enabled);
+    assert!(!authn.webhook_enabled);
+    assert_eq!(
+        authz.mode,
+        kubernetes_rs_kubelet::server_auth::AuthzMode::AlwaysAllow
+    );
+}
+
 /// The flags must not change what an unrelated part of the kubelet defaults to.
 #[test]
 fn flags_without_a_config_file_keep_the_default_eviction_thresholds() {

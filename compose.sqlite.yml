@@ -279,6 +279,9 @@ services:
     network_mode: "service:containerd"
     volumes:
       - containerd-run:/run/containerd
+      # The runtime's image store, so the kubelet can stat the image filesystem
+      # mountpoint the runtime reports, as on a real node where they share it.
+      - containerd-data:/var/lib/containerd:ro
       - local-path-storage:/var/lib/kubernetes-rs/storage
       # rshared so tmpfs mounts the kubelet makes for Memory-medium emptyDir
       # volumes propagate back to the host mount namespace, where the Docker
@@ -314,7 +317,10 @@ services:
       # `containerd` would send node-2's exec tokens to node-1's runtime, which
       # answers "404 page not found" (crates/cri/src/stream.rs stream_target).
       - CONTAINERD_STREAM_HOST=localhost
-    command: ["--hostname-override", "node-1", "--fail-swap-on=false", "--api-server-url", "https://api-server:6443", "--kubeconfig", "/root/.kubernetes-rs/certs/kubelet-node-1.conf", "--cluster-dns", "10.96.0.10", "--cluster-domain", "cluster.local", "--port", "10250", "--sync-interval", "3", "--pod-manifest-path", "/etc/kubernetes-rs/manifests"]
+    # Disk eviction and image GC stay off, as kind configures its nodes
+    # (pkg/cluster/internal/kubeadm/config.go): the image filesystem here is the
+    # host's disk, which the kubelet must not try to reclaim.
+    command: ["--hostname-override", "node-1", "--fail-swap-on=false", "--api-server-url", "https://api-server:6443", "--kubeconfig", "/root/.kubernetes-rs/certs/kubelet-node-1.conf", "--cluster-dns", "10.96.0.10", "--cluster-domain", "cluster.local", "--port", "10250", "--sync-interval", "3", "--pod-manifest-path", "/etc/kubernetes-rs/manifests", "--eviction-hard", "memory.available<100Mi", "--image-gc-high-threshold", "100"]
 
   # Kubelet 2
   kubelet2:
@@ -334,6 +340,9 @@ services:
     network_mode: "service:containerd2"
     volumes:
       - containerd-run2:/run/containerd
+      # The runtime's image store, so the kubelet can stat the image filesystem
+      # mountpoint the runtime reports, as on a real node where they share it.
+      - containerd-data2:/var/lib/containerd:ro
       - local-path-storage2:/var/lib/kubernetes-rs/storage
       # rshared so tmpfs mounts the kubelet makes for Memory-medium emptyDir
       # volumes propagate back to the host mount namespace, where the Docker
@@ -349,7 +358,10 @@ services:
       - KUBELET_VOLUMES_PATH=${KUBELET_VOLUMES_PATH}/node-2
       # Loopback — see the note on node-1's kubelet.
       - CONTAINERD_STREAM_HOST=localhost
-    command: ["--hostname-override", "node-2", "--fail-swap-on=false", "--api-server-url", "https://api-server:6443", "--kubeconfig", "/root/.kubernetes-rs/certs/kubelet-node-2.conf", "--cluster-dns", "10.96.0.10", "--cluster-domain", "cluster.local", "--port", "10250", "--sync-interval", "3"]
+    # Disk eviction and image GC stay off, as kind configures its nodes
+    # (pkg/cluster/internal/kubeadm/config.go): the image filesystem here is the
+    # host's disk, which the kubelet must not try to reclaim.
+    command: ["--hostname-override", "node-2", "--fail-swap-on=false", "--api-server-url", "https://api-server:6443", "--kubeconfig", "/root/.kubernetes-rs/certs/kubelet-node-2.conf", "--cluster-dns", "10.96.0.10", "--cluster-domain", "cluster.local", "--port", "10250", "--sync-interval", "3", "--eviction-hard", "memory.available<100Mi", "--image-gc-high-threshold", "100"]
 
   # Kube-proxy runs INSIDE the containerd service's network namespace
   # (network_mode: service:containerd) so its iptables Service rules live where

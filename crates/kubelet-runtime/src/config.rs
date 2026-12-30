@@ -1584,6 +1584,29 @@ impl Default for KubeletConfiguration {
 }
 
 impl KubeletConfiguration {
+    /// `NewKubeletConfiguration` (cmd/kubelet/app/options/options.go:195-222):
+    /// what the flags go over when no config file is given, with
+    /// `applyLegacyDefaults` where the file's defaults differ.
+    pub fn flag_defaults() -> Self {
+        Self {
+            authentication: Some(KubeletAuthentication {
+                anonymous: KubeletAnonymousAuthentication {
+                    enabled: Some(true),
+                },
+                webhook: KubeletWebhookAuthentication {
+                    enabled: Some(false),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }),
+            authorization: Some(KubeletAuthorization {
+                mode: Some("AlwaysAllow".to_string()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+    }
+
     /// `maxPods` with the upstream default applied: 110 when unset
     /// (v1beta1/defaults.go:194-195). A 0 here came from `--max-pods`;
     /// [`Self::parse_file`] defaults the file's 0.

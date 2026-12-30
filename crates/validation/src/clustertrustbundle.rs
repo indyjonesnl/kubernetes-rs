@@ -23,7 +23,7 @@ pub struct ValidateClusterTrustBundleOptions {
 
 /// `ValidateClusterTrustBundleName` (names.go:114-129), as a closure over the
 /// signer name.
-fn validate_name(signer_name: &str, name: &str, prefix: bool) -> Vec<String> {
+pub(crate) fn validate_name(signer_name: &str, name: &str, prefix: bool) -> Vec<String> {
     if signer_name.is_empty() {
         if name.contains(':') {
             return vec![
@@ -40,6 +40,12 @@ fn validate_name(signer_name: &str, name: &str, prefix: bool) -> Vec<String> {
         )],
         Some(rest) => name_is_dns_subdomain(rest, prefix),
     }
+}
+
+/// `extractSignerNameFromClusterTrustBundleName` (core `names.go:131-138`).
+pub(crate) fn extract_signer_name_from_cluster_trust_bundle_name(name: &str) -> Option<String> {
+    name.rsplit_once(':')
+        .map(|(signer, _)| signer.replace(':', "/"))
 }
 
 /// `ValidateClusterTrustBundle` (validation.go:482-499).

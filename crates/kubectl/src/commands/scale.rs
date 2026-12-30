@@ -31,6 +31,8 @@ pub struct ScaleArgs {
     pub filenames: Vec<String>,
     /// `-R/--recursive` for directories in `-f`.
     pub recursive: bool,
+    /// `-k/--kustomize`.
+    pub kustomize: Option<String>,
     /// `-o/--output` (`PrintFlags`); `None` prints `<resource> scaled`.
     pub output: Option<String>,
     /// `--record`.
@@ -200,6 +202,7 @@ pub async fn execute(client: &ApiClient, a: &ScaleArgs) -> Result<()> {
         namespace: &a.namespace,
         filenames: &a.filenames,
         recursive: a.recursive,
+        kustomize: a.kustomize.as_deref(),
         selector: a.selector.as_deref(),
         all: a.all,
         ..Selection::default()

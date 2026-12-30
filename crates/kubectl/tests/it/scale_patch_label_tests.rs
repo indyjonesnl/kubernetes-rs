@@ -374,6 +374,7 @@ mod scale_options_tests {
             dry_run: None,
             filenames: Vec::new(),
             recursive: false,
+            kustomize: None,
             output: None,
         }
     }

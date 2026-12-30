@@ -139,6 +139,7 @@ fn args(filenames: Vec<String>) -> ScaleArgs {
         dry_run: None,
         filenames,
         recursive: false,
+        kustomize: None,
         output: None,
     }
 }
@@ -374,4 +375,55 @@ async fn record_patches_the_change_cause_after_scaling() {
             "PATCH /apis/apps/v1/namespaces/ns/deployments/web",
         ]
     );
+}
+
+/// `kubectl scale <args> --replicas=5` as a process, against the mock.
+fn scale_cli(m: &Mock, args: &[&str]) -> std::process::Output {
+    let home = tempfile::tempdir().unwrap();
+    crate::kubectl()
+        .args(["--server", &m.url, "scale", "--replicas=5"])
+        .args(args)
+        .env("KUBECONFIG", "/nonexistent")
+        .env("HOME", home.path())
+        .output()
+        .unwrap()
+}
+
+/// `cmdutil.AddFilenameOptionFlags` (scale.go `NewCmdScale`): `-k` names a
+/// kustomization directory.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_kustomization_directory_identifies_the_resource() {
+    let m = start().await;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("kustomization.yaml"),
+        "resources:\n- deploy.yaml\n",
+    )
+    .unwrap();
+    std::fs::copy(manifest().path(), dir.path().join("deploy.yaml")).unwrap();
+    let out = scale_cli(&m, &["-k", dir.path().to_str().unwrap()]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        m.writes(),
+        vec!["PATCH /apis/apps/v1/namespaces/ns/deployments/web/scale"]
+    );
+}
+
+/// `-f` is a string slice (`AddJsonFilenameFlag`): commas separate files.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_comma_separated_filename_list_names_every_file() {
+    let m = start().await;
+    let (a, b) = (manifest(), manifest());
+    let list = format!("{},{}", a.path().display(), b.path().display());
+    let out = scale_cli(&m, &["-f", &list]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(m.writes().len(), 2, "{:?}", m.writes());
 }

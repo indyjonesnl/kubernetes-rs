@@ -5617,6 +5617,22 @@ mod sync_pod_fake_cri_tests {
             let sandboxes = t.fake.sandboxes();
             assert_eq!(sandboxes.len(), 1, "{sandboxes:?}");
             assert_eq!(sandboxes[0].1, v1::PodSandboxState::SandboxNotready);
+
+            // `activeDeadlineHandler.ShouldEvict` (active_deadline.go:70-76).
+            let events: Vec<kubernetes_rs_common::resources::Event> =
+                t.storage.list("/registry/events/ns/").await.unwrap();
+            let recorded: Vec<_> = events
+                .iter()
+                .filter(|e| e.reason == "DeadlineExceeded")
+                .map(|e| (e.event_type.clone(), e.message.as_str()))
+                .collect();
+            assert_eq!(
+                recorded,
+                [(
+                    kubernetes_rs_common::resources::EventType::Normal,
+                    "Pod was active on the node longer than the specified deadline"
+                )]
+            );
         });
     }
 

@@ -5619,6 +5619,16 @@ impl Kubelet {
                             "Pod {}/{} exceeded activeDeadlineSeconds ({}s)",
                             namespace, pod_name, deadline
                         );
+                        // `recorder.Eventf` of `ShouldEvict`.
+                        self.runtime
+                            .emit_event(
+                                pod,
+                                None,
+                                &evict.reason,
+                                kubernetes_rs_common::resources::EventType::Normal,
+                                &evict.message,
+                            )
+                            .await;
                         let key = build_key("pods", Some(namespace), pod_name);
                         let mut failed_pod = pod.clone();
                         let not_ready = |statuses: &Option<Vec<ContainerStatus>>| {

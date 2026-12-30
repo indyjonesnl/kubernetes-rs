@@ -3815,7 +3815,16 @@ impl CriContainerRuntime {
         &'a self,
         pod: &'a Pod,
     ) -> impl std::future::Future<Output = anyhow::Result<()>> + 'a {
-        Box::pin(self.start_pod_unboxed(pod))
+        Box::pin(async move {
+            // `metrics.StartedUserNamespacedPodsErrorsTotal`, deferred over
+            // the rest of `SyncPod` (kuberuntime_manager.go:1539-1551).
+            let mut userns = false;
+            let result = self.start_pod_unboxed(pod, &mut userns).await;
+            if userns && result.is_err() {
+                crate::started_metrics::STARTED_USER_NAMESPACED_PODS_ERRORS_TOTAL.inc();
+            }
+            result
+        })
     }
 
     /// `createPodSandbox` (kuberuntime_sandbox.go:39-87): the sandbox config,
@@ -3907,7 +3916,8 @@ impl CriContainerRuntime {
         Ok(())
     }
 
-    async fn start_pod_unboxed(&self, pod: &Pod) -> anyhow::Result<()> {
+    /// `userns` is set once a user namespaced pod is counted as started.
+    async fn start_pod_unboxed(&self, pod: &Pod, userns: &mut bool) -> anyhow::Result<()> {
         let Some(spec) = pod.spec.as_ref() else {
             return Ok(());
         };
@@ -3971,6 +3981,14 @@ impl CriContainerRuntime {
         // `metrics.StartedPodsTotal` (`kuberuntime_manager.go:1532`).
         if creating {
             crate::started_metrics::STARTED_PODS_TOTAL.inc();
+            // `:1533-1535`.
+            *userns = spec.host_users == Some(false)
+                && kubernetes_rs_common::feature_gates::enabled(
+                    kubernetes_rs_common::feature_gates::Feature::UserNamespacesSupport,
+                );
+            if *userns {
+                crate::started_metrics::STARTED_USER_NAMESPACED_PODS_TOTAL.inc();
+            }
         }
         let (sandbox_cfg, sandbox_id) =
             match boxed(|| self.create_pod_sandbox(pod, ready, attempt)).await {
@@ -3978,6 +3996,11 @@ impl CriContainerRuntime {
                 Err(e) => {
                     // Any failure of `createPodSandbox`, from the sandbox config to
                     // the RPC (kuberuntime_manager.go:1578-1600).
+                    // A terminating pod's is left out of the user namespace
+                    // errors too: upstream returns with no sync result failed.
+                    *userns &= !self
+                        .grace_periods
+                        .is_termination_requested(&pod.metadata.uid);
                     // The pod may have been deleted while its sandbox was being
                     // created, which is not an error: no count and no event
                     // (`podStateProvider.IsPodTerminationRequested`, `:1585-1590`).

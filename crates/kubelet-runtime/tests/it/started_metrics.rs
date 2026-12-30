@@ -2,13 +2,18 @@
 //! `kubeGenericRuntimeManager.SyncPod` counts them
 //! (`kuberuntime_manager.go:1532-1698`, release-1.35).
 
+use std::path::PathBuf;
+use std::sync::Arc;
+
 use kubernetes_rs_common::resources::Pod;
 use kubernetes_rs_cri::fake::FakeCri;
 use kubernetes_rs_kubelet_runtime::cri_runtime::runtime::CriContainerRuntime;
 use kubernetes_rs_kubelet_runtime::started_metrics::{
     container_type, STARTED_CONTAINERS_ERRORS_TOTAL, STARTED_CONTAINERS_TOTAL,
-    STARTED_PODS_ERRORS_TOTAL, STARTED_PODS_TOTAL,
+    STARTED_PODS_ERRORS_TOTAL, STARTED_PODS_TOTAL, STARTED_USER_NAMESPACED_PODS_ERRORS_TOTAL,
+    STARTED_USER_NAMESPACED_PODS_TOTAL,
 };
+use kubernetes_rs_kubelet_runtime::userns::{UserNsPodsManager, UsernsManager};
 use prometheus::core::Collector;
 
 fn pod(name: &str) -> Pod {
@@ -20,6 +25,27 @@ fn pod(name: &str) -> Pod {
         ]}
     }))
     .unwrap()
+}
+
+/// A host whose runtime handlers support user namespaces.
+struct UsernsHost(PathBuf);
+
+impl UserNsPodsManager for UsernsHost {
+    fn handler_supports_user_namespaces(&self, _handler: &str) -> Result<bool, String> {
+        Ok(true)
+    }
+    fn get_pod_dir(&self, uid: &str) -> PathBuf {
+        self.0.join(uid)
+    }
+    fn list_pods_from_disk(&self) -> std::io::Result<Vec<String>> {
+        Ok(Vec::new())
+    }
+    fn get_kubelet_mappings(&self, _ids_per_pod: u32) -> Result<(u32, u32), String> {
+        Ok((65536, 65536 * 110))
+    }
+    fn get_max_pods(&self) -> usize {
+        110
+    }
 }
 
 #[tokio::test]
@@ -151,4 +177,64 @@ fn the_container_type_label_follows_the_spec() {
     assert_eq!(container_type(&pod, "init"), "init_container");
     assert_eq!(container_type(&pod, "app"), "container");
     assert_eq!(container_type(&pod, "debug"), "ephemeral_container");
+}
+
+/// `kuberuntime_manager.go:1533-1551`: a user namespaced pod is counted when
+/// its sandbox is to be created, and its sync's failure as a user namespace
+/// error.
+#[tokio::test]
+#[serial_test::serial]
+async fn user_namespaced_pods_are_counted_with_their_errors() {
+    let fake = FakeCri::new();
+    fake.add_image("busybox:latest");
+    let dir = tempfile::tempdir().unwrap();
+    let sock = dir.path().join("cri.sock");
+    fake.serve(&sock);
+    let userns = UsernsManager::make(Arc::new(UsernsHost(dir.path().into())), None, true)
+        .unwrap()
+        .map(Arc::new);
+    let runtime = CriContainerRuntime::connect(&sock, dir.path().to_str().unwrap())
+        .await
+        .expect("connect to fake CRI")
+        .with_userns_manager(userns);
+    let counts = || {
+        (
+            STARTED_USER_NAMESPACED_PODS_TOTAL.get(),
+            STARTED_USER_NAMESPACED_PODS_ERRORS_TOTAL.get(),
+        )
+    };
+    let userns_pod = |name: &str| {
+        let mut pod = pod(name);
+        pod.spec.as_mut().unwrap().host_users = Some(false);
+        std::fs::create_dir_all(dir.path().join(name)).unwrap();
+        pod
+    };
+    let before = counts();
+
+    runtime.start_pod(&pod("host")).await.unwrap();
+    assert_eq!(counts(), before);
+
+    runtime.start_pod(&userns_pod("ok")).await.unwrap();
+    assert_eq!(counts(), (before.0 + 1, before.1));
+
+    // A sync that keeps the sandbox starts no pod.
+    runtime.start_pod(&userns_pod("ok")).await.unwrap();
+    assert_eq!(counts(), (before.0 + 1, before.1));
+
+    // A failure after the sandbox, not only of the sandbox itself.
+    fake.inject_error("CreateContainer", tonic::Status::internal("no create"));
+    runtime.start_pod(&userns_pod("create")).await.unwrap_err();
+    assert_eq!(counts(), (before.0 + 2, before.1 + 1));
+
+    fake.inject_error("RunPodSandbox", tonic::Status::internal("no sandbox"));
+    runtime.start_pod(&userns_pod("sandbox")).await.unwrap_err();
+    assert_eq!(counts(), (before.0 + 3, before.1 + 2));
+
+    // `:1585-1590`: not an error when the pod is being deleted.
+    let deleted = userns_pod("deleted");
+    let _sync = runtime.grace_periods.interruptible();
+    runtime.grace_periods.request_termination("deleted");
+    fake.inject_error("RunPodSandbox", tonic::Status::internal("no sandbox"));
+    runtime.start_pod(&deleted).await.unwrap_err();
+    assert_eq!(counts(), (before.0 + 4, before.1 + 2));
 }

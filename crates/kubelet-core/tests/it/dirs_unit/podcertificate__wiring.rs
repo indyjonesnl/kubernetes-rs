@@ -287,6 +287,37 @@ mod tests {
         assert!(cache.get_pod_by_uid("uid-a").is_none());
     }
 
+    /// `updateMetrics` (`pod_manager.go:157-169`): the ephemeral containers of
+    /// the pods held, following each add, update and removal.
+    #[test]
+    fn the_cache_counts_managed_ephemeral_containers() {
+        use kubernetes_rs_kubelet_core::server_metrics::MANAGED_EPHEMERAL_CONTAINERS;
+        let with = |uid: &str, version: &str, ephemeral: usize| {
+            let mut p = pod(uid, uid);
+            p.metadata.resource_version = Some(version.into());
+            let containers: Vec<_> = (0..ephemeral)
+                .map(|i| serde_json::json!({"name": format!("debug-{i}"), "image": "busybox"}))
+                .collect();
+            p.spec.as_mut().unwrap().ephemeral_containers =
+                serde_json::from_value(serde_json::json!(containers)).unwrap();
+            p
+        };
+        let cache = PodCache::new();
+        let rec = Recording::new(cache.clone());
+        let base = MANAGED_EPHEMERAL_CONTAINERS.get();
+        let managed = || MANAGED_EPHEMERAL_CONTAINERS.get() - base;
+
+        cache.reconcile(&[with("uid-a", "1", 1), with("uid-b", "1", 0)], &rec);
+        assert_eq!(managed(), 1);
+        cache.handle_pod_update(with("uid-a", "2", 3), &rec);
+        cache.handle_pod_update(with("uid-b", "2", 2), &rec);
+        assert_eq!(managed(), 5);
+        cache.handle_pod_remove("uid-a", &rec);
+        assert_eq!(managed(), 2);
+        cache.reconcile(&[], &rec);
+        assert_eq!(managed(), 0);
+    }
+
     /// `podCertificateCollector.CollectWithStability`:
     /// `kubelet_podcertificate_states{signer_name,state}`.
     #[test]

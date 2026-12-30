@@ -59,7 +59,9 @@ impl PodMaps {
             ),
             uid.clone(),
         );
-        self.by_uid.insert(uid, pod);
+        let added = ephemeral_count(&pod);
+        let old = self.by_uid.insert(uid, pod);
+        update_metrics(old.as_deref().map_or(0, ephemeral_count), added);
     }
 
     /// `RemovePod`. Upstream deletes the name entry whatever it points to,
@@ -70,6 +72,7 @@ impl PodMaps {
         let Some(pod) = self.by_uid.remove(uid) else {
             return;
         };
+        update_metrics(ephemeral_count(&pod), 0);
         let name = full_name(
             pod.metadata.namespace.as_deref().unwrap_or("default"),
             &pod.metadata.name,
@@ -77,6 +80,20 @@ impl PodMaps {
         if self.uid_by_full_name.get(&name).is_some_and(|u| u == uid) {
             self.uid_by_full_name.remove(&name);
         }
+    }
+}
+
+fn ephemeral_count(pod: &Pod) -> i64 {
+    pod.spec
+        .as_ref()
+        .and_then(|s| s.ephemeral_containers.as_ref())
+        .map_or(0, |c| c.len() as i64)
+}
+
+/// `updateMetrics` (`pod_manager.go:157-169`).
+fn update_metrics(old: i64, new: i64) {
+    if old != new {
+        crate::server_metrics::MANAGED_EPHEMERAL_CONTAINERS.add(new - old);
     }
 }
 

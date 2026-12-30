@@ -34,7 +34,10 @@
 //!   is reduced to its observable behaviour for nodes: `NAME`/`node/NAME`
 //!   lookups, `--selector` lists with `--chunk-size` continuation.
 
-use anyhow::{anyhow, Result};
+use crate::discovery::{ResourceMapping, RestMapper};
+use crate::ops::build_path;
+use crate::resource_builder::resource_requests;
+use anyhow::{anyhow, bail, Result};
 use kubernetes_rs_client::api_status::{
     has_status_cause, is_bad_request, is_forbidden, is_not_found, is_resource_expired,
     is_too_many_requests, ApiStatusError,
@@ -1259,6 +1262,9 @@ pub struct DrainFlags {
     pub dry_run: String,
     /// `--selector`/`-l`; `None` when the flag was not passed.
     pub selector: Option<String>,
+    /// The namespace the builder reads a namespaced argument from
+    /// (`NamespaceParam`), before it is refused as not a node.
+    pub namespace: String,
 }
 
 impl Default for DrainFlags {
@@ -1275,6 +1281,7 @@ impl Default for DrainFlags {
             chunk_size: 500,
             dry_run: "none".to_string(),
             selector: None,
+            namespace: "default".to_string(),
         }
     }
 }
@@ -1452,35 +1459,36 @@ impl<'a> DrainCmdOptions<'a> {
             });
         }
 
-        self.node_infos = self.resolve_nodes(args).await?;
+        self.node_infos = self.resolve_nodes(args, &flags.namespace).await?;
         Ok(())
     }
 
     /// The `f.NewBuilder()...ResourceNames("nodes", args...)` visit plus the
     /// "expected resource of type node" check.
-    async fn resolve_nodes(&self, args: &[String]) -> Result<Vec<NodeInfo>> {
+    async fn resolve_nodes(&self, args: &[String], namespace: &str) -> Result<Vec<NodeInfo>> {
         let client = self.drainer.client;
         let mut infos = Vec::new();
         if self.drainer.selector.is_empty() {
-            for arg in args {
-                let name = match arg.split_once('/') {
-                    Some((resource, name)) => {
-                        if !matches!(resource, "node" | "nodes" | "no") {
-                            return Err(anyhow!(
-                                "error: expected resource of type node, got {}",
-                                q(resource)
-                            ));
-                        }
-                        name
-                    }
-                    None => arg.as_str(),
-                };
-                match client.get::<Value>(&format!("/api/v1/nodes/{name}")).await {
-                    Ok(obj) => infos.push(node_info(obj)),
-                    // The builder surfaces the server's StatusError as is.
+            for (mapping, name) in node_targets(client, args).await? {
+                let path = build_path(&mapping, Some(namespace), Some(&name));
+                // `RetrieveLazy`: the object is read before its type is
+                // checked, and the builder surfaces the server's StatusError.
+                let obj = match client.get::<Value>(&path).await {
+                    Ok(obj) => obj,
                     Err(GetError::NotFound(status)) => return Err(anyhow::Error::new(status)),
                     Err(GetError::Other(e)) => return Err(e),
+                };
+                if !is_nodes(&mapping) {
+                    // `%q` of the `GroupVersionResource`.
+                    return Err(anyhow!(
+                        "error: expected resource of type node, got {}",
+                        q(&format!(
+                            "{}/{}, Resource={}",
+                            mapping.group, mapping.version, mapping.plural
+                        ))
+                    ));
                 }
+                infos.push(node_info(obj));
             }
             return Ok(infos);
         }
@@ -1661,6 +1669,72 @@ impl<'a> DrainCmdOptions<'a> {
         }
         Ok(())
     }
+}
+
+fn is_nodes(m: &ResourceMapping) -> bool {
+    m.group.is_empty() && m.plural == "nodes"
+}
+
+/// The built-in names of `v1` nodes, which need no discovery.
+fn nodes_mapping() -> ResourceMapping {
+    ResourceMapping {
+        group: String::new(),
+        version: "v1".to_string(),
+        kind: "Node".to_string(),
+        plural: "nodes".to_string(),
+        singular: "node".to_string(),
+        namespaced: false,
+        verbs: Vec::new(),
+        short_names: vec!["no".to_string()],
+    }
+}
+
+/// `ResourceNames("nodes", args...)` and `resourceTupleMappings` with
+/// `SingleResourceType` (cli-runtime builder.go:466, :840): every argument is
+/// a name of a node or `resource/name`, all of one resource.
+async fn node_targets(
+    client: &ApiClient,
+    args: &[String],
+) -> Result<Vec<(ResourceMapping, String)>> {
+    let mut tuples = Vec::new();
+    for arg in args {
+        if arg.contains('/') {
+            for (resource, name) in resource_requests(std::slice::from_ref(arg))? {
+                tuples.push((resource, name.unwrap_or_default()));
+            }
+        } else {
+            tuples.push(("nodes".to_string(), arg.clone()));
+        }
+    }
+    let mut mapper = None;
+    let mut targets: Vec<(ResourceMapping, String)> = Vec::new();
+    for (resource, name) in tuples {
+        let mapping = if matches!(resource.as_str(), "nodes" | "node" | "no") {
+            nodes_mapping()
+        } else {
+            if mapper.is_none() {
+                mapper = Some(RestMapper::from_server(client).await?);
+            }
+            let found = match mapper.as_mut() {
+                Some(mapper) => mapper.resolve_or_refresh(client, &resource).await.cloned(),
+                None => None,
+            };
+            found.ok_or_else(|| {
+                // `mappingFor` names `ParseGroupResource(arg).Resource`, the
+                // part before the first dot (builder.go).
+                let plural = resource.split('.').next().unwrap_or_default();
+                anyhow!("the server doesn't have a resource type \"{plural}\"")
+            })?
+        };
+        targets.push((mapping, name));
+    }
+    // `canonical[mapping.Resource]`: a whole GroupVersionResource, so two
+    // versions of one resource are two types.
+    let gvr = |m: &ResourceMapping| (m.group.clone(), m.version.clone(), m.plural.clone());
+    if targets.windows(2).any(|w| gvr(&w[0].0) != gvr(&w[1].0)) {
+        bail!("you may only specify a single resource type");
+    }
+    Ok(targets)
 }
 
 /// Builder-supplied GVK: every object visited here is a `v1` `Node`.

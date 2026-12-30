@@ -1,9 +1,15 @@
 use axum::{
     body::Bytes,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     Extension, Json,
 };
+use kubernetes_rs_apiserver_endpoints::endpoints::handlers::{
+    admission::{Admission, OperationOptions},
+    create::checked_create_options,
+};
 use kubernetes_rs_apiserver_endpoints::state::ApiServerState;
+use kubernetes_rs_apiserver_registry::rest::RequestContext;
+use kubernetes_rs_common::admission::{GroupVersionKind, GroupVersionResource, Operation};
 use kubernetes_rs_common::dump::DumpingJson;
 use kubernetes_rs_common::{
     authz::{Decision, RequestAttributes},
@@ -15,6 +21,7 @@ use kubernetes_rs_common::{
 };
 use kubernetes_rs_middleware::AuthContext;
 use kubernetes_rs_storage::Storage;
+use std::collections::HashMap;
 use std::sync::Arc;
 use tracing::{info, warn};
 
@@ -83,6 +90,7 @@ pub async fn create_token_request(
     State(state): State<Arc<ApiServerState>>,
     Extension(auth_ctx): Extension<AuthContext>,
     Path((namespace, service_account_name)): Path<(String, String)>,
+    Query(params): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<(axum::http::StatusCode, Json<TokenRequest>)> {
     // Parse the body manually — the K8s client may send protobuf or JSON with extra
@@ -132,8 +140,47 @@ pub async fn create_token_request(
         &mut token_request.metadata,
     )?;
 
+    // `createHandler` (endpoints/handlers/create.go) runs mutating admission
+    // ahead of `TokenREST.Create`, and hands it validating admission as
+    // `createValidation`.
+    let options = checked_create_options(&params)?;
+    let kind = GroupVersionKind {
+        group: "authentication.k8s.io".to_string(),
+        version: "v1".to_string(),
+        kind: "TokenRequest".to_string(),
+    };
+    let resource = GroupVersionResource {
+        group: String::new(),
+        version: "v1".to_string(),
+        resource: "serviceaccounts".to_string(),
+    };
+    let admission = Admission {
+        state: &state,
+        kind: &kind,
+        resource: &resource,
+        subresource: Some("token"),
+        namespace: Some(&namespace),
+        name: &service_account_name,
+        user: &auth_ctx.user,
+        dry_run: kubernetes_rs_apiserver_endpoints::endpoints::handlers::rest::is_dry_run(
+            options.dry_run.as_deref(),
+        ),
+        forbid_create: false,
+        options: OperationOptions::write(
+            options.dry_run.clone(),
+            options.field_manager.clone(),
+            options.field_validation.clone(),
+        ),
+    };
+    let mut token_request = admission
+        .admit(Operation::Create, token_request, None)
+        .await?;
+    // A webhook's patched object is defaulted again (mutating/dispatcher.go:390).
+    kubernetes_rs_common::defaults::default_token_request_spec(&mut token_request.spec);
+
     // "require name/namespace in the body to match URL if specified"
-    // (token.go:90-99). The namespace half is covered above.
+    // (token.go `TokenREST.Create`). Checked again here: a mutating webhook
+    // may have patched either since the handler's check.
     let body_name = &token_request.metadata.name;
     if !body_name.is_empty() && *body_name != service_account_name {
         return Err(kubernetes_rs_common::Error::new_invalid(
@@ -147,7 +194,23 @@ pub async fn create_token_request(
             )],
         ));
     }
-    token_request.metadata.name = service_account_name.clone();
+    let body_namespace = token_request
+        .metadata
+        .namespace
+        .as_deref()
+        .unwrap_or_default();
+    if !body_namespace.is_empty() && body_namespace != namespace {
+        return Err(kubernetes_rs_common::Error::new_invalid(
+            "authentication.k8s.io",
+            "TokenRequest",
+            &service_account_name,
+            vec![kubernetes_rs_validation_base::field::Error::invalid(
+                &kubernetes_rs_validation_base::field::Path::new("metadata").child("namespace"),
+                body_namespace,
+                "must match the service account namespace if specified",
+            )],
+        ));
+    }
 
     // Verify the service account exists
     let sa_key = kubernetes_rs_storage::build_key(
@@ -195,9 +258,26 @@ pub async fn create_token_request(
         token_request.metadata.uid = sa.metadata.uid.clone();
     }
 
+    // "Populate metadata fields if not set".
+    token_request.metadata.name = service_account_name.clone();
+    token_request.metadata.namespace = Some(namespace.clone());
+
+    // The rest of what `TokenREST.Create` writes into the request ahead of
+    // validation (token.go:116-141): the audiences default to the API
+    // server's, the creation timestamp is set (and read back below for the
+    // token's expiry) and a client-sent status is cleared. The response is a
+    // copy of this same object.
+    if token_request.spec.audiences.is_empty() {
+        token_request.spec.audiences = state.token_manager.api_audiences().to_vec();
+    }
+    let now = chrono::Utc::now();
+    token_request.metadata.creation_timestamp = Some(now);
+    token_request.status = None;
+
     // Calculate expiration time
     let expiration_seconds = token_request.spec.expiration_seconds.unwrap_or(3600);
 
+    // "call static validation, then validating admission" (token.go:143-152).
     let errs = kubernetes_rs_validation::token_request::validate_token_request(expiration_seconds);
     if !errs.is_empty() {
         return Err(kubernetes_rs_common::Error::new_invalid(
@@ -207,52 +287,12 @@ pub async fn create_token_request(
             errs,
         ));
     }
-
-    // NodeRestriction.Admit for `serviceaccounts/token` (admission.go:224-225);
-    // upstream runs `createValidation` after ValidateTokenRequest (token.go:145).
-    if kubernetes_rs_apiserver_admission::plugins::enabled("NodeRestriction") {
-        kubernetes_rs_apiserver_core::node_restriction::admit_service_account_token(
-            &*state.storage,
-            &*state.authorizer,
-            &auth_ctx,
-            &namespace,
-            &service_account_name,
-            &token_request,
-            kubernetes_rs_common::feature_gates::enabled(
-                kubernetes_rs_common::feature_gates::Feature::ServiceAccountNodeAudienceRestriction,
-            ),
-        )
-        .await
-        .map_err(|e| match e {
-            // `admission.NewForbidden(a, err)` (attributes.go): `<resource> "<name>" is forbidden: <err>`.
-            kubernetes_rs_common::Error::Forbidden(m) => kubernetes_rs_common::Error::Forbidden(
-                format!("serviceaccounts \"{service_account_name}\" is forbidden: {m}"),
-            ),
-            other => other,
-        })?;
-    }
-
-    // `--service-account-max-token-expiration`: shorten a longer request to the
-    // maximum (token.go:222-226), after validation.
-    let requested_seconds = expiration_seconds;
-    let expiration_seconds = state
-        .token_manager
-        .clamp_expiration_seconds(requested_seconds);
-    if expiration_seconds != requested_seconds {
-        kubernetes_rs_middleware::warning::add_warning_to_current_request(
-            "",
-            &format!(
-                "requested expiration of {requested_seconds} seconds shortened to {expiration_seconds} seconds"
-            ),
-        );
-    }
-
-    let now = chrono::Utc::now();
-    let expiration_timestamp = now
-        .checked_add_signed(chrono::Duration::seconds(expiration_seconds))
-        .ok_or_else(|| {
-            kubernetes_rs_common::Error::Internal("Failed to calculate expiration time".to_string())
-        })?;
+    let ctx = RequestContext::new(Some(&namespace))
+        .with_user(&auth_ctx.user)
+        .with_name(&service_account_name);
+    admission
+        .validate(&ctx, Operation::Create, Some(&token_request), None)
+        .await?;
 
     // Generate a proper JWT service account token using direct seconds for precision
     let mut claims = kubernetes_rs_common::auth::ServiceAccountClaims {
@@ -263,7 +303,8 @@ pub async fn create_token_request(
         namespace: namespace.clone(),
         uid: sa.metadata.uid.clone(),
         iat: now.timestamp(),
-        exp: expiration_timestamp.timestamp(),
+        // Set below, once the requested expiration is shortened.
+        exp: 0,
         iss: "https://kubernetes.default.svc.cluster.local".to_string(),
         aud: vec!["kubernetes-rs".to_string()],
         kubernetes: Some(kubernetes_rs_common::auth::KubernetesClaims {
@@ -285,13 +326,9 @@ pub async fn create_token_request(
         jti: uuid::Uuid::new_v4().to_string(),
     };
 
-    // Set audience from the request (TokenRequestSpec.audiences is Vec<String>, not Option)
+    // Set audience from the request, defaulted above.
     if !token_request.spec.audiences.is_empty() {
         claims.aud = token_request.spec.audiences.clone();
-    } else if !state.token_manager.api_audiences().is_empty() {
-        // Default unset spec audiences to the API server audiences
-        // (pkg/registry/core/serviceaccount/storage/token.go:116-119).
-        claims.aud = state.token_manager.api_audiences().to_vec();
     }
 
     // Bound object reference. Port of `TokenREST.Create`
@@ -304,17 +341,41 @@ pub async fn create_token_request(
         let kind = bound_ref.kind.clone().unwrap_or_default();
         let ref_name = bound_ref.name.clone().unwrap_or_default();
         let ref_uid = bound_ref.uid.clone().unwrap_or_default();
-        let core_group = !api_version.contains('/');
+        // `schema.FromAPIVersionAndKind`: an unparsable apiVersion leaves the
+        // group and version empty (`ParseGroupVersion`).
+        let (group, version) = match api_version.split('/').collect::<Vec<_>>()[..] {
+            [version] => (String::new(), version.to_string()),
+            [group, version] => (group.to_string(), version.to_string()),
+            _ => (String::new(), String::new()),
+        };
+        // `genericregistry.Store.Get`: `KeyFunc` refuses an empty name, and one
+        // that is not a path segment (`NoNamespaceKeyFunc`, store.go).
+        let require_name = || {
+            if ref_name.is_empty() {
+                return Err(kubernetes_rs_common::Error::BadRequest(
+                    "Name parameter required.".to_string(),
+                ));
+            }
+            let msgs = kubernetes_rs_validation::objectmeta::is_valid_path_segment_name(&ref_name);
+            if !msgs.is_empty() {
+                return Err(kubernetes_rs_common::Error::BadRequest(format!(
+                    "Name parameter invalid: {ref_name:?}: {}",
+                    msgs.join(";")
+                )));
+            }
+            Ok(())
+        };
         let uid: String;
-        match (core_group, kind.as_str()) {
+        match (group.is_empty(), kind.as_str()) {
             (true, "Pod") => {
+                require_name()?;
                 let pod_key = kubernetes_rs_storage::build_key("pods", Some(&namespace), &ref_name);
                 let pod: kubernetes_rs_common::resources::Pod = state.storage.get(&pod_key).await?;
                 let pod_sa = pod
                     .spec
                     .as_ref()
                     .and_then(|s| s.service_account_name.clone())
-                    .unwrap_or_else(|| "default".to_string());
+                    .unwrap_or_default();
                 if pod_sa != service_account_name {
                     return Err(kubernetes_rs_common::Error::BadRequest(format!(
                         "cannot bind token for serviceaccount {:?} to pod running with different serviceaccount name.",
@@ -325,16 +386,29 @@ pub async fn create_token_request(
                 claims.pod_name = Some(ref_name.clone());
                 claims.pod_uid = Some(uid.clone());
                 let mut node_ref = None;
-                if let Some(node_name) = pod.spec.as_ref().and_then(|s| s.node_name.clone()) {
-                    // A missing Node still records its name (token.go:196-202).
+                let node_name = pod.spec.as_ref().and_then(|s| s.node_name.clone());
+                if let Some(node_name) = node_name.filter(|n| !n.is_empty()) {
+                    // token.go `TokenREST.Create`: a first Get at resourceVersion
+                    // "0", "fallback to a live lookup on any error". Our storage
+                    // has no cached read, so both are live. A Node missing on
+                    // the second still records its name; any other error
+                    // fails the request.
                     let node_key =
                         kubernetes_rs_storage::build_key("nodes", None::<&str>, &node_name);
-                    let node_uid = state
-                        .storage
-                        .get::<kubernetes_rs_common::resources::Node>(&node_key)
-                        .await
-                        .map(|n| n.metadata.uid)
-                        .unwrap_or_default();
+                    let get_node = || {
+                        state
+                            .storage
+                            .get::<kubernetes_rs_common::resources::Node>(&node_key)
+                    };
+                    let node = match get_node().await {
+                        Err(_) => get_node().await,
+                        found => found,
+                    };
+                    let node_uid = match node {
+                        Ok(node) => node.metadata.uid,
+                        Err(e) if e.is_not_found() => String::new(),
+                        Err(e) => return Err(kubernetes_rs_common::Error::Internal(e.to_string())),
+                    };
                     claims.node_name = Some(node_name.clone());
                     if !node_uid.is_empty() {
                         claims.node_uid = Some(node_uid.clone());
@@ -353,6 +427,7 @@ pub async fn create_token_request(
                 }
             }
             (true, "Node") => {
+                require_name()?;
                 let node_key = kubernetes_rs_storage::build_key("nodes", None::<&str>, &ref_name);
                 let node: kubernetes_rs_common::resources::Node =
                     state.storage.get(&node_key).await?;
@@ -367,6 +442,7 @@ pub async fn create_token_request(
                 }
             }
             (true, "Secret") => {
+                require_name()?;
                 let key = kubernetes_rs_storage::build_key("secrets", Some(&namespace), &ref_name);
                 let secret: kubernetes_rs_common::resources::Secret =
                     state.storage.get(&key).await?;
@@ -380,18 +456,44 @@ pub async fn create_token_request(
             }
             _ => {
                 return Err(kubernetes_rs_common::Error::BadRequest(format!(
-                    "cannot bind token to object of type {}, Kind={}",
-                    api_version, kind
+                    "cannot bind token to object of type {group}/{version}, Kind={kind}"
                 )));
             }
         }
         if !ref_uid.is_empty() && uid != ref_uid {
-            return Err(kubernetes_rs_common::Error::Conflict(format!(
-                "the UID in the bound object reference ({}) does not match the UID in record. The object might have been deleted and then recreated",
-                ref_uid
-            )));
+            // `NewConflict(GroupResource{Group: gvk.Group, Resource: gvk.Kind}, ref.Name, err)`,
+            // `gvk` being the referent's.
+            return Err(kubernetes_rs_common::api_errors::new_conflict(
+                &group,
+                &kind,
+                &ref_name,
+                &format!("the UID in the bound object reference ({ref_uid}) does not match the UID in record. The object might have been deleted and then recreated"),
+            ));
         }
     }
+
+    // `--service-account-max-token-expiration`: shorten a longer request to the
+    // maximum (token.go `TokenREST.Create`), after the bound object lookups.
+    let requested_seconds = expiration_seconds;
+    let expiration_seconds = state
+        .token_manager
+        .clamp_expiration_seconds(requested_seconds);
+    if expiration_seconds != requested_seconds {
+        kubernetes_rs_middleware::warning::add_warning_to_current_request(
+            "",
+            &format!(
+                "requested expiration of {requested_seconds} seconds shortened to {expiration_seconds} seconds"
+            ),
+        );
+    }
+
+    let expiration_timestamp = now
+        .checked_add_signed(chrono::Duration::seconds(expiration_seconds))
+        .ok_or_else(|| {
+            kubernetes_rs_common::Error::Internal("Failed to calculate expiration time".to_string())
+        })?;
+
+    claims.exp = expiration_timestamp.timestamp();
 
     // Tweak expiration for safe transition of projected service account token
     // (token.go:228-237): warn (instead of fail) after the requested
@@ -425,21 +527,19 @@ pub async fn create_token_request(
         );
     }
 
-    let token = state.token_manager.generate_token(claims)?;
+    let token = state.token_manager.generate_token(claims).map_err(|e| {
+        kubernetes_rs_common::Error::Internal(format!("failed to generate token: {e}"))
+    })?;
 
     // Ensure apiVersion and kind are set
     token_request.api_version = "authentication.k8s.io/v1".to_string();
     token_request.kind = "TokenRequest".to_string();
-    token_request.metadata.creation_timestamp = Some(now);
 
     // The response is `req.DeepCopy()` (token.go): the spec with its audiences
     // defaulted to the API server's and its expiration shortened to the
     // maximum. `status.expirationTimestamp` is `nowTime` plus that
     // expiration, not the extended one: the kubelet schedules rotation from it
     // (`pkg/kubelet/token/token_manager.go` `requiresRefresh`).
-    if token_request.spec.audiences.is_empty() {
-        token_request.spec.audiences = state.token_manager.api_audiences().to_vec();
-    }
     token_request.spec.expiration_seconds = Some(expiration_seconds);
 
     token_request.status = Some(TokenRequestStatus {

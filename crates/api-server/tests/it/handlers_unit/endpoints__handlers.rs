@@ -477,6 +477,54 @@ mod tests {
             assert!(err.to_string().contains("mirror pods"), "{err}");
         }
 
+        /// `admitServiceAccount` runs in the mutating chain, on the
+        /// `serviceaccounts/token` request as sent.
+        #[tokio::test]
+        async fn node_restriction_narrows_a_token_request_in_the_admit_phase() {
+            let _g = EnabledForTest::new(&["NodeRestriction"]);
+            let state = state();
+            let kind = GroupVersionKind {
+                group: "authentication.k8s.io".into(),
+                version: "v1".into(),
+                kind: "TokenRequest".into(),
+            };
+            let resource = GroupVersionResource {
+                group: String::new(),
+                version: "v1".into(),
+                resource: "serviceaccounts".into(),
+            };
+            let user = UserInfo {
+                username: "system:node:node-1".into(),
+                uid: String::new(),
+                groups: vec!["system:nodes".into()],
+                extra: Default::default(),
+            };
+            let admission = Admission {
+                state: &state,
+                kind: &kind,
+                resource: &resource,
+                subresource: Some("token"),
+                namespace: Some("default"),
+                name: "sa",
+                user: &user,
+                dry_run: false,
+                forbid_create: false,
+                options: Default::default(),
+            };
+            let request: kubernetes_rs_common::resources::TokenRequest =
+                serde_json::from_value(serde_json::json!({"spec": {}})).unwrap();
+            let err = admission
+                .admit(Operation::Create, request, None)
+                .await
+                .unwrap_err();
+            assert!(
+                err.to_string().contains(
+                    "serviceaccounts \"sa\" is forbidden: node requested token not bound to a pod"
+                ),
+                "{err}"
+            );
+        }
+
         #[tokio::test]
         async fn priority_stops_when_disabled() {
             let _g = EnabledForTest::new(&[]);

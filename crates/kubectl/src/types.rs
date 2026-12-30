@@ -1082,16 +1082,30 @@ pub enum ApplyCommands {
     },
     /// View the latest last-applied-configuration annotation of a resource
     ViewLastApplied {
-        /// Resource type
-        resource_type: String,
-        /// Resource name
-        name: String,
+        /// (TYPE [NAME | -l label] | TYPE/NAME)
+        args: Vec<String>,
+        /// Filename, directory, or URL to files that contains the
+        /// last-applied-configuration annotations
+        #[arg(short = 'f', long = "filename", value_delimiter = ',')]
+        filename: Vec<String>,
+        /// Process the directory used in -f recursively
+        #[arg(short = 'R', long)]
+        recursive: bool,
+        /// Process the kustomization directory
+        #[arg(short = 'k', long)]
+        kustomize: Option<String>,
+        /// Selector (label query) to filter on
+        #[arg(short = 'l', long)]
+        selector: Option<String>,
+        /// Select all resources in the namespace of the specified resource types
+        #[arg(long)]
+        all: bool,
         /// Namespace
         #[arg(short = 'n', long)]
         namespace: Option<String>,
-        /// Output format (json, yaml)
-        #[arg(short = 'o', long)]
-        output: Option<String>,
+        /// Output format. Must be one of (yaml, json)
+        #[arg(short = 'o', long, default_value = "yaml")]
+        output: String,
     },
 }
 

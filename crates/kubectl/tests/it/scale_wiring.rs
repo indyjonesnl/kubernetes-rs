@@ -175,7 +175,7 @@ async fn a_filename_cannot_be_combined_with_resource_arguments() {
     a.args = vec!["deployment/web".into()];
     let err = execute(&m.client(), &a).await.unwrap_err().to_string();
     assert!(
-        err.contains("you may not specify a resource by arguments as well"),
+        err.contains("resource/name arguments cannot be provided when a path is specified"),
         "{err}"
     );
     assert!(m.writes().is_empty());

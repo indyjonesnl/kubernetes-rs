@@ -192,7 +192,7 @@ fn resource_arguments_and_a_foreign_namespace_are_refused() {
     let (ok, _, err, seen) = get(&["configmaps", "-f", "m/a.yaml"]);
     assert!(!ok && seen.is_empty(), "{err}");
     assert!(
-        err.contains("may not specify a resource by arguments"),
+        err.contains("may not specify resource arguments as well"),
         "{err}"
     );
 

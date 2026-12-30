@@ -174,6 +174,7 @@ mod terminal;
 mod top_tests;
 mod verbosity;
 mod version_command;
+mod view_last_applied;
 mod wait_filenames;
 mod wait_tests;
 mod wait_watch;

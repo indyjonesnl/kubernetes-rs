@@ -364,11 +364,7 @@ where
             // `interpretListError` without a continue token:
             // `NewResourceExpired(expired)` (etcd3/errors.go).
             if kubernetes_rs_storage::is_compaction_error(&e) {
-                Error::Status(Box::new(kubernetes_rs_common::types::Status::failure(
-                    "The resourceVersion for the provided list is too old.",
-                    "Expired",
-                    410,
-                )))
+                crate::registry::generic::expired_list_error()
             } else {
                 e
             }

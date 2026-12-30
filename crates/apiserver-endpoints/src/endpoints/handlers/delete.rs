@@ -5,19 +5,24 @@ use std::collections::HashMap;
 
 use axum::http::StatusCode;
 use axum::response::Response;
+use kubernetes_rs_common::admission::GroupVersionResource;
 use kubernetes_rs_common::api_errors::{new_forbidden, new_internal_error};
 use kubernetes_rs_common::auth::UserInfo;
 use kubernetes_rs_common::authz::{Decision, RequestAttributes};
 use kubernetes_rs_common::deletion::DeleteOptions;
 use kubernetes_rs_common::{Error, List, Result, Status};
 use kubernetes_rs_storage::corrupt_obj::unsafe_deletion_enabled;
+use kubernetes_rs_storage::Storage;
 use kubernetes_rs_validation::metav1::validate_delete_options;
 use kubernetes_rs_validation_base::field::{Error as FieldError, Path};
 
 use super::admission::{Admission, DeleteValidation, OperationOptions};
 use super::rest::{dry_run_param, is_dry_run, respond, respond_object, RequestScope};
 use crate::state::ApiServerState;
-use kubernetes_rs_apiserver_core::list_options::validate_list_options;
+use kubernetes_rs_apiserver_core::list_options::{prepare_list, validate_list_options};
+use kubernetes_rs_apiserver_registry::generic::store::{
+    matches_single, too_large_resource_version,
+};
 use kubernetes_rs_apiserver_registry::generic::Deleted;
 use kubernetes_rs_apiserver_registry::rest::{zero_delete_options, Object, RequestContext};
 
@@ -212,6 +217,41 @@ pub async fn delete_resource<T: Object>(
     })
 }
 
+/// A `resourceVersion` not yet reached, on a list the watch cache does not
+/// serve: `ErrFutureRev` / `validateMinimumResourceVersion`
+/// (storage/etcd3/store.go `GetList`) fail at once. That is every list of
+/// events, which have no watch cache (`DefaultWatchCacheSizes`,
+/// pkg/kubeapiserver/default_storage_factory_builder.go), and an exact or
+/// legacy read of a single key, which `ShouldDelegateExactRV`
+/// (storage/cacher/cacher.go) delegates because it is not recursive.
+async fn reject_future_etcd_read<S: Storage + ?Sized>(
+    storage: &S,
+    resource: &GroupVersionResource,
+    params: &HashMap<String, String>,
+) -> Result<()> {
+    let Some(want) = params
+        .get("resourceVersion")
+        .and_then(|rv| rv.parse::<u64>().ok())
+        .filter(|rv| *rv > 0)
+    else {
+        return Ok(());
+    };
+    let uncached =
+        resource.resource == "events" && matches!(resource.group.as_str(), "" | "events.k8s.io");
+    let exact = matches!(
+        params.get("resourceVersionMatch").map(String::as_str),
+        None | Some("" | "Exact")
+    );
+    if !(uncached || (exact && matches_single(params))) {
+        return Ok(());
+    }
+    let current = storage.current_revision().await?.max(0) as u64;
+    if want > current {
+        return Err(too_large_resource_version(want, current, 0));
+    }
+    Ok(())
+}
+
 /// DELETE of a collection: every object the selectors match.
 pub async fn delete_collection<T: Object>(
     state: &ApiServerState,
@@ -264,6 +304,12 @@ pub async fn delete_collection<T: Object>(
     let validation = DeleteValidation {
         admission: &admission,
     };
+    // The list `Store.DeleteCollection` runs checks and waits for the
+    // requested `resourceVersion`, as every LIST does. The watch cache waits
+    // for an exact read too (`waitAndListExactRV`,
+    // storage/cacher/watch_cache.go); a list etcd answers does not.
+    reject_future_etcd_read(&*state.storage, &scope.resource, params).await?;
+    prepare_list(&*state.storage, params).await?;
     let deleted = scope
         .store
         .delete_collection(&ctx, Some(&validation), &options, params)

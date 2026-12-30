@@ -535,6 +535,35 @@ impl<T: Object, S: Storage> Store<T, S> {
             .collect()
     }
 
+    /// The collection `DeleteCollection` lists, and the revision its continue
+    /// token pins. A continued list reads as of the token's revision, a first
+    /// page as of [`delete_collection_resource_version`].
+    pub async fn read_delete_collection(
+        &self,
+        prefix: &str,
+        list_options: &std::collections::HashMap<String, String>,
+    ) -> Result<(Vec<T>, i64)> {
+        // Read the revision BEFORE the data, as `Storage::list_paginated`
+        // does, so the token's pin is never newer than the page.
+        let current = self.storage.current_revision().await.unwrap_or(0);
+        reject_compacted_continue(&*self.storage, list_options).await?;
+        let continued = list_options.get("continue").is_some_and(|c| !c.is_empty());
+        let pinned = if continued {
+            continue_revision(list_options)
+        } else {
+            delete_collection_resource_version(list_options)
+        };
+        let items = self.read_list_at(prefix, pinned).await.map_err(|e| {
+            // `interpretListError` without a continue token (etcd3/errors.go).
+            if !continued && kubernetes_rs_storage::is_compaction_error(&e) {
+                expired_list_error()
+            } else {
+                e
+            }
+        })?;
+        Ok((items, pinned.unwrap_or(current)))
+    }
+
     /// This store with the storage codec's defaulting (see
     /// [`Store::decode_defaulter`]).
     pub fn with_decode_defaulter(mut self, defaulter: DecodeDefaulterFn<T>) -> Self {
@@ -1978,19 +2007,8 @@ impl<T: Object, S: Storage + Send + Sync + 'static> crate::rest::RestStorage<T> 
     ) -> Result<DeletedCollection<T>> {
         let prefix =
             kubernetes_rs_storage::build_prefix(&self.storage_prefix, ctx.namespace.as_deref());
-        // Read the revision BEFORE the data, as `Storage::list_paginated`
-        // does, so the token's pin is never newer than the page.
-        let current = self.storage.current_revision().await.unwrap_or(0);
-        reject_compacted_continue(&*self.storage, list_options).await?;
-        // A continued list reads as of the token's revision (`withRev`).
-        let pinned = continue_revision(list_options);
-        let revision = pinned.unwrap_or(current);
-        let mut items: Vec<T> = self
-            .read_list_at(&prefix, pinned)
-            .await?
-            .into_iter()
-            .map(|obj| self.decoded(obj))
-            .collect();
+        let (items, revision) = self.read_delete_collection(&prefix, list_options).await?;
+        let mut items: Vec<T> = items.into_iter().map(|obj| self.decoded(obj)).collect();
         let last_read = last_key_read(&items, list_options);
         kubernetes_rs_apiserver_defaults::filtering::apply_selectors(
             &mut items,
@@ -2051,6 +2069,38 @@ pub fn continue_revision(list_options: &std::collections::HashMap<String, String
         .filter(|rv| *rv > 0)
 }
 
+/// The revision the first page of a `DeleteCollection` is read at.
+/// `Store.DeleteCollection` (registry/store.go) always lists with a `limit`
+/// (`deleteCollectionPageSize` when the request has none), so
+/// `storage.ValidateListOptions` (storage/interfaces.go) reads exactly at a
+/// `resourceVersion` above 0, unless the match is `NotOlderThan`. The match
+/// left empty pins only a recursive read, so not a [`matches_single`] one.
+fn delete_collection_resource_version(
+    list_options: &std::collections::HashMap<String, String>,
+) -> Option<i64> {
+    let matched = list_options.get("resourceVersionMatch").map(String::as_str);
+    match matched {
+        Some("Exact") => {}
+        None | Some("") if !matches_single(list_options) => {}
+        _ => return None,
+    }
+    list_options
+        .get("resourceVersion")?
+        .parse::<i64>()
+        .ok()
+        .filter(|rv| *rv > 0)
+}
+
+/// `apierrors.NewResourceExpired(expired)` (etcd3/errors.go): a list asked
+/// for a compacted `resourceVersion`.
+pub fn expired_list_error() -> Error {
+    Error::Status(Box::new(kubernetes_rs_common::types::Status::failure(
+        "The resourceVersion for the provided list is too old.",
+        "Expired",
+        410,
+    )))
+}
+
 /// A continue token's key for an object, relative to the collection.
 fn page_key(namespace: Option<&str>, name: &str) -> String {
     match namespace {
@@ -2070,28 +2120,16 @@ pub fn last_key_read<T: serde::Serialize>(
     items: &[T],
     list_options: &std::collections::HashMap<String, String>,
 ) -> Option<String> {
-    use kubernetes_rs_common::field_selector::{FieldOperator, FieldSelector};
     let set = |k: &str| list_options.get(k).is_some_and(|v| !v.is_empty());
     if !set("limit") || !(set("labelSelector") || set("fieldSelector")) {
         return None;
     }
-    let exact = |field: &str| {
-        if set("continue") {
-            return None;
-        }
-        let selector = list_options.get("fieldSelector")?;
-        // `andTerm.RequiresExactMatch` (apimachinery/pkg/fields/selector.go).
-        FieldSelector::parse(selector)
-            .ok()?
-            .requirements
-            .into_iter()
-            .find(|r| r.field == field && r.operator == FieldOperator::Equals)
-            .map(|r| r.value)
-    };
-    if exact("metadata.name").is_some() {
+    if matches_single(list_options) {
         return None;
     }
-    let namespace = exact("metadata.namespace");
+    let namespace = (!set("continue"))
+        .then(|| requires_exact_match(list_options, "metadata.namespace"))
+        .flatten();
     items.iter().rev().find_map(|item| {
         let value = serde_json::to_value(item).ok()?;
         let meta = value.get("metadata")?;
@@ -2101,6 +2139,29 @@ pub fn last_key_read<T: serde::Serialize>(
         }
         Some(page_key(ns, meta.get("name")?.as_str()?))
     })
+}
+
+/// `andTerm.RequiresExactMatch` (apimachinery/pkg/fields/selector.go) over the
+/// request's `fieldSelector`.
+fn requires_exact_match(
+    list_options: &std::collections::HashMap<String, String>,
+    field: &str,
+) -> Option<String> {
+    use kubernetes_rs_common::field_selector::{FieldOperator, FieldSelector};
+    FieldSelector::parse(list_options.get("fieldSelector")?)
+        .ok()?
+        .requirements
+        .into_iter()
+        .find(|r| r.field == field && r.operator == FieldOperator::Equals)
+        .map(|r| r.value)
+}
+
+/// `SelectionPredicate.MatchesSingle`
+/// (apiserver/pkg/storage/selection_predicate.go): `Store.ListPredicate`
+/// then lists that one key, not recursively.
+pub fn matches_single(list_options: &std::collections::HashMap<String, String>) -> bool {
+    list_options.get("continue").is_none_or(String::is_empty)
+        && requires_exact_match(list_options, "metadata.name").is_some()
 }
 
 /// `storage.PrepareContinueToken` (apiserver/pkg/storage/continue.go:100-120)

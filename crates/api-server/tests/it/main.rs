@@ -119,6 +119,7 @@ mod decoder_strict_fields_test;
 mod decoder_strict_parity_test;
 mod delete_propagation_guard_test;
 mod delete_propagation_lateral_test;
+mod deletecollection_resource_version_test;
 mod deployment_generic_store_test;
 mod deployment_scale_test;
 mod devicetaintrule_3804_test;

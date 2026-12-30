@@ -17,7 +17,9 @@ use kubernetes_rs_validation::metav1::validate_delete_options;
 use kubernetes_rs_validation_base::field::{Error as FieldError, Path};
 
 use super::admission::{Admission, DeleteValidation, OperationOptions};
-use super::rest::{dry_run_param, is_dry_run, respond, respond_object, RequestScope};
+use super::rest::{
+    admission_namespace, dry_run_param, is_dry_run, respond, respond_object, RequestScope,
+};
 use crate::state::ApiServerState;
 use kubernetes_rs_apiserver_core::list_options::{prepare_list, validate_list_options};
 use kubernetes_rs_apiserver_registry::generic::store::{
@@ -158,7 +160,7 @@ pub async fn delete_resource<T: Object>(
         kind: &scope.kind,
         resource: &scope.resource,
         subresource: scope.subresource,
-        namespace,
+        namespace: admission_namespace(&scope.resource, namespace, name),
         name,
         user,
         dry_run: is_dry_run(options.dry_run.as_deref()),

@@ -13,8 +13,8 @@ use super::admission::{
     Admission, CreateValidation, MutatingAdmission, OperationOptions, UpdateValidation,
 };
 use super::rest::{
-    check_name, decode, dedup_owner_references_and_add_warning, dry_run_param, is_dry_run,
-    respond_object, retry_without_managed_fields_if_too_large, RequestScope,
+    admission_namespace, check_name, decode, dedup_owner_references_and_add_warning, dry_run_param,
+    is_dry_run, respond_object, retry_without_managed_fields_if_too_large, RequestScope,
 };
 use crate::state::ApiServerState;
 use kubernetes_rs_apiserver_registry::fieldmanager::manager_or_user_agent;
@@ -90,7 +90,7 @@ pub async fn update_resource<T: Object>(
         kind: &scope.kind,
         resource: &scope.resource,
         subresource: scope.subresource,
-        namespace,
+        namespace: admission_namespace(&scope.resource, namespace, name),
         name,
         user,
         dry_run,

@@ -3627,27 +3627,34 @@ impl<S: Storage> AdmissionWebhookManager<S> {
 
                 // Add namespaceObject — the Namespace object for the request's namespace.
                 // K8s conformance tests use expressions like `namespaceObject.metadata.name`.
-                if let Some(ns) = namespace {
-                    if !ns.is_empty() {
-                        let ns_key = format!("/registry/namespaces/{}", ns);
-                        if let Ok(ns_val) = self.storage.get::<serde_json::Value>(&ns_key).await {
-                            let _ = context.add_json_variable(
-                                "namespaceObject",
-                                &serde_json::to_value(&ns_val).unwrap_or(serde_json::Value::Null),
-                            );
-                        } else {
-                            // If namespace not found in storage, provide a minimal object
-                            // so that expressions like namespaceObject.metadata.name don't error.
-                            let minimal_ns = serde_json::json!({
-                                "apiVersion": "v1",
-                                "kind": "Namespace",
-                                "metadata": {
-                                    "name": ns,
-                                }
-                            });
-                            let _ = context.add_json_variable("namespaceObject", &minimal_ns);
-                        }
+                // It is null for a cluster-scoped request, and for a Namespace
+                // itself, whose request namespace is its own name
+                // (policy/validating/dispatcher.go:181-187).
+                let namespace_name = namespace.filter(|ns| {
+                    !ns.is_empty()
+                        && !(gvk.group.is_empty() && gvk.version == "v1" && gvk.kind == "Namespace")
+                });
+                if let Some(ns) = namespace_name {
+                    let ns_key = format!("/registry/namespaces/{}", ns);
+                    if let Ok(ns_val) = self.storage.get::<serde_json::Value>(&ns_key).await {
+                        let _ = context.add_json_variable(
+                            "namespaceObject",
+                            &serde_json::to_value(&ns_val).unwrap_or(serde_json::Value::Null),
+                        );
+                    } else {
+                        // If namespace not found in storage, provide a minimal object
+                        // so that expressions like namespaceObject.metadata.name don't error.
+                        let minimal_ns = serde_json::json!({
+                            "apiVersion": "v1",
+                            "kind": "Namespace",
+                            "metadata": {
+                                "name": ns,
+                            }
+                        });
+                        let _ = context.add_json_variable("namespaceObject", &minimal_ns);
                     }
+                } else {
+                    let _ = context.add_json_variable("namespaceObject", &serde_json::Value::Null);
                 }
 
                 // activation.go:52-55: `authorizer` and `authorizer.requestResource`

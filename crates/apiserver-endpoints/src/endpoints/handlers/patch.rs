@@ -22,7 +22,7 @@ use super::admission::{
     Admission, CreateValidation, MutatingAdmission, OperationOptions, UpdateValidation,
 };
 use super::rest::{
-    check_name, dry_run_param, is_dry_run, respond_object,
+    admission_namespace, check_name, dry_run_param, is_dry_run, respond_object,
     retry_without_managed_fields_if_too_large, ApplyFn, RequestScope,
 };
 use crate::state::ApiServerState;
@@ -124,7 +124,7 @@ pub async fn patch_resource<T: Object>(
         kind: &scope.kind,
         resource: &scope.resource,
         subresource: scope.subresource,
-        namespace,
+        namespace: admission_namespace(&scope.resource, namespace, name),
         name,
         user,
         dry_run,

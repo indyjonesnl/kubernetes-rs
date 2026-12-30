@@ -8,8 +8,15 @@
 //! These drive the real router with `strict_namespaces()`, which turns off the
 //! harness's namespace auto-seeding so a missing namespace stays missing.
 
+use kubernetes_rs_common::admission::{AdmissionReview, AdmissionReviewResponse};
+use kubernetes_rs_storage::{build_key, Storage};
 use kubernetes_rs_test_support::harness::TestApiServer;
+use kubernetes_rs_test_support::mock_http::*;
 use serde_json::{json, Value};
+use std::sync::{Arc, Mutex};
+
+/// Each admission request's operation and namespace.
+type Seen = Arc<Mutex<Vec<(String, Option<String>)>>>;
 
 fn strict() -> TestApiServer {
     TestApiServer::builder().strict_namespaces().build()
@@ -159,4 +166,115 @@ async fn namespace_create_and_cluster_scoped_are_exempt() {
         )
         .await;
     assert_ne!(st.as_u16(), 404, "{body}");
+}
+
+/// A request on a Namespace object carries the object's own name as its
+/// namespace: `/api/v1/namespaces/{name}` sets `RequestInfo.Namespace`
+/// (endpoints/request/requestinfo.go:194-197) and a create sets
+/// `namespace = name` (endpoints/handlers/create.go:153-155). Upstream pins it
+/// in `test/integration/apiserver/admissionwebhook/admission_test.go`
+/// (`holder.expect`: "Special-case namespaces, since the object name shows up
+/// in request attributes"). The policy dispatcher unsets it for
+/// `namespaceObject` (policy/validating/dispatcher.go:183-187), which is null.
+#[tokio::test]
+async fn namespace_requests_carry_their_own_name_as_the_request_namespace() {
+    let seen: Seen = Arc::default();
+    let sink = seen.clone();
+    let capture = mock_post(move |review: AdmissionReview| {
+        let request = review.request.expect("request");
+        sink.lock().unwrap().push((
+            format!("{:?}", request.operation),
+            request.namespace.clone(),
+        ));
+        reply_json(&AdmissionReview {
+            api_version: "admission.k8s.io/v1".to_string(),
+            kind: "AdmissionReview".to_string(),
+            request: None,
+            response: Some(AdmissionReviewResponse::allow(request.uid)),
+        })
+    });
+    let addr = serve_graceful(capture, std::future::pending::<()>());
+
+    let api = TestApiServer::new();
+    let rules = json!([{
+        "apiGroups": [""], "apiVersions": ["v1"],
+        "operations": ["*"], "resources": ["namespaces"],
+    }]);
+    let objects = [
+        (
+            "validatingwebhookconfigurations",
+            json!({
+                "apiVersion": "admissionregistration.k8s.io/v1",
+                "kind": "ValidatingWebhookConfiguration",
+                "metadata": {"name": "capture"},
+                "webhooks": [{
+                    "name": "capture.example.com",
+                    "clientConfig": {"url": format!("http://{addr}")},
+                    "rules": rules,
+                    "sideEffects": "None",
+                    "admissionReviewVersions": ["v1"],
+                }],
+            }),
+        ),
+        (
+            "validatingadmissionpolicies",
+            json!({
+                "apiVersion": "admissionregistration.k8s.io/v1",
+                "kind": "ValidatingAdmissionPolicy",
+                "metadata": {"name": "ns"},
+                "spec": {
+                    "matchConstraints": {"resourceRules": [{
+                        "apiGroups": [""], "apiVersions": ["v1"],
+                        "operations": ["CREATE", "UPDATE"], "resources": ["namespaces"],
+                    }]},
+                    "validations": [{
+                        "expression": "namespaceObject == null && request.namespace == 'test'",
+                    }],
+                },
+            }),
+        ),
+        (
+            "validatingadmissionpolicybindings",
+            json!({
+                "apiVersion": "admissionregistration.k8s.io/v1",
+                "kind": "ValidatingAdmissionPolicyBinding",
+                "metadata": {"name": "ns"},
+                "spec": {"policyName": "ns", "validationActions": ["Deny"]},
+            }),
+        ),
+    ];
+    for (resource, object) in objects {
+        let name = object["metadata"]["name"].as_str().unwrap();
+        api.storage
+            .create(&build_key(resource, None, name), &object)
+            .await
+            .unwrap();
+    }
+
+    let (st, body) = api
+        .post(
+            "/api/v1/namespaces",
+            &json!({"apiVersion":"v1","kind":"Namespace","metadata":{"name":"test"}}),
+        )
+        .await;
+    assert_eq!(st.as_u16(), 201, "{body}");
+    let mut namespace = body;
+    namespace["metadata"]["labels"] = json!({"a": "b"});
+    let (st, body) = api.put("/api/v1/namespaces/test", &namespace).await;
+    assert_eq!(st.as_u16(), 200, "{body}");
+    let (st, body) = api
+        .patch(
+            "/api/v1/namespaces/test",
+            &json!({"metadata": {"labels": {"c": "d"}}}),
+        )
+        .await;
+    assert_eq!(st.as_u16(), 200, "{body}");
+    let (st, body) = api.delete("/api/v1/namespaces/test").await;
+    assert!(st.is_success(), "{body}");
+
+    let expected: Vec<(String, Option<String>)> = ["Create", "Update", "Update", "Delete"]
+        .iter()
+        .map(|op| (op.to_string(), Some("test".to_string())))
+        .collect();
+    assert_eq!(*seen.lock().unwrap(), expected);
 }

@@ -26,6 +26,7 @@ pub mod network_util;
 #[path = "network_util_others.rs"]
 pub mod network_util;
 pub mod node_log_query;
+pub mod node_startup_latency_tracker;
 pub mod node_stats;
 pub mod node_status;
 pub mod nodeshutdown;

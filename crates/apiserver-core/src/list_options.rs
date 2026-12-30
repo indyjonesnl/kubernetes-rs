@@ -25,7 +25,7 @@
 //!   (`etcd3/errors.go:53,68-72`). See [`list_items`] and
 //!   [`list_resource_version`].
 
-use kubernetes_rs_apiserver_registry::generic::page_by_key;
+use kubernetes_rs_apiserver_registry::generic::{last_key_read, page_by_key};
 use kubernetes_rs_apiserver_registry::rest::Object;
 use kubernetes_rs_common::feature_gates::{enabled, Feature};
 use std::collections::HashMap;
@@ -190,7 +190,16 @@ pub fn paginate_list<T: Object>(
     let revision = exact_list_revision(params)
         .or_else(recorded_list_snapshot)
         .unwrap_or(kubernetes_rs_storage::INCONSISTENT_CONTINUE_RV);
-    let page = page_by_key(std::mem::take(items), params, revision)?;
+    let last_read = LIST_LAST_KEY
+        .try_with(|c| c.borrow().clone())
+        .ok()
+        .flatten();
+    let page = page_by_key(
+        std::mem::take(items),
+        params,
+        revision,
+        last_read.as_deref(),
+    )?;
     *items = page.items;
     Ok(ListPage {
         continue_token: page.continue_token,
@@ -251,6 +260,9 @@ tokio::task_local! {
     /// The store revision the current request's last LIST was read at
     /// ([`list_items`]) and that [`list_resource_version`] stamps.
     static LIST_SNAPSHOT_REV: std::cell::Cell<Option<i64>>;
+    /// The [`last_key_read`] of that LIST, for [`paginate_list`]: it sees
+    /// only the objects the selectors left.
+    static LIST_LAST_KEY: std::cell::RefCell<Option<String>>;
 }
 
 /// Scope one request's list snapshot. Every handler pairs `list_items` with a
@@ -258,8 +270,11 @@ tokio::task_local! {
 /// the second so both describe one read (installed per request by
 /// [`list_snapshot_middleware`]).
 pub async fn with_list_snapshot<F: std::future::Future>(fut: F) -> F::Output {
-    LIST_SNAPSHOT_REV
-        .scope(std::cell::Cell::new(None), fut)
+    LIST_LAST_KEY
+        .scope(
+            std::cell::RefCell::new(None),
+            LIST_SNAPSHOT_REV.scope(std::cell::Cell::new(None), fut),
+        )
         .await
 }
 
@@ -291,6 +306,21 @@ fn recorded_list_snapshot() -> Option<i64> {
 /// revision is remembered for [`list_resource_version`]. A backend that cannot
 /// read at a revision falls back to a live list and the old behaviour.
 pub async fn list_items<T, S>(
+    storage: &S,
+    prefix: &str,
+    params: &HashMap<String, String>,
+) -> Result<Vec<T>>
+where
+    T: serde::Serialize + serde::de::DeserializeOwned + Send + Sync,
+    S: Storage + ?Sized,
+{
+    let items = read_items(storage, prefix, params).await?;
+    let last_read = last_key_read(&items, params);
+    let _ = LIST_LAST_KEY.try_with(|c| c.replace(last_read));
+    Ok(items)
+}
+
+async fn read_items<T, S>(
     storage: &S,
     prefix: &str,
     params: &HashMap<String, String>,

@@ -511,10 +511,21 @@ impl<T: Object, S: Storage> Store<T, S> {
 
     /// `storage.list`, decoded the way [`Store::read`] decodes.
     pub async fn read_list(&self, prefix: &str) -> Result<Vec<T>> {
+        self.read_list_at(prefix, None).await
+    }
+
+    /// [`Store::read_list`] as of `revision` when one is given.
+    pub async fn read_list_at(&self, prefix: &str, revision: Option<i64>) -> Result<Vec<T>> {
         let Some(repair) = self.decode_value else {
-            return self.storage.list::<T>(prefix).await;
+            return match revision {
+                Some(rv) => self.storage.list_at_revision::<T>(prefix, rv).await,
+                None => self.storage.list::<T>(prefix).await,
+            };
         };
-        let values: Vec<serde_json::Value> = self.storage.list(prefix).await?;
+        let values: Vec<serde_json::Value> = match revision {
+            Some(rv) => self.storage.list_at_revision(prefix, rv).await?,
+            None => self.storage.list(prefix).await?,
+        };
         values
             .into_iter()
             .map(|mut value| {
@@ -1969,14 +1980,18 @@ impl<T: Object, S: Storage + Send + Sync + 'static> crate::rest::RestStorage<T> 
             kubernetes_rs_storage::build_prefix(&self.storage_prefix, ctx.namespace.as_deref());
         // Read the revision BEFORE the data, as `Storage::list_paginated`
         // does, so the token's pin is never newer than the page.
-        let revision = self.storage.current_revision().await.unwrap_or(0);
+        let current = self.storage.current_revision().await.unwrap_or(0);
         reject_compacted_continue(&*self.storage, list_options).await?;
+        // A continued list reads as of the token's revision (`withRev`).
+        let pinned = continue_revision(list_options);
+        let revision = pinned.unwrap_or(current);
         let mut items: Vec<T> = self
-            .read_list(&prefix)
+            .read_list_at(&prefix, pinned)
             .await?
             .into_iter()
             .map(|obj| self.decoded(obj))
             .collect();
+        let last_read = last_key_read(&items, list_options);
         kubernetes_rs_apiserver_defaults::filtering::apply_selectors(
             &mut items,
             list_options,
@@ -1985,7 +2000,7 @@ impl<T: Object, S: Storage + Send + Sync + 'static> crate::rest::RestStorage<T> 
                 &self.qualified_resource.resource,
             ),
         )?;
-        let page = page_by_key(items, list_options, revision)?;
+        let page = page_by_key(items, list_options, revision, last_read.as_deref())?;
         let items =
             Store::delete_collection(self, ctx, page.items, delete_validation, options).await?;
         Ok(DeletedCollection {
@@ -2025,12 +2040,78 @@ pub async fn reject_compacted_continue<S: Storage>(
     Ok(())
 }
 
+/// The revision a continue token pins the read to (`ValidateListOptions`,
+/// apiserver/pkg/storage/interfaces.go: `continueRV > 0`). `None` for a first
+/// page, an `rv=-1` token and a malformed one, which [`page_by_key`] reports.
+pub fn continue_revision(list_options: &std::collections::HashMap<String, String>) -> Option<i64> {
+    let token = list_options.get("continue").filter(|c| !c.is_empty())?;
+    kubernetes_rs_storage::decode_default_token(token)
+        .ok()?
+        .compacted_at
+        .filter(|rv| *rv > 0)
+}
+
+/// A continue token's key for an object, relative to the collection.
+fn page_key(namespace: Option<&str>, name: &str) -> String {
+    match namespace {
+        Some(ns) if !ns.is_empty() => format!("{ns}/{name}"),
+        _ => name.to_string(),
+    }
+}
+
+/// The last key etcd would have left to read for this paged LIST, for
+/// [`page_by_key`]'s `last_read`. `items` is the unfiltered collection in key
+/// order. `None` when it cannot matter: no `limit`, no selector, or a
+/// `metadata.name` selector on a first page, which reads that one key
+/// (`MatchesSingle`, apiserver/pkg/storage/selection_predicate.go;
+/// `Store.ListPredicate`, registry/store.go). A `metadata.namespace` selector
+/// likewise narrows a first page to that namespace (`MatchesSingleNamespace`).
+pub fn last_key_read<T: serde::Serialize>(
+    items: &[T],
+    list_options: &std::collections::HashMap<String, String>,
+) -> Option<String> {
+    use kubernetes_rs_common::field_selector::{FieldOperator, FieldSelector};
+    let set = |k: &str| list_options.get(k).is_some_and(|v| !v.is_empty());
+    if !set("limit") || !(set("labelSelector") || set("fieldSelector")) {
+        return None;
+    }
+    let exact = |field: &str| {
+        if set("continue") {
+            return None;
+        }
+        let selector = list_options.get("fieldSelector")?;
+        // `andTerm.RequiresExactMatch` (apimachinery/pkg/fields/selector.go).
+        FieldSelector::parse(selector)
+            .ok()?
+            .requirements
+            .into_iter()
+            .find(|r| r.field == field && r.operator == FieldOperator::Equals)
+            .map(|r| r.value)
+    };
+    if exact("metadata.name").is_some() {
+        return None;
+    }
+    let namespace = exact("metadata.namespace");
+    items.iter().rev().find_map(|item| {
+        let value = serde_json::to_value(item).ok()?;
+        let meta = value.get("metadata")?;
+        let ns = meta.get("namespace").and_then(|v| v.as_str());
+        if namespace.as_deref().is_some_and(|want| ns != Some(want)) {
+            return None;
+        }
+        Some(page_key(ns, meta.get("name")?.as_str()?))
+    })
+}
+
 /// `storage.PrepareContinueToken` (apiserver/pkg/storage/continue.go:100-120)
 /// and the `limit`/`continue` part of a LIST and of `DeleteCollection`'s list
 /// loop
 /// (registry/generic/registry/store.go:1298-1301, :1343-1346, :1355).
 ///
-/// `items` are the selector-filtered matches. A `continue` token resumes at
+/// `items` are the selector-filtered matches and `last_read` the collection's
+/// [`last_key_read`]: `GetList` (storage/etcd3/store.go) stops reading once
+/// `limit` objects matched, and `hasMore` then counts the keys left, matching
+/// or not. A `continue` token resumes at
 /// its key (continue tokens are key-based, so they stay valid after the
 /// previous page was deleted); a `limit` keeps only that first page and, when
 /// more remain, returns the token for the next one. Like upstream,
@@ -2043,13 +2124,11 @@ pub fn page_by_key<T: Object>(
     mut items: Vec<T>,
     list_options: &std::collections::HashMap<String, String>,
     revision: i64,
+    last_read: Option<&str>,
 ) -> Result<DeletedCollection<T>> {
     let key = |o: &T| {
         let m = o.metadata();
-        match m.namespace.as_deref() {
-            Some(ns) if !ns.is_empty() => format!("{}/{}", ns, m.name),
-            _ => m.name.clone(),
-        }
+        page_key(m.namespace.as_deref(), &m.name)
     };
     // A non-numeric limit is a decode failure, `NewBadRequest`
     // (endpoints/handlers/delete.go:232-236).
@@ -2077,8 +2156,13 @@ pub fn page_by_key<T: Object>(
         .iter()
         .all(|k| list_options.get(*k).is_none_or(|v| v.is_empty()));
     let mut page = DeletedCollection::from(items);
-    if limit > 0 && page.items.len() > limit as usize {
-        let rest = page.items.split_off(limit as usize);
+    let limit = usize::try_from(limit).unwrap_or(0);
+    let full = limit > 0 && page.items.len() >= limit;
+    let keys_left = full
+        && (page.items.len() > limit
+            || last_read.is_some_and(|last| last > key(&page.items[limit - 1]).as_str()));
+    if keys_left {
+        let rest = page.items.split_off(limit);
         // `EncodeContinue(keyLastItem+"\x00", ...)`: resume immediately after
         // the last returned key, so that an `rv=-1` token also finds objects
         // created between it and the next one.

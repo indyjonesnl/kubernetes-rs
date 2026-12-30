@@ -1319,7 +1319,7 @@ impl RestStorage<CustomResource> for CustomResourceRest {
             &self.store.storage_prefix,
             ctx.namespace.as_deref(),
         );
-        let revision = kubernetes_rs_storage::Storage::current_revision(&*self.store.storage)
+        let current = kubernetes_rs_storage::Storage::current_revision(&*self.store.storage)
             .await
             .unwrap_or(0);
         kubernetes_rs_apiserver_registry::generic::reject_compacted_continue(
@@ -1327,7 +1327,11 @@ impl RestStorage<CustomResource> for CustomResourceRest {
             list_options,
         )
         .await?;
-        let mut items: Vec<CustomResource> = self.store.read_list(&prefix).await?;
+        let pinned = kubernetes_rs_apiserver_registry::generic::continue_revision(list_options);
+        let revision = pinned.unwrap_or(current);
+        let mut items: Vec<CustomResource> = self.store.read_list_at(&prefix, pinned).await?;
+        let last_read =
+            kubernetes_rs_apiserver_registry::generic::last_key_read(&items, list_options);
         for item in &mut items {
             self.repair.repair(ctx, item);
             apply_schema_defaults(self.crd(), &self.strategy.version, item);
@@ -1343,8 +1347,12 @@ impl RestStorage<CustomResource> for CustomResourceRest {
             &mut items,
             list_options,
         )?;
-        let page =
-            kubernetes_rs_apiserver_registry::generic::page_by_key(items, list_options, revision)?;
+        let page = kubernetes_rs_apiserver_registry::generic::page_by_key(
+            items,
+            list_options,
+            revision,
+            last_read.as_deref(),
+        )?;
         let items = self
             .store
             .delete_collection(ctx, page.items, delete_validation, options)

@@ -234,20 +234,17 @@ mod tests {
         assert!(itotal > 0, "total inodes must be > 0");
         assert!(avail <= total, "available <= total bytes");
         assert!(ifree <= itotal, "free <= total inodes");
-        // Resolved path should be the tempdir itself (or its parent if the
-        // dir vanished mid-test, but here it exists).
         assert_eq!(resolved, tmp.path());
     }
 
+    /// `Provider.RootFsStats` (pkg/kubelet/stats/provider.go) returns the
+    /// `RootFsInfo` error: no other filesystem stands in for the root one.
     #[test]
-    fn test_statvfs_nonexistent_falls_back_to_root() {
-        let bogus = PathBuf::from("/this/path/does/not/exist/anywhere");
-        let (avail, total, _ifree, _itotal, resolved) =
-            statvfs_for_root_dir(&bogus).expect("fallback statvfs");
-        assert!(total > 0);
-        assert!(avail <= total);
-        // Resolved must be `/`.
-        assert_eq!(resolved, PathBuf::from("/"));
+    fn an_unreadable_root_dir_is_not_measured_elsewhere() {
+        let tmp = tempfile::tempdir().expect("create tempdir");
+        let missing = tmp.path().join("missing");
+        assert!(statvfs_for_root_dir(&missing).is_err());
+        assert!(get_node_stats(&missing).nodefs.is_none());
     }
 
     #[test]

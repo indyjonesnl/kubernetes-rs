@@ -681,6 +681,11 @@ vs_swap_join_worker() {
   # ginkgo as 6 failed specs (#1708). compose.sqlite.yml sets the same value per
   # node for the same reason (#1695); our containerd binds the stream server on
   # 0.0.0.0:10010 (deploy/containerd/config.toml), so loopback reaches it.
+  # The kubelet mounts the runtime's image store so it can stat the image
+  # filesystem mountpoint the runtime reports. Disk eviction and image GC stay
+  # off, as kind configures its own nodes (pkg/cluster/internal/kubeadm/config.go):
+  # that filesystem is the host's disk.
+  #
   # The kubeconfig is COPIED IN, not bind-mounted. `-v <host-path>:...` is
   # resolved by the DOCKER DAEMON, and under DinD (every CI job here) the daemon
   # runs in a different container from this script — so $VS_WORKDIR/node-admin.conf
@@ -699,6 +704,7 @@ vs_swap_join_worker() {
     --name "$node_container" \
     --label "kubernetes-rs-swap-cluster=$cluster" \
     -v "${vol}:/run/containerd" \
+    -v "${datavol}:/var/lib/containerd:ro" \
     -v "${volsdir}:/app/volumes:rshared" \
     -e "CONTAINER_RUNTIME_ENDPOINT=$cri" \
     -e "KUBELET_VOLUMES_PATH=/app/volumes" \
@@ -711,7 +717,9 @@ vs_swap_join_worker() {
     --cluster-dns "$clusterdns" \
     --cluster-domain cluster.local \
     --insecure-skip-tls-verify \
-    --port 10250 --sync-interval 3 >/dev/null
+    --port 10250 --sync-interval 3 \
+    --eviction-hard 'memory.available<100Mi' \
+    --image-gc-high-threshold 100 >/dev/null
   docker cp "$kc" "${node_container}:/app/admin.conf" \
     || vs_die "failed to copy the node kubeconfig into $node_container" "$VS_EX_NOTUP"
   docker start "$node_container" >/dev/null

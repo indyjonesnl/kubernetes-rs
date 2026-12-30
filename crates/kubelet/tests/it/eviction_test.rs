@@ -524,11 +524,10 @@ async fn unimplemented_sandbox_stats_keep_the_container_memory() {
     assert_eq!(evicted_names(&evicted), ["c-low"]);
 }
 
-/// An image filesystem unknown to the node leaves its stats partial and is
-/// passed over for the device (`getFsInfo`, cri_stats_provider.go:564-584):
-/// the pass still evicts for other signals.
+/// A mountpoint the kubelet cannot read is an error, not a filesystem to pass
+/// over (`getFsInfo`, cri_stats_provider.go:564-584): the pass fails.
 #[tokio::test]
-async fn a_pass_with_an_unknown_first_image_fs_still_evicts() {
+async fn a_pass_with_a_missing_image_fs_mountpoint_evicts_nothing() {
     let (evicted, _) = evict_once_with(false, EvictionSignal::PidAvailable, |fake, _, _| {
         let at = |mountpoint: &str| kubernetes_rs_cri::v1::FilesystemUsage {
             fs_id: Some(kubernetes_rs_cri::v1::FilesystemIdentifier {
@@ -539,7 +538,7 @@ async fn a_pass_with_an_unknown_first_image_fs_still_evicts() {
         fake.set_image_filesystems(vec![at("/nonexistent/imagefs"), at("/")]);
     })
     .await;
-    assert!(!evicted.is_empty());
+    assert!(evicted.is_empty());
 }
 
 /// Runs one node status sync with a pod whose only ephemeral usage is the

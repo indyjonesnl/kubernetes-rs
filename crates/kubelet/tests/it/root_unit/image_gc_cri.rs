@@ -40,11 +40,11 @@ mod tests {
     }
 
     /// `ImageFsDevice` and `ImageFsStats` (cri_stats_provider.go:503-584)
-    /// over several filesystems: one without an ID or unknown to this node is
-    /// passed over by the device lookup and leaves the stats partial; any
-    /// other lookup failure is an error.
+    /// over several filesystems: one without an ID is passed over by the
+    /// device lookup and leaves the stats partial; a mountpoint that cannot
+    /// be read, a missing one included, is an error.
     #[tokio::test]
-    async fn image_filesystems_unknown_to_the_node_are_not_fatal() {
+    async fn an_unreadable_image_filesystem_mountpoint_is_an_error() {
         let dir = tempfile::tempdir().unwrap();
         let sock = dir.path().join("fake-cri.sock");
         let fake = kubernetes_rs_cri::fake::FakeCri::new();
@@ -68,41 +68,33 @@ mod tests {
         use std::os::unix::fs::MetadataExt;
         let device = std::fs::metadata(dir.path()).unwrap().dev();
 
-        for filesystems in [
-            Vec::new(),
-            vec![v1::FilesystemUsage::default()],
-            vec![at(&missing)],
-        ] {
+        for filesystems in [Vec::new(), vec![v1::FilesystemUsage::default()]] {
             fake.set_image_filesystems(filesystems);
             let err = provider.image_fs_device().await.unwrap_err();
             assert_eq!(err.to_string(), "imagefs device is not found");
         }
 
-        fake.set_image_filesystems(vec![Default::default(), at(&missing), at(dir.path())]);
+        fake.set_image_filesystems(vec![Default::default(), at(dir.path())]);
         assert_eq!(provider.image_fs_device().await.unwrap(), device);
 
         // Only the first filesystem's stats are returned.
-        fake.set_image_filesystems(vec![at(&missing), at(dir.path())]);
+        fake.set_image_filesystems(vec![Default::default(), at(dir.path())]);
         let stats = provider.image_fs_stats().await.unwrap();
-        assert_eq!(
-            stats,
-            FsStats {
-                time: Some(std::time::UNIX_EPOCH + std::time::Duration::new(1, 7)),
-                ..Default::default()
-            }
-        );
+        assert_eq!(stats.capacity_bytes, None);
 
-        fake.set_image_filesystems(vec![at(&broken), at(dir.path())]);
-        for err in [
-            provider.image_fs_device().await.unwrap_err(),
-            provider.image_fs_stats().await.unwrap_err(),
-        ] {
-            assert!(
-                err.to_string().starts_with(
-                    "get filesystem info: Failed to get the info of the filesystem with mountpoint"
-                ),
-                "{err}"
-            );
+        for unreadable in [&missing, &broken] {
+            fake.set_image_filesystems(vec![at(unreadable), at(dir.path())]);
+            for err in [
+                provider.image_fs_device().await.unwrap_err(),
+                provider.image_fs_stats().await.unwrap_err(),
+            ] {
+                assert!(
+                    err.to_string().starts_with(
+                        "get filesystem info: Failed to get the info of the filesystem with mountpoint"
+                    ),
+                    "{err}"
+                );
+            }
         }
     }
 

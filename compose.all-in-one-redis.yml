@@ -46,6 +46,9 @@ services:
     volumes:
       - ./.kubernetes-rs/certs:/etc/kubernetes/pki:ro
       - containerd-run:/run/containerd
+      # The runtime's image store, so the kubelet can stat the image filesystem
+      # mountpoint the runtime reports, as on a real node where they share it.
+      - containerd-data:/var/lib/containerd:ro
       - ${KUBELET_VOLUMES_PATH}:${KUBELET_VOLUMES_PATH}:rw,rshared
       # CSI attach/detach socket dir (#3746), off by default; uncomment together
       # with the "--csi-attacher" block in `command:` below. The in-process

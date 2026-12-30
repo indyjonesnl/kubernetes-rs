@@ -442,14 +442,14 @@ async fn list_pod_stats_reports_log_rootfs_and_ephemeral_storage() {
     assert!(json["containers"][0]["logs"]["usedBytes"].is_u64());
 }
 
-/// A missing log directory omits the logs; a filesystem unknown to this node
-/// omits the capacity (`getFsInfo`, `cri_stats_provider.go:564-584`).
+/// A missing log directory omits the logs; a missing filesystem mountpoint is
+/// an error (`getFsInfo`, `cri_stats_provider.go:564-584`).
 #[test]
-fn absent_log_directory_and_unknown_filesystem_are_omitted() {
+fn absent_log_directory_is_omitted_and_a_missing_mountpoint_fails() {
     let dir = tempfile::tempdir().unwrap();
     let host = host_stats(dir.path());
     assert!(host.container_log_stats("ns", "name", "uid", "c").is_err());
-    assert!(host.fs_info("/nonexistent/image/fs").unwrap().is_none());
+    assert!(host.fs_info("/nonexistent/image/fs").is_err());
     assert!(host.etc_hosts_stats("uid").unwrap().is_none());
 }
 

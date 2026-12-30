@@ -18,4 +18,4 @@ pub mod service_lister;
 pub mod status;
 pub mod translate;
 
-pub use runtime::{CriContainerRuntime, CriRuntimeError, ProbeState, ProbedPod};
+pub use runtime::{CriContainerRuntime, CriRuntimeError, ProbeState, ProbedPod, RuntimePodStats};

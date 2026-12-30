@@ -38,6 +38,15 @@ use tracing::{debug, warn};
 
 use super::{image_volume_metrics, probe, probe_http, status, translate};
 
+/// The runtime's stats of one `ListPodStats` listing
+/// ([`CriContainerRuntime::list_pod_stats`]).
+#[derive(Debug)]
+pub struct RuntimePodStats {
+    containers: Vec<v1::ContainerStats>,
+    /// Memory working set and process count of each sandbox, by pod UID.
+    pub sandboxes: std::collections::HashMap<String, (Option<u64>, Option<u64>)>,
+}
+
 /// If `err` is containerd's "sandbox name already reserved" `RunPodSandbox`
 /// failure, return the id of the orphaned sandbox currently holding the
 /// reservation. A cancelled RunPodSandbox (e.g. a pod-start timeout mid
@@ -2796,29 +2805,58 @@ impl CriContainerRuntime {
         Ok(())
     }
 
-    /// Writable layer (CRI `ContainerStats`) and log file bytes of the pod's
-    /// init, app and ephemeral containers, for `localStorageEviction`. A CRI failure is an error:
-    /// unknown usage is not zero usage.
-    pub async fn container_disk_usage(&self, pod: &Pod) -> Result<Vec<ContainerDiskUsage>> {
-        let filter = v1::ContainerStatsFilter {
-            label_selector: std::collections::HashMap::from([(
-                translate::labels::POD_UID.to_string(),
-                pod.metadata.uid.clone(),
-            )]),
-            ..Default::default()
-        };
+    /// The runtime's half of `ListPodStats`: every container's and sandbox's
+    /// stats, listed once. A failed call fails the listing
+    /// (`listPodStatsPartiallyFromCRI`, pkg/kubelet/stats/cri_stats_provider.go).
+    /// The sandbox stats stand in for the pod memory and process counts
+    /// upstream reads from cAdvisor (not ported, #5539), so a failed call fails
+    /// the listing as `getCadvisorContainerInfo` does. A runtime without
+    /// `ListPodSandboxStats` reports none (`listPodStats`): memory is then the
+    /// sum over the containers (`addPodCPUMemoryStats`) and there is no process
+    /// count.
+    pub async fn list_pod_stats(&self) -> Result<RuntimePodStats> {
         let mut cri = self.cri.clone();
-        let stats = cri.list_container_stats(Some(filter)).await?;
-        Ok(self.disk_usage_of(pod, &stats))
+        let containers = cri.list_container_stats(Some(Default::default())).await?;
+        let sandboxes = match cri.list_pod_sandbox_stats(None).await {
+            Ok(stats) => stats,
+            Err(kubernetes_rs_cri::CriError::Rpc { source, .. })
+                if source.code() == tonic::Code::Unimplemented =>
+            {
+                Vec::new()
+            }
+            Err(err) => return Err(err.into()),
+        };
+        let sandboxes = sandboxes
+            .into_iter()
+            .filter_map(|s| {
+                let uid = s.attributes?.metadata?.uid;
+                let linux = s.linux?;
+                let memory = linux.memory.and_then(|m| m.working_set_bytes);
+                let processes = linux.process.and_then(|p| p.process_count);
+                Some((uid, (memory.map(|v| v.value), processes.map(|v| v.value))))
+            })
+            .collect();
+        Ok(RuntimePodStats {
+            containers,
+            sandboxes,
+        })
     }
 
-    /// The usage that does not come from the runtime: each container's log
-    /// files (`containerLogDirs`, pkg/kubelet/stats/cri_stats_provider.go).
-    pub fn container_log_disk_usage(&self, pod: &Pod) -> Vec<ContainerDiskUsage> {
-        self.disk_usage_of(pod, &[])
+    /// The disk and memory usage of each of `pod`'s containers in `stats`.
+    pub fn container_disk_usage(
+        &self,
+        pod: &Pod,
+        stats: &RuntimePodStats,
+    ) -> Vec<ContainerDiskUsage> {
+        let containers = stats.containers.iter().filter(|s| {
+            s.attributes.as_ref().is_some_and(|a| {
+                a.labels.get(translate::labels::POD_UID) == Some(&pod.metadata.uid)
+            })
+        });
+        self.disk_usage_of(pod, &containers.collect::<Vec<_>>())
     }
 
-    fn disk_usage_of(&self, pod: &Pod, stats: &[v1::ContainerStats]) -> Vec<ContainerDiskUsage> {
+    fn disk_usage_of(&self, pod: &Pod, stats: &[&v1::ContainerStats]) -> Vec<ContainerDiskUsage> {
         let log_dir = self.log_dir_for(pod);
         let names = pod.spec.iter().flat_map(|s| {
             let init = s.init_containers.iter().flatten().map(|c| &c.name);
@@ -2861,25 +2899,6 @@ impl CriContainerRuntime {
                 }
             })
             .collect()
-    }
-
-    /// The pod-level memory working set and process count of every sandbox,
-    /// by pod UID.
-    pub async fn sandbox_usage(
-        &self,
-    ) -> Result<std::collections::HashMap<String, (Option<u64>, Option<u64>)>> {
-        let mut cri = self.cri.clone();
-        let stats = cri.list_pod_sandbox_stats(None).await?;
-        Ok(stats
-            .into_iter()
-            .filter_map(|s| {
-                let uid = s.attributes?.metadata?.uid;
-                let linux = s.linux?;
-                let memory = linux.memory.and_then(|m| m.working_set_bytes);
-                let processes = linux.process.and_then(|p| p.process_count);
-                Some((uid, (memory.map(|v| v.value), processes.map(|v| v.value))))
-            })
-            .collect())
     }
 
     /// Bytes the managed hosts file of `pod` takes on disk, 0 when the pod has

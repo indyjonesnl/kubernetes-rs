@@ -255,3 +255,69 @@ async fn list_secrets_uses_store_revision_not_item_rv() {
         std::str::from_utf8(&raw).unwrap(),
     );
 }
+
+/// The four Event lists carry the store revision like every other list
+/// (`UpdateList(listObj, withRev, ...)`, `etcd3/store.go` `GetList`), not
+/// the literal "0" (#7030).
+#[tokio::test]
+async fn event_lists_use_store_revision() {
+    let state = TestApiServer::new();
+    let ns = "rv-event-ns";
+    create_namespace(&state, ns).await;
+
+    let (status, body) = state
+        .post(
+            &format!("/api/v1/namespaces/{ns}/events"),
+            &json!({
+                "apiVersion": "v1",
+                "kind": "Event",
+                "metadata": { "name": "e-1", "namespace": ns },
+                "involvedObject": { "kind": "Pod", "namespace": ns, "name": "p" },
+            }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "event create: {body}");
+    let event_rv: i64 = body["metadata"]["resourceVersion"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+
+    // A write no Event list returns, so the store revision moves past every
+    // Event's own resourceVersion.
+    let (status, _b) = state
+        .post(
+            &format!("/api/v1/namespaces/{ns}/configmaps"),
+            &json!({
+                "apiVersion": "v1",
+                "kind": "ConfigMap",
+                "metadata": { "name": "rv-bump", "namespace": ns },
+            }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    for uri in [
+        format!("/api/v1/namespaces/{ns}/events"),
+        "/api/v1/events".to_string(),
+        format!("/apis/events.k8s.io/v1/namespaces/{ns}/events"),
+        "/apis/events.k8s.io/v1/events".to_string(),
+    ] {
+        for query in ["", "?limit=1"] {
+            let uri = format!("{uri}{query}");
+            let (status, raw, body) = state.send_raw("GET", &uri, None, None).await;
+            assert_eq!(status, StatusCode::OK, "GET {uri}");
+            assert_valid_list_rv(&uri, &raw, &body);
+            let rv: i64 = body["metadata"]["resourceVersion"]
+                .as_str()
+                .unwrap()
+                .parse()
+                .unwrap();
+            assert!(
+                rv > event_rv,
+                "{uri}: list resourceVersion={rv} is not the store revision \
+                 (event resourceVersion={event_rv})",
+            );
+        }
+    }
+}

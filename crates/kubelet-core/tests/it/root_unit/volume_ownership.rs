@@ -265,6 +265,90 @@ mod tests {
         assert_eq!((before.uid(), before.gid()), (after.uid(), after.gid()));
         let _ = std::fs::remove_dir_all(&d);
     }
+
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    /// Events reported while a walk of one directory, whose single change takes
+    /// `change_takes`, runs.
+    fn progress_events(tag: &str, change_takes: Duration, notify: bool) -> Vec<String> {
+        let d = tmp(tag);
+        let volume = d.join("pod1uid/volumes/faketype");
+        std::fs::create_dir_all(&volume).unwrap();
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&events);
+        let notifier = notify.then(|| ProgressNotifier {
+            pod_uid: "pod1uid".to_string(),
+            first: Duration::from_millis(150),
+            every: Duration::from_millis(300),
+            report: Box::new(move |m| sink.lock().unwrap().push(m)),
+        });
+        change_permissions_recursively(&volume, notifier, &mut |_, _| {
+            std::thread::sleep(change_takes);
+            Ok(())
+        })
+        .unwrap();
+        std::thread::sleep(Duration::from_millis(400));
+        let _ = std::fs::remove_dir_all(&d);
+        let events = events.lock().unwrap().clone();
+        events
+    }
+
+    /// `TestProgressTracking` (`volume_linux_test.go:333`).
+    #[test]
+    fn a_slow_ownership_change_is_reported() {
+        assert_eq!(
+            progress_events("slow", Duration::from_millis(600), true),
+            [
+                "Setting volume ownership for pod1uid/volumes/faketype is taking longer than expected, consider using OnRootMismatch - https://kubernetes.io/docs/tasks/configure-pod-container/security-context/#configure-volume-permission-and-ownership-change-policy-for-pods",
+                "Setting volume ownership for pod1uid/volumes/faketype, processed 1 files.",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_quick_ownership_change_is_not_reported() {
+        assert!(progress_events("quick", Duration::from_millis(30), true).is_empty());
+        assert!(progress_events("nopod", Duration::from_millis(300), false).is_empty());
+    }
+
+    #[tokio::test]
+    async fn progress_is_a_warning_event_on_the_pod() {
+        use kubernetes_rs_common::resources::{Event, ObjectReference};
+        use kubernetes_rs_storage::{build_prefix, EventRecorder, MemoryStorage, Storage};
+
+        let storage = Arc::new(MemoryStorage::new());
+        let pod = ObjectReference {
+            kind: Some("Pod".to_string()),
+            namespace: Some("default".to_string()),
+            name: Some("pod1".to_string()),
+            uid: Some("pod1uid".to_string()),
+            api_version: Some("v1".to_string()),
+            resource_version: None,
+            field_path: None,
+        };
+        let notifier =
+            ProgressNotifier::for_pod(EventRecorder::new(Arc::clone(&storage)), pod, "node1");
+        assert_eq!(notifier.pod_uid, "pod1uid");
+        assert_eq!(notifier.first, Duration::from_secs(30));
+        assert_eq!(notifier.every, Duration::from_secs(60));
+        (notifier.report)("slow".to_string());
+
+        let mut events: Vec<Event> = Vec::new();
+        for _ in 0..100 {
+            events = storage
+                .list(&build_prefix("events", Some("default")))
+                .await
+                .unwrap();
+            if !events.is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].reason, "VolumePermissionChangeInProgress");
+        assert_eq!(events[0].message, "slow");
+    }
 }
 
 /// `changeFilePermission` (`volume_linux.go:147-181`) only logs a failed

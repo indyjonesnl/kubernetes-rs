@@ -60,6 +60,10 @@ pub const NETWORK_NOT_READY: &str = "NetworkNotReady";
 /// FailedValidation (`pkg/kubelet/events/event.go`).
 pub const FAILED_VALIDATION: &str = "FailedValidation";
 
+/// The fsGroup ownership change of a volume is slow
+/// (`VolumePermissionChangeInProgress`, `pkg/kubelet/events/event.go:68`).
+pub const VOLUME_PERMISSION_CHANGE_IN_PROGRESS: &str = "VolumePermissionChangeInProgress";
+
 /// The component name the kubelet stamps on every event it sources.
 pub const KUBELET_COMPONENT: &str = "kubelet";
 

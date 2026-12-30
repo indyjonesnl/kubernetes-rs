@@ -1396,14 +1396,31 @@ impl Mounter for CsiMounter {
         {
             let policy = fs_group_change_policy;
             let root = dir_str.to_string();
+            // `AddProgressNotifier(c.pod, mounterArgs.Recorder)` (`:346`).
+            let notifier = args.recorder.as_ref().map(|recorder| {
+                crate::volume_ownership::ProgressNotifier::for_pod(
+                    recorder.0.clone(),
+                    kubernetes_rs_common::resources::ObjectReference {
+                        kind: Some("Pod".to_string()),
+                        namespace: Some(self.pod_namespace.clone()),
+                        name: Some(self.pod_name.clone()),
+                        uid: Some(self.pod_uid.clone()),
+                        api_version: Some("v1".to_string()),
+                        resource_version: None,
+                        field_path: None,
+                    },
+                    &self.node_name,
+                )
+            });
             // GetAttributes().ReadOnly is `c.readOnly`, which
             // `supportsFSGroup` already excluded.
             tokio::task::spawn_blocking(move || {
-                crate::volume_ownership::set_volume_ownership_with_policy(
+                crate::volume_ownership::set_volume_ownership_with_progress(
                     Path::new(&root),
                     fs_group,
                     policy.as_deref(),
                     false,
+                    notifier,
                 )
             })
             .await

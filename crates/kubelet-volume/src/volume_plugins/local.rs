@@ -457,6 +457,7 @@ impl LocalMounter {
         dir: &str,
         fs_group: Option<i64>,
         fs_group_change_policy: Option<&str>,
+        notifier: Option<crate::volume_ownership::ProgressNotifier>,
         outcome: &mut SetUpOutcome,
     ) -> Result<()> {
         let v = &self.volume;
@@ -577,11 +578,12 @@ impl LocalMounter {
         if !self.read_only {
             // Volume owner will be written only once on the first volume mount
             if refs.is_empty() {
-                return crate::volume_ownership::set_volume_ownership_with_policy(
+                return crate::volume_ownership::set_volume_ownership_with_progress(
                     Path::new(dir),
                     fs_group,
                     fs_group_change_policy,
                     false,
+                    notifier,
                 )
                 .map_err(Into::into);
             }
@@ -614,9 +616,30 @@ impl Mounter for LocalMounter {
             args.fs_group,
             args.fs_group_change_policy.clone(),
         );
+        // `AddProgressNotifier(m.pod, mounterArgs.Recorder)` (`local.go:623`).
+        let notifier =
+            args.recorder
+                .as_ref()
+                .zip(self.volume.pod.as_ref())
+                .map(|(recorder, pod)| {
+                    crate::volume_ownership::ProgressNotifier::for_pod(
+                        recorder.0.clone(),
+                        crate::events::pod_object_reference(pod),
+                        pod.spec
+                            .as_ref()
+                            .and_then(|s| s.node_name.as_deref())
+                            .unwrap_or_default(),
+                    )
+                });
         let (result, outcome) = tokio::task::spawn_blocking(move || {
             let mut outcome = SetUpOutcome { warning: None };
-            let r = this.set_up_at_blocking(&dir_owned, fs_group, policy.as_deref(), &mut outcome);
+            let r = this.set_up_at_blocking(
+                &dir_owned,
+                fs_group,
+                policy.as_deref(),
+                notifier,
+                &mut outcome,
+            );
             (r, outcome)
         })
         .await

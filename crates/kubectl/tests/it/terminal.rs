@@ -63,6 +63,10 @@ fn local_flags(terminal: &OwnedFd) -> libc::tcflag_t {
 /// Answers the pod GET, then returns the websocket of the exec request and its
 /// request target.
 async fn accept_exec(listener: &TcpListener) -> (WebSocketStream<TcpStream>, String) {
+    accept_exec_of(listener, POD).await
+}
+
+async fn accept_exec_of(listener: &TcpListener, pod: &str) -> (WebSocketStream<TcpStream>, String) {
     loop {
         let (mut stream, _) = tokio::time::timeout(Duration::from_secs(20), listener.accept())
             .await
@@ -85,7 +89,7 @@ async fn accept_exec(listener: &TcpListener) -> (WebSocketStream<TcpStream>, Str
             } else if text.starts_with("get /apis ") {
                 ("200 OK", NO_GROUPS)
             } else if text.contains("/pods/p ") {
-                ("200 OK", POD)
+                ("200 OK", pod)
             } else {
                 ("404 Not Found", "{}")
             };
@@ -233,6 +237,35 @@ async fn attach_it_nudges_the_size() {
         .expect("kubectl did not exit")
         .unwrap();
     assert!(status.success());
+}
+
+/// `reattachMessage` is printed to stdout once an `-it` session ends.
+#[tokio::test]
+async fn attach_it_says_how_to_reattach() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let (_master, slave) = pty(80, 24);
+    let child = tokio::process::Command::from(crate::kubectl())
+        .args(["--server", &url, "attach", "p", "-it"])
+        .env("KUBECONFIG", "/nonexistent")
+        .stdin(Stdio::from(slave.try_clone().unwrap()))
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let pod = POD.replace(r#""spec":{"#, r#""spec":{"restartPolicy":"Always","#);
+    let (ws, _) = accept_exec_of(&listener, &pod).await;
+    finish(ws).await;
+    let out = tokio::time::timeout(Duration::from_secs(20), child.wait_with_output())
+        .await
+        .expect("kubectl did not exit")
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "Session ended, resume using 'kubectl attach p -c c -i -t' command when the pod is running\n"
+    );
 }
 
 #[tokio::test]

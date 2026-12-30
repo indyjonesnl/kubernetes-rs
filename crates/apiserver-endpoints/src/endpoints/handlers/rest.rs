@@ -10,7 +10,9 @@ use kubernetes_rs_apiserver_defaults::validation::find_all_duplicate_json_keys;
 use kubernetes_rs_common::admission::{GroupVersionKind, GroupVersionResource};
 use kubernetes_rs_common::auth::UserInfo;
 use kubernetes_rs_common::authz::{Decision, RequestAttributes};
-use kubernetes_rs_common::dump::{decode_request_body, go_decodable_text};
+use kubernetes_rs_common::dump::{decode_request_body, go_decodable_text, summarize_data};
+use kubernetes_rs_common::fieldmanager::versionconverter::parse_group_version;
+use kubernetes_rs_common::resource_encoding::Scheme;
 use kubernetes_rs_common::types::OwnerReference;
 use kubernetes_rs_common::{Error, Result};
 use serde::Serialize;
@@ -237,6 +239,154 @@ pub fn is_dry_run(dry_run: Option<&[String]>) -> bool {
     dry_run.is_some_and(|d| !d.is_empty())
 }
 
+/// `decoder.Decode(body, &scope.Kind, r.New())` and the group version check
+/// after it (create.go:128-148, update.go:119-142), as far as the body's
+/// `apiVersion` and `kind` decide them, for the endpoint whose kind is
+/// `group/version` `kind`. The JSON serializer fills what they omit
+/// (`gvkWithDefaults`, runtime/serializer/json/json.go:116-128) and builds
+/// whatever type they then name (`UseOrCreateObject`, runtime/codec.go:84-97),
+/// which must be in the scheme and convert into the endpoint's type
+/// (conversion/converter.go:216-224). `transformDecodeError`
+/// (handlers/rest.go:245-256) words both failures. Whether a type is in the
+/// scheme is what the scheme can create, not what is served.
+///
+/// An endpoint whose kind no scheme has is a custom resource's: its
+/// unstructured decoder takes any kind, and `customResourceValidator` refuses
+/// it later.
+pub fn check_group_version_kind(
+    value: &serde_json::Value,
+    group: &str,
+    version: &str,
+    kind: &str,
+    body: &[u8],
+) -> Result<()> {
+    let scheme = DecodeScheme::of(group);
+    if scheme.go_type(group, version, kind).is_none() {
+        return Ok(());
+    }
+    let api_version = value["apiVersion"].as_str().unwrap_or_default();
+    let (mut data_group, mut data_version) = parse_group_version(api_version).map_err(|e| {
+        Error::BadRequest(format!(
+            "the object provided is unrecognized (must be of type {kind}): {e} ({})",
+            summarize_data(body, 30)
+        ))
+    })?;
+    let data_kind = value["kind"]
+        .as_str()
+        .filter(|k| !k.is_empty())
+        .unwrap_or(kind);
+    if data_version.is_empty() && (data_group.is_empty() || data_group == group) {
+        data_group = group.to_string();
+        data_version = version.to_string();
+    }
+    if (data_group.as_str(), data_version.as_str(), data_kind) == (group, version, kind) {
+        return Ok(());
+    }
+    let api_version_of = |group: &str, version: &str| {
+        if group.is_empty() {
+            version.to_string()
+        } else {
+            format!("{group}/{version}")
+        }
+    };
+    let data_api_version = api_version_of(&data_group, &data_version);
+    let cannot_be_handled = |cause: String| {
+        Error::BadRequest(format!(
+            "{data_kind} in version {data_version:?} cannot be handled as a {kind}: {cause}"
+        ))
+    };
+    // json.go:196-198: no version, even after the defaults.
+    if data_version.is_empty() {
+        return Err(cannot_be_handled(format!(
+            "Object 'apiVersion' is missing in '{}'",
+            go_decodable_text(body)
+        )));
+    }
+    let Some(go_type) = scheme.go_type(&data_group, &data_version, data_kind) else {
+        return Err(cannot_be_handled(format!(
+            "no kind {data_kind:?} is registered for version {data_api_version:?} in scheme {:?}",
+            scheme.name()
+        )));
+    };
+    if (internal_package(&data_group), data_kind) != (internal_package(group), kind) {
+        return Err(cannot_be_handled(format!(
+            "converting ({go_type}) to ({}.{kind}): unknown conversion",
+            internal_package(group)
+        )));
+    }
+    // Another served version of this type converts, and is then refused.
+    Err(Error::BadRequest(format!(
+        "the API version in the data ({data_api_version}) does not match the expected API version ({})",
+        api_version_of(group, version)
+    )))
+}
+
+/// The scheme an endpoint's serializer decodes with.
+#[derive(Clone, Copy)]
+enum DecodeScheme {
+    /// `legacyscheme.Scheme`.
+    Legacy,
+    /// apiextensions-apiserver/pkg/apiserver/apiserver.go:55.
+    ApiExtensions,
+    /// kube-aggregator/pkg/apiserver/scheme/scheme.go:28.
+    Aggregator,
+}
+
+impl DecodeScheme {
+    fn of(group: &str) -> Self {
+        match group {
+            "apiextensions.k8s.io" => Self::ApiExtensions,
+            "apiregistration.k8s.io" => Self::Aggregator,
+            _ => Self::Legacy,
+        }
+    }
+
+    /// The name `runtime.NewScheme` takes from its caller.
+    fn name(self) -> &'static str {
+        match self {
+            Self::Legacy => "pkg/api/legacyscheme/scheme.go:30",
+            Self::ApiExtensions => "pkg/apiserver/apiserver.go:55",
+            Self::Aggregator => "pkg/apiserver/scheme/scheme.go:28",
+        }
+    }
+
+    /// The Go type of what `Scheme.New` returns; `None` if not registered.
+    fn go_type(self, group: &str, version: &str, kind: &str) -> Option<String> {
+        let (own_group, kinds): (&str, &[&str]) = match self {
+            Self::Legacy => return Scheme::legacy().new_type_name(group, version, kind),
+            Self::ApiExtensions => (
+                "apiextensions.k8s.io",
+                &[
+                    "CustomResourceDefinition",
+                    "CustomResourceDefinitionList",
+                    "ConversionReview",
+                ],
+            ),
+            Self::Aggregator => ("apiregistration.k8s.io", &["APIService", "APIServiceList"]),
+        };
+        if group == own_group && matches!(version, "v1" | "v1beta1") && kinds.contains(&kind) {
+            return Some(format!("{version}.{kind}"));
+        }
+        // `metav1.AddToGroupVersion`'s unversioned types, which `Scheme.New`
+        // creates by kind alone.
+        matches!(
+            kind,
+            "Status" | "APIVersions" | "APIGroupList" | "APIGroup" | "APIResourceList"
+        )
+        .then(|| format!("v1.{kind}"))
+    }
+}
+
+/// The Go package of a group's internal types (`pkg/apis/<package>`).
+fn internal_package(group: &str) -> &str {
+    match group {
+        // `events.k8s.io` shares the core `Event`.
+        "" | "events.k8s.io" => "core",
+        "internal.apiserver.k8s.io" => "apiserverinternal",
+        _ => group.split('.').next().unwrap_or(group),
+    }
+}
+
 /// The JSON half of `decoder.Decode` (create.go:~140): `body` (already
 /// [`go_decodable_text`]) as a `T`, merging the occurrences of a duplicated
 /// key as Go decodes them. `check` judges the parsed document before the typed
@@ -313,6 +463,9 @@ pub(super) fn decode<T: Object>(
         &scope.kind.kind,
         &text,
         |value| {
+            let gvk = &scope.kind;
+            check_group_version_kind(value, &gvk.group, &gvk.version, &gvk.kind, body)?;
+            // A custom resource's version is all that is left to refuse.
             if let Some(api_version) = value
                 .get("apiVersion")
                 .and_then(|v| v.as_str())

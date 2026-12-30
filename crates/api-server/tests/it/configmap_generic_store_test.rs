@@ -39,7 +39,8 @@ async fn create_replaces_a_client_supplied_uid() {
     assert!(!uid.is_empty() && uid != "chosen-by-client", "{out}");
 }
 
-/// A body naming another API version is rejected (create.go:143-148).
+/// A body naming a version the scheme does not have fails to decode, before
+/// the version check of create.go:143-148 (runtime/codec.go:84-97).
 #[tokio::test]
 async fn create_rejects_a_foreign_api_version() {
     let api = TestApiServer::new();
@@ -49,7 +50,8 @@ async fn create_rejects_a_foreign_api_version() {
     assert_eq!(status, StatusCode::BAD_REQUEST, "{out}");
     assert_eq!(
         message(&out),
-        "the API version in the data (v2) does not match the expected API version (v1)"
+        "ConfigMap in version \"v2\" cannot be handled as a ConfigMap: no kind \"ConfigMap\" \
+         is registered for version \"v2\" in scheme \"pkg/api/legacyscheme/scheme.go:30\""
     );
 }
 

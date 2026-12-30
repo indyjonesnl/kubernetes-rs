@@ -20,7 +20,9 @@ use axum::{
     response::{IntoResponse, Response},
     Extension,
 };
-use kubernetes_rs_apiserver_endpoints::endpoints::handlers::{self as endpoints, RequestScope};
+use kubernetes_rs_apiserver_endpoints::endpoints::handlers::{
+    self as endpoints, rest, RequestScope,
+};
 use kubernetes_rs_apiserver_endpoints::state::ApiServerState;
 use kubernetes_rs_apiserver_registry_core::event;
 use kubernetes_rs_common::admission::{GroupVersionKind, GroupVersionResource};
@@ -113,17 +115,7 @@ fn request_body(
                 .unwrap_or_else(|| kubernetes_rs_common::Error::BadRequest(e.to_string())))
         }
     };
-    if let Some(api_version) = value
-        .get("apiVersion")
-        .and_then(|v| v.as_str())
-        .filter(|v| !v.is_empty())
-    {
-        if api_version != "events.k8s.io/v1" {
-            return Err(kubernetes_rs_common::Error::BadRequest(format!(
-                "the API version in the data ({api_version}) does not match the expected API version (events.k8s.io/v1)"
-            )));
-        }
-    }
+    rest::check_group_version_kind(&value, "events.k8s.io", "v1", "Event", body)?;
     let v1: EventV1 = decode_request_body(body)?;
     // Strictness judges the body in the versioned type, before conversion drops
     // any of its fields: staging/src/k8s.io/apiserver/pkg/endpoints/handlers/

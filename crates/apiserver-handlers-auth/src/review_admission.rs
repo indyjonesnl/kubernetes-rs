@@ -8,8 +8,8 @@ use kubernetes_rs_apiserver_endpoints::endpoints::handlers::{
     admission::{Admission, OperationOptions},
     create::checked_create_options,
     rest::{
-        check_body_limit, dedup_owner_references_and_add_warning, is_dry_run,
-        MAX_REQUEST_BODY_BYTES,
+        check_body_limit, check_group_version_kind, dedup_owner_references_and_add_warning,
+        is_dry_run, MAX_REQUEST_BODY_BYTES,
     },
 };
 use kubernetes_rs_apiserver_endpoints::state::ApiServerState;
@@ -22,81 +22,10 @@ use kubernetes_rs_apiserver_registry::rest::{
 };
 use kubernetes_rs_common::admission::{GroupVersionKind, GroupVersionResource, Operation};
 use kubernetes_rs_common::auth::UserInfo;
-use kubernetes_rs_common::dump::{decode_request_body, go_decodable_text, summarize_data};
-use kubernetes_rs_common::fieldmanager::versionconverter::parse_group_version;
-use kubernetes_rs_common::resource_encoding::Scheme;
+use kubernetes_rs_common::dump::{decode_request_body, go_decodable_text};
 use kubernetes_rs_common::{Error, Result};
 use serde::{de::DeserializeOwned, Serialize};
 use std::collections::HashMap;
-
-/// `decoder.Decode(body, &scope.Kind, r.New())` and the group version check
-/// after it (create.go:128-148), as far as the body's `apiVersion` and `kind`
-/// decide them. The JSON serializer fills what they omit (`gvkWithDefaults`,
-/// runtime/serializer/json/json.go:116-128) and builds whatever type they then
-/// name (`UseOrCreateObject`, runtime/codec.go:84-97), which must be in the
-/// scheme and convert into the review (conversion/converter.go:216-224).
-/// `transformDecodeError` (handlers/rest.go:245-256) words both failures.
-/// Whether a type is in the scheme is what `legacyscheme.Scheme` can create,
-/// not what is served.
-pub(crate) fn check_group_version_kind(
-    value: &serde_json::Value,
-    group: &str,
-    kind: &str,
-    body: &[u8],
-) -> Result<()> {
-    let api_version = value["apiVersion"].as_str().unwrap_or_default();
-    let (mut data_group, mut data_version) = parse_group_version(api_version).map_err(|e| {
-        Error::BadRequest(format!(
-            "the object provided is unrecognized (must be of type {kind}): {e} ({})",
-            summarize_data(body, 30)
-        ))
-    })?;
-    let data_kind = value["kind"]
-        .as_str()
-        .filter(|k| !k.is_empty())
-        .unwrap_or(kind);
-    if data_version.is_empty() && (data_group.is_empty() || data_group == group) {
-        data_group = group.to_string();
-        data_version = "v1".to_string();
-    }
-    if (data_group.as_str(), data_version.as_str(), data_kind) == (group, "v1", kind) {
-        return Ok(());
-    }
-    let data_api_version = if data_group.is_empty() {
-        data_version.clone()
-    } else {
-        format!("{data_group}/{data_version}")
-    };
-    let cannot_be_handled = |cause: String| {
-        Error::BadRequest(format!(
-            "{data_kind} in version {data_version:?} cannot be handled as a {kind}: {cause}"
-        ))
-    };
-    // json.go:196-198: no version, even after the defaults.
-    if data_version.is_empty() {
-        return Err(cannot_be_handled(format!(
-            "Object 'apiVersion' is missing in '{}'",
-            go_decodable_text(body)
-        )));
-    }
-    let Some(go_type) = Scheme::legacy().new_type_name(&data_group, &data_version, data_kind)
-    else {
-        return Err(cannot_be_handled(format!(
-            "no kind {data_kind:?} is registered for version {data_api_version:?} in scheme \"pkg/api/legacyscheme/scheme.go:30\""
-        )));
-    };
-    if (data_group.as_str(), data_kind) != (group, kind) {
-        // The internal type's Go package is the group's first label.
-        let package = group.split('.').next().unwrap_or(group);
-        return Err(cannot_be_handled(format!(
-            "converting ({go_type}) to ({package}.{kind}): unknown conversion"
-        )));
-    }
-    // Another served version of this review converts, and is then refused.
-    Err(Error::BadRequest(format!(
-        "the API version in the data ({data_api_version}) does not match the expected API version ({group}/v1)"
-    )))
-}
 
 /// The static parts of one review create's admission attributes.
 pub(crate) struct ReviewCreate {
@@ -136,7 +65,7 @@ impl ReviewCreate {
                     .unwrap_or_else(|| Error::BadRequest(e.to_string())))
             }
         };
-        check_group_version_kind(&value, group, kind, body)?;
+        check_group_version_kind(&value, group, "v1", kind, body)?;
         // The decode fills an omitted or empty `apiVersion`/`kind` from
         // `defaultGVK`, and admission is shown both.
         if let Some(object) = value.as_object_mut() {

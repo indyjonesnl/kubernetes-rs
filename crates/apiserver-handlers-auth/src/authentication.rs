@@ -1,4 +1,4 @@
-use crate::review_admission::{check_group_version_kind, ReviewCreate};
+use crate::review_admission::ReviewCreate;
 use axum::{
     body::Bytes,
     extract::{Path, Query, State},
@@ -8,7 +8,7 @@ use kubernetes_rs_apiserver_defaults::validation::validate_strict_fields_of;
 use kubernetes_rs_apiserver_endpoints::endpoints::handlers::{
     admission::{Admission, OperationOptions},
     create::checked_create_options,
-    rest::decode_versioned,
+    rest::{check_group_version_kind, decode_versioned},
 };
 use kubernetes_rs_apiserver_endpoints::state::ApiServerState;
 use kubernetes_rs_apiserver_registry::fieldmanager::{
@@ -119,7 +119,7 @@ pub async fn create_token_request(
     let text = go_decodable_text(&body);
     // A body that is not JSON is left to the decode.
     if let Ok(value) = serde_json::from_str(&text) {
-        check_group_version_kind(&value, "authentication.k8s.io", "TokenRequest", &body)?;
+        check_group_version_kind(&value, "authentication.k8s.io", "v1", "TokenRequest", &body)?;
     }
     let (mut token_request, merged) =
         decode_versioned::<TokenRequest>(API_VERSION, "TokenRequest", &text, |_| Ok(()))

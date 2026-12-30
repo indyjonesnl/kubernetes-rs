@@ -457,6 +457,10 @@ async fn create_binding_for(
         )?;
     let dry_run = endpoints::is_dry_run(options.dry_run.as_deref());
 
+    // A body that is not JSON is left to the typed decode to report.
+    if let Ok(value) = serde_json::from_slice::<serde_json::Value>(&body) {
+        endpoints::rest::check_group_version_kind(&value, "", "v1", "Binding", &body)?;
+    }
     let mut binding: Binding = decode_request_body(&body)?;
     // create.go:161: `audit.LogRequestObject`, once the body is decoded.
     kubernetes_rs_apiserver_core::audit::log_request_object(
@@ -582,17 +586,11 @@ pub async fn create_eviction(
             .err()
             .unwrap_or_else(|| Error::BadRequest("the request body is not valid JSON".to_string()))
     })?;
-    if let Some(api_version) = value
-        .get("apiVersion")
-        .and_then(|v| v.as_str())
-        .filter(|v| !v.is_empty())
-    {
-        if api_version != "policy/v1" && api_version != "policy/v1beta1" {
-            return Err(Error::BadRequest(format!(
-                "the API version in the data ({api_version}) does not match the expected API version (policy/v1)"
-            )));
-        }
-    }
+    let version = match value.get("apiVersion").and_then(|v| v.as_str()) {
+        Some("policy/v1beta1") => "v1beta1",
+        _ => "v1",
+    };
+    endpoints::rest::check_group_version_kind(&value, "policy", version, "Eviction", &body)?;
     let mut eviction: Eviction = decode_request_body(&body)?;
     if eviction.type_meta.kind.is_empty() {
         eviction.type_meta.kind = "Eviction".to_string();

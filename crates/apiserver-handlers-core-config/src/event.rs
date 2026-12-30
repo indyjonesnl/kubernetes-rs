@@ -335,6 +335,27 @@ pub async fn deletecollection_events(
     response(served, out).await
 }
 
+/// Cut `events` down to the requested page and build the list's metadata,
+/// with the revision the list was read at (`UpdateList(listObj, withRev, ...)`,
+/// `staging/src/k8s.io/apiserver/pkg/storage/etcd3/store.go` `GetList`).
+async fn paginate_events(
+    state: &ApiServerState,
+    events: &mut Vec<Event>,
+    params: &HashMap<String, String>,
+) -> Result<kubernetes_rs_common::types::ListMeta> {
+    let resource_version = kubernetes_rs_apiserver_core::list_options::list_resource_version(
+        &state.storage,
+        params,
+        events,
+    )
+    .await;
+    let page = kubernetes_rs_apiserver_core::list_options::paginate_list(events, params)?;
+    let mut metadata = kubernetes_rs_common::types::ListMeta::default();
+    page.apply(&mut metadata);
+    metadata.resource_version = Some(resource_version);
+    Ok(metadata)
+}
+
 /// List all events in a namespace
 pub async fn list(
     State(state): State<Arc<ApiServerState>>,
@@ -390,9 +411,7 @@ pub async fn list(
         kubernetes_rs_common::field_label::ResourceType::new("", "v1", "Event"),
     )?;
 
-    let page = kubernetes_rs_apiserver_core::list_options::paginate_list(&mut events, &params)?;
-    let mut metadata = kubernetes_rs_common::types::ListMeta::default();
-    page.apply(&mut metadata);
+    let metadata = paginate_events(&state, &mut events, &params).await?;
 
     Ok(
         kubernetes_rs_apiserver_core::audit::json_response(EventList {
@@ -456,9 +475,7 @@ pub async fn list_all(
         kubernetes_rs_common::field_label::ResourceType::new("", "v1", "Event"),
     )?;
 
-    let page = kubernetes_rs_apiserver_core::list_options::paginate_list(&mut events, &params)?;
-    let mut metadata = kubernetes_rs_common::types::ListMeta::default();
-    page.apply(&mut metadata);
+    let metadata = paginate_events(&state, &mut events, &params).await?;
 
     Ok(
         kubernetes_rs_apiserver_core::audit::json_response(EventList {
@@ -540,9 +557,7 @@ pub async fn list_events_v1(
 
     // Answer in the events.k8s.io/v1 schema, not the stored core one with a
     // rewritten `apiVersion` (#1926).
-    let page = kubernetes_rs_apiserver_core::list_options::paginate_list(&mut events, &params)?;
-    let mut metadata = kubernetes_rs_common::types::ListMeta::default();
-    page.apply(&mut metadata);
+    let metadata = paginate_events(&state, &mut events, &params).await?;
 
     Ok(
         kubernetes_rs_apiserver_core::audit::json_response(EventV1List {
@@ -603,9 +618,7 @@ pub async fn list_all_events_v1(
         kubernetes_rs_common::field_label::ResourceType::new("events.k8s.io", "v1", "Event"),
     )?;
 
-    let page = kubernetes_rs_apiserver_core::list_options::paginate_list(&mut events, &params)?;
-    let mut metadata = kubernetes_rs_common::types::ListMeta::default();
-    page.apply(&mut metadata);
+    let metadata = paginate_events(&state, &mut events, &params).await?;
 
     Ok(
         kubernetes_rs_apiserver_core::audit::json_response(EventV1List {

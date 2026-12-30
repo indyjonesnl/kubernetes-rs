@@ -2,6 +2,7 @@
 //! lists it in `volumesInUse` (`GenerateVerifyControllerAttachedVolumeFunc`,
 //! `operation_generator.go`), so it cannot be detached while mounted.
 
+use kubernetes_rs_common::quantity::{Format, Quantity};
 use kubernetes_rs_common::resources::Pod;
 use kubernetes_rs_kubelet_core::podcertificate::PodManager;
 use kubernetes_rs_kubelet_runtime::volume_manager::populator::PodStateProvider;
@@ -38,8 +39,25 @@ impl PodStateProvider for Running {
     }
 }
 
-#[tokio::test]
-async fn an_attachable_volume_waits_until_it_is_reported_in_use() {
+fn volume_name() -> UniqueVolumeName {
+    UniqueVolumeName(format!("kubernetes.io/csi/{DRIVER}^vol-1"))
+}
+
+fn node(reports_attached: bool) -> serde_json::Value {
+    let attached = reports_attached
+        .then(|| json!([{"name": volume_name().0, "devicePath": "/dev/from-node-status"}]));
+    json!({
+        "apiVersion": "v1", "kind": "Node",
+        "metadata": {"name": NODE},
+        "status": {"volumesAttached": attached}
+    })
+}
+
+/// A running volume manager over one pod with an attachable CSI volume whose
+/// `VolumeAttachment` reports it attached, once the populator has added it.
+async fn fixture(
+    node_reports_attached: bool,
+) -> (Arc<StorageBackend>, Arc<VolumeManager>, tempfile::TempDir) {
     let storage = Arc::new(StorageBackend::new_memory());
     let attachment = get_attachment_name("vol-1", DRIVER, NODE);
     for (key, object) in [
@@ -63,7 +81,7 @@ async fn an_attachable_volume_waits_until_it_is_reported_in_use() {
                 "apiVersion": "v1", "kind": "PersistentVolumeClaim",
                 "metadata": {"name": "claim", "namespace": "ns", "uid": "pvc-uid"},
                 "spec": {"volumeName": "pv", "accessModes": ["ReadWriteOnce"]},
-                "status": {"phase": "Bound"}
+                "status": {"phase": "Bound", "capacity": {"storage": "1Gi"}}
             }),
         ),
         (
@@ -84,6 +102,7 @@ async fn an_attachable_volume_waits_until_it_is_reported_in_use() {
                 "status": {"attached": true}
             }),
         ),
+        (build_key("nodes", None, NODE), node(node_reports_attached)),
     ] {
         storage.create(&key, &object).await.unwrap();
     }
@@ -109,7 +128,7 @@ async fn an_attachable_volume_waits_until_it_is_reported_in_use() {
         .with_node_name(NODE),
     );
     let manager = Arc::new(VolumeManager::new(
-        storage,
+        storage.clone(),
         Arc::new(Pods(pod)),
         Arc::new(Running),
         mounter.clone(),
@@ -117,16 +136,36 @@ async fn an_attachable_volume_waits_until_it_is_reported_in_use() {
     ));
     manager.run(|| true);
 
-    let name = UniqueVolumeName(format!("kubernetes.io/csi/{DRIVER}^vol-1"));
-    let desired = || manager.desired_state_of_world.get_volumes_to_mount();
-    let verified = || manager.actual_state_of_world.volume_exists(&name);
+    manager.run(|| true);
     tokio::time::timeout(Duration::from_secs(10), async {
-        while desired().is_empty() {
+        while manager
+            .desired_state_of_world
+            .get_volumes_to_mount()
+            .is_empty()
+        {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })
     .await
     .expect("the populator adds the volume");
+    (storage, manager, dir)
+}
+
+async fn wait_until_verified(manager: &VolumeManager, within: Duration) {
+    tokio::time::timeout(within, async {
+        while !manager.actual_state_of_world.volume_exists(&volume_name()) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("verified");
+}
+
+#[tokio::test]
+async fn an_attachable_volume_waits_until_it_is_reported_in_use() {
+    let (_storage, manager, _dir) = fixture(true).await;
+    let name = volume_name();
+    let verified = || manager.actual_state_of_world.volume_exists(&name);
     // Long enough that a failing operation would have backed off for seconds.
     tokio::time::sleep(Duration::from_secs(4)).await;
     assert!(!verified(), "verified before it was reported in use");
@@ -136,13 +175,63 @@ async fn an_attachable_volume_waits_until_it_is_reported_in_use() {
         .mark_volumes_reported_in_use(std::slice::from_ref(&name));
     // No operation ran while it was unreported (`waitForVolumeAttach`,
     // `reconciler_common.go`), so there is no backoff to sit out.
-    tokio::time::timeout(Duration::from_secs(2), async {
-        while !verified() {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await
-    .expect("verified once reported in use");
+    wait_until_verified(&manager, Duration::from_secs(2)).await;
     assert_eq!(manager.get_volumes_in_use(), vec![name.0.clone()]);
     assert!(manager.reconciler_states_has_been_synced());
+}
+
+/// `GenerateVerifyControllerAttachedVolumeFunc`
+/// (`operation_generator.go:1452-1477`): attached means listed in
+/// `node.status.volumesAttached`, whatever the `VolumeAttachment` says, and
+/// the entry's `devicePath` is recorded.
+#[tokio::test]
+async fn an_attachable_volume_is_attached_once_the_node_status_lists_it() {
+    let (storage, manager, _dir) = fixture(false).await;
+    let name = volume_name();
+    manager
+        .desired_state_of_world
+        .mark_volumes_reported_in_use(std::slice::from_ref(&name));
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(
+        !manager.actual_state_of_world.volume_exists(&name),
+        "verified although node.status.volumesAttached does not list it"
+    );
+
+    storage
+        .update(&build_key("nodes", None, NODE), &node(true))
+        .await
+        .unwrap();
+    wait_until_verified(&manager, Duration::from_secs(10)).await;
+    let attached = manager.actual_state_of_world.get_attached_volumes();
+    assert_eq!(attached[0].device_path, "/dev/from-node-status");
+    assert_eq!(
+        manager.actual_state_of_world.get_claim_size(&name),
+        Some(Quantity::from_value(1 << 30, Format::BinarySI))
+    );
+}
+
+/// An attachable volume that cannot be checked against
+/// `node.status.volumesAttached` is not attached.
+#[tokio::test]
+async fn an_attachable_volume_is_not_verified_without_an_api_client() {
+    let (_storage, manager, _dir) = fixture(true).await;
+    let mut volume = manager
+        .desired_state_of_world
+        .get_volumes_to_mount()
+        .remove(0);
+    assert!(volume.plugin_is_attachable);
+    volume.reported_in_use = true;
+
+    let dir = tempfile::tempdir().unwrap();
+    let mounter = kubernetes_rs_kubelet_runtime::volumes::VolumeManager::new(
+        dir.path().display().to_string(),
+        None,
+        kubernetes_rs_common::auth::TokenManager::new_auto(b"test-secret"),
+    )
+    .with_node_name(NODE);
+    let err = mounter
+        .verify_controller_attached_volume(&volume)
+        .await
+        .expect_err("verified without reading the node");
+    assert!(err.to_string().contains("no API server client"), "{err}");
 }

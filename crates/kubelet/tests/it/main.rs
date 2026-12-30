@@ -104,6 +104,7 @@ mod sandbox_observation;
 mod seccomp_default;
 mod server_extended_test;
 mod server_stats_volume_unit;
+mod server_volume_stats_metrics;
 mod sidecar_containers_test;
 mod static_pod_defaults_test;
 mod static_pod_mirror_uid_test;

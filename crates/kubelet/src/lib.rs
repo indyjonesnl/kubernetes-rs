@@ -48,6 +48,7 @@ pub mod server_logs;
 pub mod server_machine_metrics;
 pub mod server_resource_metrics;
 pub mod server_stats;
+pub mod server_volume_stats_metrics;
 pub mod serving_tls;
 pub mod static_pod_url;
 pub mod static_pod_watch;

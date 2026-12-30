@@ -43,13 +43,21 @@ fn spawn_server() -> (String, Arc<Mutex<Vec<String>>>) {
                 let body = req.split_once("\r\n\r\n").map_or("", |(_, b)| b);
                 let path = target.split('?').next().unwrap_or("/");
                 let response = match path {
-                    "/api" => r#"{"apiVersion":"apidiscovery.k8s.io/v2","kind":"APIGroupDiscoveryList","items":[{"metadata":{"name":""},"versions":[{"version":"v1","freshness":"Current","resources":[{"resource":"nodes","scope":"Cluster","responseKind":{"group":"","version":"v1","kind":"Node"},"singularResource":"node","shortNames":["no"],"verbs":["get","list","patch"]}]}]}]}"#.to_string(),
-                    "/apis" => r#"{"apiVersion":"apidiscovery.k8s.io/v2","kind":"APIGroupDiscoveryList","items":[]}"#.to_string(),
+                    "/api" => r#"{"apiVersion":"apidiscovery.k8s.io/v2","kind":"APIGroupDiscoveryList","items":[{"metadata":{"name":""},"versions":[{"version":"v1","freshness":"Current","resources":[{"resource":"nodes","scope":"Cluster","responseKind":{"group":"","version":"v1","kind":"Node"},"singularResource":"node","shortNames":["no"],"verbs":["get","list","patch"]},{"resource":"pods","scope":"Namespaced","responseKind":{"group":"","version":"v1","kind":"Pod"},"singularResource":"pod","shortNames":["po"],"verbs":["get","list","patch"]}]}]}]}"#.to_string(),
+                    "/apis" => r#"{"apiVersion":"apidiscovery.k8s.io/v2","kind":"APIGroupDiscoveryList","items":[{"metadata":{"name":"example.com"},"versions":[{"version":"v1","freshness":"Current","resources":[{"resource":"nodes","scope":"Cluster","responseKind":{"group":"example.com","version":"v1","kind":"Node"},"singularResource":"node","verbs":["get","list","patch"]}]}]}]}"#.to_string(),
+                    "/apis/example.com/v1/nodes/x" => {
+                        r#"{"kind":"Node","apiVersion":"example.com/v1","metadata":{"name":"x"}}"#
+                            .to_string()
+                    }
                     "/api/v1/nodes" => format!(
                         r#"{{"kind":"NodeList","apiVersion":"v1","metadata":{{}},"items":[{NODE_A},{NODE_B}]}}"#
                     ),
                     "/api/v1/nodes/node-a" => NODE_A.to_string(),
                     "/api/v1/nodes/node-b" => NODE_B.to_string(),
+                    "/api/v1/namespaces/default/pods/x" => {
+                        r#"{"kind":"Pod","apiVersion":"v1","metadata":{"name":"x","namespace":"default"}}"#
+                            .to_string()
+                    }
                     _ => "{}".to_string(),
                 };
                 if path.starts_with("/api/v1/nodes") {
@@ -205,6 +213,51 @@ fn taint_validates_before_sending() {
         let (ok, _, err) = taint(&url, args);
         assert!(!ok, "{args:?}");
         assert!(err.contains(message), "{args:?}: {err}");
+        assert!(patches(&log).is_empty(), "{args:?}");
+    }
+}
+
+/// `Validate` resolves the type with `SplitAndParseResourceRequest` and
+/// `KindFor`; `Complete` hands the names to `ResourceNames("node", ...)`.
+#[test]
+fn taint_resolves_the_type_through_discovery() {
+    let (url, log) = spawn_server();
+    for args in [
+        ["nodes.v1.", "node-a"],
+        ["NODE", "node-a"],
+        ["no", "node/node-a"],
+        ["nodes", "no/node-a"],
+    ] {
+        let (ok, out, err) = taint(&url, &[args[0], args[1], "k:NoSchedule"]);
+        assert!(ok, "{args:?}: {err}");
+        assert_eq!(out, "node/node-a tainted\n", "{args:?}");
+        assert_eq!(patches(&log).len(), 1, "{args:?}");
+    }
+
+    for (args, message) in [
+        (
+            ["foos", "x"],
+            "the server doesn't have a resource type \"foos\"",
+        ),
+        (
+            ["PODS", "x"],
+            "invalid resource type pods, only node types are supported",
+        ),
+        (["nodes", "pod/x"], "unexpected type *v1.Pod, expected Node"),
+        // Another group's `Node` is not `*v1.Node`, and the typed scheme
+        // cannot decode it.
+        (
+            ["nodes", "nodes.example.com/x"],
+            "no kind \"Node\" is registered for version \"example.com/v1\" in scheme \"k8s.io/kubectl/pkg/scheme/scheme.go:28\"",
+        ),
+        (
+            ["nodes", "node/a/b"],
+            "arguments in resource/name form may not have more than one slash",
+        ),
+    ] {
+        let (ok, out, err) = taint(&url, &[args[0], args[1], "k:NoSchedule"]);
+        assert!(!ok, "{args:?}: {out}");
+        assert_eq!(err, format!("error: {message}\n"), "{args:?}");
         assert!(patches(&log).is_empty(), "{args:?}");
     }
 }

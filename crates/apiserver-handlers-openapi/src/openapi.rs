@@ -292,16 +292,6 @@ fn local_root_paths(crds: &[serde_json::Value]) -> serde_json::Map<String, serde
             path_entry("apis/admissionregistration.k8s.io/v1beta1"),
         );
     }
-    // resource.k8s.io/v1alpha3 (DeviceTaintRule) is installed only under the
-    // DRADeviceTaintRules gate (pkg/registry/resource/rest/storage_resource.go).
-    if kubernetes_rs_common::feature_gates::enabled(
-        kubernetes_rs_common::feature_gates::Feature::DRADeviceTaintRules,
-    ) {
-        paths.insert(
-            "apis/resource.k8s.io/v1alpha3".into(),
-            path_entry("apis/resource.k8s.io/v1alpha3"),
-        );
-    }
     for (group, version) in &[
         ("apps", "v1"),
         ("batch", "v1"),
@@ -332,6 +322,8 @@ fn local_root_paths(crds: &[serde_json::Value]) -> serde_json::Map<String, serde
         ("autoscaling", "v2"),
         ("policy", "v1"),
         ("resource.k8s.io", "v1"),
+        // DeviceTaintRule, dropped below unless it is served.
+        ("resource.k8s.io", "v1alpha3"),
         ("events.k8s.io", "v1"),
         // StorageVersion, dropped below unless it is served.
         ("internal.apiserver.k8s.io", "v1alpha1"),
@@ -946,6 +938,12 @@ fn openapi_path_served(path: &str) -> bool {
     if (path == "apis/internal.apiserver.k8s.io"
         || path.starts_with("apis/internal.apiserver.k8s.io/"))
         && !kubernetes_rs_discovery::internal_apiserver_v1alpha1_served()
+    {
+        return false;
+    }
+    // `v1alpha3Storage` (pkg/registry/resource/rest/storage_resource.go).
+    if path.starts_with("apis/resource.k8s.io/v1alpha3")
+        && !kubernetes_rs_discovery::resource_v1alpha3_served()
     {
         return false;
     }

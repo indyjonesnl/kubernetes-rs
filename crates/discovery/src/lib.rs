@@ -834,15 +834,15 @@ fn admissionregistration_v1beta1_served() -> bool {
     )
 }
 
-/// Whether `resource.k8s.io/v1alpha3` is served: its only resource,
-/// `devicetaintrules` (+ `/status`), is installed only while the
-/// `DRADeviceTaintRules` gate is on (pkg/registry/resource/rest/
-/// storage_resource.go:117-130 `v1alpha3Storage`, `ResourceEnabled`), and
-/// upstream drops a group version that has no storage.
-fn resource_v1alpha3_served() -> bool {
-    kubernetes_rs_common::feature_gates::enabled(
-        kubernetes_rs_common::feature_gates::Feature::DRADeviceTaintRules,
-    )
+/// Whether `resource.k8s.io/v1alpha3` is served. Its only resource,
+/// `devicetaintrules` (+ `/status`), is installed by
+/// `apiResourceConfigSource.ResourceEnabled(devicetaintrules)` alone
+/// (pkg/registry/resource/rest/storage_resource.go `v1alpha3Storage`); the
+/// `DRADeviceTaintRules` gate does not take part. The default resource config
+/// disables this alpha version, so it stays off while none is installed.
+pub fn resource_v1alpha3_served() -> bool {
+    runtime_config()
+        .is_some_and(|c| !c.resource_disabled("resource.k8s.io", "v1alpha3", "devicetaintrules"))
 }
 
 /// Whether `internal.apiserver.k8s.io/v1alpha1` is served. Its storage is
@@ -3298,9 +3298,9 @@ pub async fn get_certificates_v1alpha1_resources() -> Response {
 }
 
 /// GET /apis/resource.k8s.io/v1alpha3
-/// Returns `devicetaintrules` and `devicetaintrules/status` (404 while the
-/// `DRADeviceTaintRules` gate is off, as for an API version with no storage:
-/// storage_resource.go:117-130).
+/// Returns `devicetaintrules` and `devicetaintrules/status`, or 404 while
+/// [`resource_v1alpha3_served`] is false, as for an API version with no
+/// storage.
 pub async fn get_resource_v1alpha3_resources() -> Response {
     if !resource_v1alpha3_served() {
         return (

@@ -4,9 +4,9 @@
 //! `TestWatch`, `TestUpdateStatus`), driven through the HTTP surface instead
 //! of `genericregistrytest` (cluster scoped, `ClusterScope()`).
 
+use crate::devicetaintrule_3804_test::enable_v1alpha3;
 use axum::http::StatusCode;
 use futures::StreamExt;
-use kubernetes_rs_common::feature_gates::{with_feature, Feature};
 use kubernetes_rs_test_support::harness::TestApiServer;
 use serde_json::{json, Value};
 use std::time::Duration;
@@ -27,7 +27,7 @@ fn valid(name: &str) -> Value {
 #[tokio::test]
 #[serial_test::serial]
 async fn create_generates_name_and_rejects_invalid() {
-    let _g = with_feature(Feature::DRADeviceTaintRules, true);
+    let _config = enable_v1alpha3();
     let api = TestApiServer::new();
     let mut body = valid("foo");
     body["metadata"] = json!({"generateName": "foo"});
@@ -45,7 +45,7 @@ async fn create_generates_name_and_rejects_invalid() {
 #[tokio::test]
 #[serial_test::serial]
 async fn update_sets_label() {
-    let _g = with_feature(Feature::DRADeviceTaintRules, true);
+    let _config = enable_v1alpha3();
     let api = TestApiServer::new();
     let (_, out) = api.post(DTR, &valid("foo")).await;
     let mut put = out.clone();
@@ -60,7 +60,7 @@ async fn update_sets_label() {
 #[tokio::test]
 #[serial_test::serial]
 async fn get_and_delete() {
-    let _g = with_feature(Feature::DRADeviceTaintRules, true);
+    let _config = enable_v1alpha3();
     let api = TestApiServer::new();
     let (_, created) = api.post(DTR, &valid("foo")).await;
     let (code, got) = api.get(&format!("{DTR}/foo")).await;
@@ -79,7 +79,7 @@ async fn get_and_delete() {
 #[tokio::test]
 #[serial_test::serial]
 async fn list_with_selectors() {
-    let _g = with_feature(Feature::DRADeviceTaintRules, true);
+    let _config = enable_v1alpha3();
     let api = TestApiServer::new();
     let mut foo = valid("foo");
     foo["metadata"]["labels"] = json!({"foo": "bar"});
@@ -132,7 +132,7 @@ async fn first_event(api: &TestApiServer, uri: &str) -> (String, Value) {
 #[tokio::test]
 #[serial_test::serial]
 async fn watch_filters_by_label_and_field() {
-    let _g = with_feature(Feature::DRADeviceTaintRules, true);
+    let _config = enable_v1alpha3();
     let api = TestApiServer::new();
 
     let mut tagged = valid("tagged");
@@ -172,7 +172,7 @@ async fn watch_filters_by_label_and_field() {
 #[tokio::test]
 #[serial_test::serial]
 async fn update_status_is_stored() {
-    let _g = with_feature(Feature::DRADeviceTaintRules, true);
+    let _config = enable_v1alpha3();
     let api = TestApiServer::new();
     let (_, mut obj) = api.post(DTR, &valid("foo")).await;
     obj["status"] = json!({"conditions": [{"type": "EvicitionInProgress", "status": "True",

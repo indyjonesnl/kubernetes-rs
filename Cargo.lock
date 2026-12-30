@@ -3235,6 +3235,7 @@ dependencies = [
  "kubernetes-rs-apiserver-handlers-core",
  "kubernetes-rs-apiserver-registry",
  "kubernetes-rs-common",
+ "kubernetes-rs-discovery",
  "kubernetes-rs-middleware",
  "kubernetes-rs-storage",
  "kubernetes-rs-validation",

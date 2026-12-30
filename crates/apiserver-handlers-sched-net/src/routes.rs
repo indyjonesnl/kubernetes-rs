@@ -69,7 +69,7 @@ pub fn routes() -> Router<Arc<ApiServerState>> {
                 .delete(crate::priorityclass::delete),
         )
         // Resource v1alpha3 API - DeviceTaintRules (cluster-scoped; 404 unless
-        // the DRADeviceTaintRules gate is on)
+        // --runtime-config enables resource.k8s.io/v1alpha3)
         .route(
             "/apis/resource.k8s.io/v1alpha3/devicetaintrules",
             get(crate::devicetaintrule::list)

@@ -22,6 +22,11 @@
 
 use std::collections::{HashMap, HashSet};
 
+use crate::certificatesigningrequest::validate_signer_name;
+use crate::clustertrustbundle::{
+    extract_signer_name_from_cluster_trust_bundle_name,
+    validate_name as cluster_trust_bundle_name_errors,
+};
 use crate::field::{BadValue, Error, ErrorList, Path};
 use crate::metav1::{
     is_dns1123_label, is_dns1123_subdomain, is_dns1123_subdomain_with_underscore,
@@ -30,6 +35,7 @@ use crate::metav1::{
 };
 use crate::pod_options::{get_validation_options_from_pod_spec_and_meta, PodValidationOptions};
 use crate::pod_status::is_valid_id;
+use crate::podcertificaterequest::{is_kubernetes_signer_name, validate_user_annotations};
 use kubernetes_rs_resources::pod::{
     AppArmorProfile, ConfigMapVolumeSource, Container, ContainerPort, ContainerResizePolicy,
     ContainerRestartRule, DownwardAPIVolumeFile, DownwardAPIVolumeSource, EnvFromSource, EnvVar,
@@ -40,6 +46,9 @@ use kubernetes_rs_resources::pod::{
     ProjectedVolumeSource, ResourceFieldSelector, SeccompProfile, SecretVolumeSource,
     SecurityContext, SleepAction, TCPSocketAction, Toleration, TopologySpreadConstraint, Volume,
     VolumeDevice, VolumeMount, WeightedPodAffinityTerm, WorkloadReference,
+};
+use kubernetes_rs_resources::podcertificaterequest::{
+    KUBERNETES_MAX_MAX_EXPIRATION_SECONDS, MAX_MAX_EXPIRATION_SECONDS,
 };
 use kubernetes_rs_resources::policy::IntOrString;
 use once_cell::sync::Lazy;
@@ -4964,6 +4973,15 @@ fn validate_projected_volume_source(
                             "must be a valid object name",
                         ));
                     }
+                    let signer = extract_signer_name_from_cluster_trust_bundle_name(name)
+                        .unwrap_or_default();
+                    for msg in cluster_trust_bundle_name_errors(&signer, name, false) {
+                        errs.push(Error::invalid(
+                            &proj_path.child("name"),
+                            name,
+                            format!("not a valid clustertrustbundlename: {msg}"),
+                        ));
+                    }
                     if ctb.label_selector.is_some() {
                         errs.push(Error::invalid(
                             &proj_path.child("labelSelector"),
@@ -4977,6 +4995,17 @@ fn validate_projected_volume_source(
                         errs.push(Error::required(
                             &proj_path.child("signerName"),
                             "must be a valid signer name",
+                        ));
+                    }
+                    errs.extend(validate_signer_name(&proj_path.child("signerName"), signer));
+                    if let Some(selector) = &ctb.label_selector {
+                        errs.extend(validate_label_selector(
+                            selector,
+                            LabelSelectorValidationOptions {
+                                allow_invalid_label_value_in_selector: false,
+                                ..Default::default()
+                            },
+                            &proj_path.child("labelSelector"),
                         ));
                     }
                 }
@@ -5003,6 +5032,16 @@ fn validate_projected_volume_source(
         if let Some(pc) = source.pod_certificate.as_ref() {
             num_sources += 1;
             let proj_path = src_path.child("podCertificate");
+            errs.extend(validate_signer_name(
+                &proj_path.child("signerName"),
+                &pc.signer_name,
+            ));
+            if let Some(annotations) = &pc.user_annotations {
+                errs.extend(validate_user_annotations(
+                    annotations,
+                    &proj_path.child("userAnnotations"),
+                ));
+            }
             if !POD_CERTIFICATE_KEY_TYPES.contains(&pc.key_type.as_str()) {
                 errs.push(Error::not_supported(
                     &proj_path.child("keyType"),
@@ -5016,6 +5055,18 @@ fn validate_projected_volume_source(
                         &proj_path.child("maxExpirationSeconds"),
                         max,
                         "if provided, maxExpirationSeconds must be >= 3600",
+                    ));
+                }
+                let upper = if is_kubernetes_signer_name(&pc.signer_name) {
+                    KUBERNETES_MAX_MAX_EXPIRATION_SECONDS
+                } else {
+                    MAX_MAX_EXPIRATION_SECONDS
+                };
+                if max > upper {
+                    errs.push(Error::invalid(
+                        &proj_path.child("maxExpirationSeconds"),
+                        max,
+                        format!("if provided, maxExpirationSeconds must be <= {upper}"),
                     ));
                 }
             }

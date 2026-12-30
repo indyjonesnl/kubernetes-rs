@@ -599,6 +599,34 @@ async fn drain_evicts_replicaset_pod() {
     );
 }
 
+/// `onPodDeletionOrEvictionStarted` (cmd/drain/drain.go) prints at
+/// `klog.V(2)` and above, before `evictPods` / `deletePods` say their own.
+#[tokio::test]
+async fn drain_reports_the_start_of_evictions_at_verbosity_2() {
+    for (verbosity, disable_eviction, started) in [
+        (1, false, None),
+        (2, false, Some("pod/p1 eviction started\n")),
+        (2, true, Some("pod/p1 deletion started\n")),
+    ] {
+        let mock = start(drain_server(
+            vec![pod("p1", Some(("ReplicaSet", "apps/v1")))],
+            true,
+            true,
+            true,
+        ))
+        .await;
+        let mut f = flags();
+        f.verbosity = verbosity;
+        f.disable_eviction = disable_eviction;
+        let (r, out, _) = run_drain(&mock, &f, |_| {}).await;
+        r.unwrap();
+        match started {
+            Some(line) => assert!(out.contains(line), "{out}"),
+            None => assert!(!out.contains("started"), "{out}"),
+        }
+    }
+}
+
 #[tokio::test]
 async fn drain_deletes_when_eviction_unsupported_or_disabled() {
     // (eviction supported by the server, --disable-eviction)

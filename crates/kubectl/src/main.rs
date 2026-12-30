@@ -3465,6 +3465,7 @@ async fn run() -> Result<()> {
                 dry_run,
                 selector,
                 namespace: default_namespace.clone(),
+                verbosity: vmodule.verbosity(cli.verbosity, "drain"),
             };
             commands::drain::execute_drain(&client, &nodes, &flags).await?;
         }

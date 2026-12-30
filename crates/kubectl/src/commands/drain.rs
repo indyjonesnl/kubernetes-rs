@@ -23,9 +23,6 @@
 //! - `Helper.OnPodDeletedOrEvicted` (deprecated; only consulted when
 //!   `OnPodDeletionOrEvictionFinished` is nil, which the command never leaves
 //!   nil) is not ported.
-//! - `OnPodDeletionOrEvictionStarted` is wired but the command only prints at
-//!   klog verbosity >= 2 (`klog.V(2).Enabled()`); this CLI has no `-v` flag, so
-//!   the hook is never installed.
 //! - `CordonHelper.PatchOrReplace`'s `Update` fallback is taken only when
 //!   `strategicpatch.CreateTwoWayMergePatch` fails; the patch for the single
 //!   `spec.unschedulable` field is built directly and cannot fail, so the
@@ -1265,6 +1262,8 @@ pub struct DrainFlags {
     /// The namespace the builder reads a namespaced argument from
     /// (`NamespaceParam`), before it is refused as not a node.
     pub namespace: String,
+    /// klog's `-v` (or `--vmodule`) level for `drain.go`.
+    pub verbosity: i32,
 }
 
 impl Default for DrainFlags {
@@ -1282,6 +1281,7 @@ impl Default for DrainFlags {
             dry_run: "none".to_string(),
             selector: None,
             namespace: "default".to_string(),
+            verbosity: 0,
         }
     }
 }
@@ -1356,6 +1356,18 @@ fn name_print(
     Ok(())
 }
 
+/// The printing both pod callbacks of drain.go share.
+fn print_pod(pod: &Value, verb: &str, strategy: DryRunStrategy, out: &Sink, err_out: &Sink) {
+    if let Err(e) = name_print(pod, verb, strategy, out) {
+        err_out(&format!("error building printer: {e}\n"));
+        out(&format!(
+            "pod {}/{} {verb}\n",
+            pod_namespace(pod),
+            pod_name(pod)
+        ));
+    }
+}
+
 /// `DrainCmdOptions` (cmd/drain/drain.go).
 pub struct DrainCmdOptions<'a> {
     mode: Mode,
@@ -1387,12 +1399,24 @@ impl<'a> DrainCmdOptions<'a> {
         )
     }
 
-    /// Install the `onPodDeletionOrEvictionFinished` printer (drain.go);
-    /// done once the dry-run strategy is known (`Complete`).
-    fn install_callbacks(&mut self) {
+    /// Install the `onPodDeletionOrEvictionStarted` / `Finished` printers
+    /// (drain.go); done once the dry-run strategy is known (`Complete`).
+    fn install_callbacks(&mut self, verbosity: i32) {
         let strategy = self.drainer.dry_run_strategy;
         let out = self.streams.out.clone();
         let err_out = self.streams.err_out.clone();
+        // `onPodDeletionOrEvictionStarted` returns unless `klog.V(2)`.
+        self.drainer.on_pod_deletion_or_eviction_started = (verbosity >= 2).then(|| {
+            let (out, err_out) = (out.clone(), err_out.clone());
+            Arc::new(move |pod: &Value, using_eviction: bool| {
+                let verb = if using_eviction {
+                    "eviction started"
+                } else {
+                    "deletion started"
+                };
+                print_pod(pod, verb, strategy, &out, &err_out);
+            }) as StartedFn
+        });
         self.drainer.on_pod_deletion_or_eviction_finished = Some(Arc::new(
             move |pod: &Value, using_eviction: bool, err: Option<&anyhow::Error>| {
                 let verb = match (using_eviction, err.is_some()) {
@@ -1401,14 +1425,7 @@ impl<'a> DrainCmdOptions<'a> {
                     (false, true) => "deletion failed",
                     (false, false) => "deleted",
                 };
-                if let Err(e) = name_print(pod, verb, strategy, &out) {
-                    err_out(&format!("error building printer: {e}\n"));
-                    out(&format!(
-                        "pod {}/{} {verb}\n",
-                        pod_namespace(pod),
-                        pod_name(pod)
-                    ));
-                }
+                print_pod(pod, verb, strategy, &out, &err_out);
             },
         ));
     }
@@ -1450,7 +1467,7 @@ impl<'a> DrainCmdOptions<'a> {
         }
 
         self.node_infos = Vec::new();
-        self.install_callbacks();
+        self.install_callbacks(flags.verbosity);
         // Set default WarningPrinter if not already set.
         if self.warning_printer.is_none() {
             self.warning_printer = Some(WarningPrinter {

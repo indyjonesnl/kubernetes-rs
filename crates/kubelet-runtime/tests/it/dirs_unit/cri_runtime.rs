@@ -639,7 +639,7 @@ mod fake_cri_tests {
         let (mut cri, rt, _tmp) = setup_client(&fake).await;
         run_pod_with_container(&mut cri, &pod("ns", "web-0", "uid-1")).await;
 
-        rt.stop_pod_with_grace_period("ns", "web-0", 5)
+        rt.stop_pod_with_grace_period("ns", "web-0", "uid-1", 5)
             .await
             .unwrap();
 
@@ -685,7 +685,7 @@ mod fake_cri_tests {
         let cid = cri.create_container(&sb, cfg, sb_cfg).await.unwrap();
         cri.start_container(&cid).await.unwrap();
 
-        rt.stop_pod_with_grace_period("ns", "web-0", 1)
+        rt.stop_pod_with_grace_period("ns", "web-0", "uid-1", 1)
             .await
             .unwrap();
 
@@ -731,9 +731,11 @@ mod fake_cri_tests {
             expected.push((cid, format!("drain {arg}")));
         }
 
-        rt.stop_pod_with_grace_period("ns", "web-0", 1)
-            .await
-            .unwrap();
+        for uid in ["uid-old", "uid-new"] {
+            rt.stop_pod_with_grace_period("ns", "web-0", uid, 1)
+                .await
+                .unwrap();
+        }
 
         let mut calls = fake.exec_calls();
         calls.sort();

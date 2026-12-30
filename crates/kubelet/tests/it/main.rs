@@ -87,6 +87,7 @@ mod oracle_podips;
 mod oracle_podphase;
 mod oracle_podresize;
 mod oracle_podstatus;
+mod orphaned_runtime_pods;
 mod pluginmanager_unit;
 mod pod_cidr_wiring;
 mod pod_count_metrics;

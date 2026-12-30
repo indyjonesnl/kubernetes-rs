@@ -31,7 +31,10 @@ use kubernetes_rs_common::taints::{comparison_operators_enabled, toleration_tole
 use kubernetes_rs_common::types::Phase;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::sync::LazyLock;
+use std::time::{Duration, Instant, SystemTime};
+
+use prometheus::{HistogramOpts, HistogramVec, IntCounterVec, Opts};
 use tracing::{debug, info, warn};
 
 /// `scheduling.SystemCriticalPriority` = 2 * HighestUserDefinablePriority.
@@ -92,6 +95,19 @@ impl EvictionSignal {
             "imagefs.inodesFree" => Some(Self::ImageFsInodesFree),
             "pid.available" => Some(Self::PidAvailable),
             _ => None,
+        }
+    }
+
+    /// The upstream `evictionapi.Signal` string.
+    pub fn upstream_name(self) -> &'static str {
+        match self {
+            Self::MemoryAvailable => "memory.available",
+            Self::AllocatableMemoryAvailable => "allocatableMemory.available",
+            Self::NodeFsAvailable => "nodefs.available",
+            Self::NodeFsInodesFree => "nodefs.inodesFree",
+            Self::ImageFsAvailable => "imagefs.available",
+            Self::ImageFsInodesFree => "imagefs.inodesFree",
+            Self::PidAvailable => "pid.available",
         }
     }
 }
@@ -160,6 +176,54 @@ impl PartialEq for EvictionValue {
 /// published and the kubelet posts back in `status.qosClass`.
 pub use kubernetes_rs_common::qos::QoSClass;
 
+/// `metrics.Evictions` and `metrics.EvictionStatsAge`
+/// (`pkg/kubelet/metrics/metrics.go`), ALPHA, on the default registry from
+/// their first use.
+static EVICTIONS: LazyLock<IntCounterVec> = LazyLock::new(|| {
+    let counter = IntCounterVec::new(
+        Opts::new(
+            "kubelet_evictions",
+            "[ALPHA] Cumulative number of pod evictions by eviction signal",
+        ),
+        &["eviction_signal"],
+    )
+    .expect("static metric opts are valid");
+    let _ = prometheus::default_registry().register(Box::new(counter.clone()));
+    counter
+});
+
+static EVICTION_STATS_AGE: LazyLock<HistogramVec> = LazyLock::new(|| {
+    let histogram = HistogramVec::new(
+        HistogramOpts::new(
+            "kubelet_eviction_stats_age_seconds",
+            "[ALPHA] Time between when stats are collected, and when pod is evicted based on \
+             those stats by eviction signal",
+        ),
+        &["eviction_signal"],
+    )
+    .expect("static metric opts are valid");
+    let _ = prometheus::default_registry().register(Box::new(histogram.clone()));
+    histogram
+});
+
+/// `metrics.Evictions.WithLabelValues(signal).Inc()`.
+pub fn record_eviction(signal: &str) {
+    EVICTIONS.with_label_values(&[signal]).inc();
+}
+
+/// When each signal's statistics were collected (`signalObservation.time`,
+/// helpers.go). A signal without an entry has the zero time.
+pub type ObservationTimes = HashMap<EvictionSignal, SystemTime>;
+
+/// `metrics.EvictionStatsAge.WithLabelValues(signal).Observe(
+/// metrics.SinceInSeconds(timeObserved))` (eviction_manager.go:416).
+pub fn observe_eviction_stats_age(signal: EvictionSignal, observed_at: SystemTime) {
+    let age = observed_at.elapsed().unwrap_or_default();
+    EVICTION_STATS_AGE
+        .with_label_values(&[signal.upstream_name()])
+        .observe(age.as_secs_f64());
+}
+
 /// Resource statistics for a node. As in `makeSignalObservations`
 /// (helpers.go), an observation exists only with both of its values.
 #[derive(Debug, Clone)]
@@ -171,9 +235,9 @@ pub struct NodeStats {
     /// `(pid.available, capacity)` from the node rlimit, `None` without both a
     /// task limit and a task count. Signed: the count can exceed the limit.
     pub pid: Option<(i64, i64)>,
-    /// The dedicated image filesystem, `None` when the image filesystem shares
-    /// the node filesystem's device (upstream `hasImageFs == false`: the
-    /// `imagefs.*` signals then read the same numbers as `nodefs.*`).
+    /// The runtime's image filesystem (`Summary.Node.Runtime.ImageFs`),
+    /// whether or not it is dedicated (helpers.go:886-902). Without a runtime
+    /// report it is `None` and the `imagefs.*` signals are not observed.
     pub imagefs: Option<FsUsage>,
     /// `(available, capacity)` of the pods cgroup (the "pods" system
     /// container, helpers.go:859-868), `None` when it has no memory limit.
@@ -764,8 +828,6 @@ impl EvictionManager {
             EvictionSignal::PidAvailable => return stats.pid,
             _ => {}
         }
-        // Without a dedicated image filesystem, `imagefs.*` reads `nodefs`.
-        let imagefs = stats.imagefs.or(stats.nodefs);
         let (current, total) = match signal {
             EvictionSignal::MemoryAvailable => stats.memory,
             EvictionSignal::AllocatableMemoryAvailable | EvictionSignal::PidAvailable => {
@@ -773,8 +835,8 @@ impl EvictionManager {
             }
             EvictionSignal::NodeFsAvailable => stats.nodefs.and_then(|f| f.bytes),
             EvictionSignal::NodeFsInodesFree => stats.nodefs.and_then(|f| f.inodes),
-            EvictionSignal::ImageFsAvailable => imagefs.and_then(|f| f.bytes),
-            EvictionSignal::ImageFsInodesFree => imagefs.and_then(|f| f.inodes),
+            EvictionSignal::ImageFsAvailable => stats.imagefs.and_then(|f| f.bytes),
+            EvictionSignal::ImageFsInodesFree => stats.imagefs.and_then(|f| f.inodes),
         }?;
 
         Some((int64(current), int64(total)))
@@ -1087,8 +1149,9 @@ pub trait NodeReclaimer: Send + Sync {
     async fn delete_all_unused_containers(&self) -> Result<()>;
     /// `imageGC.DeleteUnusedImages`
     async fn delete_unused_images(&self) -> Result<()>;
-    /// `summaryProvider.Get(ctx, true)` reduced to the node stats.
-    async fn observe(&self) -> NodeStats;
+    /// `summaryProvider.Get(ctx, true)` reduced to the node stats, `None`
+    /// when it fails.
+    async fn observe(&self) -> Option<NodeStats>;
 }
 
 impl EvictionManager {
@@ -1128,7 +1191,11 @@ pub async fn reclaim_node_level_resources(
     if funcs.is_empty() {
         return false;
     }
-    thresholds_check(&reclaimer.observe().await)
+    // A failed summary reclaims nothing (eviction_manager.go:484-488).
+    reclaimer
+        .observe()
+        .await
+        .is_some_and(|stats| thresholds_check(&stats))
 }
 
 impl Default for EvictionManager {
@@ -1461,7 +1528,27 @@ pub fn get_node_stats(root_dir: &Path) -> NodeStats {
     }
 }
 
-/// The `imagefs.*` observations of a dedicated image filesystem.
+/// Take the `imagefs.*` observations and their time from the runtime's image
+/// filesystem (`makeSignalObservations`, helpers.go:886-902), shared with the
+/// root filesystem or not.
+pub fn observe_image_fs(
+    stats: &mut NodeStats,
+    times: &mut ObservationTimes,
+    fs: &crate::image_gc::FsStats,
+) {
+    stats.imagefs = Some(imagefs_observation(fs));
+    for signal in [
+        EvictionSignal::ImageFsAvailable,
+        EvictionSignal::ImageFsInodesFree,
+    ] {
+        match fs.time {
+            Some(time) => times.insert(signal, time),
+            None => times.remove(&signal),
+        };
+    }
+}
+
+/// The `imagefs.*` observations of the runtime's image filesystem.
 pub fn imagefs_observation(fs: &crate::image_gc::FsStats) -> FsUsage {
     FsUsage::new(
         fs.available_bytes,
@@ -1752,7 +1839,7 @@ pub fn local_storage_eviction(
     pod: &Pod,
     usage: &LocalStorageUsage,
     dedicated_image_fs: bool,
-) -> Option<String> {
+) -> Option<(&'static str, String)> {
     let spec = pod.spec.as_ref()?;
     // `Quantity.Cmp`: exact, without rounding the limit to whole bytes.
     let exceeds = |used: u64, limit: &Quantity| {
@@ -1776,11 +1863,12 @@ pub fn local_storage_eviction(
             .get(&volume.name)
             .is_some_and(|used| exceeds(*used, &limit))
         {
-            return Some(format!(
+            let message = format!(
                 "Usage of EmptyDir volume {:?} exceeds the limit {:?}. ",
                 volume.name,
                 limit.canonical_string()
-            ));
+            );
+            return Some(("emptydirfs.limit", message));
         }
     }
 
@@ -1795,10 +1883,11 @@ pub fn local_storage_eviction(
             .chain([usage.etc_hosts_bytes])
             .fold(0u64, u64::saturating_add);
         if exceeds(total, limit) {
-            return Some(format!(
+            let message = format!(
                 "Pod ephemeral local storage usage exceeds the total limit of containers {}. ",
                 limit.canonical_string()
-            ));
+            );
+            return Some(("ephemeralpodfs.limit", message));
         }
     }
 
@@ -1826,11 +1915,12 @@ pub fn local_storage_eviction(
             stats.rootfs_bytes
         };
         if exceeds(stats.log_bytes.saturating_add(rootfs), &limit) {
-            return Some(format!(
+            let message = format!(
                 "Container {} exceeded its local ephemeral storage limit {:?}. ",
                 stats.name,
                 limit.canonical_string()
-            ));
+            );
+            return Some(("ephemeralcontainerfs.limit", message));
         }
     }
     None

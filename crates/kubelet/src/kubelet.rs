@@ -23,7 +23,7 @@ use std::{
     collections::{HashMap, HashSet},
     path::PathBuf,
     sync::{atomic::Ordering, Arc, Mutex},
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 use tokio::runtime::Handle;
 use tokio::sync::mpsc;
@@ -701,6 +701,13 @@ const CGROUP_V1_DEPRECATED_WARNING: &str = "cgroup v1 detected. cgroup v1 suppor
 /// `cm.CgroupV2KernelWarning` (cm/container_manager.go:57-58).
 const CGROUP_V2_KERNEL_WARNING: &str = "cgroup v2 is being used on a kernel, which doesn't support root `cpu.stat`.Kubelet will continue, but may experience instability or wrong behavior";
 
+/// One pass of node statistics.
+struct ObservedNodeStats {
+    stats: crate::eviction::NodeStats,
+    /// When each signal was collected (`signalObservation.time`).
+    times: crate::eviction::ObservationTimes,
+}
+
 /// `podWorkers`' per-pod wake channels, keyed by pod name.
 pub type PodWorkerSenders = Arc<Mutex<HashMap<String, mpsc::Sender<()>>>>;
 
@@ -773,6 +780,9 @@ pub struct Kubelet {
     /// The shared `realImageGCManager` (`kubelet.imageManager`), set once the
     /// kubelet starts; the eviction manager's `imageGC`.
     pub image_gc_manager: std::sync::OnceLock<Arc<crate::image_gc::ImageGcManager>>,
+    /// `managerImpl.dedicatedImageFs`: detected by the first eviction pass
+    /// that can, then kept.
+    dedicated_image_fs: std::sync::OnceLock<bool>,
     /// Per-pod worker state. K8s uses a goroutine per pod; we track state
     /// per-UID and dispatch in the sync loop.
     /// K8s ref: pkg/kubelet/pod_workers.go
@@ -1598,6 +1608,7 @@ impl Kubelet {
             eviction_root_dir,
             eviction_manager: Mutex::new(eviction_manager),
             image_gc_manager: std::sync::OnceLock::new(),
+            dedicated_image_fs: std::sync::OnceLock::new(),
             pod_states,
             pods_synced,
             volume_manager,
@@ -4199,21 +4210,39 @@ impl Kubelet {
     /// pass over one stats snapshot, which also re-arms the memcg thresholds.
     /// Run by the control loop and by a crossed threshold.
     pub async fn synchronize_eviction(&self) -> Vec<Pod> {
-        // Get current node resource statistics via upstream-parity statvfs.
-        let node_stats = self.observe_node_stats().await;
+        // Nothing to do (eviction_manager.go:251-254).
+        if !self.local_storage_capacity_isolation
+            && self.eviction_manager.lock().unwrap().thresholds.is_empty()
+        {
+            return Vec::new();
+        }
+        // A failed `HasDedicatedImageFs` fails the pass; the next one tries
+        // again (eviction_manager.go:259-266).
+        let dedicated_image_fs = match self.has_dedicated_image_fs().await {
+            Ok(dedicated) => dedicated,
+            Err(err) => {
+                error!("Eviction manager: failed to get HasDedicatedImageFs: {err:#}");
+                return Vec::new();
+            }
+        };
+        // Without a summary the pass does nothing (eviction_manager.go:296-300).
+        let Some(observed) = self.observe_node_stats_timed().await else {
+            return Vec::new();
+        };
+        let node_stats = &observed.stats;
         if let Some((_, capacity)) = node_stats.memory {
             self.update_thresholds(capacity);
         }
         self.eviction_manager
             .lock()
             .unwrap()
-            .check_eviction_needed(&node_stats);
+            .check_eviction_needed(node_stats);
 
         // (eviction_manager.go:363-368): pods over their local storage limits
         // go first, whatever the node's pressure; after such an eviction the
         // node thresholds wait for the next pass.
         let evicted = self
-            .local_storage_eviction(node_stats.imagefs.is_some())
+            .local_storage_eviction(dedicated_image_fs)
             .await
             .unwrap_or_else(|e| {
                 error!("Error handling local storage eviction: {}", e);
@@ -4234,7 +4263,10 @@ impl Kubelet {
         if signals.is_empty() {
             return Vec::new();
         }
-        match self.handle_eviction(&signals).await {
+        match self
+            .handle_eviction(&signals, &observed, dedicated_image_fs)
+            .await
+        {
             Ok(pod) => pod.into_iter().collect(),
             Err(e) => {
                 error!("Error handling eviction: {}", e);
@@ -8747,38 +8779,88 @@ impl Kubelet {
     }
 
     /// `makeSignalObservations` for the node: nodefs/memory/pids from the
-    /// local filesystem plus the `imagefs.*` observation from the image GC
-    /// manager's stats provider (CRI `ImageFsInfo`). The imagefs is only
-    /// reported separately when it is on another device than the root dir
-    /// (`HasDedicatedImageFs`); otherwise `imagefs.*` reads the nodefs numbers.
-    async fn observe_node_stats(&self) -> crate::eviction::NodeStats {
+    /// local filesystem plus the `imagefs.*` observation from CRI
+    /// `ImageFsInfo`, shared with the root dir's device or not.
+    async fn observe_node_stats(&self) -> Option<crate::eviction::NodeStats> {
+        self.observe_node_stats_timed()
+            .await
+            .map(|observed| observed.stats)
+    }
+
+    /// [`Self::observe_node_stats`] with each signal's collection time
+    /// (helpers.go:848-940): the local reads are stamped as they are made, and
+    /// `imagefs.*` carries the runtime's `ImageFsInfo` timestamp. `None`
+    /// when the root cgroup, root filesystem or `ImageFsInfo` read fails,
+    /// which fails the whole summary (`summaryProviderImpl.Get`,
+    /// pkg/kubelet/server/stats/summary.go).
+    async fn observe_node_stats_timed(&self) -> Option<ObservedNodeStats> {
+        let mut times = crate::eviction::ObservationTimes::new();
+        let now = SystemTime::now();
         let mut stats = get_node_stats(&self.eviction_root_dir);
+        for signal in [
+            EvictionSignal::NodeFsAvailable,
+            EvictionSignal::NodeFsInodesFree,
+            EvictionSignal::PidAvailable,
+        ] {
+            times.insert(signal, now);
+        }
+        times.insert(EvictionSignal::MemoryAvailable, SystemTime::now());
         stats.memory = crate::node_stats::memory_available_observation(
             std::path::Path::new(crate::node_stats::CGROUP_ROOT),
             std::path::Path::new("/proc"),
         );
+        // `GetCgroupStats("/")` and `RootFsStats` failing fail the summary
+        // too; both reads log their own error.
+        if stats.memory.is_none() || stats.nodefs.is_none() {
+            return None;
+        }
         // `makeSignalObservations` (helpers.go:859-868).
+        times.insert(
+            EvictionSignal::AllocatableMemoryAvailable,
+            SystemTime::now(),
+        );
         stats.allocatable_memory = self.pods_memory_stats().and_then(|m| {
             let available = m.available_bytes?;
             Some((available, available + m.working_set_bytes?))
         });
-        let Some(mgr) = self.image_gc_manager.get() else {
-            return stats;
-        };
-        match mgr.image_fs_stats().await {
-            Ok(fs) => {
-                use std::os::unix::fs::MetadataExt;
-                let root_dev = std::fs::metadata(&self.eviction_root_dir)
-                    .ok()
-                    .map(|m| m.dev());
-                let dedicated = matches!((fs.device, root_dev), (Some(a), Some(b)) if a != b);
-                if dedicated {
-                    stats.imagefs = Some(crate::eviction::imagefs_observation(&fs));
-                }
+        // The stats provider exists whether or not images are garbage
+        // collected, as `kl.StatsProvider` does (kubelet.go:836-848).
+        use crate::image_gc::StatsProvider as _;
+        let provider = crate::image_gc_cri::CriStatsProvider::new(self.runtime.cri_client());
+        let fs = match provider.image_fs_stats().await {
+            Ok(fs) => fs,
+            Err(err) => {
+                error!(%err, "Eviction manager: failed to get summary stats");
+                return None;
             }
-            Err(err) => debug!(%err, "Eviction manager: failed to get image filesystem stats"),
+        };
+        crate::eviction::observe_image_fs(&mut stats, &mut times, &fs);
+        Some(ObservedNodeStats { stats, times })
+    }
+
+    /// `Provider.HasDedicatedImageFs` (pkg/kubelet/stats/provider.go): the
+    /// image filesystem is on another device than the kubelet root directory
+    /// (`RootFsInfo`). The split containerfs half is not ported (#5727).
+    async fn has_dedicated_image_fs(&self) -> Result<bool> {
+        if let Some(&dedicated) = self.dedicated_image_fs.get() {
+            return Ok(dedicated);
         }
-        stats
+        let provider = crate::image_gc_cri::CriStatsProvider::new(self.runtime.cri_client());
+        let device = provider.image_fs_device().await?;
+        use std::os::unix::fs::MetadataExt;
+        let root_device = std::fs::metadata(&self.eviction_root_dir)
+            .map_err(|e| anyhow::anyhow!("failed to get rootFs info: {e}"))?
+            .dev();
+        // On the root device upstream also compares the image and container
+        // filesystem stats. CRI reports one for both, so only the error of
+        // `ImageFsStats` matters.
+        if device == root_device {
+            use crate::image_gc::StatsProvider as _;
+            provider.image_fs_stats().await?;
+        }
+        Ok(*self
+            .dedicated_image_fs
+            .get_or_init(|| device != root_device))
     }
 
     /// `localStorageEviction` (pkg/kubelet/eviction/eviction_manager.go:508-532):
@@ -8815,7 +8897,7 @@ impl Kubelet {
                 containers,
                 etc_hosts_bytes: self.runtime.etc_hosts_disk_usage(pod),
             };
-            let Some(message) =
+            let Some((limit, message)) =
                 crate::eviction::local_storage_eviction(pod, &usage, dedicated_image_fs)
             else {
                 continue;
@@ -8834,15 +8916,27 @@ impl Kubelet {
             if let Err(e) = self.runtime.stop_pod_for(pod, 1).await {
                 error!("Failed to stop evicted pod {}: {e}", pod.metadata.name);
             }
-            self.update_pod_status(pod, Phase::Failed, Some("Evicted"), Some(&message))
-                .await?;
+            // `evictPod` returns true when this fails: the pod counts and the
+            // rest of the pass is skipped (eviction_manager.go:622-634).
+            if let Err(e) = self
+                .update_pod_status(pod, Phase::Failed, Some("Evicted"), Some(&message))
+                .await
+            {
+                error!("Failed to update evicted pod status: {e}");
+            }
+            crate::eviction::record_eviction(limit);
             evicted.push(pod.clone());
         }
         Ok(evicted)
     }
 
     /// Handle pod eviction when node resources are exhausted
-    async fn handle_eviction(&self, signals: &[EvictionSignal]) -> Result<Option<Pod>> {
+    async fn handle_eviction(
+        &self,
+        signals: &[EvictionSignal],
+        observed: &ObservedNodeStats,
+        dedicated_image_fs: bool,
+    ) -> Result<Option<Pod>> {
         info!("Handling eviction for signals: {:?}", signals);
 
         // `byEvictionPriority` + `getReclaimableThreshold`: memory first, then
@@ -8876,26 +8970,21 @@ impl Kubelet {
             &format!("Attempting to reclaim {resource}"),
         )
         .await;
-        let node_stats = {
-            let stats = self.observe_node_stats().await;
-            let funcs =
-                crate::eviction::build_signal_to_node_reclaim_funcs(stats.imagefs.is_some(), false)
-                    .remove(&signal)
-                    .unwrap_or_default();
-            let reclaimer = KubeletNodeReclaimer { kubelet: self };
-            if crate::eviction::reclaim_node_level_resources(&funcs, &reclaimer, |s| {
-                self.eviction_manager.lock().unwrap().no_thresholds_met(s)
-            })
-            .await
-            {
-                info!(
-                    ?signal,
-                    "Eviction manager: able to reduce resource pressure without evicting pods."
-                );
-                return Ok(None);
-            }
-            stats
-        };
+        let funcs = crate::eviction::build_signal_to_node_reclaim_funcs(dedicated_image_fs, false)
+            .remove(&signal)
+            .unwrap_or_default();
+        let reclaimer = KubeletNodeReclaimer { kubelet: self };
+        if crate::eviction::reclaim_node_level_resources(&funcs, &reclaimer, |s| {
+            self.eviction_manager.lock().unwrap().no_thresholds_met(s)
+        })
+        .await
+        {
+            info!(
+                ?signal,
+                "Eviction manager: able to reduce resource pressure without evicting pods."
+            );
+            return Ok(None);
+        }
 
         // Get all pods assigned to this node
         let all_pods_prefix = build_prefix("pods", None);
@@ -8915,13 +9004,22 @@ impl Kubelet {
             .collect();
 
         let pod_stats = self.eviction_pod_stats(&node_pods).await;
-        let dedicated_image_fs = node_stats.imagefs.is_some();
         let ranked = crate::eviction::rank_pods_for_eviction(
             &node_pods,
             &pod_stats,
             signal,
             dedicated_image_fs,
         );
+
+        // The age of the stats of every met threshold, once there is a pod to
+        // evict for them (eviction_manager.go:412-418).
+        if !ranked.is_empty() {
+            for met in signals {
+                if let Some(&observed_at) = observed.times.get(met) {
+                    crate::eviction::observe_eviction_stats_age(*met, observed_at);
+                }
+            }
+        }
 
         // "we kill at most a single pod during each eviction interval"
         // (eviction_manager.go:420-442).
@@ -8933,7 +9031,7 @@ impl Kubelet {
                     manager.grace_period_override(pod, &signal),
                     manager.eviction_message(
                         signal,
-                        &node_stats,
+                        &observed.stats,
                         pod,
                         pod_stats.get(&pod.metadata.uid),
                     ),
@@ -8976,6 +9074,7 @@ impl Kubelet {
             {
                 error!("Failed to update evicted pod status: {e}");
             }
+            crate::eviction::record_eviction(signal.upstream_name());
             return Ok(Some(pod.clone()));
         }
 
@@ -9176,7 +9275,7 @@ impl crate::eviction::NodeReclaimer for KubeletNodeReclaimer<'_> {
         }
     }
 
-    async fn observe(&self) -> crate::eviction::NodeStats {
+    async fn observe(&self) -> Option<crate::eviction::NodeStats> {
         self.kubelet.observe_node_stats().await
     }
 }

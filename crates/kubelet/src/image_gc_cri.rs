@@ -4,10 +4,10 @@
 //!   (`pkg/kubelet/kuberuntime/kuberuntime_image.go:102`), `RemoveImage`
 //!   (`:138`), `GetPods(all=true)` (`kuberuntime_manager.go:438`) and
 //!   `GetContainerStatus` over the CRI `ImageService` / `RuntimeService`.
-//! * [`CriStatsProvider`] is `criStatsProvider.ImageFsStats`
-//!   (`pkg/kubelet/stats/cri_stats_provider.go:503`): CRI `ImageFsInfo` for the
-//!   image filesystem's mountpoint, then a `statfs` on it for capacity and
-//!   availability (upstream asks cAdvisor's `GetDirFsInfo`).
+//! * [`CriStatsProvider`] is `criStatsProvider.ImageFsStats` and
+//!   `ImageFsDevice` (`pkg/kubelet/stats/cri_stats_provider.go:503-559`): CRI
+//!   `ImageFsInfo` for the image filesystem's mountpoint, then a `statfs` on
+//!   it (upstream asks cAdvisor's `GetDirFsInfo`).
 //! * [`NodeEvents`] is `im.recorder` + `im.nodeRef` (`kubelet.go:897`): events
 //!   against the Node object.
 
@@ -18,6 +18,7 @@ use kubernetes_rs_common::resources::{EventSource, EventType, ObjectReference};
 use kubernetes_rs_cri::{v1, CriClient};
 use kubernetes_rs_storage::{EventRecorder, StorageBackend};
 
+use crate::host_stats_provider::dir_fs_info;
 use crate::image_gc::{
     FsStats, GcContainer, GcPod, Image, ImageGcRuntime, ImageSpec, NodeEventSink, StatsProvider,
 };
@@ -154,43 +155,51 @@ impl CriStatsProvider {
     }
 }
 
-#[async_trait]
-impl StatsProvider for CriStatsProvider {
-    async fn image_fs_stats(&self) -> anyhow::Result<FsStats> {
+impl CriStatsProvider {
+    /// `criStatsProvider.ImageFsDevice` (cri_stats_provider.go:544-559): the
+    /// device of the first image filesystem this node knows. One without an
+    /// ID, or unknown to the node (`getFsInfo`, :564-584), is passed over;
+    /// any other lookup failure is returned at once.
+    pub async fn image_fs_device(&self) -> anyhow::Result<u64> {
+        use std::os::unix::fs::MetadataExt;
+        let lookup_failed = |e: std::io::Error| {
+            anyhow::anyhow!(
+                "get filesystem info: Failed to get the info of the filesystem with mountpoint: {e}"
+            )
+        };
         let mut cri = self.cri.clone();
         let resp = cri.image_fs_info().await?;
-
-        // CRI may return the stats of multiple image filesystems but we only
-        // return the first one.
-        let Some(fs) = resp.image_filesystems.first() else {
-            anyhow::bail!("imageFs information is unavailable");
-        };
-        // `getFsInfo`: a nil fsID, or a filesystem unknown to this node, yields
-        // no capacity/availability (best-effort partial result).
-        let mountpoint = fs.fs_id.as_ref().map(|id| id.mountpoint.as_str());
-        let Some(mountpoint) = mountpoint else {
-            tracing::debug!("Failed to get filesystem info: fsID is nil");
-            return Ok(FsStats::default());
-        };
-        match crate::volume_plugins::metrics_statfs::fs_info(mountpoint) {
-            Ok((available, capacity, _, inodes, inodes_free, _)) => Ok(FsStats {
-                capacity_bytes: Some(capacity as u64),
-                available_bytes: Some(available as u64),
-                inodes: Some(inodes as u64),
-                inodes_free: Some(inodes_free as u64),
-                device: std::fs::metadata(mountpoint).ok().map(|m| {
-                    use std::os::unix::fs::MetadataExt;
-                    m.dev()
-                }),
-            }),
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                tracing::debug!(mountpoint, %err, "Failed to get the info of the filesystem with mountpoint");
-                Ok(FsStats::default())
+        for id in resp
+            .image_filesystems
+            .iter()
+            .filter_map(|fs| fs.fs_id.as_ref())
+        {
+            if dir_fs_info(&id.mountpoint)
+                .map_err(lookup_failed)?
+                .is_some()
+            {
+                let metadata = std::fs::metadata(&id.mountpoint).map_err(lookup_failed)?;
+                return Ok(metadata.dev());
             }
-            Err(err) => Err(anyhow::anyhow!(
-                "get filesystem info: Failed to get the info of the filesystem with mountpoint: {err}"
-            )),
         }
+        anyhow::bail!("imagefs device is not found")
+    }
+}
+
+#[async_trait]
+impl StatsProvider for CriStatsProvider {
+    /// [`crate::cri_stats_provider::image_fs_stats`], reduced to the fields
+    /// image GC and eviction read.
+    async fn image_fs_stats(&self) -> anyhow::Result<FsStats> {
+        let mut cri = self.cri.clone();
+        let stats = crate::cri_stats_provider::image_fs_stats(&mut cri).await?;
+        Ok(FsStats {
+            capacity_bytes: stats.capacity_bytes,
+            available_bytes: stats.available_bytes,
+            inodes: stats.inodes,
+            inodes_free: stats.inodes_free,
+            time: stats.time.map(std::time::SystemTime::from),
+        })
     }
 }
 

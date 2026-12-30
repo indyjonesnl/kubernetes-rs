@@ -1152,8 +1152,8 @@ mod tests {
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             Ok(())
         }
-        async fn observe(&self) -> NodeStats {
-            self.after_gc.clone()
+        async fn observe(&self) -> Option<NodeStats> {
+            Some(self.after_gc.clone())
         }
     }
 
@@ -1191,6 +1191,28 @@ mod tests {
         starved.imagefs.as_mut().unwrap().bytes = Some((100 * 1024 * 1024, gib(16)));
         assert!(!mgr.no_thresholds_met(&starved));
         assert!(mgr.no_thresholds_met(&imagefs_stats(8)));
+    }
+
+    /// `makeSignalObservations` (helpers.go:886-902): without
+    /// `Runtime.ImageFs` there is no `imagefs.*` observation, whatever
+    /// `nodefs` reads.
+    #[test]
+    fn imagefs_signals_are_not_observed_without_a_runtime_report() {
+        let thresholds = [
+            EvictionSignal::ImageFsAvailable,
+            EvictionSignal::ImageFsInodesFree,
+        ]
+        .into_iter()
+        .map(|signal| EvictionThreshold {
+            signal,
+            hard: Some(EvictionValue::Percentage(90.0)),
+            soft: None,
+            grace_period: None,
+        })
+        .collect();
+        let mut mgr = EvictionManager::with_config(thresholds, Duration::from_secs(5));
+        // `healthy_stats` has half of nodefs free, under the 90% threshold.
+        assert!(mgr.check_eviction_needed(&healthy_stats()).is_empty());
     }
 
     #[tokio::test]
@@ -1371,7 +1393,8 @@ mod local_storage_eviction_tests {
 
     #[test]
     fn empty_dir_over_its_size_limit() {
-        let msg = local_storage_eviction(&empty_dir_pod(), &usage(10 * MI + 1, &[]), false);
+        let msg = local_storage_eviction(&empty_dir_pod(), &usage(10 * MI + 1, &[]), false)
+            .map(|(_, m)| m);
         assert_eq!(
             msg.as_deref(),
             Some("Usage of EmptyDir volume \"scratch\" exceeds the limit \"10Mi\". ")
@@ -1380,7 +1403,8 @@ mod local_storage_eviction_tests {
 
     #[test]
     fn empty_dir_at_its_size_limit_stays() {
-        let msg = local_storage_eviction(&empty_dir_pod(), &usage(10 * MI, &[]), false);
+        let msg =
+            local_storage_eviction(&empty_dir_pod(), &usage(10 * MI, &[]), false).map(|(_, m)| m);
         assert_eq!(msg, None);
     }
 
@@ -1393,11 +1417,16 @@ mod local_storage_eviction_tests {
         }));
         let over = usage(5 * MI, &[("a", 5 * MI, 3 * MI), ("b", 5 * MI, 3 * MI)]);
         assert_eq!(
-            local_storage_eviction(&p, &over, false).as_deref(),
+            local_storage_eviction(&p, &over, false)
+                .map(|(_, m)| m)
+                .as_deref(),
             Some("Pod ephemeral local storage usage exceeds the total limit of containers 20Mi. ")
         );
         let under = usage(0, &[("a", 5 * MI, 3 * MI), ("b", 5 * MI, 3 * MI)]);
-        assert_eq!(local_storage_eviction(&p, &under, false), None);
+        assert_eq!(
+            local_storage_eviction(&p, &under, false).map(|(_, m)| m),
+            None
+        );
     }
 
     /// An unlimited second container leaves the pod limit at the first one's,
@@ -1409,11 +1438,13 @@ mod local_storage_eviction_tests {
         }));
         let u = usage(0, &[("a", 8 * MI, 3 * MI), ("b", 0, 0)]);
         assert_eq!(
-            local_storage_eviction(&p, &u, false).as_deref(),
+            local_storage_eviction(&p, &u, false)
+                .map(|(_, m)| m)
+                .as_deref(),
             Some("Container a exceeded its local ephemeral storage limit \"10Mi\". ")
         );
         // With a separate image filesystem only the logs count.
-        assert_eq!(local_storage_eviction(&p, &u, true), None);
+        assert_eq!(local_storage_eviction(&p, &u, true).map(|(_, m)| m), None);
     }
 
     /// `Quantity.Cmp` does not round the limit up to a whole byte.
@@ -1423,7 +1454,9 @@ mod local_storage_eviction_tests {
             "containers": [container("c", None)],
             "volumes": [{"name": "scratch", "emptyDir": {"sizeLimit": "500m"}}],
         }));
-        assert!(local_storage_eviction(&p, &usage(1, &[]), false).is_some());
+        assert!(local_storage_eviction(&p, &usage(1, &[]), false)
+            .map(|(_, m)| m)
+            .is_some());
     }
 
     #[test]
@@ -1433,7 +1466,7 @@ mod local_storage_eviction_tests {
             "volumes": [{"name": "scratch", "emptyDir": {}}],
         }));
         let u = usage(1 << 40, &[("a", 1 << 40, 1 << 40)]);
-        assert_eq!(local_storage_eviction(&p, &u, false), None);
+        assert_eq!(local_storage_eviction(&p, &u, false).map(|(_, m)| m), None);
     }
 }
 
@@ -1634,5 +1667,25 @@ mod local_storage_candidate_tests {
             .collect();
         let mut mgr = EvictionManager::with_config(thresholds, Duration::from_secs(5));
         assert!(mgr.check_eviction_needed(&stats).is_empty());
+    }
+
+    /// `makeSignalObservations` takes `imagefs.*` and its time from the
+    /// runtime's image filesystem, shared with the root filesystem or not.
+    #[test]
+    fn image_fs_observations_carry_the_runtime_values_and_time() {
+        let time = std::time::UNIX_EPOCH + Duration::from_secs(7);
+        let fs = kubernetes_rs_kubelet_runtime::image_gc::FsStats {
+            available_bytes: Some(1),
+            capacity_bytes: Some(100),
+            inodes_free: Some(2),
+            inodes: Some(10),
+            time: Some(time),
+        };
+        let mut stats = memory_stats(1);
+        let mut times = ObservationTimes::new();
+        observe_image_fs(&mut stats, &mut times, &fs);
+        assert_eq!(stats.imagefs, Some(imagefs_observation(&fs)));
+        assert_eq!(times.get(&EvictionSignal::ImageFsAvailable), Some(&time));
+        assert_eq!(times.get(&EvictionSignal::ImageFsInodesFree), Some(&time));
     }
 }

@@ -144,6 +144,16 @@ pub static MIRROR_POD_COUNT: LazyLock<prometheus::IntGauge> = LazyLock::new(|| {
     .expect("valid mirror pods gauge definition")
 });
 
+/// `ManagedEphemeralContainers` (pkg/kubelet/metrics/metrics.go:780-788), kept
+/// by the pod manager (`updateMetrics`, pod/pod_manager.go:157-169).
+pub static MANAGED_EPHEMERAL_CONTAINERS: LazyLock<prometheus::IntGauge> = LazyLock::new(|| {
+    prometheus::IntGauge::with_opts(Opts::new(
+        format!("{KUBELET_SUBSYSTEM}_managed_ephemeral_containers"),
+        "[ALPHA] Current number of ephemeral containers in pods managed by this kubelet.",
+    ))
+    .expect("valid managed ephemeral containers gauge definition")
+});
+
 /// `LifecycleHandlerHTTPFallbacks` (pkg/kubelet/metrics/metrics.go:810-817).
 pub static LIFECYCLE_HANDLER_HTTP_FALLBACKS: LazyLock<prometheus::IntCounter> = LazyLock::new(
     || {
@@ -179,6 +189,9 @@ pub fn register() {
         // metrics.go:1234: DevicePluginRegistrationCount.
         kubernetes_rs_common::observability::register_vec(r, &*DEVICE_PLUGIN_REGISTRATION_COUNT)
             .expect("device plugin registration counter registered once");
+        // metrics.go:1244: ManagedEphemeralContainers.
+        r.register(Box::new(MANAGED_EPHEMERAL_CONTAINERS.clone()))
+            .expect("managed ephemeral containers gauge registered once");
         // metrics.go:1287: LifecycleHandlerHTTPFallbacks.
         kubernetes_rs_common::observability::register_tracked(
             r,

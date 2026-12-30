@@ -87,6 +87,7 @@ mod oracle_podresize;
 mod oracle_podstatus;
 mod pluginmanager_unit;
 mod pod_cidr_wiring;
+mod pod_count_metrics;
 mod pod_features_admission;
 mod pod_overhead_test;
 mod pod_startup_latency;

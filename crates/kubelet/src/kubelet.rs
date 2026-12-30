@@ -127,6 +127,34 @@ pub fn terminal_finalize_backoff(count: u32) -> Duration {
 /// observed a terminated container* and restarted with no wall-clock gate — so
 /// the watch-driven sync hot loop (~30 Hz) drove `restartCount` to tens of
 /// thousands instead of the handful the conformance suite expects. K8s ref:
+/// The pod count gauges of `HandlePodCleanups` (kubelet_pods.go:1340-1349).
+/// `pods` are the node's pods without mirrors, `static_pods` in place of their
+/// mirrors, as `GetPodsAndMirrorPods` returns them.
+fn record_pod_counts(
+    pods: &[Pod],
+    mirror_pods: usize,
+    states: &crate::nodeshutdown::wiring::PodStates,
+) {
+    use crate::server_metrics::{ACTIVE_POD_COUNT, DESIRED_POD_COUNT, MIRROR_POD_COUNT};
+    // `splitPodsByStatic`; the label is "" for the others.
+    for (label, is_static) in [("", false), ("true", true)] {
+        let split = || {
+            pods.iter()
+                .filter(|p| crate::lifecycle_predicate::is_static_pod(p) == is_static)
+        };
+        DESIRED_POD_COUNT
+            .with_label_values(&[label])
+            .set(split().count() as i64);
+        let active = split()
+            .filter(|p| !crate::nodeshutdown::wiring::is_pod_inactive(p, states))
+            .count();
+        ACTIVE_POD_COUNT
+            .with_label_values(&[label])
+            .set(active as i64);
+    }
+    MIRROR_POD_COUNT.set(mirror_pods as i64);
+}
+
 /// The pod's `status.startTime`: set once (when the pod first becomes Running)
 /// and preserved across every later status rebuild. Resetting it each sync
 /// would zero out the activeDeadlineSeconds elapsed clock so the deadline is
@@ -4322,7 +4350,8 @@ impl Kubelet {
         }
     }
 
-    async fn sync_loop(self: &Arc<Self>) -> Result<()> {
+    /// One pass of the sync loop; public for tests.
+    pub async fn sync_loop(self: &Arc<Self>) -> Result<()> {
         debug!("Running sync loop for node: {}", self.node_name);
 
         // Get all pods — used for both node-pod filtering and orphan cleanup
@@ -4455,6 +4484,16 @@ impl Kubelet {
         // every UID that is no longer known (a pod deleted while the kubelet
         // was down), so it stops counting against admission and resize.
         self.resize.remove_orphans(&live_pod_uids);
+
+        let mirror_pods = all_pods
+            .iter()
+            .filter(|p| {
+                crate::static_pods::is_mirror_pod(p)
+                    && p.spec.as_ref().and_then(|s| s.node_name.as_deref())
+                        == Some(self.node_name.as_str())
+            })
+            .count();
+        record_pod_counts(&node_pods, mirror_pods, &self.pod_states);
 
         // `CleanupOrphanedPodUsernsAllocations(allPods, runningRuntimePods)`
         // (`kubelet_pods.go:1294-1297`).

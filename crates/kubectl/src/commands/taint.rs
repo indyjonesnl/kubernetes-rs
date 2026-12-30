@@ -2,11 +2,14 @@
 //! release-1.35).
 
 use super::create_common::get_validation_directive;
+use super::explain::split_and_parse_resource_request;
 use super::pair_command::{infos, PairArgs};
 use super::patch::{print_object, printer};
+use crate::discovery::RestMapper;
 use crate::resource_builder::aggregate;
 use anyhow::{anyhow, bail, Result};
 use kubernetes_rs_client::http::ApiClient;
+use kubernetes_rs_common::patch::PatchSchema;
 use kubernetes_rs_validation_base::metav1::{is_qualified_name, is_valid_label_value};
 use serde_json::{json, Value};
 use std::io::Write;
@@ -214,6 +217,51 @@ fn update_taints(
     Ok((operation, new))
 }
 
+/// `TaintOptions.Validate`: the first argument must name the `Node` kind, as
+/// `explain.SplitAndParseResourceRequest` and `Mapper.KindFor` resolve it.
+async fn validate_resource_type(client: &ApiClient, resource_type: &str) -> Result<()> {
+    let mut mapper = RestMapper::from_server(client).await?;
+    let found = mapper
+        .retry_on_miss(client, |m| {
+            split_and_parse_resource_request(resource_type, m).ok()
+        })
+        .await;
+    let (gvr, _) = match found {
+        Some(found) => found,
+        None => split_and_parse_resource_request(resource_type, &mapper)?,
+    };
+    let is_node = mapper
+        .resources_for(&gvr.resource)
+        .iter()
+        .any(|m| m.group == gvr.group && m.version == gvr.version && m.kind == "Node");
+    if !is_node {
+        bail!("invalid resource type {resource_type}, only node types are supported");
+    }
+    Ok(())
+}
+
+/// The builder decodes with kubectl's typed scheme (`taint.go` `Complete`,
+/// `WithScheme(scheme.Scheme, ...)`), then `updateTaints` asserts
+/// `obj.(*v1.Node)`: a `RESOURCE/NAME` argument can fetch something else. A
+/// kind the scheme lacks fails to decode; its groups are those of
+/// `k8s.io/client-go/kubernetes/scheme`, without apiextensions and
+/// apiregistration (`kubectl/pkg/scheme/install.go`).
+fn expect_node(object: &Value) -> Result<()> {
+    let get = |name: &str| object.get(name).and_then(Value::as_str).unwrap_or("");
+    let (kind, api_version) = (get("kind"), get("apiVersion"));
+    if (api_version, kind) == ("v1", "Node") {
+        return Ok(());
+    }
+    let (group, version) = api_version.split_once('/').unwrap_or(("", api_version));
+    let typed = !matches!(group, "apiextensions.k8s.io" | "apiregistration.k8s.io")
+        && PatchSchema::for_object(object).is_some();
+    if !typed {
+        // `runtime.NewNotRegisteredErrForKind`.
+        bail!("no kind {kind:?} is registered for version {api_version:?} in scheme \"k8s.io/kubectl/pkg/scheme/scheme.go:28\"");
+    }
+    bail!("unexpected type *{version}.{kind}, expected Node")
+}
+
 /// `TaintOptions.Complete`, `Validate` and `RunTaint`.
 pub async fn execute(
     client: &ApiClient,
@@ -238,10 +286,7 @@ pub async fn execute(
     }
     let (add, remove) = parse_taints(specs)?;
 
-    let kind = kind.to_lowercase();
-    if !["no", "node", "nodes"].contains(&kind.as_str()) {
-        bail!("invalid resource type {kind}, only node types are supported");
-    }
+    validate_resource_type(client, &kind.to_lowercase()).await?;
     let conflicts: Vec<String> = add
         .iter()
         .flat_map(|new| {
@@ -267,10 +312,17 @@ pub async fn execute(
     }
 
     // With --all or a selector the names are not used.
+    // `ResourceNames("node", resources[1:]...)`: a name may be `RESOURCE/NAME`.
     let builder_args = if every {
         vec!["nodes".to_string()]
     } else {
-        resources.to_vec()
+        resources[1..]
+            .iter()
+            .map(|n| match n.contains('/') {
+                true => n.clone(),
+                false => format!("node/{n}"),
+            })
+            .collect()
     };
     let pair = PairArgs {
         args: builder_args.clone(),
@@ -283,6 +335,7 @@ pub async fn execute(
     let mut errors = found.errors;
     for info in found.infos {
         let result: Result<()> = async {
+            expect_node(&info.object)?;
             let (operation, new) = update_taints(a, &info.object, &add, &remove)?;
             let printed = if a.dry_run == "client" {
                 new

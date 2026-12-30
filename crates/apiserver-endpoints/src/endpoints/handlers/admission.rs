@@ -154,6 +154,20 @@ impl OperationOptions {
     }
 }
 
+/// The Update half of `Priority.admitPod`: the values admitted on create are
+/// preserved when the new object omits them (validation forbids changing them).
+fn keep_admitted_priority(pod: &mut Pod, old: &Pod) {
+    let (Some(spec), Some(old)) = (pod.spec.as_mut(), old.spec.as_ref()) else {
+        return;
+    };
+    if spec.priority.is_none() {
+        spec.priority = old.priority;
+    }
+    if spec.preemption_policy.is_none() {
+        spec.preemption_policy = old.preemption_policy.clone();
+    }
+}
+
 fn denied(reason: &str) -> Error {
     // The webhook dispatchers already built the `ToStatusErr` message
     // (`admission webhook "<name>" denied the request: ...`).
@@ -719,9 +733,14 @@ impl Admission<'_> {
         })
         .await?;
 
+        // `admitPod` runs on Create and Update (priority/admission.go `Admit`).
         self.plugin("Priority", op, ADMIT, async {
-            if let (Some(pod), Some(_), true) = (pod.as_mut(), namespace, create) {
-                self.admit_pod_priority(pod).await?;
+            if let Some(pod) = pod.as_mut() {
+                if create {
+                    self.admit_pod_priority(pod).await?;
+                } else if let (Operation::Update, Some(old)) = (op, old) {
+                    keep_admitted_priority(pod, &recast_obj(old)?);
+                }
             }
             Ok(())
         })
@@ -1422,51 +1441,49 @@ impl Admission<'_> {
         Ok(())
     }
 
-    /// `Priority.Admit` for a Pod (plugin/pkg/admission/priority/admission.go:
-    /// 162-201): `spec.priority` is the one the PriorityClass names, and a
-    /// request that sets a different one is refused.
+    /// The Create half of `Priority.admitPod`
+    /// (plugin/pkg/admission/priority/admission.go): `spec.priority` and
+    /// `spec.preemptionPolicy` are what the PriorityClass names, and a request
+    /// that sets different ones is refused.
     async fn admit_pod_priority(&self, pod: &mut Pod) -> Result<()> {
         let name = pod.metadata.name.clone();
         let storage = &self.state.storage;
         let Some(spec) = pod.spec.as_mut() else {
             return Ok(());
         };
-        let mut priority: i32 = 0;
-        let mut preemption_policy: Option<String> = None;
-        match spec.priority_class_name.clone() {
+        let (priority, preemption_policy) = match spec.priority_class_name.as_deref() {
             Some(pc_name) if !pc_name.is_empty() => {
-                let pc_key = format!("/registry/priorityclasses/{pc_name}");
-                match storage.get::<serde_json::Value>(&pc_key).await {
-                    Ok(pc) => {
-                        priority = pc.get("value").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
-                        preemption_policy = pc
-                            .get("preemptionPolicy")
-                            .and_then(|v| v.as_str())
-                            .map(str::to_string);
-                    }
+                let pc_key = kubernetes_rs_storage::build_key("priorityclasses", None, pc_name);
+                match storage.get::<PriorityClass>(&pc_key).await {
+                    Ok(pc) => (pc.value, pc.preemption_policy),
                     Err(Error::NotFound(_)) => {
                         return Err(self.forbidden(
                             &name,
                             format!("no PriorityClass with name {pc_name} was found"),
                         ));
                     }
-                    Err(_) => {}
+                    Err(e) => {
+                        return Err(Error::Internal(format!(
+                            "failed to get PriorityClass with name {pc_name}: {e}"
+                        )));
+                    }
                 }
             }
-            Some(_) => {}
-            None => {
-                // No priorityClassName: the globalDefault class, if any.
-                // getDefaultPriorityClass (admission.go:268-285): the lowest
-                // value wins if a race left several defaults.
-                if let Some(pc) =
-                    kubernetes_rs_apiserver_admission::get_default_priority_class(storage).await?
-                {
-                    priority = pc.value;
-                    preemption_policy = pc.preemption_policy;
+            // `getDefaultPriority`: the globalDefault class, else priority 0
+            // (`DefaultPriorityWhenNoDefaultClassExists`) and
+            // `PreemptLowerPriority`.
+            _ => match kubernetes_rs_apiserver_admission::get_default_priority_class(storage)
+                .await
+                .map_err(|e| {
+                    Error::Internal(format!("failed to get default priority class: {e}"))
+                })? {
+                Some(pc) => {
                     spec.priority_class_name = Some(pc.metadata.name);
+                    (pc.value, pc.preemption_policy)
                 }
-            }
-        }
+                None => (0, Some("PreemptLowerPriority".to_string())),
+            },
+        };
         if let Some(existing) = spec.priority {
             if existing != priority {
                 return Err(self.forbidden(
@@ -1478,8 +1495,16 @@ impl Admission<'_> {
             }
         }
         spec.priority = Some(priority);
-        if spec.preemption_policy.is_none() {
-            spec.preemption_policy = preemption_policy;
+        if let Some(computed) = preemption_policy {
+            if let Some(existing) = spec.preemption_policy.as_ref().filter(|p| **p != computed) {
+                return Err(self.forbidden(
+                    &name,
+                    format!(
+                        "the string value of PreemptionPolicy ({existing}) must not be provided in pod spec; priority admission controller computed {computed} from the given PriorityClass name"
+                    ),
+                ));
+            }
+            spec.preemption_policy = Some(computed);
         }
         Ok(())
     }

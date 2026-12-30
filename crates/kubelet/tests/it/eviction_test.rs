@@ -459,6 +459,71 @@ async fn a_pass_without_image_fs_stats_evicts_nothing() {
     assert!(evicted.is_empty());
 }
 
+/// `summaryProviderImpl.Get` fails when a pod stats listing fails
+/// (pkg/kubelet/server/stats/summary.go): no pod is ranked on partial data.
+#[tokio::test]
+async fn a_pass_without_container_stats_evicts_nothing() {
+    let (evicted, _) = evict_once_with(false, EvictionSignal::PidAvailable, |fake, _, _| {
+        fake.fail_list_container_stats("boom");
+    })
+    .await;
+    assert!(evicted.is_empty());
+}
+
+#[tokio::test]
+async fn a_pass_without_sandbox_stats_evicts_nothing() {
+    let (evicted, _) = evict_once_with(false, EvictionSignal::PidAvailable, |fake, _, _| {
+        fake.fail_list_pod_sandbox_stats("boom");
+    })
+    .await;
+    assert!(evicted.is_empty());
+}
+
+/// A runtime without `ListPodSandboxStats` is not a failed listing
+/// (`listPodStats`, cri_stats_provider.go).
+#[tokio::test]
+async fn a_pass_with_unimplemented_sandbox_stats_still_evicts() {
+    let (evicted, _) = evict_once_with(false, EvictionSignal::PidAvailable, |fake, _, _| {
+        fake.unimplement_list_pod_sandbox_stats();
+    })
+    .await;
+    assert!(!evicted.is_empty());
+}
+
+/// Without `ListPodSandboxStats` a pod's memory is the sum of its containers'
+/// working sets (`addPodCPUMemoryStats`, cri_stats_provider.go): `c-low`
+/// alone exceeds its request, so it ranks ahead of the lower priority `b-low`.
+#[tokio::test]
+async fn unimplemented_sandbox_stats_keep_the_container_memory() {
+    use kubernetes_rs_cri::v1;
+    let (evicted, _) = evict_once_with(false, EvictionSignal::MemoryAvailable, |fake, _, _| {
+        let stats = |uid: &str, working_set| v1::ContainerStats {
+            attributes: Some(v1::ContainerAttributes {
+                id: uid.into(),
+                labels: [
+                    ("io.kubernetes.pod.uid".to_string(), uid.to_string()),
+                    ("io.kubernetes.container.name".to_string(), "c".to_string()),
+                ]
+                .into(),
+                ..Default::default()
+            }),
+            memory: Some(v1::MemoryUsage {
+                working_set_bytes: Some(v1::UInt64Value { value: working_set }),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        fake.unimplement_list_pod_sandbox_stats();
+        fake.set_container_stats(vec![
+            stats("a-high", 0),
+            stats("b-low", 0),
+            stats("c-low", 1 << 20),
+        ]);
+    })
+    .await;
+    assert_eq!(evicted_names(&evicted), ["c-low"]);
+}
+
 /// An image filesystem unknown to the node leaves its stats partial and is
 /// passed over for the device (`getFsInfo`, cri_stats_provider.go:564-584):
 /// the pass still evicts for other signals.
@@ -795,45 +860,6 @@ async fn a_pod_the_worker_has_finished_is_not_a_candidate() {
     })
     .await;
     assert_eq!(evicted_names(&evicted), ["c-low"]);
-}
-
-/// A container-stats failure keeps what the sandbox stats report: `b-low` and
-/// `c-low` differ only in process count, and `a-high` has no stats at all.
-#[tokio::test]
-async fn a_container_stats_error_keeps_the_sandbox_stats() {
-    use kubernetes_rs_cri::v1;
-    let (evicted, _) = evict_once_with(false, EvictionSignal::PidAvailable, |fake, _, _| {
-        let sandbox = |uid: &str, processes| v1::PodSandboxStats {
-            attributes: Some(v1::PodSandboxAttributes {
-                id: uid.into(),
-                metadata: Some(v1::PodSandboxMetadata {
-                    uid: uid.into(),
-                    ..Default::default()
-                }),
-                ..Default::default()
-            }),
-            linux: Some(v1::LinuxPodSandboxStats {
-                process: Some(v1::ProcessUsage {
-                    process_count: Some(v1::UInt64Value { value: processes }),
-                    ..Default::default()
-                }),
-                ..Default::default()
-            }),
-            ..Default::default()
-        };
-        for uid in ["a-high", "b-low", "c-low"] {
-            fake.add_sandbox(uid, &[]);
-        }
-        fake.set_pod_sandbox_stats(vec![
-            sandbox("a-high", 1),
-            sandbox("b-low", 1),
-            sandbox("c-low", 100),
-        ]);
-        fake.fail_list_container_stats("no container stats");
-    })
-    .await;
-    // Priority first: b-low (0) before c-low (10).
-    assert_eq!(evicted_names(&evicted), ["b-low"]);
 }
 
 /// `podDiskUsage` counts logs whether or not the runtime reports stats: with a

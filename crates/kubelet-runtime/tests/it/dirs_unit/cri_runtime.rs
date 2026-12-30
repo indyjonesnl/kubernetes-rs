@@ -87,7 +87,8 @@ mod fake_cri_tests {
             },
         }))
         .unwrap();
-        let usage = rt.container_disk_usage(&pod).await.unwrap();
+        let stats = rt.list_pod_stats().await.unwrap();
+        let usage = rt.container_disk_usage(&pod, &stats);
         let names: Vec<_> = usage.iter().map(|u| u.name.as_str()).collect();
         assert_eq!(names, ["setup", "c"]);
     }
@@ -113,24 +114,20 @@ mod fake_cri_tests {
         ] {
             std::fs::write(dir.join(name), "abc").unwrap();
         }
-        let usage = rt.container_disk_usage(&pod).await.unwrap();
+        let stats = rt.list_pod_stats().await.unwrap();
+        let usage = rt.container_disk_usage(&pod, &stats);
         assert_eq!(usage[0].log_bytes, 12);
     }
 
-    /// A failed stats call must not read as an empty writable layer.
+    /// A failed stats call fails the listing: it must not read as pods
+    /// without usage.
     #[tokio::test]
-    async fn container_disk_usage_reports_a_stats_failure() {
+    async fn list_pod_stats_reports_a_stats_failure() {
         let fake = FakeCri::new();
         let (rt, _tmp) = runtime_on(&fake).await;
-        let pod: kubernetes_rs_common::resources::Pod = serde_json::from_value(serde_json::json!({
-            "apiVersion": "v1", "kind": "Pod",
-            "metadata": {"name": "p", "namespace": "default", "uid": "u"},
-            "spec": {"containers": [{"name": "c", "image": "i"}]},
-        }))
-        .unwrap();
-        assert_eq!(rt.container_disk_usage(&pod).await.unwrap().len(), 1);
+        assert!(rt.list_pod_stats().await.is_ok());
         fake.fail_list_container_stats("boom");
-        assert!(rt.container_disk_usage(&pod).await.is_err());
+        assert!(rt.list_pod_stats().await.is_err());
     }
 
     #[tokio::test]

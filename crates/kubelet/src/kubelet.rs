@@ -734,6 +734,8 @@ struct ObservedNodeStats {
     stats: crate::eviction::NodeStats,
     /// When each signal was collected (`signalObservation.time`).
     times: crate::eviction::ObservationTimes,
+    /// `summary.Pods`, listed with the node's statistics.
+    pods: crate::cri_runtime::RuntimePodStats,
 }
 
 /// `podWorkers`' per-pod wake channels, keyed by pod name.
@@ -4294,7 +4296,7 @@ impl Kubelet {
         // go first, whatever the node's pressure; after such an eviction the
         // node thresholds wait for the next pass.
         let evicted = self
-            .local_storage_eviction(dedicated_image_fs)
+            .local_storage_eviction(dedicated_image_fs, &observed.pods)
             .await
             .unwrap_or_else(|e| {
                 error!("Error handling local storage eviction: {}", e);
@@ -8903,7 +8905,7 @@ impl Kubelet {
     /// [`Self::observe_node_stats`] with each signal's collection time
     /// (helpers.go:848-940): the local reads are stamped as they are made, and
     /// `imagefs.*` carries the runtime's `ImageFsInfo` timestamp. `None`
-    /// when the root cgroup, root filesystem or `ImageFsInfo` read fails,
+    /// when the root cgroup, root filesystem, `ImageFsInfo` or pod stats read fails,
     /// which fails the whole summary (`summaryProviderImpl.Get`,
     /// pkg/kubelet/server/stats/summary.go).
     async fn observe_node_stats_timed(&self) -> Option<ObservedNodeStats> {
@@ -8948,7 +8950,16 @@ impl Kubelet {
             }
         };
         crate::eviction::observe_image_fs(&mut stats, &mut times, &fs);
-        Some(ObservedNodeStats { stats, times })
+        // A failed pod listing fails the summary too: no pod is ranked on
+        // partial statistics.
+        let pods = match self.runtime.list_pod_stats().await {
+            Ok(pods) => pods,
+            Err(err) => {
+                error!("Eviction manager: failed to get summary stats: failed to list pod stats: {err:#}");
+                return None;
+            }
+        };
+        Some(ObservedNodeStats { stats, times, pods })
     }
 
     /// `Provider.HasDedicatedImageFs` (pkg/kubelet/stats/provider.go): the
@@ -8979,7 +8990,11 @@ impl Kubelet {
     /// `localStorageEviction` (pkg/kubelet/eviction/eviction_manager.go:508-532):
     /// evict every pod of this node over an emptyDir `sizeLimit` or an
     /// ephemeral-storage limit. Returns the evicted pods.
-    async fn local_storage_eviction(&self, dedicated_image_fs: bool) -> Result<Vec<Pod>> {
+    async fn local_storage_eviction(
+        &self,
+        dedicated_image_fs: bool,
+        stats: &crate::cri_runtime::RuntimePodStats,
+    ) -> Result<Vec<Pod>> {
         if !self.local_storage_capacity_isolation {
             return Ok(Vec::new());
         }
@@ -8989,15 +9004,7 @@ impl Kubelet {
             p.spec.as_ref().and_then(|s| s.node_name.as_ref()) == Some(&self.node_name)
                 && crate::eviction::is_local_storage_candidate(p)
         }) {
-            // No statistics, no verdict: upstream skips a pod `statsFunc`
-            // cannot answer for (:511-514).
-            let containers = match self.runtime.container_disk_usage(pod).await {
-                Ok(containers) => containers,
-                Err(e) => {
-                    debug!("container stats of pod {}: {e}", pod.metadata.name);
-                    continue;
-                }
-            };
+            let containers = self.runtime.container_disk_usage(pod, stats);
             let usage = crate::eviction::LocalStorageUsage {
                 volumes: self
                     .resource_analyzer
@@ -9116,7 +9123,7 @@ impl Kubelet {
             .filter(|p| !crate::nodeshutdown::wiring::is_pod_inactive(p, &self.pod_states))
             .collect();
 
-        let pod_stats = self.eviction_pod_stats(&node_pods).await;
+        let pod_stats = self.eviction_pod_stats(&node_pods, &observed.pods);
         let ranked = crate::eviction::rank_pods_for_eviction(
             &node_pods,
             &pod_stats,
@@ -9194,24 +9201,17 @@ impl Kubelet {
         Ok(None)
     }
 
-    /// The `statsFunc` of `synchronize`, keyed by pod UID. A pod with no
-    /// measurement at all has no entry; a failed CRI call loses only what it
-    /// would have reported.
-    async fn eviction_pod_stats(&self, pods: &[Pod]) -> HashMap<String, crate::eviction::PodStats> {
-        let sandboxes = self.runtime.sandbox_usage().await.unwrap_or_else(|e| {
-            debug!("pod sandbox stats: {e}");
-            Default::default()
-        });
+    /// The `statsFunc` of `synchronize`, keyed by pod UID, over the pass's
+    /// listing. A pod with no measurement at all has no entry.
+    fn eviction_pod_stats(
+        &self,
+        pods: &[Pod],
+        listed: &crate::cri_runtime::RuntimePodStats,
+    ) -> HashMap<String, crate::eviction::PodStats> {
         let mut out = HashMap::new();
         for pod in pods {
-            let containers = match self.runtime.container_disk_usage(pod).await {
-                Ok(containers) => containers,
-                Err(e) => {
-                    debug!("container stats of pod {}: {e}", pod.metadata.name);
-                    self.runtime.container_log_disk_usage(pod)
-                }
-            };
-            let sandbox = sandboxes.get(&pod.metadata.uid).copied();
+            let containers = self.runtime.container_disk_usage(pod, listed);
+            let sandbox = listed.sandboxes.get(&pod.metadata.uid).copied();
             let volumes: HashMap<_, _> = self
                 .resource_analyzer
                 .get()

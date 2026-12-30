@@ -1,3 +1,4 @@
+use crate::review_admission::ReviewCreate;
 use axum::{
     body::Bytes,
     extract::{Path, Query, State},
@@ -10,7 +11,6 @@ use kubernetes_rs_apiserver_endpoints::endpoints::handlers::{
 use kubernetes_rs_apiserver_endpoints::state::ApiServerState;
 use kubernetes_rs_apiserver_registry::rest::RequestContext;
 use kubernetes_rs_common::admission::{GroupVersionKind, GroupVersionResource, Operation};
-use kubernetes_rs_common::dump::DumpingJson;
 use kubernetes_rs_common::{
     authz::{Decision, RequestAttributes},
     resources::{
@@ -30,18 +30,13 @@ use tracing::{info, warn};
 pub async fn create_token_review(
     State(state): State<Arc<ApiServerState>>,
     Extension(auth_ctx): Extension<AuthContext>,
-    DumpingJson(mut token_review): DumpingJson<TokenReview>,
+    Query(params): Query<HashMap<String, String>>,
+    body: Bytes,
 ) -> Result<(
     axum::http::StatusCode,
     axum::http::HeaderMap,
     Json<TokenReview>,
 )> {
-    // create.go:161: `audit.LogRequestObject`, once the body is decoded.
-    kubernetes_rs_apiserver_core::audit::log_request_object(
-        &token_review,
-        ("authentication.k8s.io", "v1", "tokenreviews"),
-        None,
-    );
     info!("Creating token review");
 
     // Check authorization - creating a TokenReview requires impersonation privileges
@@ -52,6 +47,17 @@ pub async fn create_token_review(
         return Err(kubernetes_rs_common::Error::Forbidden(reason));
     }
 
+    let (review, token_review): (_, TokenReview) = ReviewCreate::decode(
+        "authentication.k8s.io",
+        "TokenReview",
+        "tokenreviews",
+        &params,
+        &body,
+    )?;
+    let mut token_review = review
+        .admit(&state, None, &auth_ctx.user, token_review)
+        .await?;
+
     // A TokenReview with no token is a 400 from the registry, not a 422 from a
     // validator: `TokenREST.Create` checks it before touching the
     // authenticator (`pkg/registry/authentication/tokenreview/storage.go:79-81`).
@@ -61,7 +67,11 @@ pub async fn create_token_review(
         ));
     }
 
-    // `TokenREST.Create` past the empty-token check (storage.go:83-124).
+    review
+        .validate(&state, None, &auth_ctx.user, &token_review)
+        .await?;
+
+    // `TokenREST.Create` past `createValidation` (storage.go:83-124).
     let (status, observations) = token_review_status(
         &state.token_manager,
         &state.storage,
@@ -567,14 +577,9 @@ pub async fn create_token_request(
 pub async fn create_self_subject_review(
     State(state): State<Arc<ApiServerState>>,
     Extension(auth_ctx): Extension<AuthContext>,
-    DumpingJson(mut self_subject_review): DumpingJson<SelfSubjectReview>,
+    Query(params): Query<HashMap<String, String>>,
+    body: Bytes,
 ) -> Result<(axum::http::StatusCode, Json<SelfSubjectReview>)> {
-    // create.go:161: `audit.LogRequestObject`, once the body is decoded.
-    kubernetes_rs_apiserver_core::audit::log_request_object(
-        &self_subject_review,
-        ("authentication.k8s.io", "v1", "selfsubjectreviews"),
-        None,
-    );
     info!("Creating self subject review for user: {:?}", auth_ctx.user);
 
     // Check authorization - creating a SelfSubjectReview is always allowed
@@ -585,7 +590,29 @@ pub async fn create_self_subject_review(
         return Err(kubernetes_rs_common::Error::Forbidden(reason));
     }
 
-    // Return the current user's information
+    let (review, self_subject_review): (_, SelfSubjectReview) = ReviewCreate::decode(
+        "authentication.k8s.io",
+        "SelfSubjectReview",
+        "selfsubjectreviews",
+        &params,
+        &body,
+    )?;
+    let self_subject_review = review
+        .admit(&state, None, &auth_ctx.user, self_subject_review)
+        .await?;
+    review
+        .validate(&state, None, &auth_ctx.user, &self_subject_review)
+        .await?;
+
+    // `REST.Create` (selfsubjectreview/rest.go) answers with a new object, so
+    // nothing of the request (or of a webhook's patch) is echoed.
+    let mut self_subject_review = SelfSubjectReview {
+        metadata: kubernetes_rs_common::types::ObjectMeta {
+            creation_timestamp: Some(chrono::Utc::now()),
+            ..Default::default()
+        },
+        ..self_subject_review
+    };
     self_subject_review.status = Some(SelfSubjectReviewStatus {
         user_info: Some(UserInfo {
             username: Some(auth_ctx.user.username.clone()),

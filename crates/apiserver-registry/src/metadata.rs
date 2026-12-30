@@ -60,6 +60,66 @@ impl HasMetadata for kubernetes_rs_common::resources::TokenRequest {
     }
 }
 
+impl HasMetadata for kubernetes_rs_common::resources::TokenReview {
+    fn metadata(&self) -> &kubernetes_rs_common::types::ObjectMeta {
+        &self.metadata
+    }
+
+    fn metadata_mut(&mut self) -> &mut kubernetes_rs_common::types::ObjectMeta {
+        &mut self.metadata
+    }
+}
+
+impl HasMetadata for kubernetes_rs_common::resources::SelfSubjectReview {
+    fn metadata(&self) -> &kubernetes_rs_common::types::ObjectMeta {
+        &self.metadata
+    }
+
+    fn metadata_mut(&mut self) -> &mut kubernetes_rs_common::types::ObjectMeta {
+        &mut self.metadata
+    }
+}
+
+impl HasMetadata for kubernetes_rs_common::resources::SubjectAccessReview {
+    fn metadata(&self) -> &kubernetes_rs_common::types::ObjectMeta {
+        &self.metadata
+    }
+
+    fn metadata_mut(&mut self) -> &mut kubernetes_rs_common::types::ObjectMeta {
+        &mut self.metadata
+    }
+}
+
+impl HasMetadata for kubernetes_rs_common::resources::SelfSubjectAccessReview {
+    fn metadata(&self) -> &kubernetes_rs_common::types::ObjectMeta {
+        &self.metadata
+    }
+
+    fn metadata_mut(&mut self) -> &mut kubernetes_rs_common::types::ObjectMeta {
+        &mut self.metadata
+    }
+}
+
+impl HasMetadata for kubernetes_rs_common::resources::LocalSubjectAccessReview {
+    fn metadata(&self) -> &kubernetes_rs_common::types::ObjectMeta {
+        &self.metadata
+    }
+
+    fn metadata_mut(&mut self) -> &mut kubernetes_rs_common::types::ObjectMeta {
+        &mut self.metadata
+    }
+}
+
+impl HasMetadata for kubernetes_rs_common::resources::SelfSubjectRulesReview {
+    fn metadata(&self) -> &kubernetes_rs_common::types::ObjectMeta {
+        &self.metadata
+    }
+
+    fn metadata_mut(&mut self) -> &mut kubernetes_rs_common::types::ObjectMeta {
+        &mut self.metadata
+    }
+}
+
 impl HasMetadata for kubernetes_rs_common::resources::Scale {
     fn metadata(&self) -> &kubernetes_rs_common::types::ObjectMeta {
         &self.metadata

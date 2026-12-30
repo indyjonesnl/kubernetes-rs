@@ -51,25 +51,6 @@ pub struct MutatingPolicyPlugin {
     pub authorizer: Arc<dyn Authorizer>,
 }
 
-/// generic/plugin.go:46-52 `admissionResources`: the CEL-based admission
-/// configuration resources are always excluded. The decision ignores the
-/// version (`gvr.GroupResource()`).
-const EXCLUDED_RESOURCES: [(&str, &str); 4] = [
-    (
-        "admissionregistration.k8s.io",
-        "validatingadmissionpolicies",
-    ),
-    (
-        "admissionregistration.k8s.io",
-        "validatingadmissionpolicybindings",
-    ),
-    ("admissionregistration.k8s.io", "mutatingadmissionpolicies"),
-    (
-        "admissionregistration.k8s.io",
-        "mutatingadmissionpolicybindings",
-    ),
-];
-
 impl MutatingPolicyPlugin {
     /// `Handler.Handles`: `NewHandler(Create, Update, Connect)`.
     pub fn handles(op: &Operation) -> bool {
@@ -88,9 +69,10 @@ impl MutatingPolicyPlugin {
 
     /// `shouldIgnoreResource` (generic/plugin.go:217-222).
     fn should_ignore_resource(attr: &Attributes) -> bool {
-        EXCLUDED_RESOURCES
-            .iter()
-            .any(|(g, r)| attr.resource.group == *g && attr.resource.resource == *r)
+        kubernetes_rs_admission_webhook::webhook_match::is_excluded_from_admission_policies(
+            &attr.resource.group,
+            &attr.resource.resource,
+        )
     }
 
     /// `Plugin.Dispatch` (generic/plugin.go:200-215), behind `Handles`.

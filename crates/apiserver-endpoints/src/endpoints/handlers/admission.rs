@@ -30,6 +30,7 @@ use kubernetes_rs_common::admission::{
     self, AdmissionResponse, GroupVersionKind, GroupVersionResource, Operation,
 };
 use kubernetes_rs_common::auth::UserInfo;
+use kubernetes_rs_common::fieldmanager::Managed;
 use kubernetes_rs_common::resources::autoscaling_v1::{hpa_v1_to_v2, hpa_v2_to_v1};
 use kubernetes_rs_common::resources::podcertificaterequest::PodCertificateRequest;
 use kubernetes_rs_common::resources::{
@@ -1759,6 +1760,7 @@ impl Admission<'_> {
         // (apiserver/pkg/server/options/admission.go:179): the whole admit
         // phase, both reinvoker passes included, is one `step` observation.
         let step_op = op.clone();
+        let managed_fields = obj.meta().managed_fields.clone();
         // The webhook and policy dispatchers default each patched object as
         // JSON (dispatcher.go:390, policy dispatcher.go:274); the label alias
         // their last defaulting pass decided is restored on the typed object
@@ -1776,6 +1778,18 @@ impl Admission<'_> {
             ))
             .await;
         result?;
+        // `managedFieldsValidatingAdmissionController`
+        // (handlers/fieldmanager/admission.go), which create, update and patch
+        // wrap the chain in: an invalid result is put back, with a warning.
+        if matches!(step_op, Operation::Create | Operation::Update) {
+            if let Some(Err(e)) = obj.meta().managed_fields.as_deref().map(Managed::decode) {
+                obj.meta_mut().managed_fields = managed_fields;
+                kubernetes_rs_middleware::warning::add_warning_to_current_request(
+                    "",
+                    &format!(".metadata.managedFields was in an invalid state after admission; this could be caused by an outdated mutating admission controller; please fix your requests: {e}"),
+                );
+            }
+        }
         // `Some` means a patch was applied and defaulted (a successful patch
         // replaces the typed object, `Dirty`, whatever it did to the JSON:
         // policy dispatcher.go:272-273, webhook dispatcher.go:388-390), so the

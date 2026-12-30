@@ -3029,6 +3029,7 @@ dependencies = [
  "pem",
  "prometheus",
  "rcgen",
+ "serde",
  "serde_json",
  "time",
  "tokio",

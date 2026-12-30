@@ -3160,6 +3160,7 @@ async fn run() -> Result<()> {
                 filenames: &filename,
                 namespace: namespace.as_deref().unwrap_or(&default_namespace),
                 timeout,
+                enforce_namespace: enforce_namespace || namespace.is_some(),
             };
             commands::exec::execute(
                 &client,
@@ -3405,6 +3406,7 @@ async fn run() -> Result<()> {
                 filenames: &[],
                 namespace: namespace.as_deref().unwrap_or(&default_namespace),
                 timeout,
+                enforce_namespace: false,
             };
             commands::attach::execute(&client, &target, container.as_deref(), tty, stdin, quiet)
                 .await

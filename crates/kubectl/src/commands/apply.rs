@@ -725,6 +725,10 @@ pub fn default_and_require_namespace(
     if current.is_empty() {
         let root = obj.as_object_mut().context("object is not a JSON object")?;
         let meta = root.entry("metadata").or_insert_with(|| json!({}));
+        // `metadata: null` decodes to an empty ObjectMeta.
+        if meta.is_null() {
+            *meta = json!({});
+        }
         if let Some(m) = meta.as_object_mut() {
             m.insert("namespace".into(), Value::String(namespace.to_string()));
         }

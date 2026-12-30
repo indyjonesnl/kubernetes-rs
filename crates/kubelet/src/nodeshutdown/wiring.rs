@@ -259,6 +259,7 @@ const STATUS_UPDATE_ATTEMPTS: usize = 5;
 ///
 /// `is_evicted` only selects pod-worker metrics upstream; there is nothing to
 /// select here.
+#[allow(clippy::too_many_arguments)]
 pub fn kill_pod_now(
     handle: Handle,
     storage: Arc<impl Storage + 'static>,
@@ -267,6 +268,7 @@ pub fn kill_pod_now(
     sync_locks: Arc<SyncLocks>,
     stop_pod: StopPodFn,
     recorder: Arc<dyn EventRecorder>,
+    statuses: Arc<crate::pod_status::PodStatusCache>,
 ) -> KillPodFunc {
     Arc::new(
         move |pod: &Pod,
@@ -367,6 +369,13 @@ pub fn kill_pod_now(
                 }
                 status_mut(&mut status);
                 stored.status = Some(status);
+                // `SetPodStatus` caches the status before anything is sent, or
+                // the status manager would resend the one this replaces.
+                crate::cri_runtime::status::normalize_status(&mut stored);
+                if let Some(status) = &stored.status {
+                    let is_static = crate::lifecycle_predicate::is_static_pod(pod);
+                    statuses.set(&uid, status.clone(), is_static);
+                }
 
                 let storage_put = storage.clone();
                 let put_key = key.clone();
@@ -595,7 +604,33 @@ mod tests {
             Arc::new(SyncLocks::new()),
             stop,
             events,
+            Arc::default(),
         )
+    }
+
+    /// `killPodNow`'s status goes through `SetPodStatus`, so the status
+    /// manager resends it and not the one it replaces.
+    #[test]
+    fn a_killed_pods_status_is_cached() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let storage = Arc::new(StorageBackend::new_memory());
+        let p = pod("cached", "u-c");
+        let key = build_key("pods", Some("default"), "cached");
+        rt.block_on(storage.create(&key, &p)).unwrap();
+        let statuses = Arc::new(crate::pod_status::PodStatusCache::default());
+        let kill = kill_pod_now(
+            rt.handle().clone(),
+            storage,
+            states(),
+            Arc::new(PodGracePeriods::default()),
+            Arc::new(SyncLocks::new()),
+            Arc::new(|_, _| Box::pin(async { Ok(None) })),
+            Arc::new(Events(Mutex::new(vec![]))),
+            statuses.clone(),
+        );
+        let mut mutate = |status: &mut PodStatus| status.phase = Some(Phase::Failed);
+        kill(&p, false, Some(1), &mut mutate).unwrap();
+        assert_eq!(statuses.get("u-c").unwrap().phase, Some(Phase::Failed));
     }
 
     #[test]
@@ -618,6 +653,7 @@ mod tests {
             locks.clone(),
             stop,
             Arc::new(Events(Mutex::new(vec![]))),
+            Arc::default(),
         );
         let p = pod("queued", "u-q");
         // The pod's in-flight sync.

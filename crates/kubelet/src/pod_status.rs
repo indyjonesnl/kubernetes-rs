@@ -17,6 +17,8 @@ use kubernetes_rs_common::{
     resources::{pod::HostIP, ContainerStatus, Pod, PodCondition, PodIP, PodStatus},
     types::Phase,
 };
+use std::collections::HashMap;
+use std::sync::Mutex;
 
 /// `PodConditionsByKubelet` (pkg/kubelet/types/pod_status.go:26-33).
 const POD_CONDITIONS_BY_KUBELET: &[&str] = &[
@@ -136,6 +138,53 @@ pub fn merge_pod_status(
         }
     }
     new
+}
+
+/// `statusManager.podStatuses` (status_manager.go): the status last set for
+/// each pod, by pod UID (a static pod's own, not its mirror's), whether or not
+/// the API took it.
+#[derive(Default)]
+pub struct PodStatusCache(Mutex<HashMap<String, CachedPodStatus>>);
+
+struct CachedPodStatus {
+    status: PodStatus,
+    is_static: bool,
+}
+
+impl PodStatusCache {
+    fn entries(&self) -> std::sync::MutexGuard<'_, HashMap<String, CachedPodStatus>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn set(&self, uid: &str, status: PodStatus, is_static: bool) {
+        let entry = CachedPodStatus { status, is_static };
+        self.entries().insert(uid.to_string(), entry);
+    }
+
+    /// `statusManager.GetPodStatus` (status_manager.go:418-423).
+    pub fn get(&self, uid: &str) -> Option<PodStatus> {
+        self.entries().get(uid).map(|e| e.status.clone())
+    }
+
+    pub fn remove(&self, uid: &str) {
+        self.entries().remove(uid);
+    }
+
+    /// The UIDs of the pods of one kind with a cached status.
+    pub fn uids(&self, is_static: bool) -> Vec<String> {
+        self.entries()
+            .iter()
+            .filter(|(_, e)| e.is_static == is_static)
+            .map(|(uid, _)| uid.clone())
+            .collect()
+    }
+
+    /// `RemoveOrphanedStatuses` (status_manager.go:936-952) for the pods of one
+    /// kind: the other kind's pod set comes from another source.
+    pub fn remove_orphaned(&self, is_static: bool, keep: impl Fn(&str) -> bool) {
+        self.entries()
+            .retain(|uid, e| e.is_static != is_static || keep(uid));
+    }
 }
 
 /// `PodResizePending` / `PodResizeInProgress`: owned by the allocation

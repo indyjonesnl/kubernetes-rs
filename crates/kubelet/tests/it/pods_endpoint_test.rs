@@ -250,13 +250,13 @@ async fn a_status_set_without_a_mirror_reaches_it_later() {
     k.publish_terminal_pod_status(&pod, false, |_| {}).await;
     create_mirror(&k, &pod).await;
 
-    k.sync_static_pod_statuses().await;
+    k.sync_pod_statuses().await;
 
     let mirror = stored_mirror(&k).await;
     assert_eq!(phase_of(&mirror), Some(Phase::Succeeded));
 
     // `needsReconcile` (:1150-1186): a mirror in sync is not written again.
-    k.sync_static_pod_statuses().await;
+    k.sync_pod_statuses().await;
     assert_eq!(
         stored_mirror(&k).await.metadata.resource_version,
         mirror.metadata.resource_version
@@ -285,7 +285,7 @@ async fn a_rewritten_mirror_keeps_the_conditions_of_others() {
     );
     k.storage.update_status(&key, &mirror).await.unwrap();
 
-    k.sync_static_pod_statuses().await;
+    k.sync_pod_statuses().await;
 
     let status = stored_mirror(&k).await.status.unwrap();
     assert_eq!(status.phase, Some(Phase::Succeeded));
@@ -330,7 +330,7 @@ async fn a_mirror_in_another_container_order_is_not_rewritten() {
     statuses.reverse();
     let mirror: Pod = k.storage.update_status(&key, &mirror).await.unwrap();
 
-    k.sync_static_pod_statuses().await;
+    k.sync_pod_statuses().await;
 
     assert_eq!(
         stored_mirror(&k).await.metadata.resource_version,
@@ -375,9 +375,79 @@ async fn a_status_with_subsecond_times_is_cached_normalized() {
     );
 
     let mirror = stored_mirror(&k).await;
-    k.sync_static_pod_statuses().await;
+    k.sync_pod_statuses().await;
     assert_eq!(
         stored_mirror(&k).await.metadata.resource_version,
         mirror.metadata.resource_version
     );
+}
+
+/// A kubelet with an API pod it has written a terminal status for, and the
+/// object the API holds afterwards.
+async fn api_pod_with_status() -> (Arc<Kubelet>, Pod, String) {
+    let k = kubelet_on("node-1").await;
+    k.pods_synced.store(true, Ordering::SeqCst);
+    let mut pod = pod_on_node("api", "node-1");
+    pod.metadata.uid = "api-uid".into();
+    seed(&k.storage, &pod).await;
+    k.pod_cache
+        .handle_pod_update(pod.clone(), &*k.pod_certificate_manager);
+    k.publish_terminal_pod_status(&pod, false, |_| {}).await;
+    let key = build_key("pods", Some("default"), "api");
+    let stored: Pod = k.storage.get(&key).await.unwrap();
+    assert_eq!(phase_of(&stored), Some(Phase::Succeeded));
+    (k, stored, key)
+}
+
+/// `syncBatch` resends the cached status of every pod, not only of static ones
+/// (status_manager.go:956-1028), merged over what the API holds
+/// (`mergePodStatus`, :1240-1310).
+#[tokio::test]
+#[serial_test::serial]
+async fn a_changed_api_pod_status_is_resent() {
+    let (k, mut stored, key) = api_pod_with_status().await;
+    let status = stored.status.as_mut().unwrap();
+    status.phase = Some(Phase::Running);
+    status.conditions.as_mut().unwrap().push(
+        serde_json::from_value(serde_json::json!({"type": "example.com/gate", "status": "True"}))
+            .unwrap(),
+    );
+    let changed: Pod = k.storage.update_status(&key, &stored).await.unwrap();
+    k.pod_cache
+        .handle_pod_update(changed, &*k.pod_certificate_manager);
+
+    k.sync_pod_statuses().await;
+
+    let stored: Pod = k.storage.get(&key).await.unwrap();
+    assert_eq!(phase_of(&stored), Some(Phase::Succeeded));
+    assert!(stored
+        .status
+        .unwrap()
+        .conditions
+        .unwrap()
+        .iter()
+        .any(|c| c.condition_type == "example.com/gate" && c.status == "True"));
+}
+
+/// "Pod was deleted and then recreated, skipping status update"
+/// (status_manager.go:1051-1060).
+#[tokio::test]
+#[serial_test::serial]
+async fn a_recreated_api_pod_does_not_get_the_old_status() {
+    let (k, stored, key) = api_pod_with_status().await;
+    k.storage.delete(&key).await.unwrap();
+    let mut recreated = pod_on_node("api", "node-1");
+    recreated.metadata.uid = "new-uid".into();
+    seed(&k.storage, &recreated).await;
+    // The pod manager has not heard of the deletion yet.
+    let mut held = stored;
+    held.status.as_mut().unwrap().phase = Some(Phase::Running);
+    k.pod_cache
+        .handle_pod_update(held, &*k.pod_certificate_manager);
+
+    k.sync_pod_statuses().await;
+
+    let stored: Pod = k.storage.get(&key).await.unwrap();
+    assert_eq!(stored.metadata.uid, "new-uid");
+    assert_eq!(phase_of(&stored), phase_of(&recreated));
 }

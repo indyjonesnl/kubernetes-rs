@@ -919,9 +919,8 @@ pub struct Kubelet {
     /// Workers consult this before storage so static pods survive
     /// mirror-pod deletion.
     pub static_pods: Arc<Mutex<HashMap<String, Pod>>>,
-    /// `statusManager.podStatuses` (status_manager.go) for the static pods, by
-    /// static pod UID: the status last set, whether or not a mirror pod took it.
-    static_pod_statuses: Mutex<HashMap<String, PodStatus>>,
+    /// `statusManager.podStatuses`, resent by [`Kubelet::sync_pod_statuses`].
+    pod_statuses: Arc<crate::pod_status::PodStatusCache>,
     /// Sysctl admission allowlist (safe set + `--allowed-unsafe-sysctls`).
     /// A pod declaring a forbidden sysctl is rejected with reason
     /// `SysctlForbidden`. Upstream `pkg/kubelet/sysctl`.
@@ -1647,7 +1646,7 @@ impl Kubelet {
             local_storage_capacity_isolation: true,
             status_report_state: Mutex::new(StatusReportState::default()),
             static_pods,
-            static_pod_statuses: Mutex::new(HashMap::new()),
+            pod_statuses: Arc::default(),
             sysctl_allowlist: crate::sysctl::Allowlist::new(&allowed_unsafe_sysctls),
             apparmor_host: crate::apparmor::validate_host(std::path::Path::new("/sys")),
             declared_features: kubernetes_rs_common::feature_gates::enabled(
@@ -2021,10 +2020,8 @@ impl Kubelet {
             .map(|p| (crate::static_pods::pod_full_name(p), p.clone()))
             .collect();
         // `RemoveOrphanedStatuses` (status_manager.go:936-952).
-        self.static_pod_statuses
-            .lock()
-            .unwrap()
-            .retain(|uid, _| pods.iter().any(|p| p.metadata.uid == *uid));
+        self.pod_statuses
+            .remove_orphaned(true, |uid| pods.iter().any(|p| p.metadata.uid == uid));
     }
 
     /// The UID of the current static pod that `pod` is, or mirrors.
@@ -2039,55 +2036,87 @@ impl Kubelet {
 
     /// `statusManager.GetPodStatus` (status_manager.go:418-423) of a static pod.
     pub fn static_pod_status(&self, uid: &str) -> Option<PodStatus> {
-        self.static_pod_statuses.lock().unwrap().get(uid).cloned()
+        self.pod_statuses.get(uid)
     }
 
-    /// `statusManager.syncBatch` (status_manager.go:956-1028) for static pods:
-    /// the cached status goes to a mirror pod that differs from it
-    /// (`needsReconcile`, :1150-1186), whether the mirror came after the status
-    /// or was changed since.
-    pub async fn sync_static_pod_statuses(&self) {
-        let pods: Vec<Pod> = self.static_pods.lock().unwrap().values().cloned().collect();
-        for pod in pods {
-            let Some(cached) = self.static_pod_status(&pod.metadata.uid) else {
+    /// `statusManager.syncBatch` (status_manager.go:956-1028): a cached status
+    /// that differs from what the API holds (`needsReconcile`, :1150-1186) is
+    /// sent again. That is the pod's own object, or for a static pod its mirror,
+    /// whether the mirror came after the status or was changed since.
+    pub async fn sync_pod_statuses(&self) {
+        use crate::podcertificate::PodManager;
+        let static_pods: Vec<Pod> = self.static_pods.lock().unwrap().values().cloned().collect();
+        for pod in static_pods {
+            self.sync_pod_status(&pod).await;
+        }
+        for uid in self.pod_statuses.uids(false) {
+            // "Pod has been deleted, no need to reconcile".
+            let Some(pod) = self.pod_cache.get_pod_by_uid(&uid) else {
                 continue;
             };
-            let key = build_key(
-                "pods",
-                pod.metadata.namespace.as_deref(),
-                &pod.metadata.name,
-            );
-            // "Static pod does not have a corresponding mirror pod; skipping".
-            let Ok(mut mirror) = self.storage.get::<Pod>(&key).await else {
-                continue;
-            };
-            // `syncPod` (:1051-1060): not the pod the status is of.
-            if *self.translate_pod_uid(&mirror) != *pod.metadata.uid {
-                continue;
+            // Compared with the pod manager's object first, so an API pod
+            // that agrees costs no read.
+            if self.needs_reconcile(&pod, &uid) {
+                self.sync_pod_status(&pod).await;
             }
-            // `needsReconcile` compares a normalized copy (:1167-1170). The
-            // cached side is normalized already: `update_status` does it
-            // before caching, as `updateStatusInternal` does (:838).
-            let mut normalized = mirror.clone();
-            crate::cri_runtime::status::normalize_status(&mut normalized);
-            let normalized = normalized.status.unwrap_or_default();
-            if crate::pod_status::is_pod_status_by_kubelet_equal(&normalized, &cached) {
-                continue;
+        }
+    }
+
+    /// `needsReconcile` (status_manager.go:1150-1186): it compares a normalized
+    /// copy (:1167-1170). The cached side is normalized already: it is
+    /// normalized before caching, as `updateStatusInternal` does (:838).
+    fn needs_reconcile(&self, api_pod: &Pod, uid: &str) -> bool {
+        let Some(cached) = self.pod_statuses.get(uid) else {
+            return false;
+        };
+        let mut normalized = api_pod.clone();
+        crate::cri_runtime::status::normalize_status(&mut normalized);
+        let normalized = normalized.status.unwrap_or_default();
+        !crate::pod_status::is_pod_status_by_kubelet_equal(&normalized, &cached)
+    }
+
+    /// `statusManager.syncPod` (status_manager.go:1031-1090) of `pod`'s cached
+    /// status.
+    async fn sync_pod_status(&self, pod: &Pod) {
+        let uid = &pod.metadata.uid;
+        let key = build_key(
+            "pods",
+            pod.metadata.namespace.as_deref(),
+            &pod.metadata.name,
+        );
+        // "Pod does not exist on the server", or a static pod with no mirror.
+        let Ok(mut stored) = self.storage.get::<Pod>(&key).await else {
+            return;
+        };
+        // "Pod was deleted and then recreated" (:1051-1060).
+        if *self.translate_pod_uid(&stored) != **uid {
+            return;
+        }
+        if !self.needs_reconcile(&stored, uid) {
+            return;
+        }
+        // Read after the object: a status set since is in one of the two, and
+        // the compare-and-set below refuses a write over the other.
+        let Some(cached) = self.pod_statuses.get(uid) else {
+            return;
+        };
+        let current = stored.status.clone().unwrap_or_default();
+        // `PodCouldHaveRunningContainers` (pod_workers.go:652-660).
+        let could_have_running = !self.pod_cleaned_up(pod);
+        let merged =
+            crate::pod_status::merge_pod_status(&stored, &current, cached, could_have_running);
+        // `PatchPodStatus` sends nothing when nothing changes.
+        if serde_json::to_value(&merged).ok() == serde_json::to_value(&current).ok() {
+            return;
+        }
+        stored.status = Some(merged);
+        match self.storage.update_status_cas(&key, &stored).await {
+            Ok(updated) => self.startup_latency.record_status_updated(&updated),
+            // The object changed under us: the next round reads it again.
+            Err(kubernetes_rs_common::Error::Conflict(e)) => {
+                debug!("Status for pod {key} not resent: {e}")
             }
-            let current = mirror.status.clone().unwrap_or_default();
-            // `PodCouldHaveRunningContainers` (pod_workers.go:652-660).
-            let could_have_running = !self.pod_cleaned_up(&pod);
-            let merged =
-                crate::pod_status::merge_pod_status(&mirror, &current, cached, could_have_running);
-            // `PatchPodStatus` sends nothing when nothing changes.
-            if serde_json::to_value(&merged).ok() == serde_json::to_value(&current).ok() {
-                continue;
-            }
-            mirror.status = Some(merged);
-            match self.storage.update_status(&key, &mirror).await {
-                Ok(updated) => self.startup_latency.record_status_updated(&updated),
-                Err(e) => warn!("Failed to update status for pod {key}: {e}"),
-            }
+            Err(e) => warn!("Failed to update status for pod {key}: {e}"),
         }
     }
 
@@ -2603,6 +2632,7 @@ impl Kubelet {
             self.pod_sync_locks.clone(),
             stop_pod,
             recorder,
+            self.pod_statuses.clone(),
         );
 
         let wait_for_unmount: wiring::WaitForUnmountFn = {
@@ -3289,7 +3319,7 @@ impl Kubelet {
                         self.ensure_pod_worker(&namespace, &pod_name).await;
                     }
                 }
-                _ = status_sync_timer.tick() => self.sync_static_pod_statuses().await,
+                _ = status_sync_timer.tick() => self.sync_pod_statuses().await,
                 // Static pod file source (NewSourceFile, kubelet.go:384)
                 _ = static_pod_timer.tick(), if self.pod_manifest_path.is_some() => {
                     self.poll_static_pods().await;
@@ -4271,6 +4301,9 @@ impl Kubelet {
 
         let node_pods: Vec<Pod> =
             crate::static_pods::merge_node_pods(&all_pods, static_pods, &self.node_name);
+        // `RemoveOrphanedStatuses` for the API pods.
+        self.pod_statuses
+            .remove_orphaned(false, |uid| node_pods.iter().any(|p| p.metadata.uid == uid));
 
         debug!("Found {} pods assigned to this node", node_pods.len());
 
@@ -7510,11 +7543,10 @@ impl Kubelet {
         crate::cri_runtime::status::normalize_status(&mut pod);
         // `SetPodStatus` caches the status before anything is sent.
         let static_uid = self.static_pod_uid(&pod);
-        if let (Some(uid), Some(status)) = (&static_uid, &pod.status) {
-            self.static_pod_statuses
-                .lock()
-                .unwrap()
-                .insert(uid.clone(), status.clone());
+        if let Some(status) = &pod.status {
+            let uid = static_uid.as_ref().unwrap_or(&pod.metadata.uid);
+            self.pod_statuses
+                .set(uid, status.clone(), static_uid.is_some());
         }
         let updated = match self.storage.update_status(key, &pod).await {
             // "Static pod does not have a corresponding mirror pod; skipping

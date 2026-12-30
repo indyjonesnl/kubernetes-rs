@@ -537,3 +537,45 @@ fn load_static_pods_reads_a_single_file() {
     let names: Vec<_> = pods.iter().map(|p| p.metadata.name.as_str()).collect();
     assert_eq!(names, vec!["kube-scheduler-node-1"]);
 }
+
+/// The pod manager's indexes are by `GetPodFullName`, `name_namespace`
+/// (pod_manager.go:174-196): a static pod does not hide an API pod of its name
+/// in another namespace.
+#[test]
+fn merge_keeps_an_api_pod_named_like_a_static_pod_of_another_namespace() {
+    let desired = static_pod("sch", ":v1");
+    let mut api = static_pod("sch", ":v2");
+    api.metadata.namespace = Some("other".into());
+    api.metadata.annotations = None;
+    api.metadata.uid = "api-uid".into();
+
+    let merged = merge_node_pods(std::slice::from_ref(&api), vec![desired.clone()], "node-1");
+
+    let mut uids: Vec<&str> = merged.iter().map(|p| p.metadata.uid.as_str()).collect();
+    uids.sort();
+    let mut want = vec!["api-uid", desired.metadata.uid.as_str()];
+    want.sort();
+    assert_eq!(uids, want);
+}
+
+/// `GetPodsAndMirrorPods` reports a mirror as orphaned when no static pod has
+/// its full name (pod_manager.go:221-231), and `HandlePodCleanups` deletes it
+/// (kubelet_pods.go `deleteOrphanedMirrorPods`).
+#[tokio::test]
+async fn deletes_the_orphaned_mirror_of_another_namespace() {
+    let storage = MemoryStorage::new();
+    let desired = static_pod("sch", ":v1");
+    let mut orphan = make_mirror_pod(&desired);
+    orphan.metadata.namespace = Some("other".into());
+    let key = build_key("pods", Some("other"), &orphan.metadata.name);
+    storage.create(&key, &orphan).await.unwrap();
+
+    reconcile_mirror_pods(&storage, "node-1", std::slice::from_ref(&desired))
+        .await
+        .unwrap();
+
+    assert!(storage
+        .get::<kubernetes_rs_common::resources::Pod>(&key)
+        .await
+        .is_err());
+}

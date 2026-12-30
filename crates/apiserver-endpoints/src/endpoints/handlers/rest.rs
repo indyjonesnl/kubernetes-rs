@@ -558,3 +558,17 @@ pub async fn encode_protobuf(response: Response) -> Response {
     parts.headers.remove(header::CONTENT_LENGTH);
     Response::from_parts(parts, axum::body::Body::from(bytes))
 }
+/// The namespace `admission.NewAttributesRecord` is given. A request on a
+/// Namespace object carries the object's own name: `/namespaces/{name}` sets
+/// `RequestInfo.Namespace` (endpoints/request/requestinfo.go:194-197) and a
+/// create sets `namespace = name` (endpoints/handlers/create.go:153-155).
+pub(crate) fn admission_namespace<'a>(
+    resource: &GroupVersionResource,
+    namespace: Option<&'a str>,
+    name: &'a str,
+) -> Option<&'a str> {
+    if resource.group.is_empty() && resource.resource == "namespaces" && !name.is_empty() {
+        return Some(name);
+    }
+    namespace
+}

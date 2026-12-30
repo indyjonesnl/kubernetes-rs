@@ -3444,6 +3444,7 @@ async fn run() -> Result<()> {
                 chunk_size,
                 dry_run,
                 selector,
+                namespace: default_namespace.clone(),
             };
             commands::drain::execute_drain(&client, &nodes, &flags).await?;
         }
@@ -3455,6 +3456,7 @@ async fn run() -> Result<()> {
             let flags = commands::drain::DrainFlags {
                 dry_run,
                 selector,
+                namespace: default_namespace.clone(),
                 ..Default::default()
             };
             commands::drain::execute_cordon(&client, &nodes, &flags).await?;
@@ -3467,6 +3469,7 @@ async fn run() -> Result<()> {
             let flags = commands::drain::DrainFlags {
                 dry_run,
                 selector,
+                namespace: default_namespace.clone(),
                 ..Default::default()
             };
             commands::drain::execute_uncordon(&client, &nodes, &flags).await?;

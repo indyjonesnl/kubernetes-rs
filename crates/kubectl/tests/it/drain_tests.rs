@@ -325,23 +325,126 @@ async fn complete_usage_errors() {
     );
 }
 
+/// Aggregated discovery plus one pod and one node.
+fn builder_route(p: &str) -> (u16, Value) {
+    let discovery = |resources: Value| {
+        json!({"apiVersion":"apidiscovery.k8s.io/v2","kind":"APIGroupDiscoveryList",
+               "items":[{"metadata":{"name":""},"versions":[
+                   {"version":"v1","freshness":"Current","resources":resources}]}]})
+    };
+    let kind = |resource: &str, kind: &str, scope: &str| {
+        json!({"resource":resource,"scope":scope,"singularResource":kind.to_lowercase(),
+               "responseKind":{"group":"","version":"v1","kind":kind},"verbs":["get"]})
+    };
+    match p.split('?').next().unwrap_or(p) {
+        "/api" => (
+            200,
+            discovery(json!([
+                kind("nodes", "Node", "Cluster"),
+                kind("pods", "Pod", "Namespaced")
+            ])),
+        ),
+        "/apis" => (
+            200,
+            json!({"apiVersion":"apidiscovery.k8s.io/v2",
+                                "kind":"APIGroupDiscoveryList","items":[]}),
+        ),
+        "/api/v1/nodes/n1" => (200, node("n1", false)),
+        "/api/v1/namespaces/default/pods/foo" => (200, pod("foo", None)),
+        _ => (404, status(404, "NotFound", &format!("nope {p}"))),
+    }
+}
+
+async fn cordon_error(args: &[&str]) -> String {
+    let mock = start(Arc::new(|_, p, _| builder_route(p))).await;
+    let (r, out, _) = run_cordon(&mock, Mode::Cordon, args, &flags()).await;
+    assert_eq!(out, "");
+    assert!(mock.requests().iter().all(|r| r.0 == "GET"));
+    r.unwrap_err().to_string()
+}
+
 #[tokio::test]
 async fn complete_unknown_node_and_wrong_resource() {
-    let mock = start(Arc::new(|_, p, _| {
-        (404, status(404, "NotFound", &format!("nope {p}")))
-    }))
-    .await;
-    let (r, _, _) = run_cordon(&mock, Mode::Cordon, &["missing"], &flags()).await;
     assert_eq!(
-        r.unwrap_err().to_string(),
+        cordon_error(&["missing"]).await,
         // The server's Status is surfaced as is (typed 404), not synthesized.
         "Error from server (NotFound): nope /api/v1/nodes/missing"
     );
-    let (r, _, _) = run_cordon(&mock, Mode::Cordon, &["pod/foo"], &flags()).await;
+    // `info.Mapping.Resource`, a GroupVersionResource (drain.go `Complete`).
+    assert_eq!(
+        cordon_error(&["pod/foo"]).await,
+        "error: expected resource of type node, got \"/v1, Resource=pods\""
+    );
+    // The object is retrieved before the type is checked (`RetrieveLazy`).
+    assert_eq!(
+        cordon_error(&["pods/bar"]).await,
+        "Error from server (NotFound): nope /api/v1/namespaces/default/pods/bar"
+    );
+}
+
+/// `ResourceNames("nodes", args...)` with `SingleResourceType` (cli-runtime
+/// builder.go:466, :840).
+#[tokio::test]
+async fn complete_reports_the_builder_argument_errors() {
+    assert_eq!(
+        cordon_error(&["n1", "pod/foo"]).await,
+        "you may only specify a single resource type"
+    );
+    assert_eq!(
+        cordon_error(&["node/n1/x"]).await,
+        "arguments in resource/name form may not have more than one slash"
+    );
+    assert_eq!(
+        cordon_error(&["node/"]).await,
+        "arguments in resource/name form must have a single resource and name"
+    );
+    assert_eq!(
+        cordon_error(&["bogus/x"]).await,
+        "the server doesn't have a resource type \"bogus\""
+    );
+    assert_eq!(
+        cordon_error(&["bogus.example.com/x"]).await,
+        "the server doesn't have a resource type \"bogus\""
+    );
+}
+
+/// `resourceTupleMappings` counts GroupVersionResources (builder.go), so two
+/// versions of one resource are refused before any object is read.
+#[tokio::test]
+async fn complete_refuses_two_versions_of_one_resource() {
+    let mock = start(Arc::new(|_, p, _| {
+        let version = |v: &str| {
+            json!({"version":v,"freshness":"Current","resources":[
+                {"resource":"widgets","scope":"Cluster","singularResource":"widget",
+                 "responseKind":{"group":"example.com","version":v,"kind":"Widget"},
+                 "verbs":["get"]}]})
+        };
+        let discovery = |items: Value| {
+            json!({"apiVersion":"apidiscovery.k8s.io/v2",
+                   "kind":"APIGroupDiscoveryList","items":items})
+        };
+        match p.split('?').next().unwrap_or(p) {
+            "/api" => (200, discovery(json!([]))),
+            "/apis" => (
+                200,
+                discovery(json!([{"metadata":{"name":"example.com"},
+                                  "versions":[version("v1"), version("v2")]}])),
+            ),
+            _ => (404, status(404, "NotFound", &format!("nope {p}"))),
+        }
+    }))
+    .await;
+    let args = [
+        "widgets.v1.example.com/first",
+        "widgets.v2.example.com/second",
+    ];
+    let (r, out, _) = run_cordon(&mock, Mode::Cordon, &args, &flags()).await;
     assert_eq!(
         r.unwrap_err().to_string(),
-        "error: expected resource of type node, got \"pod\""
+        "you may only specify a single resource type"
     );
+    assert_eq!(out, "");
+    assert!(mock.requests().iter().all(|r| !r.1.contains("/widgets/")));
 }
 
 #[test]

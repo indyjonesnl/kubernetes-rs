@@ -1009,12 +1009,16 @@ enum Commands {
         dry_run: Option<String>,
 
         /// Filename, directory, or URL to files identifying the resource to set a new size
-        #[arg(short = 'f', long = "filename")]
+        #[arg(short = 'f', long = "filename", value_delimiter = ',')]
         filename: Vec<String>,
 
         /// Process the directory used in -f, --filename recursively
         #[arg(short = 'R', long)]
         recursive: bool,
+
+        /// Process the kustomization directory
+        #[arg(short = 'k', long)]
+        kustomize: Option<String>,
 
         /// Output format. One of: json|yaml|name|jsonpath=...
         #[arg(short = 'o', long)]
@@ -3269,6 +3273,7 @@ async fn run() -> Result<()> {
             dry_run,
             filename,
             recursive,
+            kustomize,
             output,
             namespace,
             record,
@@ -3277,6 +3282,7 @@ async fn run() -> Result<()> {
                 recorder: recorder(record),
                 filenames: filename,
                 recursive,
+                kustomize,
                 output,
                 args,
                 namespace: namespace.unwrap_or_else(|| default_namespace.clone()),

@@ -72,6 +72,10 @@ pub fn apply_run_container_options(
     let mut mounts = options.mounts;
     mounts.append(&mut config.mounts);
     config.mounts = mounts;
-    config.annotations.extend(options.annotations);
+    // "Kubelet always overrides device plugin annotations if they are
+    // conflicting" (`newContainerAnnotations`).
+    let mut annotations: HashMap<_, _> = options.annotations.into_iter().collect();
+    annotations.extend(config.annotations.drain());
+    config.annotations = annotations;
     config.cdi_devices.extend(options.cdi_devices);
 }

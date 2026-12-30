@@ -2395,6 +2395,7 @@ pub fn container_config_with_mounts(
         )?,
         devices: make_block_volumes(pod, container, host_paths)?,
         labels,
+        annotations: crate::labels::container_annotations(pod, container),
         log_path: container_log_path(&container.name, 0),
         linux,
         ..Default::default()

@@ -3717,4 +3717,60 @@ mod tests {
         assert_eq!(requests.cpu_shares, 256);
         assert_eq!(requests.cpu_quota, 200_000);
     }
+
+    /// `newContainerAnnotations` (`kuberuntime/labels.go:111-146`) and the
+    /// restore that reads them back (`kuberuntime_container.go:801-841`).
+    #[test]
+    fn container_annotations_restore_what_killing_needs() {
+        let pod: kubernetes_rs_common::resources::Pod = serde_json::from_value(serde_json::json!({
+            "apiVersion": "v1", "kind": "Pod",
+            "metadata": {"name": "web-0", "namespace": "ns", "uid": "uid-1"},
+            "spec": {
+                "terminationGracePeriodSeconds": 45,
+                "containers": [{
+                    "name": "app",
+                    "image": "busybox",
+                    "ports": [{"name": "http", "containerPort": 8080}],
+                    "lifecycle": {"preStop": {"httpGet": {"path": "/drain", "port": "http"}}}
+                }]
+            }
+        }))
+        .unwrap();
+        let spec = &pod.spec.as_ref().unwrap().containers[0];
+        let config = container_config(
+            &pod,
+            spec,
+            "busybox",
+            &Default::default(),
+            &Default::default(),
+            &Default::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            config.annotations["io.kubernetes.pod.terminationGracePeriod"],
+            "45"
+        );
+        let runtime_container = kubernetes_rs_cri::v1::Container {
+            labels: config.labels.clone(),
+            annotations: config.annotations.clone(),
+            ..Default::default()
+        };
+        let restored = kubernetes_rs_kubelet_runtime::labels::restore_pod_from_containers(
+            "ns",
+            "web-0",
+            "uid-1",
+            &[runtime_container],
+        )
+        .unwrap();
+        let restored_spec = restored.spec.unwrap();
+        assert_eq!(restored_spec.termination_grace_period_seconds, Some(45));
+        let app = &restored_spec.containers[0];
+        assert_eq!(app.name, "app");
+        assert_eq!(app.ports.as_ref().unwrap()[0].container_port, 8080);
+        let pre_stop = app.lifecycle.as_ref().unwrap().pre_stop.as_ref().unwrap();
+        assert_eq!(
+            pre_stop.http_get.as_ref().unwrap().path.as_deref(),
+            Some("/drain")
+        );
+    }
 }

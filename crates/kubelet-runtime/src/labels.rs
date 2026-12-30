@@ -15,7 +15,8 @@
 //!   containers belonging to a different pod UID are treated as not-this-pod's
 //!   and killed.
 
-use kubernetes_rs_common::resources::Pod;
+use kubernetes_rs_common::resources::pod::{ContainerPort, LifecycleHandler};
+use kubernetes_rs_common::resources::{Container, Pod};
 use std::collections::HashMap;
 
 /// `io.kubernetes.pod.name` — the pod's `metadata.name`.
@@ -26,6 +27,124 @@ pub const POD_NAMESPACE_LABEL: &str = "io.kubernetes.pod.namespace";
 pub const POD_UID_LABEL: &str = "io.kubernetes.pod.uid";
 /// `io.kubernetes.container.name` — the container's name within the pod.
 pub const CONTAINER_NAME_LABEL: &str = "io.kubernetes.container.name";
+
+/// The container annotations `restore_pod_from_containers` reads back
+/// (`pkg/kubelet/kuberuntime/labels.go:31-42`).
+const POD_DELETION_GRACE_PERIOD: &str = "io.kubernetes.pod.deletionGracePeriod";
+const POD_TERMINATION_GRACE_PERIOD: &str = "io.kubernetes.pod.terminationGracePeriod";
+const CONTAINER_TERMINATION_MESSAGE_PATH: &str = "io.kubernetes.container.terminationMessagePath";
+const CONTAINER_TERMINATION_MESSAGE_POLICY: &str =
+    "io.kubernetes.container.terminationMessagePolicy";
+const CONTAINER_PRE_STOP_HANDLER: &str = "io.kubernetes.container.preStopHandler";
+const CONTAINER_PORTS: &str = "io.kubernetes.container.ports";
+
+/// `newContainerAnnotations` (`kuberuntime/labels.go:111-146`): what it takes
+/// to kill a container when its pod spec is gone. The hash and restart count
+/// annotations have no reader here and are not written.
+pub fn container_annotations(pod: &Pod, container: &Container) -> HashMap<String, String> {
+    let mut annotations = HashMap::new();
+    let mut put = |key: &str, value: String| {
+        annotations.insert(key.to_string(), value);
+    };
+    put(
+        CONTAINER_TERMINATION_MESSAGE_PATH,
+        container
+            .termination_message_path
+            .clone()
+            .unwrap_or_default(),
+    );
+    put(
+        CONTAINER_TERMINATION_MESSAGE_POLICY,
+        container
+            .termination_message_policy
+            .clone()
+            .unwrap_or_default(),
+    );
+    if let Some(grace) = pod.metadata.deletion_grace_period_seconds {
+        put(POD_DELETION_GRACE_PERIOD, grace.to_string());
+    }
+    let spec = pod.spec.as_ref();
+    if let Some(grace) = spec.and_then(|s| s.termination_grace_period_seconds) {
+        put(POD_TERMINATION_GRACE_PERIOD, grace.to_string());
+    }
+    if let Some(pre_stop) = container
+        .lifecycle
+        .as_ref()
+        .and_then(|l| l.pre_stop.as_ref())
+    {
+        match serde_json::to_string(pre_stop) {
+            Ok(raw) => put(CONTAINER_PRE_STOP_HANDLER, raw),
+            Err(e) => tracing::error!(
+                "unable to marshal the preStop handler of container {}: {e}",
+                container.name
+            ),
+        }
+    }
+    if let Some(ports) = container.ports.as_ref().filter(|p| !p.is_empty()) {
+        match serde_json::to_string(ports) {
+            Ok(raw) => put(CONTAINER_PORTS, raw),
+            Err(e) => tracing::error!(
+                "unable to marshal the ports of container {}: {e}",
+                container.name
+            ),
+        }
+    }
+    annotations
+}
+
+fn parsed<T: serde::de::DeserializeOwned>(
+    annotations: &HashMap<String, String>,
+    key: &str,
+) -> Option<T> {
+    let raw = annotations.get(key)?;
+    serde_json::from_str(raw)
+        .map_err(|e| tracing::error!("unable to get annotation {key} from {raw:?}: {e}"))
+        .ok()
+}
+
+/// `restoreSpecsFromContainerLabels` (`kuberuntime_container.go:801-841`) for
+/// every container of one runtime pod. Not a full spec: only what the kill
+/// path reads.
+pub fn restore_pod_from_containers(
+    namespace: &str,
+    name: &str,
+    uid: &str,
+    containers: &[kubernetes_rs_cri::v1::Container],
+) -> serde_json::Result<Pod> {
+    let mut specs = Vec::new();
+    let (mut deletion_grace, mut termination_grace) = (None::<i64>, None::<i64>);
+    for container in containers {
+        let Some(container_name) = container.labels.get(CONTAINER_NAME_LABEL) else {
+            continue;
+        };
+        let annotations = &container.annotations;
+        deletion_grace = deletion_grace.or_else(|| parsed(annotations, POD_DELETION_GRACE_PERIOD));
+        termination_grace =
+            termination_grace.or_else(|| parsed(annotations, POD_TERMINATION_GRACE_PERIOD));
+        let pre_stop: Option<LifecycleHandler> = parsed(annotations, CONTAINER_PRE_STOP_HANDLER);
+        let ports: Option<Vec<ContainerPort>> = parsed(annotations, CONTAINER_PORTS);
+        specs.push(serde_json::json!({
+            "name": container_name,
+            "ports": ports,
+            "lifecycle": pre_stop.map(|h| serde_json::json!({ "preStop": h })),
+            "terminationMessagePath": annotations.get(CONTAINER_TERMINATION_MESSAGE_PATH),
+        }));
+    }
+    serde_json::from_value(serde_json::json!({
+        "apiVersion": "v1",
+        "kind": "Pod",
+        "metadata": {
+            "name": name,
+            "namespace": namespace,
+            "uid": uid,
+            "deletionGracePeriodSeconds": deletion_grace,
+        },
+        "spec": {
+            "containers": specs,
+            "terminationGracePeriodSeconds": termination_grace,
+        },
+    }))
+}
 
 /// Build the four upstream pod/container identity labels for a Docker
 /// container belonging to `pod`.

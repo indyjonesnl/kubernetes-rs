@@ -4513,7 +4513,12 @@ impl Kubelet {
             let sem = semaphore.clone();
             handles.push(tokio::spawn(async move {
                 let _permit = sem.acquire().await;
-                if let Err(e) = runtime.stop_and_remove_pod(&orphan_ns, &orphan_name).await {
+                // `HandlePodCleanups` kills a runtime pod it does not know with
+                // a 1s grace period (kubelet_pods.go), preStop hook included.
+                if let Err(e) = runtime
+                    .stop_pod_with_grace_period(&orphan_ns, &orphan_name, 1)
+                    .await
+                {
                     warn!(
                         "Startup cleanup: failed to remove {}/{}: {}",
                         orphan_ns, orphan_name, e
@@ -4668,7 +4673,7 @@ impl Kubelet {
                     Err(e) => warn!("Failed to stop orphaned pod {}: {}", deleted_key, e),
                 }
             } else {
-                // No cached spec — stop with 1s grace, no preStop hooks
+                // No cached spec: it is restored from the containers, 1s grace
                 if let Err(e) = self
                     .runtime
                     .stop_pod_with_grace_period(running_ns, running_pod_name, 1)

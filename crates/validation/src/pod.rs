@@ -615,16 +615,6 @@ pub(crate) fn validate_pod_spec_for(
         ));
     }
 
-    // Declared volume names, for the volumeMount existence check
-    // (upstream `IsMatchedVolume`).
-    let volume_names: HashSet<&str> = spec
-        .volumes
-        .as_deref()
-        .unwrap_or(&[])
-        .iter()
-        .map(|v| v.name.as_str())
-        .collect();
-
     // Pod-level terminationGracePeriodSeconds bounds a `sleep` lifecycle hook
     // and is threaded into every container's handler validation (upstream
     // passes `spec.TerminationGracePeriodSeconds` to `validateContainers`).
@@ -642,10 +632,15 @@ pub(crate) fn validate_pod_spec_for(
     // `gatherPodResourceClaimNames(spec.ResourceClaims)` (validation.go:4638).
     let pod_claim_names =
         gather_pod_resource_claim_names(spec.resource_claims.as_deref().unwrap_or(&[]));
-    // Volumes: unique names.
-    if let Some(ref vols) = spec.volumes {
-        errs.extend(validate_volumes(vols, &fld_path.child("volumes"), opts));
-    }
+    // `ValidateVolumes` (validation.go:4636): containers are checked against the
+    // volumes that passed, not against every declared one.
+    let (volumes, volume_errs) = validate_volumes(
+        spec.volumes.as_deref().unwrap_or_default(),
+        pod_meta,
+        &fld_path.child("volumes"),
+        opts,
+    );
+    errs.extend(volume_errs);
 
     // resourceClaims (upstream `validatePodSpec`,
     // `pkg/apis/core/validation/validation.go:4640`).
@@ -671,7 +666,7 @@ pub(crate) fn validate_pod_spec_for(
         let path = containers_path.index(i);
         errs.extend(validate_container_common(
             c,
-            &volume_names,
+            &volumes,
             &pod_claim_names,
             spec.restart_policy.as_deref(),
             host_users,
@@ -712,7 +707,7 @@ pub(crate) fn validate_pod_spec_for(
             let path = init_path.index(i);
             errs.extend(validate_container_common(
                 c,
-                &volume_names,
+                &volumes,
                 &pod_claim_names,
                 spec.restart_policy.as_deref(),
                 host_users,
@@ -742,7 +737,7 @@ pub(crate) fn validate_pod_spec_for(
     // `validateEphemeralContainers` (validation.go:4642).
     errs.extend(validate_ephemeral_containers(
         spec,
-        &volume_names,
+        &volumes,
         &pod_claim_names,
         &fld_path.child("ephemeralContainers"),
         opts,
@@ -1738,7 +1733,7 @@ pub(crate) fn validate_host_sysctl(
 /// `validateEphemeralContainers` (validation.go:3727-3783).
 fn validate_ephemeral_containers(
     spec: &PodSpec,
-    volume_names: &HashSet<&str>,
+    volumes: &HashMap<&str, bool>,
     pod_claim_names: &std::collections::BTreeSet<String>,
     fld_path: &Path,
     opts: &PodValidationOptions,
@@ -1758,7 +1753,7 @@ fn validate_ephemeral_containers(
         let c = ephemeral_as_container(ec);
         errs.extend(validate_container_common(
             &c,
-            volume_names,
+            volumes,
             pod_claim_names,
             spec.restart_policy.as_deref(),
             spec.host_users.unwrap_or(true),
@@ -1868,7 +1863,7 @@ fn ephemeral_as_container(ec: &kubernetes_rs_resources::pod::EphemeralContainer)
 /// regular, init and ephemeral containers, in upstream's order.
 pub(crate) fn validate_container_common(
     c: &Container,
-    volume_names: &HashSet<&str>,
+    volumes: &HashMap<&str, bool>,
     pod_claim_names: &std::collections::BTreeSet<String>,
     pod_restart_policy: Option<&str>,
     host_users: bool,
@@ -1929,7 +1924,7 @@ pub(crate) fn validate_container_common(
     if let Some(ref mounts) = c.volume_mounts {
         errs.extend(validate_volume_mounts(
             mounts,
-            volume_names,
+            volumes,
             c,
             &fld_path.child("volumeMounts"),
         ));
@@ -1939,7 +1934,8 @@ pub(crate) fn validate_container_common(
     if let Some(ref devices) = c.volume_devices {
         errs.extend(validate_volume_devices(
             devices,
-            volume_names,
+            volumes,
+            c.volume_mounts.as_deref().unwrap_or_default(),
             &fld_path.child("volumeDevices"),
         ));
     }
@@ -2144,7 +2140,7 @@ pub(crate) fn validate_init_container_rest(
 pub fn validate_container(
     c: &Container,
     is_init: bool,
-    volume_names: &HashSet<&str>,
+    volumes: &HashMap<&str, bool>,
     pod_claim_names: &std::collections::BTreeSet<String>,
     grace_period: Option<i64>,
     os: Option<&PodOS>,
@@ -2155,7 +2151,7 @@ pub fn validate_container(
 ) -> ErrorList {
     let mut errs = validate_container_common(
         c,
-        volume_names,
+        volumes,
         pod_claim_names,
         pod_restart_policy,
         host_users,
@@ -2309,50 +2305,66 @@ pub fn validate_env_from(
 }
 
 /// Port of upstream `ValidateVolumeDevices`
-/// (`pkg/apis/core/validation/validation.go:3153-3197`): a non-empty unique
-/// name that names a declared volume, and a non-empty unique `devicePath` with
-/// no backsteps. The volume-source *mode* check (block mode requires a PVC or
-/// a generic ephemeral volume) needs the volume sources, which this caller does
-/// not thread through yet; the name/path requireds and the uniqueness rules —
-/// the ones the decoder was answering for — are ported here.
+/// (`pkg/apis/core/validation/validation.go`): a block device names a
+/// `persistentVolumeClaim` or `ephemeral` volume, has a unique name and path,
+/// and neither is also used by a `volumeMount`.
 fn validate_volume_devices(
     devices: &[VolumeDevice],
-    volume_names: &HashSet<&str>,
+    volumes: &HashMap<&str, bool>,
+    mounts: &[VolumeMount],
     fld_path: &Path,
 ) -> ErrorList {
     let mut errs: ErrorList = Vec::new();
     let mut seen_names: HashSet<&str> = HashSet::new();
     let mut seen_paths: HashSet<&str> = HashSet::new();
+    // `GetVolumeMountMap` keys the mount paths by volume name.
+    let mounts: HashMap<&str, &str> = mounts
+        .iter()
+        .map(|m| (m.name.as_str(), m.mount_path.as_str()))
+        .collect();
 
     for (i, dev) in devices.iter().enumerate() {
         let idx = fld_path.index(i);
+        let (name, path) = (dev.name.as_str(), dev.device_path.as_str());
+        let name_path = idx.child("name");
+        let device_path = idx.child("devicePath");
+        let invalid_name = |detail: &str| Error::invalid(&name_path, name.to_string(), detail);
+        let invalid_path = |detail: &str| Error::invalid(&device_path, path.to_string(), detail);
 
-        if dev.name.is_empty() {
-            errs.push(Error::required(&idx.child("name"), ""));
-        } else if !seen_names.insert(dev.name.as_str()) {
-            errs.push(Error::invalid(
-                &idx.child("name"),
-                dev.name.clone(),
-                "must be unique",
-            ));
-        } else if !volume_names.contains(dev.name.as_str()) {
-            errs.push(Error::not_found(&idx.child("name"), dev.name.clone()));
+        if name.is_empty() {
+            errs.push(Error::required(&name_path, ""));
         }
-
-        if dev.device_path.is_empty() {
-            errs.push(Error::required(&idx.child("devicePath"), ""));
-        } else if !seen_paths.insert(dev.device_path.as_str()) {
-            errs.push(Error::invalid(
-                &idx.child("devicePath"),
-                dev.device_path.clone(),
-                "must be unique",
+        if seen_names.contains(name) {
+            errs.push(invalid_name("must be unique"));
+        }
+        match volumes.get(name) {
+            Some(false) => errs.push(invalid_name(
+                "can only use volume source type of PersistentVolumeClaim or Ephemeral for block mode",
+            )),
+            Some(true) => {}
+            None => errs.push(Error::not_found(&name_path, name.to_string())),
+        }
+        if path.is_empty() {
+            errs.push(Error::required(&device_path, ""));
+        }
+        if seen_paths.contains(path) {
+            errs.push(invalid_path("must be unique"));
+        }
+        if path.split('/').any(|seg| seg == "..") {
+            errs.push(invalid_path("can not contain backsteps ('..')"));
+        } else {
+            seen_paths.insert(path);
+        }
+        if mounts.contains_key(name) {
+            errs.push(invalid_name("must not already exist in volumeMounts"));
+        }
+        if mounts.values().any(|mount_path| *mount_path == path) {
+            errs.push(invalid_path(
+                "must not already exist as a path in volumeMounts",
             ));
-        } else if dev.device_path.split('/').any(|seg| seg == "..") {
-            errs.push(Error::invalid(
-                &idx.child("devicePath"),
-                dev.device_path.clone(),
-                "can not contain backsteps ('..')",
-            ));
+        }
+        if !name.is_empty() {
+            seen_names.insert(name);
         }
     }
     errs
@@ -2919,36 +2931,36 @@ pub fn validate_stop_signal(stop_signal: &str, os: Option<&PodOS>, fld_path: &Pa
 /// consistent with `readOnly`/`mountPropagation`.
 pub fn validate_volume_mounts(
     mounts: &[VolumeMount],
-    volume_names: &HashSet<&str>,
+    volumes: &HashMap<&str, bool>,
     container: &Container,
     fld_path: &Path,
 ) -> ErrorList {
     let mut errs: ErrorList = Vec::new();
     let mut mountpoints: HashSet<&str> = HashSet::new();
 
-    // volumeDevices name/path sets for the overlap check (upstream
-    // `mountNameAlreadyExists` / `mountPathAlreadyExists`).
-    let (device_names, device_paths): (HashSet<&str>, HashSet<&str>) = container
+    // `GetVolumeDeviceMap` keys the device paths by volume name.
+    let devices: HashMap<&str, &str> = container
         .volume_devices
         .as_deref()
-        .unwrap_or(&[])
+        .unwrap_or_default()
         .iter()
         .map(|d| (d.name.as_str(), d.device_path.as_str()))
-        .unzip();
+        .collect();
 
     for (i, mnt) in mounts.iter().enumerate() {
         let idx = fld_path.index(i);
 
         if mnt.name.is_empty() {
             errs.push(Error::required(&idx.child("name"), ""));
-        } else if !volume_names.contains(mnt.name.as_str()) {
+        }
+        if !volumes.contains_key(mnt.name.as_str()) {
             errs.push(Error::not_found(&idx.child("name"), mnt.name.clone()));
         }
 
         if mnt.mount_path.is_empty() {
             errs.push(Error::required(&idx.child("mountPath"), ""));
         }
-        if !mnt.mount_path.is_empty() && !mountpoints.insert(mnt.mount_path.as_str()) {
+        if !mountpoints.insert(mnt.mount_path.as_str()) {
             errs.push(Error::invalid(
                 &idx.child("mountPath"),
                 mnt.mount_path.clone(),
@@ -2957,14 +2969,14 @@ pub fn validate_volume_mounts(
         }
 
         // Overlap with volumeDevices.
-        if device_names.contains(mnt.name.as_str()) {
+        if devices.contains_key(mnt.name.as_str()) {
             errs.push(Error::invalid(
                 &idx.child("name"),
                 mnt.name.clone(),
                 "must not already exist in volumeDevices",
             ));
         }
-        if device_paths.contains(mnt.mount_path.as_str()) {
+        if devices.values().any(|path| *path == mnt.mount_path) {
             errs.push(Error::invalid(
                 &idx.child("mountPath"),
                 mnt.mount_path.clone(),
@@ -3094,10 +3106,13 @@ fn validate_file_key_ref_volumes(spec: &PodSpec, fld_path: &Path) -> ErrorList {
                 .child("valueFrom")
                 .child("fileKeyRef")
                 .child("volumeName");
+            // Every declared volume, the last of a duplicated name winning
+            // (`validateFileKeyRefVolumes` builds its own map).
             match spec
                 .volumes
                 .iter()
                 .flatten()
+                .rev()
                 .find(|v| v.name == fkr.volume_name)
             {
                 None => errs.push(Error::not_found(&path, fkr.volume_name.clone())),
@@ -3952,40 +3967,64 @@ fn validate_config_or_secret_key_selector(name: &str, key: &str, fld_path: &Path
     errs
 }
 
-/// Validates `spec.volumes[*]` — volume names must be unique DNS-1123 labels.
-///
-/// Mirrors upstream `validateVolumes`
-/// (`pkg/apis/core/validation/validation.go`, release-1.35).
 /// Port of upstream `ValidateVolumes`
-/// (`pkg/apis/core/validation/validation.go:453-495`): each volume's name is a
-/// required, unique DNS-1123 label, and its **source** is validated by
-/// [`validate_volume_source`].
+/// (`pkg/apis/core/validation/validation.go:452-495`): each volume's name is a
+/// required, unique DNS-1123 label, its **source** is validated by
+/// [`validate_volume_source`], and a `persistentVolumeClaim` may not name the
+/// PVC an `ephemeral` volume of the same pod creates.
 ///
-/// Upstream also rejects a `persistentVolumeClaim` that names a PVC an
-/// `ephemeral` volume in the same pod would create (`:487-492`). That check
-/// needs the pod's name, which this validator is not given — and upstream
-/// itself skips it in exactly that case ("Without it, this sanity check has to
-/// be skipped", `:459-461`), so skipping it here is the same behaviour, not a
-/// shortcut.
-fn validate_volumes(volumes: &[Volume], fld_path: &Path, opts: &PodValidationOptions) -> ErrorList {
+/// Returns the volumes that had no name or source error, keyed by name (the
+/// `map[string]core.VolumeSource` that `IsMatchedVolume` and `isMatchedDevice`
+/// read). The value tells whether the source can back a block device.
+fn validate_volumes<'a>(
+    volumes: &'a [Volume],
+    pod_meta: Option<&kubernetes_rs_types::types::ObjectMeta>,
+    fld_path: &Path,
+    opts: &PodValidationOptions,
+) -> (HashMap<&'a str, bool>, ErrorList) {
     let mut errs: ErrorList = Vec::new();
-    let mut seen: HashSet<&str> = HashSet::new();
+    // Both PVC name checks need the pod's name, and are skipped without it.
+    let pod_name = pod_meta.map(|m| m.name.as_str()).filter(|n| !n.is_empty());
+    let created_pvcs: HashSet<String> = pod_name
+        .map(|pod| {
+            volumes
+                .iter()
+                .filter(|v| v.ephemeral.is_some())
+                .map(|v| format!("{pod}-{}", v.name))
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut valid: HashMap<&str, bool> = HashMap::new();
     for (i, vol) in volumes.iter().enumerate() {
         let idx = fld_path.index(i);
         let vpath = idx.child("name");
-        errs.extend(validate_volume_source(vol, &idx, opts));
+        let mut el = validate_volume_source(vol, pod_name, &idx, opts);
         if vol.name.is_empty() {
-            errs.push(Error::required(&vpath, ""));
+            el.push(Error::required(&vpath, ""));
         } else {
             for msg in is_dns1123_label(&vol.name) {
-                errs.push(Error::invalid(&vpath, vol.name.clone(), msg));
+                el.push(Error::invalid(&vpath, vol.name.clone(), msg));
             }
-            if !seen.insert(vol.name.as_str()) {
-                errs.push(Error::duplicate(&vpath, vol.name.clone()));
+        }
+        if valid.contains_key(vol.name.as_str()) {
+            el.push(Error::duplicate(&vpath, vol.name.clone()));
+        }
+        if el.is_empty() {
+            let block = vol.persistent_volume_claim.is_some() || vol.ephemeral.is_some();
+            valid.insert(vol.name.as_str(), block);
+        }
+        errs.extend(el);
+        if let Some(pvc) = &vol.persistent_volume_claim {
+            if created_pvcs.contains(&pvc.claim_name) {
+                errs.push(Error::invalid(
+                    &idx.child("persistentVolumeClaim").child("claimName"),
+                    pvc.claim_name.clone(),
+                    "must not reference a PVC that gets created for an ephemeral volume",
+                ));
             }
         }
     }
-    errs
+    (valid, errs)
 }
 
 /// Upstream `supportedHostPathTypes`
@@ -4075,7 +4114,12 @@ fn validate_file_mode(mode: Option<i32>, fld_path: &Path) -> ErrorList {
 /// upstream's shape — a second type is `Forbidden` with "may not specify more
 /// than 1 volume type", and no type at all is `Required` with "must specify a
 /// volume type" (`:808-810`).
-fn validate_volume_source(vol: &Volume, fld_path: &Path, opts: &PodValidationOptions) -> ErrorList {
+fn validate_volume_source(
+    vol: &Volume,
+    pod_name: Option<&str>,
+    fld_path: &Path,
+    opts: &PodValidationOptions,
+) -> ErrorList {
     let mut errs: ErrorList = Vec::new();
     let mut num_volumes = 0usize;
 
@@ -4278,11 +4322,21 @@ fn validate_volume_source(vol: &Volume, fld_path: &Path, opts: &PodValidationOpt
         |v: &serde_json::Value, path: &Path| validate_scale_io_volume_source(v, path)
     );
     source!(vol.csi.as_ref(), "csi", validate_csi_volume_source);
-    source!(
-        vol.ephemeral.as_ref(),
-        "ephemeral",
-        validate_ephemeral_volume_source
-    );
+    source!(vol.ephemeral.as_ref(), "ephemeral", |src, path: &Path| {
+        let mut e = validate_ephemeral_volume_source(src, path);
+        // The PVC the volume creates must have a valid name (`validateVolumeSource`).
+        if let Some(pod) = pod_name.filter(|_| !vol.name.is_empty()) {
+            let pvc_name = format!("{pod}-{}", vol.name);
+            for msg in is_dns1123_subdomain(&pvc_name) {
+                e.push(Error::invalid(
+                    &path.child("name"),
+                    vol.name.clone(),
+                    format!("PVC name {pvc_name:?}: {msg}"),
+                ));
+            }
+        }
+        e
+    });
     source!(vol.image.as_ref(), "image", validate_image_volume_source);
 
     if num_volumes == 0 {

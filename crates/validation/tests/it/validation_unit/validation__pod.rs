@@ -683,7 +683,7 @@ mod tests {
 
     #[test]
     fn volume_mount_must_reference_declared_volume() {
-        let vols: HashSet<&str> = ["data"].into_iter().collect();
+        let vols: HashMap<&str, bool> = ["data"].into_iter().map(|n| (n, true)).collect();
         let mounts = mounts_from(serde_json::json!([
             {"name": "data", "mountPath": "/data"},
             {"name": "missing", "mountPath": "/other"}
@@ -700,7 +700,7 @@ mod tests {
 
     #[test]
     fn duplicate_mount_path_rejected() {
-        let vols: HashSet<&str> = ["a", "b"].into_iter().collect();
+        let vols: HashMap<&str, bool> = ["a", "b"].into_iter().map(|n| (n, true)).collect();
         let mounts = mounts_from(serde_json::json!([
             {"name": "a", "mountPath": "/x"},
             {"name": "b", "mountPath": "/x"}
@@ -720,7 +720,7 @@ mod tests {
 
     #[test]
     fn empty_name_and_mount_path_required() {
-        let vols: HashSet<&str> = HashSet::new();
+        let vols: HashMap<&str, bool> = HashMap::new();
         let mounts = mounts_from(serde_json::json!([{"name": "", "mountPath": ""}]));
         let errs = validate_volume_mounts(
             &mounts,
@@ -753,7 +753,7 @@ mod tests {
 
     #[test]
     fn subpath_and_subpathexpr_mutually_exclusive() {
-        let vols: HashSet<&str> = ["v"].into_iter().collect();
+        let vols: HashMap<&str, bool> = ["v"].into_iter().map(|n| (n, true)).collect();
         let mounts = mounts_from(serde_json::json!([
             {"name": "v", "mountPath": "/m", "subPath": "a", "subPathExpr": "$(POD_NAME)"}
         ]));
@@ -772,7 +772,7 @@ mod tests {
 
     #[test]
     fn bidirectional_propagation_requires_privileged() {
-        let vols: HashSet<&str> = ["v"].into_iter().collect();
+        let vols: HashMap<&str, bool> = ["v"].into_iter().map(|n| (n, true)).collect();
         let mounts = mounts_from(
             serde_json::json!([{"name": "v", "mountPath": "/m", "mountPropagation": "Bidirectional"}]),
         );
@@ -799,7 +799,7 @@ mod tests {
 
     #[test]
     fn unsupported_mount_propagation_rejected() {
-        let vols: HashSet<&str> = ["v"].into_iter().collect();
+        let vols: HashMap<&str, bool> = ["v"].into_iter().map(|n| (n, true)).collect();
         let mounts = mounts_from(
             serde_json::json!([{"name": "v", "mountPath": "/m", "mountPropagation": "Sideways"}]),
         );
@@ -817,7 +817,7 @@ mod tests {
 
     #[test]
     fn recursive_read_only_requires_read_only() {
-        let vols: HashSet<&str> = ["v"].into_iter().collect();
+        let vols: HashMap<&str, bool> = ["v"].into_iter().map(|n| (n, true)).collect();
         // Enabled without readOnly → forbidden.
         let mounts = mounts_from(
             serde_json::json!([{"name": "v", "mountPath": "/m", "recursiveReadOnly": "Enabled"}]),
@@ -845,7 +845,7 @@ mod tests {
 
     #[test]
     fn mount_overlapping_volume_device_rejected() {
-        let vols: HashSet<&str> = ["v"].into_iter().collect();
+        let vols: HashMap<&str, bool> = ["v"].into_iter().map(|n| (n, true)).collect();
         let c = container_from(serde_json::json!({
             "name": "c", "image": "busybox",
             "volumeDevices": [{"name": "v", "devicePath": "/dev/xvda"}]
@@ -1333,7 +1333,7 @@ mod tests {
     }
 
     fn cerrs(json: serde_json::Value) -> Vec<String> {
-        let vols: HashSet<&str> = HashSet::new();
+        let vols: HashMap<&str, bool> = HashMap::new();
         // Gate `PodLifecycleSleepActionAllowZero` is on by default; these tests
         // exercise the strict rule (sleep 0 rejected).
         let mut opts = test_opts();
@@ -1956,7 +1956,7 @@ mod tests {
 
     #[test]
     fn volume_devices_names_and_paths_are_unique() {
-        let vols: HashSet<&str> = ["v", "w"].into_iter().collect();
+        let vols: HashMap<&str, bool> = ["v", "w"].into_iter().map(|n| (n, true)).collect();
         let c = container_from(serde_json::json!({
             "name": "c", "image": "i",
             "volumeDevices": [
@@ -2024,7 +2024,7 @@ mod tests {
 
     #[test]
     fn resize_policy_must_be_not_required_when_the_pod_never_restarts() {
-        let vols: HashSet<&str> = HashSet::new();
+        let vols: HashMap<&str, bool> = HashMap::new();
         let c = container_from(serde_json::json!({
             "name": "c", "image": "i",
             "resizePolicy": [{"resourceName": "cpu", "restartPolicy": "RestartContainer"}]
@@ -2279,7 +2279,7 @@ mod tests {
         validate_container(
             &c,
             is_init,
-            &HashSet::new(),
+            &HashMap::new(),
             &std::collections::BTreeSet::new(),
             Some(30),
             None,
@@ -2489,5 +2489,135 @@ mod tests {
             false
         )
         .is_empty());
+    }
+}
+
+/// Upstream `ValidateVolumeDevices` cases (`validation_test.go`
+/// `TestAlphaValidateVolumeDevices` / `TestValidateVolumeDevices`).
+mod block_volume_devices {
+    use kubernetes_rs_common::resources::Pod;
+    use kubernetes_rs_validation::pod::validate_pod_create;
+    use serde_json::{json, Value};
+
+    fn errors(devices: Value, mounts: Value) -> Vec<String> {
+        let volumes = json!([
+            {"name": "claim", "persistentVolumeClaim": {"claimName": "c"}},
+            {"name": "scratch", "emptyDir": {}}
+        ]);
+        all_errors(volumes, devices, mounts)
+            .into_iter()
+            .filter(|e| e.contains("volumeDevices["))
+            .collect()
+    }
+
+    fn all_errors(volumes: Value, devices: Value, mounts: Value) -> Vec<String> {
+        let pod: Pod = serde_json::from_value(json!({
+            "apiVersion": "v1", "kind": "Pod",
+            "metadata": {"name": "p", "namespace": "d"},
+            "spec": {
+                "terminationGracePeriodSeconds": 30,
+                "volumes": volumes,
+                "containers": [{
+                    "name": "c", "image": "i", "imagePullPolicy": "Always",
+                    "terminationMessagePolicy": "File",
+                    "volumeDevices": devices, "volumeMounts": mounts
+                }]
+            }
+        }))
+        .unwrap();
+        validate_pod_create(&pod, false)
+            .iter()
+            .map(ToString::to_string)
+            .collect()
+    }
+
+    #[test]
+    fn block_mode_needs_a_claim_or_ephemeral_volume() {
+        assert!(errors(
+            json!([{"name": "claim", "devicePath": "/dev/a"}]),
+            json!([])
+        )
+        .is_empty());
+        assert_eq!(
+            errors(
+                json!([{"name": "scratch", "devicePath": "/dev/a"}]),
+                json!([])
+            ),
+            [
+                r#"spec.containers[0].volumeDevices[0].name: Invalid value: "scratch": can only use volume source type of PersistentVolumeClaim or Ephemeral for block mode"#
+            ]
+        );
+    }
+
+    #[test]
+    fn device_must_not_be_mounted_too() {
+        assert_eq!(
+            errors(
+                json!([{"name": "claim", "devicePath": "/data"}]),
+                json!([{"name": "claim", "mountPath": "/data"}])
+            ),
+            [
+                r#"spec.containers[0].volumeDevices[0].name: Invalid value: "claim": must not already exist in volumeMounts"#,
+                r#"spec.containers[0].volumeDevices[0].devicePath: Invalid value: "/data": must not already exist as a path in volumeMounts"#,
+            ]
+        );
+    }
+
+    /// `ValidateVolumes` keeps only the volumes without errors, so a mount or
+    /// device naming a rejected volume finds nothing.
+    #[test]
+    fn rejected_volumes_are_not_found() {
+        let volumes = json!([
+            {"name": "two", "persistentVolumeClaim": {"claimName": "c"}, "emptyDir": {}},
+            {"name": "Bad", "emptyDir": {}}
+        ]);
+        let errs = all_errors(
+            volumes,
+            json!([{"name": "two", "devicePath": "/dev/a"}]),
+            json!([{"name": "Bad", "mountPath": "/data"}]),
+        );
+        for want in [
+            r#"spec.containers[0].volumeDevices[0].name: Not found: "two""#,
+            r#"spec.containers[0].volumeMounts[0].name: Not found: "Bad""#,
+        ] {
+            assert!(errs.iter().any(|e| e == want), "{want}: {errs:?}");
+        }
+    }
+
+    /// The first declaration of a duplicated name stays the volume.
+    #[test]
+    fn duplicate_volume_does_not_replace_the_first() {
+        let volumes = json!([
+            {"name": "v", "emptyDir": {}},
+            {"name": "v", "persistentVolumeClaim": {"claimName": "c"}}
+        ]);
+        let errs = all_errors(
+            volumes,
+            json!([{"name": "v", "devicePath": "/dev/a"}]),
+            json!([]),
+        );
+        assert!(
+            errs.iter()
+                .any(|e| e.contains("volumeDevices[0].name: Invalid value")),
+            "{errs:?}"
+        );
+    }
+
+    #[test]
+    fn ephemeral_volume_pvc_names() {
+        let ephemeral = json!({"volumeClaimTemplate": {"spec": {
+            "accessModes": ["ReadWriteOnce"],
+            "resources": {"requests": {"storage": "1Gi"}}
+        }}});
+        let volumes = json!([
+            {"name": "e", "ephemeral": ephemeral},
+            {"name": "claim", "persistentVolumeClaim": {"claimName": "p-e"}}
+        ]);
+        let errs = all_errors(volumes, json!([]), json!([]));
+        assert!(
+            errs.iter().any(|e| e
+                == r#"spec.volumes[1].persistentVolumeClaim.claimName: Invalid value: "p-e": must not reference a PVC that gets created for an ephemeral volume"#),
+            "{errs:?}"
+        );
     }
 }

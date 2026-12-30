@@ -29,7 +29,6 @@ pub async fn ignoring_store_read_error<F: std::future::Future>(delete: F) -> F::
 }
 
 /// Whether the current delete runs under [`ignoring_store_read_error`].
-#[cfg(any(feature = "sqlite", feature = "redis"))]
 pub(crate) fn store_read_error_ignored() -> bool {
     IGNORE_STORE_READ_ERROR.try_with(|()| ()).is_ok()
 }

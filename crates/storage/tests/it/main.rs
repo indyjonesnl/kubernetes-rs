@@ -17,6 +17,7 @@ mod csidriver_handler_test;
 mod csinode_handler_test;
 mod csistoragecapacity_test;
 mod daemonset_handler_test;
+mod delete_unreadable_test;
 mod deployment_handler_test;
 mod endpoints_handler_test;
 mod endpointslice_handler_test;

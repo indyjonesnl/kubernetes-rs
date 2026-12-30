@@ -1392,11 +1392,27 @@ impl Storage for EtcdStorage {
             //        .Then(clientv3.OpDelete(key))
             //
             // A bare `DeleteRange` would remove a revision we never observed, and
-            // sits outside the RPC subset besides. Read the current revision, then
+            // sits outside the RPC subset besides. Read the current value, then
             // delete under a guard, retrying for as long as writers beat us to it
             // (`conditionalDelete`, etcd3/store.go; the request context bounds it).
+            // `getState` transforms and decodes the value first, so one nothing
+            // can read is never removed, unless the delete ignores store read
+            // errors (`DeleteOptions.IgnoreStoreReadError`).
             loop {
-                let expected = Self::read_mod_revision(&mut client, key).await?;
+                let resp = crate::latency::tracked(client.get(key, None))
+                    .await
+                    .map_err(|e| Error::Storage(format!("Failed to read resource: {}", e)))?;
+                let kv = resp
+                    .kvs()
+                    .first()
+                    .ok_or_else(|| Error::NotFound(key.to_string()))?;
+                let expected = kv.mod_revision();
+                if !crate::corrupt_obj::store_read_error_ignored() {
+                    let json =
+                        Self::decode_value(&self.transformers, &self.key_prefix, key, kv.value())?;
+                    serde_json::from_str::<serde::de::IgnoredAny>(&json)
+                        .map_err(Error::Serialization)?;
+                }
                 let txn = etcd_client::Txn::new()
                     .when(vec![Compare::mod_revision(key, CompareOp::Equal, expected)])
                     .and_then(vec![TxnOp::delete(key, None)])

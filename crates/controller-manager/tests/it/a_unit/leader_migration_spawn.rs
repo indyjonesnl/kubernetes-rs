@@ -132,6 +132,7 @@ fn spawn_lock_without_key(
 /// The migration lock is sought once the ServiceAccount token controller has
 /// started, not when it is built (`<-leaderMigrator.MigrationReady`).
 #[tokio::test]
+#[serial_test::parallel(attach_detach_gauges)]
 async fn migration_is_ready_once_the_token_controller_runs() {
     let (_, ready, handles) = spawn_lock(&[], &migrator(), FilterResult::ControllerNonMigrated);
     // Built, but the current-thread runtime has not run the task yet.
@@ -145,6 +146,7 @@ async fn migration_is_ready_once_the_token_controller_runs() {
 /// The token controller is not the ServiceAccounts controller: `--controllers`
 /// cannot turn it off (`requiresSpecialHandling`, controllermanager.go).
 #[tokio::test]
+#[serial_test::parallel(attach_detach_gauges)]
 async fn the_token_controller_is_built_whatever_controllers_says() {
     for flag in [
         "--controllers=*,-serviceaccount-controller",

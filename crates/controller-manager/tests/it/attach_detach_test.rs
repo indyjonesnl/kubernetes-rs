@@ -105,6 +105,7 @@ fn attachment_name_matches_upstream_get_attachment_name() {
 }
 
 #[tokio::test]
+#[serial_test::parallel(attach_detach_gauges)]
 async fn creates_va_for_scheduled_pod_with_csi_pvc() {
     let s = Arc::new(MemoryStorage::new());
     seed_node(&s, "node-1", None).await;
@@ -139,6 +140,7 @@ async fn creates_va_for_scheduled_pod_with_csi_pvc() {
 }
 
 #[tokio::test]
+#[serial_test::parallel(attach_detach_gauges)]
 async fn skips_driver_with_attach_required_false() {
     let s = Arc::new(MemoryStorage::new());
     seed_node(&s, "node-1", None).await;
@@ -166,6 +168,7 @@ async fn skips_driver_with_attach_required_false() {
 }
 
 #[tokio::test]
+#[serial_test::parallel(attach_detach_gauges)]
 async fn ignores_unscheduled_and_terminated_pods() {
     let s = Arc::new(MemoryStorage::new());
     seed_node(&s, "node-1", None).await;
@@ -192,6 +195,7 @@ async fn ignores_unscheduled_and_terminated_pods() {
 }
 
 #[tokio::test]
+#[serial_test::parallel(attach_detach_gauges)]
 async fn deletes_va_when_no_pod_needs_it() {
     let s = Arc::new(MemoryStorage::new());
     seed_node(&s, "node-1", None).await;
@@ -213,6 +217,7 @@ async fn deletes_va_when_no_pod_needs_it() {
 }
 
 #[tokio::test]
+#[serial_test::parallel(attach_detach_gauges)]
 async fn keeps_va_while_volume_is_in_use_by_node() {
     // reconciler.go: "Cannot detach volume because it is still mounted"
     // (attachedVolume.MountedByNode, fed by node.status.volumesInUse).
@@ -240,6 +245,7 @@ async fn keeps_va_while_volume_is_in_use_by_node() {
 }
 
 #[tokio::test]
+#[serial_test::parallel(attach_detach_gauges)]
 async fn rwo_volume_is_not_attached_to_a_second_node() {
     // reconciler.go attachDesiredVolumes: !IsMultiAttachAllowed and already
     // attached elsewhere -> reportMultiAttachError, no attach.
@@ -272,6 +278,7 @@ async fn rwo_volume_is_not_attached_to_a_second_node() {
 }
 
 #[tokio::test]
+#[serial_test::parallel(attach_detach_gauges)]
 async fn rwx_volume_attaches_to_every_node() {
     let s = Arc::new(MemoryStorage::new());
     seed_node(&s, "node-1", None).await;
@@ -331,6 +338,7 @@ async fn seed_pod_p(s: &MemoryStorage) {
 }
 
 #[tokio::test]
+#[serial_test::parallel(attach_detach_gauges)]
 async fn reports_attached_volume_on_node_status() {
     let s = Arc::new(MemoryStorage::new());
     seed_node(&s, "node-1", None).await;
@@ -348,6 +356,7 @@ async fn reports_attached_volume_on_node_status() {
 }
 
 #[tokio::test]
+#[serial_test::parallel(attach_detach_gauges)]
 async fn removes_volume_from_node_status_when_detached() {
     let s = Arc::new(MemoryStorage::new());
     seed_node(&s, "node-1", None).await;
@@ -362,6 +371,7 @@ async fn removes_volume_from_node_status_when_detached() {
 }
 
 #[tokio::test]
+#[serial_test::parallel(attach_detach_gauges)]
 async fn volume_still_mounted_stays_reported_attached() {
     let s = Arc::new(MemoryStorage::new());
     seed_node(&s, "node-1", None).await;
@@ -415,6 +425,7 @@ async fn attach_then_orphan(s: &Arc<MemoryStorage>, c: &AttachDetachController<M
 }
 
 #[tokio::test]
+#[serial_test::parallel(attach_detach_gauges)]
 async fn force_detaches_mounted_volume_on_unhealthy_node_after_timeout() {
     // Test_Run_OneVolumeDetachOnUnhealthyNode
     let s = Arc::new(MemoryStorage::new());
@@ -434,6 +445,7 @@ async fn force_detaches_mounted_volume_on_unhealthy_node_after_timeout() {
 }
 
 #[tokio::test]
+#[serial_test::parallel(attach_detach_gauges)]
 async fn does_not_force_detach_mounted_volume_on_healthy_node() {
     // "the volume will be detached even after the maxWaitForUnmountDuration
     // expires as volume is not unmounted and the node is healthy" (sic: kept)
@@ -448,6 +460,7 @@ async fn does_not_force_detach_mounted_volume_on_healthy_node() {
 }
 
 #[tokio::test]
+#[serial_test::parallel(attach_detach_gauges)]
 async fn re_desired_volume_resets_detach_request_time() {
     // attachDesiredVolumes: AttachStateAttached => ResetDetachRequestTime.
     let s = Arc::new(MemoryStorage::new());
@@ -464,6 +477,7 @@ async fn re_desired_volume_resets_detach_request_time() {
 }
 
 #[tokio::test]
+#[serial_test::parallel(attach_detach_gauges)]
 async fn force_detach_timeout_can_be_disabled() {
     // Test_Run_OneVolumeDetachOnUnhealthyNodeWithForceDetachOnUnmountDisabled
     let s = Arc::new(MemoryStorage::new());
@@ -479,6 +493,7 @@ async fn force_detach_timeout_can_be_disabled() {
 }
 
 #[tokio::test]
+#[serial_test::parallel(attach_detach_gauges)]
 async fn out_of_service_taint_detaches_mounted_volume_immediately() {
     // Test_Run_OneVolumeDetachOnOutOfServiceTaintedNode; the taint applies even
     // when the node is healthy and with force-detach disabled.
@@ -505,6 +520,7 @@ fn forced_detaches(reason: &str) -> u64 {
 }
 
 #[tokio::test]
+#[serial_test::parallel(attach_detach_gauges)]
 async fn forced_detach_after_timeout_is_counted() {
     let s = Arc::new(MemoryStorage::new());
     seed_mounted_node(&s, "False", false).await;
@@ -519,6 +535,7 @@ async fn forced_detach_after_timeout_is_counted() {
 }
 
 #[tokio::test]
+#[serial_test::parallel(attach_detach_gauges)]
 async fn forced_detach_of_out_of_service_node_is_counted() {
     let s = Arc::new(MemoryStorage::new());
     seed_mounted_node(&s, "True", true).await;
@@ -556,6 +573,7 @@ async fn p_setup() -> (Arc<MemoryStorage>, AttachDetachController<MemoryStorage>
 }
 
 #[tokio::test]
+#[serial_test::parallel(attach_detach_gauges)]
 async fn volume_is_reported_only_once_the_attacher_confirms() {
     let (s, c) = p_setup().await;
     for _ in 0..2 {
@@ -583,6 +601,7 @@ async fn volume_is_reported_only_once_the_attacher_confirms() {
 }
 
 #[tokio::test]
+#[serial_test::parallel(attach_detach_gauges)]
 async fn attach_error_is_recorded_on_the_pod() {
     let (s, c) = p_setup().await;
     c.reconcile_all().await.unwrap();
@@ -652,6 +671,7 @@ async fn blocked_setup(s: &Arc<MemoryStorage>, keep_a: bool) {
 }
 
 #[tokio::test]
+#[serial_test::parallel(attach_detach_gauges)]
 async fn multi_attach_event_names_the_pod_holding_the_volume() {
     let s = Arc::new(MemoryStorage::new());
     blocked_setup(&s, true).await;
@@ -666,6 +686,7 @@ async fn multi_attach_event_names_the_pod_holding_the_volume() {
 }
 
 #[tokio::test]
+#[serial_test::parallel(attach_detach_gauges)]
 async fn multi_attach_event_without_holder_pods_is_the_simple_message() {
     let s = Arc::new(MemoryStorage::new());
     blocked_setup(&s, false).await;
@@ -679,6 +700,7 @@ async fn multi_attach_event_without_holder_pods_is_the_simple_message() {
 }
 
 #[tokio::test]
+#[serial_test::parallel(attach_detach_gauges)]
 async fn multi_attach_error_is_reported_once_per_volume_and_node() {
     // `if !volumeToAttach.MultiAttachErrorReported` (reconciler.go:352).
     let s = Arc::new(MemoryStorage::new());
@@ -743,6 +765,7 @@ async fn seed_claim(s: &MemoryStorage, volume: &str) {
 }
 
 #[tokio::test]
+#[serial_test::parallel(attach_detach_gauges)]
 async fn migrated_in_tree_pv_gets_a_va_for_the_translated_csi_source() {
     let s = Arc::new(MemoryStorage::new());
     seed_node(&s, "node-1", None).await;
@@ -780,6 +803,7 @@ async fn migrated_in_tree_pv_gets_a_va_for_the_translated_csi_source() {
 }
 
 #[tokio::test]
+#[serial_test::parallel(attach_detach_gauges)]
 async fn migrated_in_tree_pv_va_is_detached_once_unused() {
     let s = Arc::new(MemoryStorage::new());
     seed_node(&s, "node-1", None).await;
@@ -805,6 +829,7 @@ async fn migrated_in_tree_pv_va_is_detached_once_unused() {
 }
 
 #[tokio::test]
+#[serial_test::parallel(attach_detach_gauges)]
 async fn migrated_inline_volume_gets_a_va_with_inline_volume_spec() {
     let s = Arc::new(MemoryStorage::new());
     seed_node(&s, "node-1", None).await;
@@ -857,6 +882,7 @@ async fn migrated_inline_volume_gets_a_va_with_inline_volume_spec() {
 }
 
 #[tokio::test]
+#[serial_test::parallel(attach_detach_gauges)]
 async fn inline_non_migratable_and_inline_csi_volumes_are_never_attached() {
     let s = Arc::new(MemoryStorage::new());
     seed_node(&s, "node-1", None).await;
@@ -887,6 +913,7 @@ async fn inline_non_migratable_and_inline_csi_volumes_are_never_attached() {
 // ---- verifyVolumeIsSafeToDetach (operation_generator.go:1489-1514) ----
 
 #[tokio::test]
+#[serial_test::parallel(attach_detach_gauges)]
 async fn verify_safe_to_detach_refuses_while_node_lists_volume_in_use() {
     let s = Arc::new(MemoryStorage::new());
     seed_node(&s, "node-1", Some(&unique())).await;
@@ -898,6 +925,7 @@ async fn verify_safe_to_detach_refuses_while_node_lists_volume_in_use() {
 }
 
 #[tokio::test]
+#[serial_test::parallel(attach_detach_gauges)]
 async fn verify_safe_to_detach_passes_when_not_in_use_or_node_missing() {
     let s = Arc::new(MemoryStorage::new());
     seed_node(&s, "node-1", Some("kubernetes.io/csi/other^x")).await;
@@ -954,6 +982,7 @@ async fn attached_setup() -> (Arc<MemoryStorage>, AttachDetachController<MemoryS
 }
 
 #[tokio::test]
+#[serial_test::parallel(attach_detach_gauges)]
 async fn sync_drops_unattached_volume_from_node_status_until_confirmed() {
     let (s, c) = attached_setup().await;
     assert_eq!(node_attached(&s, "node-1").await, vec![unique()]);
@@ -972,6 +1001,7 @@ async fn sync_drops_unattached_volume_from_node_status_until_confirmed() {
 }
 
 #[tokio::test]
+#[serial_test::parallel(attach_detach_gauges)]
 async fn sync_keeps_attached_volume_reported() {
     let (s, c) = attached_setup().await;
     set_va_attached(&s, true).await;
@@ -981,6 +1011,7 @@ async fn sync_keeps_attached_volume_reported() {
 }
 
 #[tokio::test]
+#[serial_test::parallel(attach_detach_gauges)]
 async fn sync_disabled_or_under_one_second_keeps_unattached_volume_reported() {
     for c in [
         |s: &Arc<MemoryStorage>| controller(s).with_disable_reconciliation_sync(true),
@@ -1003,6 +1034,7 @@ async fn sync_disabled_or_under_one_second_keeps_unattached_volume_reported() {
 }
 
 #[tokio::test]
+#[serial_test::parallel(attach_detach_gauges)]
 async fn sync_waits_for_the_period_between_probes() {
     let s = Arc::new(MemoryStorage::new());
     seed_node(&s, "node-1", None).await;
@@ -1033,6 +1065,7 @@ async fn sync_waits_for_the_period_between_probes() {
 }
 
 #[tokio::test]
+#[serial_test::parallel(attach_detach_gauges)]
 async fn marked_detached_volume_is_still_deleted_when_no_longer_desired() {
     let (s, c) = attached_setup().await;
     c.reconcile_all().await.unwrap();
@@ -1041,4 +1074,171 @@ async fn marked_detached_volume_is_still_deleted_when_no_longer_desired() {
     s.delete(&build_key("pods", Some("ns"), "p")).await.unwrap();
     c.reconcile_all().await.unwrap();
     assert!(vas(&s).await.is_empty());
+}
+
+// The attach/detach gauges are process globals which every reconcile pass
+// replaces: tests that read them are `serial(attach_detach_gauges)`, and every
+// test that runs the controller is `parallel(attach_detach_gauges)`.
+
+/// The value of the gauge `name` with exactly `labels`, as `/metrics` shows it.
+fn gauge(name: &str, labels: &[(&str, &str)]) -> Option<f64> {
+    prometheus::gather()
+        .iter()
+        .filter(|f| f.name() == name)
+        .flat_map(|f| f.get_metric())
+        .find(|m| {
+            m.get_label().len() == labels.len()
+                && labels.iter().all(|(k, v)| {
+                    m.get_label()
+                        .iter()
+                        .any(|l| l.name() == *k && l.value() == *v)
+                })
+        })
+        .map(|m| m.get_gauge().value())
+}
+
+const IN_USE: &str = "storage_count_attachable_volumes_in_use";
+const TOTAL: &str = "attachdetach_controller_total_volumes";
+
+fn total(state: &str) -> Option<f64> {
+    let plugin = format!("kubernetes.io/csi:{DRIVER}");
+    gauge(TOTAL, &[("plugin_name", &plugin), ("state", state)])
+}
+
+/// `TestVolumesInUseMetricCollection` (`attachdetach/metrics/metrics_test.go`):
+/// an in-tree PV is counted under the CSI driver it migrates to.
+#[tokio::test]
+#[serial_test::serial(attach_detach_gauges)]
+async fn volumes_in_use_metric_counts_a_migrated_pv() {
+    let s = Arc::new(MemoryStorage::new());
+    seed_node(&s, "metric-test-host", None).await;
+    seed_volume(&s, json!(["ReadWriteOnce"])).await;
+    let key = build_key("persistentvolumes", None, "pv1");
+    let mut pv: Value = s.get(&key).await.unwrap();
+    pv["spec"].as_object_mut().unwrap().remove("csi");
+    pv["spec"]["gcePersistentDisk"] = json!({"pdName": "disk"});
+    s.update(&key, &pv).await.unwrap();
+    let p = pod("p", "metric-test-host", "claim", "Running");
+    put(&s, "pods", Some("ns"), "p", p).await;
+
+    controller(&s).reconcile_all().await.unwrap();
+
+    let labels = [
+        ("node", "metric-test-host"),
+        ("volume_plugin", "kubernetes.io/csi:pd.csi.storage.gke.io"),
+    ];
+    assert_eq!(gauge(IN_USE, &labels), Some(1.0));
+}
+
+/// `getVolumeInUseCount` counts every volume of every scheduled pod a plugin
+/// supports: terminated pods and `attachRequired: false` drivers too, which
+/// the desired state of world leaves out.
+#[tokio::test]
+#[serial_test::serial(attach_detach_gauges)]
+async fn volumes_in_use_metric_is_not_the_desired_state() {
+    let s = Arc::new(MemoryStorage::new());
+    seed_node(&s, "node-1", None).await;
+    seed_volume(&s, json!(["ReadWriteOnce"])).await;
+    put(
+        &s,
+        "csidrivers",
+        None,
+        DRIVER,
+        json!({"apiVersion": "storage.k8s.io/v1", "kind": "CSIDriver",
+               "metadata": {"name": DRIVER}, "spec": {"attachRequired": false}}),
+    )
+    .await;
+    let p = pod("done", "node-1", "claim", "Succeeded");
+    put(&s, "pods", Some("ns"), "done", p).await;
+    let mut inline = pod("inline", "node-1", "claim", "Running");
+    inline["spec"]["volumes"] = json!([{"name": "v", "csi": {"driver": "inline.example.com"}}]);
+    put(&s, "pods", Some("ns"), "inline", inline).await;
+    let p = pod("unscheduled", "", "claim", "Pending");
+    put(&s, "pods", Some("ns"), "unscheduled", p).await;
+
+    controller(&s).reconcile_all().await.unwrap();
+
+    let in_use = |driver: &str| {
+        let plugin = format!("kubernetes.io/csi:{driver}");
+        gauge(IN_USE, &[("node", "node-1"), ("volume_plugin", &plugin)])
+    };
+    assert_eq!(in_use(DRIVER), Some(1.0));
+    assert_eq!(in_use("inline.example.com"), Some(1.0));
+    assert_eq!(total("desired_state_of_world"), None);
+}
+
+/// `getTotalVolumesCount`: the actual state of world holds a volume once it is
+/// attached (or uncertain), not while `Attach` is still running.
+#[tokio::test]
+#[serial_test::serial(attach_detach_gauges)]
+async fn total_volumes_metric_follows_both_states() {
+    let s = Arc::new(MemoryStorage::new());
+    seed_node(&s, "node-1", None).await;
+    seed_volume(&s, json!(["ReadWriteOnce"])).await;
+    let p = pod("p", "node-1", "claim", "Running");
+    put(&s, "pods", Some("ns"), "p", p).await;
+    let c = controller(&s);
+
+    c.reconcile_all().await.unwrap();
+    c.reconcile_all().await.unwrap();
+    assert_eq!(total("desired_state_of_world"), Some(1.0));
+    assert_eq!(total("actual_state_of_world"), None);
+
+    let name = attachment_name("vol-1", DRIVER, "node-1");
+    let key = build_key("volumeattachments", None, &name);
+    let mut va: Value = s.get(&key).await.unwrap();
+    va["status"] = json!({"attached": false, "attachError": {"message": "boom"}});
+    s.update(&key, &va).await.unwrap();
+    c.reconcile_all().await.unwrap();
+    assert_eq!(total("actual_state_of_world"), Some(1.0), "uncertain");
+
+    let mut va: Value = s.get(&key).await.unwrap();
+    va["status"] = json!({"attached": true});
+    s.update(&key, &va).await.unwrap();
+    c.reconcile_all().await.unwrap();
+    assert_eq!(total("actual_state_of_world"), Some(1.0), "attached");
+
+    s.delete(&build_key("pods", Some("ns"), "p")).await.unwrap();
+    c.reconcile_all().await.unwrap();
+    c.reconcile_all().await.unwrap();
+    assert_eq!(total("desired_state_of_world"), None);
+    assert_eq!(total("actual_state_of_world"), None);
+}
+
+/// `getTotalVolumesCount` reads `asw.GetAttachedVolumes()` at scrape time: a
+/// detached volume leaves the actual state at once
+/// (`MarkVolumeAsDetached`), not one pass later.
+#[tokio::test]
+#[serial_test::serial(attach_detach_gauges)]
+async fn total_volumes_metric_drops_a_volume_in_the_pass_that_detaches_it() {
+    let (s, c) = attached_setup().await;
+    set_va_attached(&s, true).await;
+    assert_eq!(total("actual_state_of_world"), Some(1.0));
+
+    s.delete(&build_key("pods", Some("ns"), "p")).await.unwrap();
+    c.reconcile_all().await.unwrap();
+
+    assert!(vas(&s).await.is_empty());
+    assert_eq!(total("actual_state_of_world"), None);
+}
+
+/// `Detach` waits until the VolumeAttachment is gone
+/// (`waitForVolumeDetachmentWithLister`), so a volume whose attachment a
+/// finalizer holds is still in the actual state of world.
+#[tokio::test]
+#[serial_test::serial(attach_detach_gauges)]
+async fn total_volumes_metric_keeps_a_volume_until_its_attachment_is_gone() {
+    let (s, c) = attached_setup().await;
+    set_va_attached(&s, true).await;
+    let name = attachment_name("vol-1", DRIVER, "node-1");
+    let key = build_key("volumeattachments", None, &name);
+    let mut va: Value = s.get(&key).await.unwrap();
+    va["metadata"]["finalizers"] = json!(["external-attacher/csi"]);
+    s.update(&key, &va).await.unwrap();
+
+    s.delete(&build_key("pods", Some("ns"), "p")).await.unwrap();
+    c.reconcile_all().await.unwrap();
+
+    assert!(vas(&s).await[0].metadata.deletion_timestamp.is_some());
+    assert_eq!(total("actual_state_of_world"), Some(1.0));
 }

@@ -607,6 +607,7 @@ mod sar_approval {
     /// SubjectAccessReview): the reviewer in `ControllerManagerConfig` reaches the
     /// spawned CSR controller, so a node CSR is reviewed instead of auto-approved.
     #[tokio::test]
+    #[serial_test::parallel(attach_detach_gauges)]
     async fn spawned_controller_uses_the_configured_sar_reviewer() {
         use kubernetes_rs_controller_manager::{controllers, spawn_controllers};
         use std::sync::atomic::{AtomicUsize, Ordering};
@@ -720,6 +721,7 @@ mod sar_approval {
     /// unreadable signer CA must fail `try_spawn_controllers` before a single
     /// controller is built or spawned.
     #[tokio::test]
+    #[serial_test::parallel(attach_detach_gauges)]
     async fn unreadable_signing_ca_aborts_before_any_controller_starts() {
         use kubernetes_rs_controller_manager::flags_csr_signing::CsrSigningConfig;
         let built = std::sync::Mutex::new(Vec::<&'static str>::new());
@@ -748,6 +750,7 @@ mod sar_approval {
     /// With a valid shared CA in the API-mode config, the spawned controller
     /// approves (SAR allowed) and signs the CSR.
     #[tokio::test]
+    #[serial_test::parallel(attach_detach_gauges)]
     async fn api_mode_config_signs_with_the_configured_ca() {
         use kubernetes_rs_controller_manager::flags_csr_signing::CsrSigningConfig;
         let dir = tempfile::tempdir().unwrap();

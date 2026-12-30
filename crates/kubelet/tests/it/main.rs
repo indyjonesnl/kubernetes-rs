@@ -103,6 +103,7 @@ mod sandbox_lookup_isolation;
 mod sandbox_observation;
 mod seccomp_default;
 mod server_extended_test;
+mod server_log_metrics;
 mod server_stats_volume_unit;
 mod server_volume_stats_metrics;
 mod sidecar_containers_test;

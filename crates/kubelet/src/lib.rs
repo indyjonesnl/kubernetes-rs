@@ -44,6 +44,7 @@ pub mod server;
 pub mod server_auth;
 pub mod server_cri_metrics;
 pub mod server_debug;
+pub mod server_log_metrics;
 pub mod server_logs;
 pub mod server_machine_metrics;
 pub mod server_resource_metrics;

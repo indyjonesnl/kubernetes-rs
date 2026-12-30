@@ -1206,6 +1206,17 @@ async fn handle_metrics(
             ),
             Err(e) => tracing::debug!("volume stats metrics: {e}"),
         }
+        match host_stats(kubelet) {
+            Ok(host) => body.push_str(
+                &crate::server_log_metrics::collect(&mut cri, stats_from_cri(), &host, &|uid| {
+                    analyzer
+                        .and_then(|a| a.get_pod_volume_stats(uid))
+                        .map_or_else(Vec::new, |v| v.ephemeral_volumes)
+                })
+                .await,
+            ),
+            Err(e) => tracing::debug!("log metrics: {e}"),
+        }
     }
     body
 }

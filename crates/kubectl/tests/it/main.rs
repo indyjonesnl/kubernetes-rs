@@ -76,6 +76,7 @@ mod create_generator_flags;
 mod create_job_from;
 mod create_namespace_enforcement;
 mod create_pdb;
+mod create_quota;
 mod create_role;
 mod create_rolebinding;
 mod create_server_errors;

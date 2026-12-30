@@ -19,6 +19,7 @@ use prometheus::core::{Collector, Desc};
 use prometheus::proto::{Gauge, LabelPair, Metric, MetricFamily, MetricType};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, RwLock};
+use std::time::Instant;
 use tracing::info;
 
 /// `v1.MirrorPodAnnotationKey`.
@@ -46,6 +47,9 @@ struct PodMaps {
     by_uid: HashMap<String, Arc<Pod>>,
     /// `podByFullName`, holding the UID: the pod last stored under a name.
     uid_by_full_name: HashMap<String, String>,
+    /// When a pod was added (`ConfigFirstSeenAnnotationKey`), until its first
+    /// sync takes it.
+    first_seen: HashMap<String, Instant>,
 }
 
 impl PodMaps {
@@ -59,6 +63,9 @@ impl PodMaps {
             ),
             uid.clone(),
         );
+        if !self.by_uid.contains_key(&uid) {
+            self.first_seen.insert(uid.clone(), Instant::now());
+        }
         let added = ephemeral_count(&pod);
         let old = self.by_uid.insert(uid, pod);
         update_metrics(old.as_deref().map_or(0, ephemeral_count), added);
@@ -73,6 +80,7 @@ impl PodMaps {
             return;
         };
         update_metrics(ephemeral_count(&pod), 0);
+        self.first_seen.remove(uid);
         let name = full_name(
             pod.metadata.namespace.as_deref().unwrap_or("default"),
             &pod.metadata.name,
@@ -139,6 +147,12 @@ impl PodCache {
                 (was_known, new)
             }
         }
+    }
+
+    /// When the pod was first seen, for its first sync alone
+    /// (`updateType == SyncPodCreate`, `kubelet.go:1975`).
+    pub fn take_first_seen(&self, uid: &str) -> Option<Instant> {
+        self.pods.write().unwrap().first_seen.remove(uid)
     }
 
     /// `basicManager.GetPodByName` (`pod_manager.go:254-264`), limited to

@@ -1,6 +1,7 @@
 use crate::commands::attach;
 use crate::commands::get::path_segment;
 use crate::commands::run_attach::{print_logs, wait_for_pod_until};
+use crate::resource_builder::split_resource_type_name;
 use anyhow::{Context, Result};
 use kubernetes_rs_client::http::ApiClient;
 use kubernetes_rs_common::patch::{apply_patch, PatchType};
@@ -371,6 +372,11 @@ pub async fn execute_with(
              recommended to explicitly specify a profile, for example \"--profile=general\"."
         );
     }
+    // The builder reports a malformed argument before it visits anything.
+    let tuples = targets
+        .iter()
+        .map(|target| parse_target(target))
+        .collect::<Result<Vec<_>>>()?;
     let mut session = Session {
         client,
         namespace: namespace.to_string(),
@@ -382,9 +388,11 @@ pub async fn execute_with(
     };
 
     if opts.filenames.is_empty() {
-        for target in targets {
-            // Parse target: could be "pod/name" or just "name" (a pod)
-            let (resource_type, name) = parse_target(target)?;
+        for (resource_type, name) in tuples {
+            // `rest.Request.Name`.
+            if name.is_empty() {
+                anyhow::bail!("resource name may not be empty");
+            }
             let debugged = match resource_type.as_str() {
                 "pod" | "pods" | "po" => {
                     let pod: Value = client
@@ -445,10 +453,12 @@ pub async fn execute_with(
 }
 
 pub fn parse_target(target: &str) -> Result<(String, &str)> {
+    // `ResourceNames("pods", ...)` (builder.go): `splitResourceTypeName` for
+    // `RESOURCE/NAME`, else the argument names a pod.
     if let Some((rtype, name)) = target.split_once('/') {
+        split_resource_type_name(target)?;
         Ok((rtype.to_lowercase(), name))
     } else {
-        // Default to pod
         Ok(("pod".to_string(), target))
     }
 }

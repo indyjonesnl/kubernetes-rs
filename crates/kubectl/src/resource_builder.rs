@@ -186,7 +186,7 @@ pub fn resource_requests(args: &[String]) -> Result<Vec<(String, Option<String>)
 }
 
 /// `splitResourceTypeName` (builder.go), for an argument with a slash.
-fn split_resource_type_name(arg: &str) -> Result<(String, Option<String>)> {
+pub(crate) fn split_resource_type_name(arg: &str) -> Result<(String, Option<String>)> {
     let mut segments = arg.split('/');
     let (resource, name) = (
         segments.next().unwrap_or_default(),

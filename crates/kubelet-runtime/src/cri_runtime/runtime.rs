@@ -299,6 +299,17 @@ fn boxed<F: std::future::Future>(future: impl FnOnce() -> F) -> std::pin::Pin<Bo
     Box::pin(future())
 }
 
+/// `PodIP` and `PodIPs` of a status whose IPs are `ips`, primary first
+/// (`convertStatusToAPIStatus`, kubelet_pods.go:2102-2108).
+fn set_pod_ips(st: &mut kubernetes_rs_common::resources::pod::PodStatus, ips: Vec<String>) {
+    st.pod_ip = ips.first().cloned();
+    st.pod_i_ps = (!ips.is_empty()).then(|| {
+        ips.into_iter()
+            .map(|ip| kubernetes_rs_common::resources::pod::PodIP { ip })
+            .collect()
+    });
+}
+
 /// The kill message of `computePodActions`
 /// (kuberuntime_manager.go:1299-1320) and, for sidecars,
 /// `computeInitContainerActions` (kuberuntime_container.go:1141,1184).
@@ -3085,48 +3096,44 @@ impl CriContainerRuntime {
             .map_err(|msg| anyhow::anyhow!("env for container {}: {msg}", container.name))?;
 
         // Downward-API `status.podIP`/`hostIP`(`s`) env is resolved at
-        // container-create time. Upstream resolves it from the pod status the
-        // kubelet already built off the sandbox; our sync loop only writes that
-        // status after containers start, so populate the IPs here (pod IP from
-        // the running sandbox, host IP = node InternalIP) on a local copy.
-        let mut eff_pod;
-        let pod = if pod
-            .status
-            .as_ref()
-            .map(|s| s.pod_ip.is_none() || s.host_ip.is_none())
-            .unwrap_or(true)
-        {
-            eff_pod = pod.clone();
-            let pod_ip = boxed(|| self.get_pod_ip(pod)).await.ok().flatten();
+        // container-create time, on a local copy of the pod: our sync loop only
+        // writes the status after the containers start.
+        let mut eff_pod = pod.clone();
+        let pod = {
+            // `podStatus.IPs` (kubelet.go:2001-2011) is rebuilt from the
+            // runtime, never from the API status: a pod with its own network
+            // has its sandbox's IPs (kuberuntime_manager.go:1620-1627), a host
+            // network pod has none from the runtime.
+            let host_network = pod.spec.as_ref().and_then(|s| s.host_network) == Some(true);
+            let node_ips: Vec<_> = self
+                .node_ips
+                .iter()
+                .filter_map(|ip| crate::node_ip::parse_ip_sloppy(ip))
+                .collect();
+            let runtime_ips = if host_network {
+                Vec::new()
+            } else {
+                let sandbox_ips = boxed(|| self.get_pod_ips(pod)).await?;
+                crate::node_ip::sort_pod_ips(&node_ips, &sandbox_ips)
+            };
             let st = eff_pod.status.get_or_insert_with(Default::default);
-            if st.pod_ip.is_none() {
-                if let Some(ip) = pod_ip {
-                    st.pod_i_ps = Some(vec![kubernetes_rs_common::resources::pod::PodIP {
-                        ip: ip.clone(),
-                    }]);
-                    st.pod_ip = Some(ip);
-                }
-            }
-            // podFieldSelectorRuntimeValue (kubelet_pods.go:1005-1019): the
-            // host IPs come from `getHostIPsAnyWay`; when unknown nothing is
-            // invented and the fieldRef stays unresolved.
-            if st.host_ip.is_none() {
-                let host_ips = self.host_ips.lock().unwrap().clone();
-                if let Some(first) = host_ips.first() {
-                    st.host_ip = Some(first.clone());
-                    st.host_i_ps = Some(
-                        host_ips
-                            .iter()
-                            .map(|ip| kubernetes_rs_common::resources::pod::HostIP {
-                                ip: ip.clone(),
-                            })
-                            .collect(),
-                    );
-                }
-            }
+            set_pod_ips(st, runtime_ips);
+            // The host block of `generateAPIPodStatus` (kubelet_pods.go:2018-2052):
+            // `getHostIPsAnyWay`'s IPs, which a host network pod also takes as
+            // its pod IPs. When they are unknown nothing is applied.
+            let host_ips: Vec<_> = self
+                .host_ips
+                .lock()
+                .unwrap()
+                .iter()
+                .filter_map(|ip| crate::node_ip::parse_ip_sloppy(ip))
+                .collect();
+            // The mismatch event is recorded by the status path.
+            let _ = crate::node_ip::apply_host_ips(host_network, st, &host_ips);
+            // `podFieldSelectorRuntimeValue` sorts them again (:1005-1006).
+            let pod_ips: Vec<String> = st.pod_i_ps.iter().flatten().map(|p| p.ip.clone()).collect();
+            set_pod_ips(st, crate::node_ip::sort_pod_ips(&node_ips, &pod_ips));
             &eff_pod
-        } else {
-            pod
         };
 
         let allocatable_snapshot = self

@@ -5457,6 +5457,72 @@ mod sync_pod_fake_cri_tests {
         });
     }
 
+    /// `computePodActions` (kuberuntime_manager.go): an app container in
+    /// unknown state may still be running, so it is killed before it is
+    /// restarted, whatever the restart policy; a failed kill starts nothing.
+    /// Only the newest instance counts (`FindContainerStatusByName`): an older
+    /// one still running changes nothing.
+    #[test]
+    #[serial_test::serial]
+    fn a_container_in_unknown_state_is_killed_before_its_restart() {
+        on_big_stack(|| async {
+            for (policy, fail_kill, older_running) in [
+                ("Always", false, false),
+                ("Never", false, false),
+                ("Always", true, false),
+                ("Always", false, true),
+            ] {
+                let t = new_test_kubelet().await;
+                t.fake.add_image("busybox:latest");
+                let p = restart_pod(
+                    serde_json::json!({
+                        "nodeName": "node-test",
+                        "restartPolicy": policy,
+                        "containers": [
+                            {"name": "app", "image": "busybox", "imagePullPolicy": "Never"}
+                        ]
+                    }),
+                    "Running",
+                );
+                store(&t, &p).await;
+                seed_running(&t, &p, &[]).await;
+                let instance = |id: &str, state: v1::ContainerState, attempt: u32| v1::Container {
+                    id: id.into(),
+                    pod_sandbox_id: t.fake.sandboxes()[0].0.clone(),
+                    state: state as i32,
+                    created_at: i64::from(attempt) + 1,
+                    metadata: Some(v1::ContainerMetadata {
+                        name: "app".into(),
+                        attempt,
+                    }),
+                    labels: [
+                        (labels::POD_UID.to_string(), "uid-r".to_string()),
+                        (labels::CONTAINER_NAME.to_string(), "app".to_string()),
+                    ]
+                    .into(),
+                    ..Default::default()
+                };
+                if older_running {
+                    let older = instance("o-1", v1::ContainerState::ContainerRunning, 0);
+                    t.fake.add_full_container(older);
+                }
+                let newest = instance("u-1", v1::ContainerState::ContainerUnknown, 1);
+                t.fake.add_full_container(newest);
+                if fail_kill {
+                    t.fake.fail_stop_container("cannot kill");
+                }
+
+                Box::pin(t.kubelet.sync_pod(&p)).await.unwrap();
+
+                let case =
+                    format!("{policy}, failed kill: {fail_kill}, older running: {older_running}");
+                assert_eq!(count(&t.fake, "StopContainer"), 1, "{case}");
+                let expected = if fail_kill { 1 } else { 2 } + usize::from(older_running);
+                assert_eq!(t.fake.containers().len(), expected, "{case}");
+            }
+        });
+    }
+
     /// The same for a failed init container: `computeInitContainerActions`
     /// starts it again without removing the failed one first.
     #[test]

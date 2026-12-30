@@ -1163,6 +1163,10 @@ pub fn sandbox_filter_by_namespaced_name(
     }
 }
 
+/// `computeInitContainerActions`' kill message (kuberuntime_container.go).
+const UNKNOWN_INIT_CONTAINER_MESSAGE: &str =
+    "Init container is in \"unknown\" state, try killing it before restart";
+
 /// Drives a CRI v1 runtime (containerd → crun) for the kubelet.
 #[derive(Clone)]
 pub struct CriContainerRuntime {
@@ -4041,9 +4045,16 @@ impl CriContainerRuntime {
                     InitStep::Wait(id) => id,
                     InitStep::Start { kill } => {
                         if let Some(id) = kill {
-                            boxed(|| self.kill_unknown_init_container(pod, container, id))
-                                .await
-                                .map_err(anyhow::Error::msg)?;
+                            boxed(|| {
+                                self.kill_unknown_container(
+                                    pod,
+                                    &container.name,
+                                    id,
+                                    UNKNOWN_INIT_CONTAINER_MESSAGE,
+                                )
+                            })
+                            .await
+                            .map_err(anyhow::Error::msg)?;
                         }
                         boxed(|| {
                             self.create_and_start_container(
@@ -4858,8 +4869,9 @@ impl CriContainerRuntime {
         Ok(self.get_pod_ips(pod).await?.into_iter().next())
     }
 
-    /// Whether any container named `container_name` is currently RUNNING. CRI
-    /// container names are per-pod, so this matches across all pods by label.
+    /// Whether the newest instance of container `container_name` of the pod
+    /// (`FindContainerStatusByName`) is CREATED or RUNNING. Older instances are
+    /// not looked at.
     pub async fn is_container_running(&self, pod_uid: &str, container_name: &str) -> Result<bool> {
         // "Alive" = CREATED or RUNNING. Counting CREATED (not just RUNNING) is
         // essential: during the create→running window a container is CREATED,
@@ -6268,12 +6280,14 @@ impl CriContainerRuntime {
         };
         let mut cri = self.cri.clone();
         let exited = v1::ContainerState::ContainerExited as i32;
+        // One in the unknown state is restarted too.
+        let unknown = v1::ContainerState::ContainerUnknown as i32;
         cri.list_containers(Some(filter))
             .await
             .map(|cs| {
                 containers_by_name(cs)
                     .values()
-                    .any(|instances| instances[0].state == exited)
+                    .any(|instances| [exited, unknown].contains(&instances[0].state))
             })
             .unwrap_or(false)
     }
@@ -6407,7 +6421,7 @@ impl CriContainerRuntime {
             for key in deleted {
                 if let Some(unit) = units.remove(&key) {
                     let n = unit.len();
-                    removed += Self::remove_oldest_n(cri, unit, n, logs_dir).await.1;
+                    removed += self.remove_oldest_n(cri, unit, n, logs_dir).await.1;
                     // Remove all.
                 }
             }
@@ -6415,13 +6429,14 @@ impl CriContainerRuntime {
 
         // Enforce max containers per evict unit (:247-249).
         if policy.max_per_pod_container >= 0 {
-            removed += Self::enforce_max_containers_per_evict_unit(
-                cri,
-                &mut units,
-                policy.max_per_pod_container as usize,
-                logs_dir,
-            )
-            .await;
+            removed += self
+                .enforce_max_containers_per_evict_unit(
+                    cri,
+                    &mut units,
+                    policy.max_per_pod_container as usize,
+                    logs_dir,
+                )
+                .await;
         }
 
         // Enforce max total number of containers (:252-275).
@@ -6432,15 +6447,16 @@ impl CriContainerRuntime {
             let max = policy.max_containers as usize;
             // Leave an equal number of containers per evict unit (min: 1).
             let per_unit = (max / units.len()).max(1);
-            removed +=
-                Self::enforce_max_containers_per_evict_unit(cri, &mut units, per_unit, logs_dir)
-                    .await;
+            removed += self
+                .enforce_max_containers_per_evict_unit(cri, &mut units, per_unit, logs_dir)
+                .await;
 
             // If we still need to evict, evict oldest first.
             let total = num_containers(&units);
             if total > max {
                 let flattened: Vec<ContainerGcInfo> = units.into_values().flatten().collect();
-                removed += Self::remove_oldest_n(cri, flattened, total - max, logs_dir)
+                removed += self
+                    .remove_oldest_n(cri, flattened, total - max, logs_dir)
                     .await
                     .1;
             }
@@ -6450,6 +6466,7 @@ impl CriContainerRuntime {
 
     /// `enforceMaxContainersPerEvictUnit` (kuberuntime_gc.go:136-145).
     async fn enforce_max_containers_per_evict_unit(
+        &self,
         cri: &mut CriClient,
         units: &mut std::collections::HashMap<(String, String), Vec<ContainerGcInfo>>,
         max_containers: usize,
@@ -6459,8 +6476,9 @@ impl CriContainerRuntime {
         for unit in units.values_mut() {
             if unit.len() > max_containers {
                 let to_remove = unit.len() - max_containers;
-                let (kept, n) =
-                    Self::remove_oldest_n(cri, std::mem::take(unit), to_remove, logs_dir).await;
+                let (kept, n) = self
+                    .remove_oldest_n(cri, std::mem::take(unit), to_remove, logs_dir)
+                    .await;
                 *unit = kept;
                 removed += n;
             }
@@ -6470,10 +6488,10 @@ impl CriContainerRuntime {
 
     /// `removeOldestN` (kuberuntime_gc.go:148-170): remove the oldest `to_remove`
     /// containers and return the rest (newest first) with the number removed.
-    /// A container in UNKNOWN state may still be running, so it is stopped
-    /// first (`killContainer`, the 2 s `minimumGracePeriodInSeconds`); one that
-    /// cannot be stopped is left in place.
+    /// A container in UNKNOWN state may still be running, so it is killed
+    /// first (`killContainer`); one that cannot be stopped is left in place.
     async fn remove_oldest_n(
+        &self,
         cri: &mut CriClient,
         mut containers: Vec<ContainerGcInfo>,
         to_remove: usize,
@@ -6487,10 +6505,7 @@ impl CriContainerRuntime {
         let mut removed = 0;
         for c in containers.iter().skip(num_to_keep).rev() {
             if c.unknown {
-                if let Err(e) = cri
-                    .stop_container(&c.id, MINIMUM_GRACE_PERIOD_SECONDS)
-                    .await
-                {
+                if let Err(e) = self.kill_container_for_gc(&c.id).await {
                     tracing::warn!(
                         container = %c.name,
                         id = %c.id,
@@ -6867,28 +6882,88 @@ impl CriContainerRuntime {
         Ok(())
     }
 
-    /// The kill of an init container in the unknown state, which may still be
-    /// running (`computeInitContainerActions`,
-    /// kuberuntime_container.go:1186-1240).
-    async fn kill_unknown_init_container(
+    /// The kill of a container in the unknown state, which may still be
+    /// running (`computePodActions`, `computeInitContainerActions`,
+    /// `removeOldestN`).
+    async fn kill_unknown_container(
         &self,
         pod: &Pod,
-        container: &Container,
+        name: &str,
         id: String,
+        message: &str,
     ) -> std::result::Result<(), String> {
         // Running, so that the preStop hook runs as in `killContainer`.
         let unknown = v1::Container {
             id,
             state: v1::ContainerState::ContainerRunning as i32,
             metadata: Some(v1::ContainerMetadata {
-                name: container.name.clone(),
+                name: name.to_string(),
                 ..Default::default()
             }),
             ..Default::default()
         };
-        let message = "Init container is in \"unknown\" state, try killing it before restart";
         let grace = set_termination_grace_period(pod, None);
         self.kill_container(pod, &unknown, message, grace, None)
+            .await
+    }
+
+    /// Kill the newest instance of app or sidecar container `name` when it is
+    /// in the unknown state, before it is restarted
+    /// (`computePodActions`, kuberuntime_manager.go).
+    pub async fn kill_container_in_unknown_state(
+        &self,
+        pod: &Pod,
+        name: &str,
+    ) -> std::result::Result<(), String> {
+        let newest = self
+            .newest_container(&self.pod_uid(pod), name)
+            .await
+            .map_err(|e| e.to_string())?;
+        match newest {
+            Some(c) if c.state == v1::ContainerState::ContainerUnknown as i32 => {
+                let message = "Container is in \"unknown\" state, try killing it before restart";
+                self.kill_unknown_container(pod, name, c.id, message).await
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Whether the newest instance of container `name` is in the unknown state.
+    pub async fn is_container_unknown(&self, pod_uid: &str, name: &str) -> Result<bool> {
+        Ok(self
+            .newest_container(pod_uid, name)
+            .await?
+            .is_some_and(|c| c.state == v1::ContainerState::ContainerUnknown as i32))
+    }
+
+    /// `killContainer` without a pod, as container GC calls it: the pod and
+    /// container are restored from the container's labels and annotations
+    /// (`restoreSpecsFromContainerLabels`, kuberuntime_container.go).
+    async fn kill_container_for_gc(&self, id: &str) -> std::result::Result<(), String> {
+        let filter = v1::ContainerFilter {
+            id: id.to_string(),
+            ..Default::default()
+        };
+        let found = self
+            .cri
+            .clone()
+            .list_containers(Some(filter))
+            .await
+            .map_err(|e| e.to_string())?;
+        let Some(container) = found.first() else {
+            return Ok(());
+        };
+        let label = |key: &str| container.labels.get(key).map_or("", String::as_str);
+        let pod = crate::labels::restore_pod_from_containers(
+            label(translate::labels::POD_NAMESPACE),
+            label(translate::labels::POD_NAME),
+            label(translate::labels::POD_UID),
+            std::slice::from_ref(container),
+        )
+        .map_err(|e| e.to_string())?;
+        let name = label(translate::labels::CONTAINER_NAME);
+        let message = "Container is in unknown state, try killing it before removal";
+        self.kill_unknown_container(&pod, name, id.to_string(), message)
             .await
     }
 

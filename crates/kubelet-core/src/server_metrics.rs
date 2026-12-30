@@ -111,6 +111,39 @@ pub static CGROUP_VERSION: LazyLock<prometheus::Gauge> = LazyLock::new(|| {
     .expect("valid cgroup version gauge definition")
 });
 
+/// `DesiredPodCount` (pkg/kubelet/metrics/metrics.go:646-655).
+pub static DESIRED_POD_COUNT: LazyLock<prometheus::IntGaugeVec> = LazyLock::new(|| {
+    prometheus::IntGaugeVec::new(
+        Opts::new(
+            format!("{KUBELET_SUBSYSTEM}_desired_pods"),
+            "[ALPHA] The number of pods the kubelet is being instructed to run. static is true if the pod is not from the apiserver.",
+        ),
+        &["static"],
+    )
+    .expect("valid desired pods gauge definition")
+});
+
+/// `ActivePodCount` (pkg/kubelet/metrics/metrics.go:656-665).
+pub static ACTIVE_POD_COUNT: LazyLock<prometheus::IntGaugeVec> = LazyLock::new(|| {
+    prometheus::IntGaugeVec::new(
+        Opts::new(
+            format!("{KUBELET_SUBSYSTEM}_active_pods"),
+            "[ALPHA] The number of pods the kubelet considers active and which are being considered when admitting new pods. static is true if the pod is not from the apiserver.",
+        ),
+        &["static"],
+    )
+    .expect("valid active pods gauge definition")
+});
+
+/// `MirrorPodCount` (pkg/kubelet/metrics/metrics.go:666-674).
+pub static MIRROR_POD_COUNT: LazyLock<prometheus::IntGauge> = LazyLock::new(|| {
+    prometheus::IntGauge::with_opts(Opts::new(
+        format!("{KUBELET_SUBSYSTEM}_mirror_pods"),
+        "[ALPHA] The number of mirror pods the kubelet will try to create (one per admitted static pod)",
+    ))
+    .expect("valid mirror pods gauge definition")
+});
+
 /// `LifecycleHandlerHTTPFallbacks` (pkg/kubelet/metrics/metrics.go:810-817).
 pub static LIFECYCLE_HANDLER_HTTP_FALLBACKS: LazyLock<prometheus::IntCounter> = LazyLock::new(
     || {
@@ -154,6 +187,13 @@ pub fn register() {
         .expect("lifecycle handler fallback counter registered once");
         r.register(Box::new(CGROUP_VERSION.clone()))
             .expect("cgroup version gauge registered once");
+        // metrics.go:1238-1240.
+        kubernetes_rs_common::observability::register_vec(r, &*DESIRED_POD_COUNT)
+            .expect("desired pods gauge registered once");
+        kubernetes_rs_common::observability::register_vec(r, &*ACTIVE_POD_COUNT)
+            .expect("active pods gauge registered once");
+        r.register(Box::new(MIRROR_POD_COUNT.clone()))
+            .expect("mirror pods gauge registered once");
         // metrics.go:1281-1285.
         if kubernetes_rs_common::feature_gates::enabled(
             kubernetes_rs_common::feature_gates::Feature::GracefulNodeShutdown,

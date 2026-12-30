@@ -234,9 +234,18 @@ pub async fn create_token_request(
 
     // `--service-account-max-token-expiration`: shorten a longer request to the
     // maximum (token.go:222-226), after validation.
+    let requested_seconds = expiration_seconds;
     let expiration_seconds = state
         .token_manager
-        .clamp_expiration_seconds(expiration_seconds);
+        .clamp_expiration_seconds(requested_seconds);
+    if expiration_seconds != requested_seconds {
+        kubernetes_rs_middleware::warning::add_warning_to_current_request(
+            "",
+            &format!(
+                "requested expiration of {requested_seconds} seconds shortened to {expiration_seconds} seconds"
+            ),
+        );
+    }
 
     let now = chrono::Utc::now();
     let expiration_timestamp = now
@@ -393,22 +402,20 @@ pub async fn create_token_request(
         &claims.aud,
     );
     // `token.Claims` (claims.go:125-127): warnafter = now + requested expiry.
-    let expiration_timestamp = if warn_after != 0 {
-        let ext = now
+    // Only the JWT `exp` is extended.
+    if warn_after != 0 {
+        claims.exp = now
             .checked_add_signed(chrono::Duration::seconds(exp_seconds))
             .ok_or_else(|| {
                 kubernetes_rs_common::Error::Internal(
                     "Failed to calculate expiration time".to_string(),
                 )
-            })?;
-        claims.exp = ext.timestamp();
+            })?
+            .timestamp();
         if let Some(k) = claims.kubernetes.as_mut() {
             k.warnafter = Some(now.timestamp() + warn_after);
         }
-        ext
-    } else {
-        expiration_timestamp
-    };
+    }
 
     // token.go:254-256: audit the identifier of the credential just issued.
     if !claims.jti.is_empty() {
@@ -423,7 +430,17 @@ pub async fn create_token_request(
     // Ensure apiVersion and kind are set
     token_request.api_version = "authentication.k8s.io/v1".to_string();
     token_request.kind = "TokenRequest".to_string();
-    token_request.metadata.ensure_creation_timestamp();
+    token_request.metadata.creation_timestamp = Some(now);
+
+    // The response is `req.DeepCopy()` (token.go): the spec with its audiences
+    // defaulted to the API server's and its expiration shortened to the
+    // maximum. `status.expirationTimestamp` is `nowTime` plus that
+    // expiration, not the extended one: the kubelet schedules rotation from it
+    // (`pkg/kubelet/token/token_manager.go` `requiresRefresh`).
+    if token_request.spec.audiences.is_empty() {
+        token_request.spec.audiences = state.token_manager.api_audiences().to_vec();
+    }
+    token_request.spec.expiration_seconds = Some(expiration_seconds);
 
     token_request.status = Some(TokenRequestStatus {
         token,

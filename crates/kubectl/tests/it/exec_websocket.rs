@@ -51,6 +51,8 @@ enum Script {
     /// Websocket port-forward of port 80: the port on both channels, then echo
     /// the data channel; `Some` sends that text on the error channel instead.
     PortForward(Option<&'static str>),
+    /// Send an empty tar archive on stdout, then success.
+    EmptyArchive,
 }
 
 const SUCCESS: &str = r#"{"metadata":{},"status":"Success"}"#;
@@ -131,6 +133,14 @@ where
             ws.close(None).await.ok();
             while ws.next().await.is_some() {}
         }
+        Script::EmptyArchive => {
+            let mut f = vec![0; 1025];
+            f[0] = 1;
+            ws.send(Message::Binary(f)).await.unwrap();
+            ws.send(frame(3, SUCCESS)).await.unwrap();
+            ws.close(None).await.ok();
+            while ws.next().await.is_some() {}
+        }
         Script::Stalled => tokio::time::sleep(std::time::Duration::from_secs(10)).await,
         Script::NeverPongs => {
             for _ in 0..40 {
@@ -186,6 +196,147 @@ async fn serve_plain(script: Script) -> (String, Arc<Mutex<Seen>>) {
         }
     });
     (url, seen)
+}
+
+const ONE_CONTAINER: &str = r#"{"apiVersion":"v1","kind":"Pod","metadata":{"name":"p","namespace":"ns"},"spec":{"containers":[{"name":"c1"}]},"status":{"phase":"Running"}}"#;
+const TWO_CONTAINERS: &str = r#"{"apiVersion":"v1","kind":"Pod","metadata":{"name":"p","namespace":"ns"},"spec":{"containers":[{"name":"c1"},{"name":"c2"}]},"status":{"phase":"Running"}}"#;
+const COMPLETED: &str = r#"{"apiVersion":"v1","kind":"Pod","metadata":{"name":"p","namespace":"ns"},"spec":{"containers":[{"name":"c1"}]},"status":{"phase":"Succeeded"}}"#;
+
+/// [`serve_plain`] that also answers the pod GET with `pod`, and records the
+/// URI of every exec.
+async fn serve_pod(script: Script, pod: &'static str) -> (String, Arc<Mutex<Vec<String>>>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let execs = Arc::new(Mutex::new(Vec::new()));
+    let recorded = execs.clone();
+    tokio::spawn(async move {
+        while let Ok((mut tcp, _)) = listener.accept().await {
+            let (script, execs) = (script.clone(), recorded.clone());
+            tokio::spawn(async move {
+                let mut buf = [0; 4096];
+                let head = loop {
+                    let n = tcp.peek(&mut buf).await.unwrap();
+                    let head = String::from_utf8_lossy(&buf[..n]).into_owned();
+                    if head.contains("\r\n\r\n") || n == 0 {
+                        break head;
+                    }
+                    tokio::task::yield_now().await;
+                };
+                if head.to_lowercase().contains("upgrade: websocket") {
+                    let seen = Arc::new(Mutex::new(Seen::default()));
+                    execs
+                        .lock()
+                        .unwrap()
+                        .push(head.lines().next().unwrap_or("").to_string());
+                    handshake(tcp, script, seen).await;
+                } else if head.starts_with("GET /api/v1/namespaces/ns/pods/p ") {
+                    let _ = tcp.read(&mut buf).await;
+                    let response = format!(
+                        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{pod}",
+                        pod.len()
+                    );
+                    let _ = tcp.write_all(response.as_bytes()).await;
+                }
+            });
+        }
+    });
+    (url, execs)
+}
+
+/// `kubectl -n ns cp` against `url`.
+fn cp(url: &str, args: &[&str]) -> std::process::Output {
+    crate::kubectl()
+        .args(["--server", url, "-n", "ns", "cp"])
+        .args(args)
+        .env("KUBECONFIG", "/nonexistent")
+        .output()
+        .unwrap()
+}
+
+/// A runtime, a fake server and a local file to upload.
+fn cp_fixture(
+    script: Script,
+    pod: &'static str,
+) -> (
+    tokio::runtime::Runtime,
+    String,
+    Arc<Mutex<Vec<String>>>,
+    tempfile::TempDir,
+    String,
+) {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (url, execs) = rt.block_on(serve_pod(script, pod));
+    let dir = tempfile::tempdir().unwrap();
+    let local = dir.path().join("f.txt");
+    std::fs::write(&local, "data").unwrap();
+    let local = local.to_str().unwrap().to_string();
+    (rt, url, execs, dir, local)
+}
+
+/// cp.go `execute` -> exec.go `Run`: every exec names the default container.
+/// The probe's stderr is discarded, so only the extraction warns, and success
+/// prints nothing of its own.
+#[test]
+fn cp_upload_defaults_the_container_and_is_silent() {
+    let (_rt, url, execs, _dir, local) =
+        cp_fixture(Script::AfterStdinClose(SUCCESS), TWO_CONTAINERS);
+    let out = cp(&url, &[&local, "p:/dest"]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    assert_eq!(stderr, "Defaulted container \"c1\" out of: c1, c2\n");
+    // The remote `tar`'s own stdout is passed through.
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "after\n");
+    let execs = execs.lock().unwrap();
+    assert_eq!(execs.len(), 2, "{execs:?}");
+    assert!(
+        execs.iter().all(|u| u.contains("container=c1&")),
+        "{execs:?}"
+    );
+}
+
+/// `TarPipe` runs with `ErrOut: o.Out`, so a download warns on stdout.
+#[test]
+fn cp_download_warns_on_stdout_and_is_silent() {
+    let (_rt, url, execs, dir, _) = cp_fixture(Script::EmptyArchive, TWO_CONTAINERS);
+    let out = cp(&url, &["p:/src", dir.path().join("out").to_str().unwrap()]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    assert_eq!(stderr, "");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "Defaulted container \"c1\" out of: c1, c2\n"
+    );
+    assert!(execs.lock().unwrap()[0].contains("container=c1&"));
+}
+
+/// `-c` is passed on as given, without a notice.
+#[test]
+fn cp_keeps_the_named_container() {
+    let (_rt, url, execs, dir, _) = cp_fixture(Script::EmptyArchive, TWO_CONTAINERS);
+    let dest = dir.path().join("out");
+    let out = cp(&url, &["-c", "c2", "p:/src", dest.to_str().unwrap()]);
+    assert!(out.status.success());
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "");
+    assert!(execs.lock().unwrap()[0].contains("container=c2&"));
+}
+
+#[test]
+fn cp_refuses_a_completed_pod() {
+    let (_rt, url, execs, dir, local) = cp_fixture(Script::EmptyArchive, COMPLETED);
+    let dest = dir.path().join("out");
+    for args in [
+        [local.as_str(), "p:/dest"],
+        ["p:/src", dest.to_str().unwrap()],
+    ] {
+        let out = cp(&url, &args);
+        assert_eq!(out.status.code(), Some(1));
+        assert_eq!(
+            String::from_utf8_lossy(&out.stderr),
+            "error: cannot exec into a container in a completed pod; current phase is Succeeded\n"
+        );
+    }
+    assert!(execs.lock().unwrap().is_empty());
 }
 
 /// TLS server with a leaf signed by a fresh CA that offers h2 and http/1.1.
@@ -473,7 +624,7 @@ async fn pongs_keep_a_quiet_connection_alive() {
 #[test]
 fn cp_exits_with_the_remote_status() {
     let rt = tokio::runtime::Runtime::new().unwrap();
-    let (url, _) = rt.block_on(serve_plain(Script::AfterStdinClose(EXIT_3)));
+    let (url, _) = rt.block_on(serve_pod(Script::AfterStdinClose(EXIT_3), ONE_CONTAINER));
     let dir = std::env::temp_dir().join(format!("cp-exit-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let local = dir.join("f.txt");

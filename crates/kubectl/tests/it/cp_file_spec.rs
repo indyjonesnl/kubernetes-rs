@@ -46,8 +46,9 @@ fn cp(source: &str, dest: &str) -> (Vec<String>, String) {
 #[test]
 fn namespace_is_taken_from_the_file_spec() {
     let (seen, stderr) = cp("ns1/web:/etc/hosts", "/tmp/kubectl-cp-unused");
+    // `ExecOptions.Run` reads the pod first.
     assert!(
-        seen[0].contains("/api/v1/namespaces/ns1/pods/web/exec?"),
+        seen[0].starts_with("GET /api/v1/namespaces/ns1/pods/web "),
         "{seen:?} {stderr}"
     );
 }

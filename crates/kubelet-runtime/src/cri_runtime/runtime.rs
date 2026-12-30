@@ -90,14 +90,18 @@ struct TerminationOrdering {
 }
 
 /// `PodSandboxChanged` (pkg/kubelet/kuberuntime/util/util.go:30-69): whether a
-/// new sandbox must be created. `statuses` is ordered newest first.
-pub fn pod_sandbox_changed(pod: &Pod, statuses: &[v1::PodSandboxStatus]) -> bool {
+/// new sandbox must be created, the attempt of the sandbox to use, and the id
+/// of the latest sandbox, which is empty when there is none or its network
+/// namespace is the wrong one. `statuses` is ordered newest first.
+pub fn pod_sandbox_changed(pod: &Pod, statuses: &[v1::PodSandboxStatus]) -> (bool, u32, String) {
     let Some(latest) = statuses.first() else {
-        return true;
+        return (true, 0, String::new());
     };
+    let attempt = latest.metadata.as_ref().map_or(0, |m| m.attempt);
+    let recreate = (true, attempt + 1, latest.id.clone());
     let ready = v1::PodSandboxState::SandboxReady as i32;
     if statuses.iter().filter(|s| s.state == ready).count() > 1 || latest.state != ready {
-        return true;
+        return recreate;
     }
     let host_network = pod
         .spec
@@ -115,9 +119,12 @@ pub fn pod_sandbox_changed(pod: &Pod, statuses: &[v1::PodSandboxStatus]) -> bool
         .and_then(|n| n.options.as_ref())
         .map_or(v1::NamespaceMode::Pod as i32, |o| o.network);
     if network != wanted as i32 {
-        return true;
+        return (true, attempt + 1, String::new());
     }
-    !host_network && latest.network.as_ref().is_some_and(|n| n.ip.is_empty())
+    if !host_network && latest.network.as_ref().is_some_and(|n| n.ip.is_empty()) {
+        return recreate;
+    }
+    (false, attempt, latest.id.clone())
 }
 
 impl TerminationOrdering {
@@ -719,6 +726,9 @@ pub enum CriRuntimeError {
     /// A prober error that is not a runtime call's (`runProbe`, prober.go).
     #[error("probe: {0}")]
     Probe(String),
+
+    #[error("pod sandbox status is nil")]
+    NilSandboxStatus,
 }
 
 type Result<T> = std::result::Result<T, CriRuntimeError>;
@@ -1103,10 +1113,21 @@ pub fn sandbox_filter_by_uid(pod_uid: &str, state: Option<i32>) -> v1::PodSandbo
 }
 
 /// `podSandboxByCreated` (pkg/kubelet/kuberuntime/helpers.go:52-61), as
+fn id_and_attempt(sandbox: v1::PodSandbox) -> (String, u32) {
+    let attempt = sandbox.metadata.map_or(0, |m| m.attempt);
+    (sandbox.id, attempt)
+}
+
+/// `generatePodSandboxConfig(pod, attempt)` (`kuberuntime_sandbox.go:89`).
+fn set_sandbox_attempt(config: &mut v1::PodSandboxConfig, attempt: u32) {
+    if let Some(metadata) = config.metadata.as_mut() {
+        metadata.attempt = attempt;
+    }
+}
+
 /// `getSandboxIDByPodUID` sorts a pod's sandboxes: the highest attempt first,
 /// or the latest creation time when either has no metadata. Equal attempts,
-/// which upstream leaves unordered, go by creation time: this port creates
-/// every sandbox with attempt 0.
+/// which upstream leaves unordered, go by creation time.
 fn sort_sandboxes_newest_first(sandboxes: &mut [v1::PodSandbox]) {
     sandboxes.sort_by(|a, b| {
         let by_attempt = match (&a.metadata, &b.metadata) {
@@ -2716,7 +2737,7 @@ impl CriContainerRuntime {
         _hosts_file_path: Option<&str>,
         _pod_ip: Option<&str>,
     ) -> anyhow::Result<()> {
-        let sandbox_id = boxed(|| self.sandbox_id_for_pod(pod))
+        let (sandbox_id, attempt) = boxed(|| self.latest_sandbox(pod))
             .await?
             .ok_or_else(|| anyhow::anyhow!("no sandbox for pod {}", pod.metadata.name))?;
         let log_dir = self.log_dir_for(pod);
@@ -2726,6 +2747,7 @@ impl CriContainerRuntime {
             self.pod_cgroup_parent.as_ref(),
         )
         .map_err(|e| anyhow::anyhow!("sandbox cgroup parent for pod {}: {e}", pod.metadata.name))?;
+        set_sandbox_attempt(&mut sandbox_cfg, attempt);
         sandbox_cfg.dns_config = Some(boxed(|| self.pod_dns(pod)).await?);
         self.configure_sandbox_hostname(pod, &mut sandbox_cfg)?;
         self.configure_sandbox_resources(pod, &mut sandbox_cfg);
@@ -3766,11 +3788,12 @@ impl CriContainerRuntime {
     /// `createPodSandbox` (kuberuntime_sandbox.go:39-87): the sandbox config,
     /// the pod log directory, the runtime handler and `RunPodSandbox`. `ready`
     /// is a sandbox to keep instead of running one; its config is still needed
-    /// to create containers in it.
+    /// to create containers in it. `attempt` numbers the sandbox.
     async fn create_pod_sandbox(
         &self,
         pod: &Pod,
         ready: Option<String>,
+        attempt: u32,
     ) -> anyhow::Result<(v1::PodSandboxConfig, String)> {
         let log_dir = self.log_dir_for(pod);
         std::fs::create_dir_all(&log_dir)?;
@@ -3781,6 +3804,7 @@ impl CriContainerRuntime {
             self.pod_cgroup_parent.as_ref(),
         )
         .map_err(|e| anyhow::anyhow!("sandbox cgroup parent for pod {}: {e}", pod.metadata.name))?;
+        set_sandbox_attempt(&mut sandbox_cfg, attempt);
         sandbox_cfg.dns_config = Some(self.pod_dns(pod).await?);
         self.configure_sandbox_hostname(pod, &mut sandbox_cfg)?;
         self.configure_sandbox_resources(pod, &mut sandbox_cfg);
@@ -3868,16 +3892,26 @@ impl CriContainerRuntime {
             }
         };
 
-        // Idempotent: reuse a ready sandbox if one already exists for this pod
-        // (start_pod is retried by the reconcile loop, and the runtime reserves
-        // the sandbox name, so re-running RunPodSandbox would fail with "name
-        // reserved"). A non-ready leftover sandbox is removed and recreated.
-        let ready = boxed(|| self.ready_sandbox_for_pod(pod)).await;
-        let creating = ready.is_none();
-        if creating {
+        // `computePodActions` (kuberuntime_manager.go): `PodSandboxChanged`
+        // over every sandbox of the pod decides whether the latest is kept
+        // (start_pod is retried by the reconcile loop) and numbers a new one.
+        let statuses = boxed(|| self.sandbox_statuses(pod)).await?;
+        let (creating, attempt, latest_id) = pod_sandbox_changed(pod, &statuses);
+        let ready = (!creating).then(|| latest_id.clone());
+        // App containers this sync leaves alone: under `OnFailure` the ones
+        // that succeeded in the sandbox being replaced.
+        let mut succeeded = std::collections::HashSet::new();
+        if creating && !statuses.is_empty() {
+            succeeded = boxed(|| self.succeeded_run_once_containers(pod)).await?;
+            // A `Never` pod with containers, or an initialized one with
+            // nothing left to start, is killed and gets no new sandbox.
+            let never = spec.restart_policy.as_deref() == Some("Never");
+            let finished = (never && boxed(|| self.has_any_container(pod)).await?)
+                || (!succeeded.is_empty()
+                    && spec.containers.iter().all(|c| succeeded.contains(&c.name)));
             // `podContainerChanges.SandboxID != ""`
-            // (kuberuntime_manager.go:1440-1441).
-            if boxed(|| self.has_sandbox(pod)).await {
+            // (kuberuntime_manager.go).
+            if !finished && !latest_id.is_empty() {
                 boxed(|| {
                     self.emit_event(
                         pod,
@@ -3889,33 +3923,43 @@ impl CriContainerRuntime {
                 })
                 .await;
             }
-            // Drop any stale (not-ready) sandbox for THIS pod first.
+            // `killPodWithSyncResult`, with the pod's grace period; a failed
+            // kill ends the sync.
+            let grace = self.grace_periods.effective(pod, None);
+            let filter = sandbox_filter_by_uid(&self.pod_uid(pod), None);
+            let sandboxes = self.cri.clone().list_pod_sandbox(Some(filter)).await?;
+            boxed(|| self.kill_containers_and_sandboxes(pod, &sandboxes, grace)).await?;
+            if finished {
+                return Ok(());
+            }
+            // The replaced sandboxes are removed here rather than by GC.
             let _ = boxed(|| self.stop_and_remove_pod_for(pod)).await;
         }
         // `metrics.StartedPodsTotal` (`kuberuntime_manager.go:1532`).
         if creating {
             crate::started_metrics::STARTED_PODS_TOTAL.inc();
         }
-        let (sandbox_cfg, sandbox_id) = match boxed(|| self.create_pod_sandbox(pod, ready)).await {
-            Ok(created) => created,
-            Err(e) => {
-                // Any failure of `createPodSandbox`, from the sandbox config to
-                // the RPC (kuberuntime_manager.go:1578-1600).
-                // The pod may have been deleted while its sandbox was being
-                // created, which is not an error: no count and no event
-                // (`podStateProvider.IsPodTerminationRequested`, `:1585-1590`).
-                if creating
-                    && !self
-                        .grace_periods
-                        .is_termination_requested(&pod.metadata.uid)
-                {
-                    crate::started_metrics::STARTED_PODS_ERRORS_TOTAL.inc();
-                    let message = format!("Failed to create pod sandbox: {e}");
-                    boxed(|| self.emit_warning(pod, "FailedCreatePodSandBox", &message)).await;
+        let (sandbox_cfg, sandbox_id) =
+            match boxed(|| self.create_pod_sandbox(pod, ready, attempt)).await {
+                Ok(created) => created,
+                Err(e) => {
+                    // Any failure of `createPodSandbox`, from the sandbox config to
+                    // the RPC (kuberuntime_manager.go:1578-1600).
+                    // The pod may have been deleted while its sandbox was being
+                    // created, which is not an error: no count and no event
+                    // (`podStateProvider.IsPodTerminationRequested`, `:1585-1590`).
+                    if creating
+                        && !self
+                            .grace_periods
+                            .is_termination_requested(&pod.metadata.uid)
+                    {
+                        crate::started_metrics::STARTED_PODS_ERRORS_TOTAL.inc();
+                        let message = format!("Failed to create pod sandbox: {e}");
+                        boxed(|| self.emit_warning(pod, "FailedCreatePodSandBox", &message)).await;
+                    }
+                    return Err(e);
                 }
-                return Err(e);
-            }
-        };
+            };
         if creating {
             boxed(|| self.check_new_sandbox_status(pod, &sandbox_id)).await?;
         }
@@ -3990,6 +4034,9 @@ impl CriContainerRuntime {
         }
 
         for container in &spec.containers {
+            if succeeded.contains(&container.name) {
+                continue;
+            }
             // Idempotent: start_pod is retried by the reconcile loop. Skip a
             // container the runtime already has (any state) — re-creating it
             // would race a duplicate CreateContainer for the same name and, for
@@ -4144,11 +4191,16 @@ impl CriContainerRuntime {
     /// Find the sandbox id for a pod, if one exists. Keyed on the pod UID, so a
     /// same-named pod in another namespace can never match.
     pub async fn sandbox_id_for_pod(&self, pod: &Pod) -> Result<Option<String>> {
+        Ok(self.latest_sandbox(pod).await?.map(|(id, _)| id))
+    }
+
+    /// The id and attempt of the pod's latest sandbox.
+    async fn latest_sandbox(&self, pod: &Pod) -> Result<Option<(String, u32)>> {
         let filter = sandbox_filter_by_uid(&self.pod_uid(pod), None);
         let mut cri = self.cri.clone();
         let mut sandboxes = cri.list_pod_sandbox(Some(filter)).await?;
         sort_sandboxes_newest_first(&mut sandboxes);
-        Ok(sandboxes.into_iter().next().map(|s| s.id))
+        Ok(sandboxes.into_iter().next().map(id_and_attempt))
     }
 
     /// Find the sandbox id for a `(namespace, name)` pair. For callers that
@@ -4165,37 +4217,74 @@ impl CriContainerRuntime {
         Ok(sandboxes.into_iter().next().map(|s| s.id))
     }
 
-    /// The id of a READY sandbox for the pod, if one exists — used by `start_pod`
-    /// to reuse a running sandbox across reconcile retries instead of trying to
-    /// create a new one (which would collide on the reserved sandbox name).
-    ///
-    /// Keyed on UID: keying on the name made a pod adopt a same-named pod's
-    /// sandbox from a different namespace, putting both in one netns (duplicate
-    /// podIP, `bind: address already in use`).
-    async fn ready_sandbox_for_pod(&self, pod: &Pod) -> Option<String> {
-        let filter = sandbox_filter_by_uid(
-            &self.pod_uid(pod),
-            Some(v1::PodSandboxState::SandboxReady as i32),
-        );
-        let mut cri = self.cri.clone();
-        let mut sandboxes = cri.list_pod_sandbox(Some(filter)).await.ok()?;
-        sort_sandboxes_newest_first(&mut sandboxes);
-        sandboxes.into_iter().next().map(|s| s.id)
-    }
-
-    /// Whether the pod needs a new sandbox, from the runtime's sandboxes for
-    /// it, newest first (`GetPodStatus`, kuberuntime_manager.go).
-    pub async fn sandbox_changed(&self, pod: &Pod) -> Result<bool> {
+    /// The statuses of the pod's sandboxes, newest first (`GetPodStatus`,
+    /// kuberuntime_manager.go). One removed since the list is left out.
+    async fn sandbox_statuses(&self, pod: &Pod) -> Result<Vec<v1::PodSandboxStatus>> {
         let filter = sandbox_filter_by_uid(&self.pod_uid(pod), None);
         let mut cri = self.cri.clone();
         let mut sandboxes = cri.list_pod_sandbox(Some(filter)).await?;
         sort_sandboxes_newest_first(&mut sandboxes);
         let mut statuses = Vec::with_capacity(sandboxes.len());
         for sandbox in &sandboxes {
-            let response = cri.pod_sandbox_status(&sandbox.id, false).await?;
-            statuses.extend(response.status);
+            match cri.pod_sandbox_status(&sandbox.id, false).await {
+                Ok(response) => {
+                    statuses.push(response.status.ok_or(CriRuntimeError::NilSandboxStatus)?)
+                }
+                Err(e) if is_cri_not_found(&e) => {}
+                Err(e) => return Err(e.into()),
+            }
         }
-        Ok(pod_sandbox_changed(pod, &statuses))
+        Ok(statuses)
+    }
+
+    /// Whether the pod needs a new sandbox.
+    pub async fn sandbox_changed(&self, pod: &Pod) -> Result<bool> {
+        let statuses = self.sandbox_statuses(pod).await?;
+        Ok(pod_sandbox_changed(pod, &statuses).0)
+    }
+
+    /// The app containers that succeeded and, under `OnFailure` (the pod's
+    /// policy or their own), are not to run again in a new sandbox
+    /// (`computePodActions`, `containerSucceeded`, kuberuntime_manager.go).
+    async fn succeeded_run_once_containers(
+        &self,
+        pod: &Pod,
+    ) -> Result<std::collections::HashSet<String>> {
+        let uid = self.pod_uid(pod);
+        let mut succeeded = std::collections::HashSet::new();
+        for container in pod.spec.iter().flat_map(|s| &s.containers) {
+            let policy = container
+                .restart_policy
+                .as_deref()
+                .or_else(|| pod.spec.as_ref()?.restart_policy.as_deref());
+            if policy != Some("OnFailure") {
+                continue;
+            }
+            let Some(found) = self.newest_container(&uid, &container.name).await? else {
+                continue;
+            };
+            if found.state != v1::ContainerState::ContainerExited as i32 {
+                continue;
+            }
+            let status = self.cri.clone().container_status(&found.id, false).await?;
+            if status.status.is_some_and(|s| s.exit_code == 0) {
+                succeeded.insert(container.name.clone());
+            }
+        }
+        Ok(succeeded)
+    }
+
+    /// Whether the runtime holds any container of the pod, in any state.
+    async fn has_any_container(&self, pod: &Pod) -> Result<bool> {
+        let filter = v1::ContainerFilter {
+            label_selector: std::collections::HashMap::from([(
+                translate::labels::POD_UID.to_string(),
+                self.pod_uid(pod).into_owned(),
+            )]),
+            ..Default::default()
+        };
+        let containers = self.cri.clone().list_containers(Some(filter)).await?;
+        Ok(!containers.is_empty())
     }
 
     /// True when at least one of the pod's containers is in the RUNNING state.
@@ -6499,29 +6588,14 @@ impl CriContainerRuntime {
         Ok(())
     }
 
-    /// The kill itself: every running container of `sandboxes`, then the
-    /// sandboxes, then the statuses the runtime is left with. It starts over
-    /// when the pod's grace period is shortened meanwhile. The removal of the
-    /// sandboxes is not part of it, so is never cancelled.
-    async fn kill_pod_sandboxes(
+    /// `killPodWithSyncResult` (kuberuntime_manager.go): kill every running
+    /// container of `sandboxes`, then stop the sandboxes.
+    async fn kill_containers_and_sandboxes(
         &self,
         pod: &Pod,
         sandboxes: &[v1::PodSandbox],
         grace_period_seconds: i64,
-    ) -> Result<TerminatedPodStatuses> {
-        self.grace_periods
-            .restart_when_shortened(&pod.metadata.uid, grace_period_seconds, |grace| {
-                self.kill_pod_sandboxes_once(pod, sandboxes, grace)
-            })
-            .await
-    }
-
-    async fn kill_pod_sandboxes_once(
-        &self,
-        pod: &Pod,
-        sandboxes: &[v1::PodSandbox],
-        grace_period_seconds: i64,
-    ) -> Result<TerminatedPodStatuses> {
+    ) -> Result<()> {
         let mut cri = self.cri.clone();
         let mut containers: Vec<v1::Container> = Vec::new();
         for sandbox in sandboxes {
@@ -6571,6 +6645,34 @@ impl CriContainerRuntime {
                 message: errors.join("; "),
             });
         }
+        Ok(())
+    }
+
+    /// The kill itself: every running container of `sandboxes`, then the
+    /// sandboxes, then the statuses the runtime is left with. It starts over
+    /// when the pod's grace period is shortened meanwhile. The removal of the
+    /// sandboxes is not part of it, so is never cancelled.
+    async fn kill_pod_sandboxes(
+        &self,
+        pod: &Pod,
+        sandboxes: &[v1::PodSandbox],
+        grace_period_seconds: i64,
+    ) -> Result<TerminatedPodStatuses> {
+        self.grace_periods
+            .restart_when_shortened(&pod.metadata.uid, grace_period_seconds, |grace| {
+                self.kill_pod_sandboxes_once(pod, sandboxes, grace)
+            })
+            .await
+    }
+
+    async fn kill_pod_sandboxes_once(
+        &self,
+        pod: &Pod,
+        sandboxes: &[v1::PodSandbox],
+        grace_period_seconds: i64,
+    ) -> Result<TerminatedPodStatuses> {
+        self.kill_containers_and_sandboxes(pod, sandboxes, grace_period_seconds)
+            .await?;
 
         // `SyncTerminatingPod`: `RemovePod` once the kill succeeded.
         self.remove_probe_workers(pod);

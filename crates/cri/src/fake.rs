@@ -57,8 +57,13 @@ struct FakeState {
     /// `PullImageRequest.SandboxConfig` of each `PullImage`, in call order.
     pull_sandbox_configs: Vec<Option<v1::PodSandboxConfig>>,
     create_configs: Vec<v1::ContainerConfig>,
+    /// `sandbox_config.metadata.attempt` of each `CreateContainer`.
+    create_sandbox_attempts: Vec<u32>,
     /// The IPs the sandboxes report; unset is one IPv4 address.
     sandbox_ips: Option<Vec<String>>,
+    /// The network namespace mode each `RunPodSandbox` asked for, by sandbox
+    /// id, as `PodSandboxStatus` reports it back.
+    sandbox_network_modes: std::collections::HashMap<String, i32>,
     /// Per-sandbox IPs by sandbox id, over `sandbox_ips`.
     sandbox_ips_by_id: std::collections::HashMap<String, Vec<String>>,
     /// `ContainerStatus.StartedAt` / `FinishedAt` (unix nanos) by container id:
@@ -578,6 +583,20 @@ impl FakeCri {
             .collect()
     }
 
+    /// `metadata.attempt` of every sandbox currently in the store.
+    pub fn sandbox_attempts(&self) -> Vec<u32> {
+        let st = self.state.lock().unwrap();
+        st.sandboxes
+            .iter()
+            .filter_map(|s| s.metadata.as_ref().map(|m| m.attempt))
+            .collect()
+    }
+
+    /// The sandbox config attempt each `CreateContainer` carried.
+    pub fn create_sandbox_attempts(&self) -> Vec<u32> {
+        self.state.lock().unwrap().create_sandbox_attempts.clone()
+    }
+
     /// `(id, state)` of every sandbox currently in the store.
     pub fn sandboxes(&self) -> Vec<(String, v1::PodSandboxState)> {
         let st = self.state.lock().unwrap();
@@ -831,6 +850,15 @@ fake_runtime_service! {
             )));
         }
         let id = st.new_id("sandbox");
+        let network_mode = config
+            .linux
+            .as_ref()
+            .and_then(|l| l.security_context.as_ref())
+            .and_then(|s| s.namespace_options.as_ref())
+            .map(|o| o.network);
+        if let Some(mode) = network_mode {
+            st.sandbox_network_modes.insert(id.clone(), mode);
+        }
         st.sandboxes.push(v1::PodSandbox {
             id: id.clone(),
             metadata: Some(meta),
@@ -891,6 +919,12 @@ fake_runtime_service! {
         st.record("CreateContainer");
         st.pop_error("CreateContainer")?;
         st.create_configs.push(config.clone());
+        st.create_sandbox_attempts.push(
+            req.sandbox_config
+                .as_ref()
+                .and_then(|c| c.metadata.as_ref())
+                .map_or(0, |m| m.attempt),
+        );
         if !st.sandboxes.iter().any(|s| s.id == req.pod_sandbox_id) {
             return Err(Status::not_found(format!(
                 "pod sandbox {} not found",
@@ -1187,6 +1221,16 @@ fake_runtime_service! {
             state: sb.state,
             labels: sb.labels.clone(),
             annotations: sb.annotations.clone(),
+            linux: st.sandbox_network_modes.get(&sb.id).map(|&network| {
+                v1::LinuxPodSandboxStatus {
+                    namespaces: Some(v1::Namespace {
+                        options: Some(v1::NamespaceOption {
+                            network,
+                            ..Default::default()
+                        }),
+                    }),
+                }
+            }),
             network: ips.next().map(|ip| v1::PodSandboxNetworkStatus {
                 ip,
                 additional_ips: ips.map(|ip| v1::PodIp { ip }).collect(),

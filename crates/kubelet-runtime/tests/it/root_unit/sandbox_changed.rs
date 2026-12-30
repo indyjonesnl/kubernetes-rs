@@ -13,6 +13,18 @@ fn pod(host_network: bool) -> Pod {
     .unwrap()
 }
 
+/// The latest sandbox of these cases is `s` with attempt 1.
+fn latest(mut statuses: Vec<v1::PodSandboxStatus>) -> Vec<v1::PodSandboxStatus> {
+    if let Some(first) = statuses.first_mut() {
+        first.id = "s".into();
+        first.metadata = Some(v1::PodSandboxMetadata {
+            attempt: 1,
+            ..Default::default()
+        });
+    }
+    statuses
+}
+
 fn sandbox(
     state: v1::PodSandboxState,
     network: v1::NamespaceMode,
@@ -43,33 +55,40 @@ fn a_new_sandbox_is_needed() {
 
     let ready = || sandbox(Ready, PodNet, "10.0.0.1");
     for (name, host_network, statuses, want) in [
-        ("none", false, vec![], true),
-        ("two ready", false, vec![ready(), ready()], true),
+        ("none", false, vec![], (true, 0, "")),
+        ("two ready", false, vec![ready(), ready()], (true, 2, "s")),
         (
             "latest not ready",
             false,
-            vec![sandbox(NotReady, PodNet, "10.0.0.1")],
-            true,
+            vec![sandbox(NotReady, PodNet, "10.0.0.1"), ready()],
+            (true, 2, "s"),
         ),
-        ("network namespace changed", true, vec![ready()], true),
-        ("no address", false, vec![sandbox(Ready, PodNet, "")], true),
+        (
+            "network namespace changed",
+            true,
+            vec![ready()],
+            (true, 2, ""),
+        ),
+        (
+            "no address",
+            false,
+            vec![sandbox(Ready, PodNet, "")],
+            (true, 2, "s"),
+        ),
         (
             "host network has none",
             true,
             vec![sandbox(Ready, Node, "")],
-            false,
+            (false, 1, "s"),
         ),
         (
             "ready",
             false,
             vec![ready(), sandbox(NotReady, PodNet, "")],
-            false,
+            (false, 1, "s"),
         ),
     ] {
-        assert_eq!(
-            pod_sandbox_changed(&pod(host_network), &statuses),
-            want,
-            "{name}"
-        );
+        let (changed, attempt, id) = pod_sandbox_changed(&pod(host_network), &latest(statuses));
+        assert_eq!((changed, attempt, id.as_str()), want, "{name}");
     }
 }

@@ -3,7 +3,7 @@
 pub mod managed_fields_timestamps;
 pub mod store;
 
-pub use store::{page_by_key, reject_compacted_continue};
+pub use store::{continue_revision, last_key_read, page_by_key, reject_compacted_continue};
 pub use store::{CreateOptions, Deleted, GetOptions, Store, UpdateOptions};
 
 /// The first segment of a custom resource's storage key

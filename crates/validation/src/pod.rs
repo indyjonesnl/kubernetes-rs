@@ -137,9 +137,22 @@ pub fn validate_pod_create(pod: &Pod, allow_relaxed_dns_search: bool) -> ErrorLi
         opts
     });
     let mut errs = validate_pod_create_with_options(pod, &opts.unwrap_or_default());
-    // `ValidatePodCreate`'s last two checks (validation.go:5612-5613). Update
+    // `ValidatePodCreate`'s own checks (validation.go:5608-5613). Update
     // and the subresources do not run them.
     if let Some(spec) = pod.spec.as_ref() {
+        // A Pod cannot be assigned a Node if there are remaining scheduling
+        // gates (:5608-5611).
+        if spec.node_name.as_deref().is_some_and(|n| !n.is_empty())
+            && spec
+                .scheduling_gates
+                .as_ref()
+                .is_some_and(|g| !g.is_empty())
+        {
+            errs.push(Error::forbidden(
+                &Path::new("spec").child("nodeName"),
+                "cannot be set until all schedulingGates have been cleared",
+            ));
+        }
         errs.extend(validate_annotations_and_fields_match(
             &pod.metadata,
             spec,

@@ -42,6 +42,7 @@ mod validation_pod_create;
 mod validation_pod_log_options;
 mod validation_pod_options;
 mod validation_pod_overhead;
+mod validation_pod_scheduling_gates;
 mod validation_pod_spec_linux;
 mod validation_podcertificaterequest;
 mod validation_podtemplate;

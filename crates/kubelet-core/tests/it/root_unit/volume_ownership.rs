@@ -266,3 +266,25 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 }
+
+/// `changeFilePermission` (`volume_linux.go:147-181`) only logs a failed
+/// `Lchown`, still runs `chmod`, and returns nil.
+mod chown_refused {
+    use kubernetes_rs_kubelet_core::volume_ownership::set_volume_ownership;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn a_refused_chown_does_not_fail_the_volume() {
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join("data");
+        std::fs::write(&f, b"x").unwrap();
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+        // A group the test process is not a member of: `lchown` is EPERM
+        // unless the tests run as root.
+        set_volume_ownership(d.path(), Some(2_000_000_123), false).unwrap();
+
+        let mode = std::fs::metadata(&f).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o660);
+    }
+}

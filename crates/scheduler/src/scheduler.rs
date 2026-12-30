@@ -295,6 +295,8 @@ pub struct Scheduler<S: Storage + Send + Sync + 'static = StorageBackend> {
     /// `Scheduler.nextStartNodeIndex` (scheduler.go): where the next cycle
     /// starts looking for feasible nodes, so every node gets examined.
     pub next_start_node_index: AtomicUsize,
+    /// `cacheImpl.nodeTree` (cache.go): the order cycles visit nodes in.
+    node_tree: Arc<std::sync::Mutex<crate::node_tree::NodeTree>>,
     /// Test override of `getOffsetRand` (default_preemption.go:185-189, a
     /// package variable upstream tests replace); `usize::MAX` = random.
     pub preemption_offset_override: AtomicUsize,
@@ -376,6 +378,7 @@ impl Scheduler<StorageBackend> {
             resource_slice_cache: Arc::default(),
             volume_bind_poll: crate::volume_bind::BIND_POLL_INTERVAL,
             next_start_node_index: AtomicUsize::new(0),
+            node_tree: Default::default(),
             preemption_offset_override: AtomicUsize::new(usize::MAX),
             preemption: AsyncPreemption::new(),
             weak_self: std::sync::OnceLock::new(),
@@ -433,6 +436,7 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
             resource_slice_cache: Arc::default(),
             volume_bind_poll: crate::volume_bind::BIND_POLL_INTERVAL,
             next_start_node_index: AtomicUsize::new(0),
+            node_tree: Default::default(),
             preemption_offset_override: AtomicUsize::new(usize::MAX),
             preemption: AsyncPreemption::new(),
             weak_self: std::sync::OnceLock::new(),
@@ -451,6 +455,36 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
                 crate::queue::scheduling_queue::DEFAULT_POD_MAX_IN_UNSCHEDULABLE_PODS_DURATION,
             api_dispatcher: None,
         }
+    }
+
+    /// Register the node tree on the node informer (`addAllEventHandlers`);
+    /// call before the reflector runs.
+    fn follow_node_events(
+        &self,
+        events: tokio::sync::mpsc::UnboundedReceiver<
+            kubernetes_rs_client::reflector::StoreEvent<Node>,
+        >,
+    ) {
+        let tree = Arc::clone(&self.node_tree);
+        tree.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .follow(events);
+        crate::data_plane::spawn_until_stopped(
+            &self.informer_stop,
+            std::future::poll_fn(move |cx| {
+                tree.lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .poll_events(cx)
+            }),
+        );
+    }
+
+    /// The snapshot's node list (`updateNodeInfoSnapshotList`, cache.go:290):
+    /// the nodes in `nodeTree` order.
+    pub(crate) async fn snapshot_nodes(&self) -> kubernetes_rs_common::Result<Vec<Node>> {
+        let nodes = self.data.list_nodes(self.storage_listers()).await?;
+        let mut tree = self.node_tree.lock().unwrap_or_else(|e| e.into_inner());
+        Ok(tree.snapshot(nodes))
     }
 
     /// `WithPodMaxInUnschedulablePodsDuration` (scheduler.go:236-241).
@@ -981,6 +1015,7 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
                         // Subscribe before the replay: events after the list
                         // are buffered for `run`'s loop, not lost.
                         let subs = (api.pods.subscribe(), api.nodes.subscribe());
+                        self.follow_node_events(api.nodes.subscribe_buffered());
                         let pods = Arc::clone(&api.pods);
                         let nodes = Arc::clone(&api.nodes);
                         crate::data_plane::spawn_until_stopped(&self.informer_stop, async move {
@@ -1010,6 +1045,7 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
                         // scheduling cycle reads a half-populated store.
                         let listers =
                             Arc::new(crate::data_plane::StorageListers::for_storage(storage));
+                        self.follow_node_events(listers.nodes.subscribe_buffered());
                         listers.spawn(&self.informer_stop);
                         listers.wait_for_cache_sync().await;
                         let _ = self.storage_listers.set(listers);
@@ -1832,7 +1868,7 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
         }
 
         // Get nodes and all pods for scheduling context
-        let nodes: Vec<Node> = self.data.list_nodes(self.storage_listers()).await?;
+        let nodes: Vec<Node> = self.snapshot_nodes().await?;
         if nodes.is_empty() {
             // `ErrNoNodesAvailable` (scheduler.go:70): not a
             // FitError, so no plugins are recorded and the pod backs off.
@@ -2074,7 +2110,7 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
         debug!("Found {} pending pods to schedule", pending_pods.len());
 
         // Get all nodes
-        let nodes: Vec<Node> = self.data.list_nodes(self.storage_listers()).await?;
+        let nodes: Vec<Node> = self.snapshot_nodes().await?;
 
         if nodes.is_empty() {
             warn!("No nodes available for scheduling");
@@ -2205,11 +2241,7 @@ impl<S: Storage + Send + Sync + 'static> Scheduler<S> {
                         .list_pods(self.storage_listers())
                         .await
                         .unwrap_or_default();
-                    let fresh_nodes: Vec<Node> = self
-                        .data
-                        .list_nodes(self.storage_listers())
-                        .await
-                        .unwrap_or_default();
+                    let fresh_nodes: Vec<Node> = self.snapshot_nodes().await.unwrap_or_default();
 
                     // Re-read the pod for fresh state
                     let pod_ns = pod.metadata.namespace.as_deref().unwrap_or("default");

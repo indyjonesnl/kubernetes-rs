@@ -297,7 +297,7 @@ fn test_node_condition_updates_memory_pressure() {
     );
     assert_eq!(
         memory_pressure.reason,
-        Some("NodeHasMemoryPressure".to_string()),
+        Some("KubeletHasInsufficientMemory".to_string()),
         "Reason should indicate memory pressure"
     );
 }
@@ -339,7 +339,7 @@ fn test_node_condition_updates_disk_pressure() {
     assert_eq!(disk_pressure.status, "True", "DiskPressure should be True");
     assert_eq!(
         disk_pressure.reason,
-        Some("NodeHasDiskPressure".to_string()),
+        Some("KubeletHasDiskPressure".to_string()),
         "Reason should indicate disk pressure"
     );
 }
@@ -394,7 +394,7 @@ fn test_node_condition_clears_when_pressure_resolved() {
     );
     assert_eq!(
         memory_pressure.reason,
-        Some("NodeHasSufficientMemory".to_string())
+        Some("KubeletHasSufficientMemory".to_string())
     );
 }
 

@@ -73,6 +73,7 @@ mod kubelet_predicates_test;
 mod lock_file;
 #[cfg(target_os = "linux")]
 mod network_util;
+mod node_pressure_conditions;
 mod node_registration_preserves_spec;
 mod node_startup_latency;
 mod node_stats;

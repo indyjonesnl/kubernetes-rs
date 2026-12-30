@@ -1010,12 +1010,14 @@ impl EvictionManager {
         (message, annotations)
     }
 
-    /// Update node conditions based on eviction signals
+    /// `MemoryPressureCondition`, `DiskPressureCondition` and
+    /// `PIDPressureCondition` (nodestatus/setters.go). Returns the node events
+    /// of the conditions whose status changed.
     pub fn update_node_conditions(
         &self,
         node: &mut Node,
         active_signals: &[EvictionSignal],
-    ) -> Result<()> {
+    ) -> Result<Vec<&'static str>> {
         let now = chrono::Utc::now();
 
         let memory_pressure = active_signals.contains(&EvictionSignal::MemoryAvailable)
@@ -1026,95 +1028,107 @@ impl EvictionManager {
             || active_signals.contains(&EvictionSignal::ImageFsInodesFree);
         let pid_pressure = active_signals.contains(&EvictionSignal::PidAvailable);
 
-        if let Some(ref mut status) = node.status {
-            let conditions = status.conditions.get_or_insert_with(Vec::new);
-
-            Self::update_or_add_condition(
-                conditions,
+        let mut events = Vec::new();
+        let Some(ref mut status) = node.status else {
+            return Ok(events);
+        };
+        let conditions = status.conditions.get_or_insert_with(Vec::new);
+        let observed = [
+            (
                 "MemoryPressure",
-                if memory_pressure { "True" } else { "False" },
-                if memory_pressure {
-                    Some("NodeHasMemoryPressure")
-                } else {
-                    Some("NodeHasSufficientMemory")
-                },
-                if memory_pressure {
-                    Some("Available memory is below eviction threshold")
-                } else {
-                    Some("Available memory is sufficient")
-                },
-                now,
-            );
-
-            Self::update_or_add_condition(
-                conditions,
+                memory_pressure,
+                (
+                    "KubeletHasInsufficientMemory",
+                    "kubelet has insufficient memory available",
+                    "NodeHasInsufficientMemory",
+                ),
+                (
+                    "KubeletHasSufficientMemory",
+                    "kubelet has sufficient memory available",
+                    "NodeHasSufficientMemory",
+                ),
+            ),
+            (
                 "DiskPressure",
-                if disk_pressure { "True" } else { "False" },
-                if disk_pressure {
-                    Some("NodeHasDiskPressure")
-                } else {
-                    Some("NodeHasNoDiskPressure")
-                },
-                if disk_pressure {
-                    Some("Available disk space is below eviction threshold")
-                } else {
-                    Some("Available disk space is sufficient")
-                },
-                now,
-            );
-
-            Self::update_or_add_condition(
-                conditions,
+                disk_pressure,
+                (
+                    "KubeletHasDiskPressure",
+                    "kubelet has disk pressure",
+                    "NodeHasDiskPressure",
+                ),
+                (
+                    "KubeletHasNoDiskPressure",
+                    "kubelet has no disk pressure",
+                    "NodeHasNoDiskPressure",
+                ),
+            ),
+            (
                 "PIDPressure",
-                if pid_pressure { "True" } else { "False" },
-                if pid_pressure {
-                    Some("NodeHasPIDPressure")
-                } else {
-                    Some("NodeHasNoPIDPressure")
-                },
-                if pid_pressure {
-                    Some("Available PIDs are below eviction threshold")
-                } else {
-                    Some("Available PIDs are sufficient")
-                },
+                pid_pressure,
+                (
+                    "KubeletHasInsufficientPID",
+                    "kubelet has insufficient PID available",
+                    "NodeHasInsufficientPID",
+                ),
+                (
+                    "KubeletHasSufficientPID",
+                    "kubelet has sufficient PID available",
+                    "NodeHasSufficientPID",
+                ),
+            ),
+        ];
+        for (condition_type, pressure, under, clear) in observed {
+            let (reason, message, event) = if pressure { under } else { clear };
+            if Self::set_pressure_condition(
+                conditions,
+                condition_type,
+                if pressure { "True" } else { "False" },
+                reason,
+                message,
                 now,
-            );
+            ) {
+                events.push(event);
+            }
         }
 
-        Ok(())
+        Ok(events)
     }
 
-    /// Update or add a node condition
-    fn update_or_add_condition(
+    /// The heartbeat is updated every time; the reason, message and transition
+    /// time only with the status. Whether the status changed (a new condition
+    /// counts, upstream starting it as `Unknown`).
+    fn set_pressure_condition(
         conditions: &mut Vec<NodeCondition>,
         condition_type: &str,
         status: &str,
-        reason: Option<&str>,
-        message: Option<&str>,
+        reason: &str,
+        message: &str,
         now: chrono::DateTime<chrono::Utc>,
-    ) {
-        if let Some(condition) = conditions
-            .iter_mut()
-            .find(|c| c.condition_type == condition_type)
-        {
-            let status_changed = condition.status != status;
-            condition.status = status.to_string();
-            condition.last_heartbeat_time = Some(now);
-            if status_changed {
-                condition.last_transition_time = Some(now);
-            }
-            condition.reason = reason.map(|s| s.to_string());
-            condition.message = message.map(|s| s.to_string());
-        } else {
+    ) -> bool {
+        let found = conditions
+            .iter()
+            .position(|c| c.condition_type == condition_type);
+        let index = found.unwrap_or_else(|| {
             conditions.push(NodeCondition {
                 condition_type: condition_type.to_string(),
-                status: status.to_string(),
-                last_heartbeat_time: Some(now),
-                last_transition_time: Some(now),
-                reason: reason.map(|s| s.to_string()),
-                message: message.map(|s| s.to_string()),
+                status: "Unknown".to_string(),
+                last_heartbeat_time: None,
+                last_transition_time: None,
+                reason: None,
+                message: None,
             });
+            conditions.len() - 1
+        });
+        let condition = &mut conditions[index];
+        condition.last_heartbeat_time = Some(now);
+        if condition.status == status {
+            return false;
         }
+        condition.status = status.to_string();
+        condition.reason = Some(reason.to_string());
+        condition.message = Some(message.to_string());
+        condition.last_transition_time = Some(now);
+        true
     }
 }
 

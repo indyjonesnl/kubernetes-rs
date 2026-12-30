@@ -1,6 +1,8 @@
 use crate::commands::attach;
 use crate::commands::get::path_segment;
 use crate::commands::run_attach::{print_logs, wait_for_pod_until};
+use crate::discovery::{ResourceMapping, RestMapper};
+use crate::ops::get_value;
 use crate::resource_builder::split_resource_type_name;
 use anyhow::{Context, Result};
 use kubernetes_rs_client::http::ApiClient;
@@ -388,32 +390,24 @@ pub async fn execute_with(
     };
 
     if opts.filenames.is_empty() {
-        for (resource_type, name) in tuples {
-            // `rest.Request.Name`.
-            if name.is_empty() {
-                anyhow::bail!("resource name may not be empty");
-            }
-            let debugged = match resource_type.as_str() {
-                "pod" | "pods" | "po" => {
-                    let pod: Value = client
-                        .get(&format!("/api/v1/namespaces/{namespace}/pods/{name}"))
-                        .await
-                        .map_err(|e| anyhow::anyhow!("pod \"{}\" not found: {}", name, e))?;
-                    session.debug_pod(name, pod).await?
-                }
-                "node" | "nodes" | "no" => {
-                    let _node: Value = client
-                        .get(&format!("/api/v1/nodes/{name}"))
-                        .await
-                        .map_err(|e| anyhow::anyhow!("node \"{}\" not found: {}", name, e))?;
-                    session.debug_node(name).await?
-                }
-                _ => anyhow::bail!(
-                    "unsupported resource type for debug: {}. Supported: pod, node",
-                    resource_type
-                ),
-            };
-            session.follow(debugged).await?;
+        // `resourceTupleMappings` (builder.go): every resource is resolved
+        // before the first object is fetched.
+        let mut mapper = RestMapper::from_server(client).await?;
+        let mut targets = Vec::with_capacity(tuples.len());
+        for (resource, name) in tuples {
+            // `mappingFor` names the resource of `ParseGroupResource`.
+            let mapping = mapper
+                .resolve_or_refresh(client, &resource)
+                .await
+                .cloned()
+                .ok_or_else(|| {
+                    let bare = resource.split('.').next().unwrap_or_default();
+                    anyhow::anyhow!("the server doesn't have a resource type \"{bare}\"")
+                })?;
+            targets.push((mapping, name));
+        }
+        for (mapping, name) in targets {
+            session.visit_named(&mapping, name).await?;
         }
         return Ok(());
     }
@@ -457,9 +451,9 @@ pub fn parse_target(target: &str) -> Result<(String, &str)> {
     // `RESOURCE/NAME`, else the argument names a pod.
     if let Some((rtype, name)) = target.split_once('/') {
         split_resource_type_name(target)?;
-        Ok((rtype.to_lowercase(), name))
+        Ok((rtype.to_string(), name))
     } else {
-        Ok(("pod".to_string(), target))
+        Ok(("pods".to_string(), target))
     }
 }
 
@@ -532,6 +526,27 @@ struct Session<'a> {
 }
 
 impl Session<'_> {
+    /// The visit function of `DebugOptions.Run` for a `RESOURCE/NAME` target,
+    /// which `RetrieveLazy` fetches as it is visited.
+    async fn visit_named(&mut self, mapping: &ResourceMapping, name: &str) -> Result<()> {
+        // `rest.Request.Name`.
+        if name.is_empty() {
+            anyhow::bail!("resource name may not be empty");
+        }
+        path_segment("resource name", name)?;
+        let object = get_value(self.client, mapping, Some(&self.namespace), name).await?;
+        // `info.Object.(type)`; anything else is named by its mapping.
+        let debugged = match (mapping.group.as_str(), mapping.kind.as_str()) {
+            ("", "Pod") => self.debug_pod(name, object).await?,
+            ("", "Node") => self.debug_node(name).await?,
+            (group, kind) => anyhow::bail!(
+                "\"{group}/{}, Kind={kind}\" not supported by debug",
+                mapping.version
+            ),
+        };
+        self.follow(debugged).await
+    }
+
     /// The visit function of `DebugOptions.Run` for an object of a file.
     async fn visit_object(&mut self, object: Value, namespace: &str) -> Result<()> {
         let api_version = object["apiVersion"].as_str().unwrap_or_default();

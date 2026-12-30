@@ -40,19 +40,24 @@ fn serve() -> (String, Seen) {
             let mut body = vec![0; len];
             reader.read_exact(&mut body).unwrap();
             let body = serde_json::from_slice(&body).unwrap_or(Value::Null);
-            seen.lock()
-                .unwrap()
-                .push((format!("{method} {target}"), body.clone()));
+            let discovery = crate::debug_targets::discovery(&target);
+            if discovery.is_none() {
+                seen.lock()
+                    .unwrap()
+                    .push((format!("{method} {target}"), body.clone()));
+            }
             let name = target.rsplit('/').next().unwrap_or_default();
-            let reply = if method == "GET" {
+            let reply = if let Some(discovery) = discovery {
+                discovery.to_string()
+            } else if method == "GET" {
                 json!({"apiVersion": "v1", "kind": "Pod",
                     "metadata": {"name": name, "namespace": "default"},
                     "spec": {"containers": [{"name": "app", "image": "nginx"}],
                         "ephemeralContainers": [{"name": "old", "image": "busybox"}]}})
+                .to_string()
             } else {
-                body
-            }
-            .to_string();
+                body.to_string()
+            };
             write!(
                 stream,
                 "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\n\

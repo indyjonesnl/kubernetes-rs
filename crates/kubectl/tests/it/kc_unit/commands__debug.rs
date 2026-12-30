@@ -21,9 +21,9 @@ mod tests {
         assert_eq!(rtype, "node");
         assert_eq!(name, "mynode");
 
-        // Default to pod
+        // `ResourceNames("pods", ...)`
         let (rtype, name) = parse_target("nginx").unwrap();
-        assert_eq!(rtype, "pod");
+        assert_eq!(rtype, "pods");
         assert_eq!(name, "nginx");
     }
 
@@ -96,13 +96,14 @@ mod tests {
     }
 
     #[test]
-    fn test_parse_target_case_insensitive() {
+    fn test_parse_target_keeps_the_resource_as_typed() {
+        // The RESTMapper matches it case-insensitively.
         let (rtype, name) = parse_target("Pod/nginx").unwrap();
-        assert_eq!(rtype, "pod");
+        assert_eq!(rtype, "Pod");
         assert_eq!(name, "nginx");
 
         let (rtype, name) = parse_target("NODE/worker-1").unwrap();
-        assert_eq!(rtype, "node");
+        assert_eq!(rtype, "NODE");
         assert_eq!(name, "worker-1");
     }
 

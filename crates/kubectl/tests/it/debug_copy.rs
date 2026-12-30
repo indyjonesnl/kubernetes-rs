@@ -56,12 +56,15 @@ fn serve() -> (String, Seen) {
                     let mut body = vec![0; len];
                     reader.read_exact(&mut body).unwrap();
                     let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
-                    let reply = match method.as_str() {
-                        "GET" => pod(),
-                        _ => body.clone(),
+                    let discovery = crate::debug_targets::discovery(&path);
+                    let reply = match (discovery, method.as_str()) {
+                        (Some(discovery), _) => discovery.to_string(),
+                        (None, "GET") => pod().to_string(),
+                        (None, _) => body.to_string(),
+                    };
+                    if discovery.is_none() {
+                        seen.lock().unwrap().push((method, path, body));
                     }
-                    .to_string();
-                    seen.lock().unwrap().push((method, path, body));
                     write!(
                         stream,
                         "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\n\

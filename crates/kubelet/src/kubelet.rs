@@ -4041,14 +4041,22 @@ impl Kubelet {
 
         // The pressure conditions report what the eviction manager's last
         // `synchronize` observed (`IsUnderMemoryPressure` and friends).
-        {
+        let pressure_events = {
             let eviction_manager = self.eviction_manager.lock().unwrap();
             let signals: Vec<EvictionSignal> = eviction_manager
                 .last_pressure_signals
                 .iter()
                 .copied()
                 .collect();
-            eviction_manager.update_node_conditions(&mut node, &signals)?;
+            eviction_manager.update_node_conditions(&mut node, &signals)?
+        };
+        for event in pressure_events {
+            crate::runtime_state::record_node_status_event(
+                &self.node_event_recorder,
+                &self.node_name,
+                event,
+            )
+            .await;
         }
 
         // Ensure default node labels are always set (K8s kubelet updateDefaultLabels)

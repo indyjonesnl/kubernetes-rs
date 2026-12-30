@@ -7235,6 +7235,19 @@ impl Kubelet {
             }
             if self
                 .runtime
+                .is_container_created(&pod.metadata.uid, name)
+                .await
+                .unwrap_or(false)
+            {
+                out.push(RuntimeContainerStatus {
+                    name: name.clone(),
+                    state: RuntimeContainerState::Created,
+                    exit_code: 0,
+                });
+                continue;
+            }
+            if self
+                .runtime
                 .is_container_unknown(&pod.metadata.uid, name)
                 .await
                 .unwrap_or(false)
@@ -7280,10 +7293,10 @@ impl Kubelet {
                     .filter(|ic| ic.restart_policy.as_deref() == Some("Always")),
             )
             .any(|c| {
-                use crate::lifecycle::RuntimeContainerState::{Exited, Unknown};
+                use crate::lifecycle::RuntimeContainerState::{Created, Exited, Unknown};
                 statuses
                     .iter()
-                    .any(|s| s.name == c.name && matches!(s.state, Exited | Unknown))
+                    .any(|s| s.name == c.name && matches!(s.state, Created | Exited | Unknown))
                     && crate::lifecycle::should_container_be_restarted(c, pod, &statuses)
             })
     }

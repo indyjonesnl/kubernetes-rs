@@ -42,6 +42,7 @@ mod conformance_storage_downwardapi_secrets_namespace;
 mod conformance_storage_emptydir_hostpath;
 mod container_log_manager;
 mod coverage_qos;
+mod created_container_restart;
 mod cri_stats_provider;
 mod cri_translate_e2e;
 mod csi_fake;

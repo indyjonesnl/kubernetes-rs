@@ -1285,6 +1285,58 @@ fn persistent_volume_source(spec: &PersistentVolumeSpec) -> serde_json::Value {
     members
 }
 
+/// `betaToGALabel` (validation.go:9274-9280).
+fn beta_to_ga_label(key: &str) -> Option<&'static str> {
+    Some(match key {
+        "failure-domain.beta.kubernetes.io/zone" => "topology.kubernetes.io/zone",
+        "failure-domain.beta.kubernetes.io/region" => "topology.kubernetes.io/region",
+        "beta.kubernetes.io/os" => "kubernetes.io/os",
+        "beta.kubernetes.io/arch" => "kubernetes.io/arch",
+        "beta.kubernetes.io/instance-type" => "node.kubernetes.io/instance-type",
+        _ => return None,
+    })
+}
+
+/// `validatePvNodeAffinity` (validation.go:9303-9309): the two affinities are
+/// compared with `getMaskNodeSelectorLabelChangeEqualities` (:9288-9301), under
+/// which a requirement's beta key equals its GA key.
+fn validate_pv_node_affinity(
+    new: Option<&VolumeNodeAffinity>,
+    old: Option<&VolumeNodeAffinity>,
+    fld_path: &Path,
+) -> ErrorList {
+    let mut masked = old.cloned();
+    let old_terms = masked
+        .iter_mut()
+        .filter_map(|a| a.required.as_mut())
+        .flat_map(|r| r.node_selector_terms.iter_mut());
+    let new_terms = new
+        .and_then(|a| a.required.as_ref())
+        .into_iter()
+        .flat_map(|r| r.node_selector_terms.iter());
+    for (old_term, new_term) in old_terms.zip(new_terms) {
+        for (old_reqs, new_reqs) in [
+            (&mut old_term.match_expressions, &new_term.match_expressions),
+            (&mut old_term.match_fields, &new_term.match_fields),
+        ] {
+            let new_reqs = new_reqs.iter().flatten();
+            for (old_req, new_req) in old_reqs.iter_mut().flatten().zip(new_reqs) {
+                if beta_to_ga_label(&old_req.key) == Some(new_req.key.as_str()) {
+                    old_req.key.clone_from(&new_req.key);
+                }
+            }
+        }
+    }
+    if serde_json::to_value(new).ok() == serde_json::to_value(&masked).ok() {
+        return ErrorList::new();
+    }
+    vec![Error::invalid(
+        fld_path,
+        serde_json::to_value(new).unwrap_or_default(),
+        "field is immutable, except for updating from beta label to GA",
+    )]
+}
+
 /// Validate a `PersistentVolume` on update. Mirrors upstream
 /// `ValidatePersistentVolumeUpdate`: re-run create validation, then enforce that
 /// the volume source and `volumeMode` are immutable. The CSI
@@ -1335,19 +1387,14 @@ pub fn validate_persistent_volume_update(
         ));
     }
 
-    // nodeAffinity: immutable once set (upstream validatePvNodeAffinity, with the
-    // default-off MutablePVNodeAffinity gate). A nil → set transition is allowed.
-    // The beta→GA topology-label masking carve-out is not modelled.
+    // Allow setting nodeAffinity if it was not set; the MutablePVNodeAffinity
+    // gate is default-off (validation.go:2287-2291).
     if old.spec.node_affinity.is_some() {
-        let na_eq = serde_json::to_value(&new.spec.node_affinity).ok()
-            == serde_json::to_value(&old.spec.node_affinity).ok();
-        if !na_eq {
-            errs.push(Error::invalid(
-                &Path::new("spec").child("nodeAffinity"),
-                "<nodeAffinity>".to_string(),
-                "field is immutable",
-            ));
-        }
+        errs.extend(validate_pv_node_affinity(
+            new.spec.node_affinity.as_ref(),
+            old.spec.node_affinity.as_ref(),
+            &Path::new("nodeAffinity"),
+        ));
     }
 
     // volumeAttributesClassName: with the VolumeAttributesClass feature enabled

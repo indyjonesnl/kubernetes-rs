@@ -1,3 +1,4 @@
+use super::exec::{check_pod_running, find_or_default_container};
 use anyhow::{Context, Result};
 use kubernetes_rs_client::http::ApiClient;
 use std::fs;
@@ -133,7 +134,9 @@ pub async fn copy_to_pod(
     no_preserve: bool,
 ) -> Result<()> {
     // `os.Stat(src)`: "<src> doesn't exist in local filesystem".
-    fs::metadata(local_path).context(format!("Local path not found: {}", local_path))?;
+    if fs::metadata(local_path).is_err() {
+        anyhow::bail!("{local_path} doesn't exist in local filesystem");
+    }
 
     let mut dest_file = new_remote_path(pod_path);
     // checkDestinationIsDir: Ok means a directory; a deadline error aborts,
@@ -151,18 +154,23 @@ pub async fn copy_to_pod(
     let tar_data = make_tar(local_path, &dest_file)?;
     let extract_cmd = extract_command(no_preserve, &go_dir(&dest_file));
 
-    exec_with_stdin(
+    let container = exec_container(
         client,
         namespace,
         pod_name,
         container,
+        &mut std::io::stderr(),
+    )
+    .await?;
+    exec_with_stdin(
+        client,
+        namespace,
+        pod_name,
+        Some(&container),
         &extract_cmd,
         &tar_data,
     )
-    .await?;
-
-    println!("Copied {} to {}:{}", local_path, pod_name, pod_path);
-    Ok(())
+    .await
 }
 
 enum DirProbeError {
@@ -180,12 +188,22 @@ async fn check_destination_is_dir(
     dest: &str,
 ) -> std::result::Result<(), DirProbeError> {
     let cmd = vec!["test".to_string(), "-d".to_string(), dest.to_string()];
-    match tokio::time::timeout(
-        std::time::Duration::from_secs(30),
-        exec_capture_output(client, namespace, pod_name, container, &cmd),
-    )
-    .await
-    {
+    // `ErrOut: io.Discard`.
+    let probe = async {
+        let warn = &mut std::io::sink();
+        let container = exec_container(client, namespace, pod_name, container, warn).await?;
+        exec_capture_output(
+            client,
+            namespace,
+            pod_name,
+            Some(&container),
+            &cmd,
+            tokio::io::sink(),
+            crate::websocket::Heartbeat::default(),
+        )
+        .await
+    };
+    match tokio::time::timeout(std::time::Duration::from_secs(30), probe).await {
         Err(_) => Err(DirProbeError::Timeout),
         Ok(Ok(_)) => Ok(()),
         Ok(Err(_)) => Err(DirProbeError::Other),
@@ -333,9 +351,27 @@ pub async fn copy_from_pod(
         &pod_path.replace('\\', "/"),
     ))));
 
-    let tar_data = tar_from_pod(pod_path, max_tries, &mut std::io::stdout(), |cmd| async move {
-        exec_capture_output(client, namespace, pod_name, container, &cmd).await
-    })
+    let tar_data = tar_from_pod(
+        pod_path,
+        max_tries,
+        &mut std::io::stdout(),
+        |cmd| async move {
+            // `TarPipe` runs with `ErrOut: o.Out`: the pod's stderr and the
+            // "Defaulted container" notice both go to stdout.
+            let warn = &mut std::io::stdout();
+            let container = exec_container(client, namespace, pod_name, container, warn).await?;
+            exec_capture_output(
+                client,
+                namespace,
+                pod_name,
+                Some(&container),
+                &cmd,
+                tokio::io::stdout(),
+                crate::websocket::Heartbeat::default(),
+            )
+            .await
+        },
+    )
     .await?;
 
     // Extract tar to local filesystem
@@ -345,8 +381,6 @@ pub async fn copy_from_pod(
         tar_data.as_slice(),
         &mut std::io::stderr(),
     )?;
-
-    println!("Copied {}:{} to {}", pod_name, pod_path, local_path);
     Ok(())
 }
 
@@ -614,6 +648,25 @@ pub fn untar_all<R: std::io::Read, W: std::io::Write>(
     Ok(())
 }
 
+/// The part of `ExecOptions.Run` (exec.go) before the stream, which
+/// `CopyOptions.execute` (cp.go) runs for every command: read the pod, refuse a
+/// completed one and, without `-c`, pick its default container.
+async fn exec_container(
+    client: &ApiClient,
+    namespace: &str,
+    pod_name: &str,
+    container: Option<&str>,
+    warn: &mut (dyn std::io::Write + Send),
+) -> Result<String> {
+    let path = format!("/api/v1/namespaces/{namespace}/pods/{pod_name}");
+    let pod: serde_json::Value = client.get(&path).await.map_err(crate::ops::map_get_error)?;
+    check_pod_running(&pod, "exec into")?;
+    match container.filter(|c| !c.is_empty()) {
+        Some(c) => Ok(c.to_string()),
+        None => find_or_default_container(&pod, "", false, warn),
+    }
+}
+
 /// `exec` URL path for `command` (`kubectl/pkg/cmd/cp/cp.go` builds an
 /// `ExecOptions` and runs it through the same remote-command executor as
 /// `kubectl exec`).
@@ -683,23 +736,29 @@ pub async fn exec_with_stdin_hb(
     .await
 }
 
-/// Run `command` and capture its stdout through the shared websocket session.
-async fn exec_capture_output(
+/// Run `command` and capture its stdout through the shared websocket session,
+/// its stderr going to `errout`.
+async fn exec_capture_output<E: tokio::io::AsyncWrite + Unpin>(
     client: &ApiClient,
     namespace: &str,
     pod_name: &str,
     container: Option<&str>,
     command: &[String],
+    errout: E,
+    heartbeat: crate::websocket::Heartbeat,
 ) -> Result<Vec<u8>> {
-    exec_capture_output_hb(
+    let path = exec_path(namespace, pod_name, container, command, false);
+    let mut output = Vec::new();
+    crate::websocket::exec_stream_io(
         client,
-        namespace,
-        pod_name,
-        container,
-        command,
-        crate::websocket::Heartbeat::default(),
+        &path,
+        None::<tokio::io::Empty>,
+        &mut output,
+        errout,
+        heartbeat,
     )
-    .await
+    .await?;
+    Ok(output)
 }
 
 /// [`exec_capture_output`] with explicit heartbeat timings (for tests).
@@ -711,18 +770,11 @@ pub async fn exec_capture_output_hb(
     command: &[String],
     heartbeat: crate::websocket::Heartbeat,
 ) -> Result<Vec<u8>> {
-    let path = exec_path(namespace, pod_name, container, command, false);
-    let mut output = Vec::new();
-    crate::websocket::exec_stream_io(
-        client,
-        &path,
-        None::<tokio::io::Empty>,
-        &mut output,
-        tokio::io::stderr(),
-        heartbeat,
+    let errout = tokio::io::stderr();
+    exec_capture_output(
+        client, namespace, pod_name, container, command, errout, heartbeat,
     )
-    .await?;
-    Ok(output)
+    .await
 }
 
 pub mod urlencoding {

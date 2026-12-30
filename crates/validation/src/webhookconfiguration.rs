@@ -112,6 +112,70 @@ fn has_wildcard(values: &[String]) -> bool {
     values.iter().any(|v| v == "*")
 }
 
+/// `validateResources` (`validation.go:59-113`): the resources of a rule that
+/// may name subresources (`validateRuleWithOperations` sets `allowSubResource`).
+fn validate_resources(resources: &[String], path: &Path) -> ErrorList {
+    let mut errs = ErrorList::new();
+    if resources.is_empty() {
+        errs.push(Error::required(path, ""));
+    }
+    // `x/*`, `*/x`, `*/*`, `*` and `x`.
+    let mut with_wildcard_subresource = HashSet::new();
+    let mut with_wildcard_resource = HashSet::new();
+    let mut has_double_wildcard = false;
+    let mut has_single_wildcard = false;
+    let mut has_resource_without_subresource = false;
+    for (i, res_sub) in resources.iter().enumerate() {
+        if res_sub.is_empty() {
+            errs.push(Error::required(&path.index(i), ""));
+            continue;
+        }
+        has_double_wildcard |= res_sub == "*/*";
+        has_single_wildcard |= res_sub == "*";
+        let Some((res, sub)) = res_sub.split_once('/') else {
+            // Upstream assigns rather than ORs (`validation.go:88`): only the
+            // last entry without a subresource counts.
+            has_resource_without_subresource = res_sub != "*";
+            continue;
+        };
+        if with_wildcard_subresource.contains(res) {
+            errs.push(Error::invalid(
+                &path.index(i),
+                res_sub.clone(),
+                format!("if '{res}/*' is present, must not specify {res_sub}"),
+            ));
+        }
+        if with_wildcard_resource.contains(sub) {
+            errs.push(Error::invalid(
+                &path.index(i),
+                res_sub.clone(),
+                format!("if '*/{sub}' is present, must not specify {res_sub}"),
+            ));
+        }
+        if sub == "*" {
+            with_wildcard_subresource.insert(res);
+        }
+        if res == "*" {
+            with_wildcard_resource.insert(sub);
+        }
+    }
+    if resources.len() > 1 && has_double_wildcard {
+        errs.push(Error::invalid(
+            path,
+            resources,
+            "if '*/*' is present, must not specify other resources",
+        ));
+    }
+    if has_single_wildcard && has_resource_without_subresource {
+        errs.push(Error::invalid(
+            path,
+            resources,
+            "if '*' is present, must not specify other resources without subresources",
+        ));
+    }
+    errs
+}
+
 /// Upstream `validateRuleWithOperations` + `validateRule` (allowSubResource),
 /// expressed over the parts of a rule so the one port serves both shapes that
 /// carry them: a webhook's `RuleWithOperations` and a policy's
@@ -134,7 +198,7 @@ pub fn validate_rule_parts(
     if operations.len() > 1 && has_all {
         errs.push(Error::invalid(
             &path.child("operations"),
-            "*".to_string(),
+            operations,
             "if '*' is present, must not specify other operations",
         ));
     }
@@ -155,7 +219,7 @@ pub fn validate_rule_parts(
     if api_groups.len() > 1 && has_wildcard(api_groups) {
         errs.push(Error::invalid(
             &path.child("apiGroups"),
-            "*".to_string(),
+            api_groups,
             "if '*' is present, must not specify other API groups",
         ));
     }
@@ -165,7 +229,7 @@ pub fn validate_rule_parts(
     if api_versions.len() > 1 && has_wildcard(api_versions) {
         errs.push(Error::invalid(
             &path.child("apiVersions"),
-            "*".to_string(),
+            api_versions,
             "if '*' is present, must not specify other API versions",
         ));
     }
@@ -174,16 +238,7 @@ pub fn validate_rule_parts(
             errs.push(Error::required(&path.child("apiVersions").index(i), ""));
         }
     }
-    if resources.is_empty() {
-        errs.push(Error::required(&path.child("resources"), ""));
-    }
-    if resources.len() > 1 && has_wildcard(resources) {
-        errs.push(Error::invalid(
-            &path.child("resources"),
-            "*".to_string(),
-            "if '*' is present, must not specify other resources",
-        ));
-    }
+    errs.extend(validate_resources(resources, &path.child("resources")));
     if let Some(scope) = scope {
         if !VALID_SCOPES.contains(&scope) {
             errs.push(Error::not_supported(

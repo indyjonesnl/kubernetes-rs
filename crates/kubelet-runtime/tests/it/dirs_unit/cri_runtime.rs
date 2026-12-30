@@ -287,9 +287,21 @@ mod fake_cri_tests {
 
     /// Seed one instance of `name` of pod `uid-r`, `created_at` nanoseconds.
     fn instance(fake: &FakeCri, id: &str, name: &str, state: ContainerState, created_at: i64) {
+        instance_in(fake, "sb", id, name, state, created_at);
+    }
+
+    /// [`instance`] in the sandbox `sandbox`.
+    fn instance_in(
+        fake: &FakeCri,
+        sandbox: &str,
+        id: &str,
+        name: &str,
+        state: ContainerState,
+        created_at: i64,
+    ) {
         fake.add_full_container(v1::Container {
             id: id.into(),
-            pod_sandbox_id: "sb".into(),
+            pod_sandbox_id: sandbox.into(),
             state: state as i32,
             created_at,
             metadata: Some(v1::ContainerMetadata {
@@ -1633,6 +1645,168 @@ mod fake_cri_tests {
             rt.compute_init_container_actions(&sidecar_pod()).await,
             (true, None, false)
         );
+    }
+
+    fn two_container_pod(restart_policy: &str) -> kubernetes_rs_common::resources::Pod {
+        serde_json::from_value(serde_json::json!({
+            "apiVersion": "v1",
+            "kind": "Pod",
+            "metadata": {"name": "p", "namespace": "default", "uid": "uid-r"},
+            "spec": {
+                "restartPolicy": restart_policy,
+                "initContainers": [{"name": "init", "image": "busybox"}],
+                "containers": [
+                    {"name": "done", "image": "busybox"},
+                    {"name": "failed", "image": "busybox"}
+                ]
+            }
+        }))
+        .unwrap()
+    }
+
+    /// A pod whose sandbox died, holding an exited init container, one app
+    /// container that succeeded and one that failed.
+    async fn dead_sandbox(
+        pod: &kubernetes_rs_common::resources::Pod,
+    ) -> (FakeCri, CriClient, CriContainerRuntime, tempfile::TempDir) {
+        let fake = FakeCri::new();
+        fake.add_image("busybox");
+        fake.add_image("busybox:latest");
+        let (mut cri, rt, tmp) = setup_client(&fake).await;
+        run_sandbox_only(&mut cri, pod).await;
+        let old = fake.sandboxes()[0].0.clone();
+        for (n, (id, name, code)) in [("i0", "init", 0), ("d0", "done", 0), ("f0", "failed", 1)]
+            .iter()
+            .enumerate()
+        {
+            let state = ContainerState::ContainerExited;
+            instance_in(&fake, &old, id, name, state, n as i64 + 1);
+            fake.set_exit_code(id, *code);
+        }
+        cri.stop_pod_sandbox(&old).await.unwrap();
+        (fake, cri, rt, tmp)
+    }
+
+    /// Run `start_pod`, ending each init container it starts successfully.
+    async fn start_pod_finishing_init(
+        fake: &FakeCri,
+        cri: &CriClient,
+        rt: &CriContainerRuntime,
+        pod: &kubernetes_rs_common::resources::Pod,
+    ) {
+        let mut stopper = cri.clone();
+        let finish = async {
+            loop {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                let running = fake.containers().into_iter().find(|(id, state)| {
+                    *state == ContainerState::ContainerRunning && !id.ends_with('0')
+                });
+                if let Some((id, _)) = running {
+                    stopper.stop_container(&id, 0).await.unwrap();
+                    break;
+                }
+            }
+            std::future::pending::<()>().await
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            tokio::select! {
+                result = rt.start_pod(pod) => result.unwrap(),
+                () = finish => {}
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("start_pod hangs: {:?}", fake.containers()));
+    }
+
+    /// `SyncPod` only kills and stops a replaced sandbox; its app containers are
+    /// left to GC and the init containers are purged (`purgeInitContainers`,
+    /// kuberuntime_container.go:991-1012).
+    #[tokio::test]
+    async fn a_new_sandbox_keeps_the_old_one_and_purges_init_containers() {
+        let pod = two_container_pod("OnFailure");
+        let (fake, mut cri, rt, _tmp) = dead_sandbox(&pod).await;
+        fake.fail_run_pod_sandbox("no network");
+
+        assert!(rt.start_pod(&pod).await.is_err());
+
+        assert_eq!(fake.sandboxes().len(), 1, "{:?}", fake.sandboxes());
+        assert_eq!(container_names(&fake), ["d0", "f0"]);
+        let kept = cri.list_pod_sandbox(None).await.unwrap().remove(0);
+        assert_eq!(kept.state, v1::PodSandboxState::SandboxNotready as i32);
+    }
+
+    /// A new sandbox runs the init containers again even when the purge could
+    /// not remove the old record (`computePodActions`,
+    /// `InitContainersToStart = []int{0}`, kuberuntime_manager.go).
+    #[tokio::test]
+    async fn a_new_sandbox_reruns_an_init_container_the_purge_left() {
+        let pod = two_container_pod("Always");
+        let (fake, cri, rt, _tmp) = dead_sandbox(&pod).await;
+        fake.inject_error("RemoveContainer", tonic::Status::unavailable("busy"));
+
+        start_pod_finishing_init(&fake, &cri, &rt, &pod).await;
+
+        // The old record stays, next to the new init and app instances.
+        assert!(container_names(&fake).contains(&"i0".to_string()));
+        assert_eq!(fake.containers().len(), 6, "{:?}", fake.containers());
+    }
+
+    /// `computePodActions`: a new sandbox starts every app container but the
+    /// ones that succeeded under `OnFailure`, and a later sync of that sandbox
+    /// still finds their records (kuberuntime_manager.go:1174-1193).
+    #[tokio::test]
+    async fn a_succeeded_container_is_not_run_again_in_a_new_sandbox() {
+        let pod = two_container_pod("OnFailure");
+        let (fake, cri, rt, _tmp) = dead_sandbox(&pod).await;
+
+        start_pod_finishing_init(&fake, &cri, &rt, &pod).await;
+        rt.start_pod(&pod).await.unwrap();
+
+        assert_eq!(fake.sandboxes().len(), 2, "{:?}", fake.sandboxes());
+        // `done`'s record, `failed`'s two instances and the new init container.
+        assert_eq!(fake.containers().len(), 4, "{:?}", fake.containers());
+    }
+
+    /// Under `Always` both app containers run again next to their dead records,
+    /// and a sync of the kept sandbox does not add more.
+    #[tokio::test]
+    async fn a_new_sandbox_restarts_the_containers_the_old_one_held() {
+        let pod = two_container_pod("Always");
+        let (fake, cri, rt, _tmp) = dead_sandbox(&pod).await;
+
+        start_pod_finishing_init(&fake, &cri, &rt, &pod).await;
+        rt.start_pod(&pod).await.unwrap();
+
+        // Two dead records, two new instances and the new init container.
+        assert_eq!(fake.containers().len(), 5, "{:?}", fake.containers());
+    }
+
+    /// A container still only in an old sandbox, because its start failed in the
+    /// new one, is started by the next sync when `ShouldContainerBeRestarted`.
+    #[tokio::test]
+    async fn a_kept_sandbox_starts_a_container_left_in_the_old_one() {
+        for (code, restarted) in [(1, true), (0, false)] {
+            let mut pod = two_container_pod("OnFailure");
+            let spec = pod.spec.as_mut().unwrap();
+            spec.init_containers = None;
+            spec.containers.remove(0);
+            let fake = FakeCri::new();
+            fake.add_image("busybox");
+            fake.add_image("busybox:latest");
+            let (mut cri, rt, _tmp) = setup_client(&fake).await;
+            run_sandbox_only(&mut cri, &pod).await;
+            instance(&fake, "f0", "failed", ContainerState::ContainerExited, 1);
+            fake.set_exit_code("f0", code);
+
+            rt.start_pod(&pod).await.unwrap();
+
+            let expected = if restarted { 2 } else { 1 };
+            assert_eq!(fake.containers().len(), expected, "exit {code}");
+            assert!(
+                !rt.has_app_container(&pod).await || restarted,
+                "exit {code}"
+            );
+        }
     }
 
     /// Run `start_pod` on a sandbox that already holds `seeded` instances.

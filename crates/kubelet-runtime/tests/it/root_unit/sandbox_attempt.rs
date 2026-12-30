@@ -43,7 +43,8 @@ async fn a_new_sandbox_takes_the_next_attempt() {
         let id = runtime.sandbox_id_for_pod(&pod).await.unwrap().unwrap();
         runtime.cri_client().stop_pod_sandbox(&id).await.unwrap();
         runtime.start_pod(&pod).await.unwrap();
-        assert_eq!(fake.sandbox_attempts(), [attempt]);
+        // The stopped sandboxes stay, for GC.
+        assert_eq!(fake.sandbox_attempts(), (0..=attempt).collect::<Vec<_>>());
         assert_eq!(fake.create_sandbox_attempts().last(), Some(&attempt));
     }
 
@@ -71,14 +72,23 @@ async fn only_a_single_ready_latest_sandbox_is_kept() {
         runtime.start_pod(&pod).await.unwrap();
         let first = runtime.sandbox_id_for_pod(&pod).await.unwrap().unwrap();
         // A later sandbox (created_at orders the two attempts 0).
-        fake.add_sandbox_created_at("stale", &labels, stale, i64::MAX, &["10.0.0.2"]);
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos() as i64;
+        fake.add_sandbox_created_at("stale", &labels, stale, now, &["10.0.0.2"]);
 
         runtime.start_pod(&pod).await.unwrap();
 
         let sandboxes = fake.sandboxes();
-        assert_eq!(sandboxes.len(), 1, "{stale:?}: {sandboxes:?}");
-        assert!(![first.as_str(), "stale"].contains(&sandboxes[0].0.as_str()));
-        assert_eq!(fake.sandbox_attempts(), [1], "{stale:?}");
+        let ready: Vec<&str> = sandboxes
+            .iter()
+            .filter(|(_, state)| *state == v1::PodSandboxState::SandboxReady)
+            .map(|(id, _)| id.as_str())
+            .collect();
+        assert_eq!(ready.len(), 1, "{stale:?}: {sandboxes:?}");
+        assert!(![first.as_str(), "stale"].contains(&ready[0]), "{stale:?}");
+        assert_eq!(fake.sandbox_attempts().last(), Some(&1), "{stale:?}");
     }
 }
 

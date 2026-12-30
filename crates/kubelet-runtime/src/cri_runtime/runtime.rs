@@ -3932,8 +3932,8 @@ impl CriContainerRuntime {
             if finished {
                 return Ok(());
             }
-            // The replaced sandboxes are removed here rather than by GC.
-            let _ = boxed(|| self.stop_and_remove_pod_for(pod)).await;
+            // The stopped sandboxes and the app containers are left to GC.
+            boxed(|| self.purge_init_containers(pod)).await;
         }
         // `metrics.StartedPodsTotal` (`kuberuntime_manager.go:1532`).
         if creating {
@@ -3977,8 +3977,21 @@ impl CriContainerRuntime {
         // (kuberuntime_manager.go:1505-1508).
         boxed(|| self.prune_init_containers_before_start(pod)).await;
         if let Some(init_containers) = spec.init_containers.as_ref() {
-            let initialized = boxed(|| self.app_initialized(pod)).await?;
-            let steps = boxed(|| self.init_steps(pod, init_containers)).await?;
+            // A new sandbox restarts from the first init container
+            // (`computePodActions`, `InitContainersToStart = []int{0}`,
+            // kuberuntime_manager.go), whatever records the purge left.
+            let (initialized, steps) = if creating {
+                let steps = init_containers
+                    .iter()
+                    .map(|_| InitStep::Start { kill: None })
+                    .collect();
+                (false, steps)
+            } else {
+                (
+                    boxed(|| self.app_initialized(pod)).await?,
+                    boxed(|| self.init_steps(pod, init_containers)).await?,
+                )
+            };
             for (container, step) in init_containers.iter().zip(steps) {
                 let id = match step {
                     // Nothing after a sidecar starts before its startup probe
@@ -4037,14 +4050,8 @@ impl CriContainerRuntime {
             if succeeded.contains(&container.name) {
                 continue;
             }
-            // Idempotent: start_pod is retried by the reconcile loop. Skip a
-            // container the runtime already has (any state) — re-creating it
-            // would race a duplicate CreateContainer for the same name and, for
-            // long-running multi-container pods, crash-loop on port collisions.
-            // Restarting an exited container is the reconcile loop's job.
-            if self
-                .container_exists(&self.pod_uid(pod), &container.name)
-                .await
+            if !creating
+                && !boxed(|| self.starts_in_kept_sandbox(pod, container, &sandbox_id)).await?
             {
                 continue;
             }
@@ -4062,6 +4069,73 @@ impl CriContainerRuntime {
             .await?;
         }
         Ok(())
+    }
+
+    /// Whether a sync of the kept sandbox starts app `container`. One the
+    /// sandbox already holds is skipped, whatever its state: `start_pod` is
+    /// retried and restarting it is the reconcile loop's job. One that only an
+    /// old sandbox holds is started as `computePodActions` decides
+    /// (`ShouldContainerBeRestarted`, kuberuntime_manager.go).
+    async fn starts_in_kept_sandbox(
+        &self,
+        pod: &Pod,
+        container: &Container,
+        sandbox_id: &str,
+    ) -> Result<bool> {
+        use crate::lifecycle::RuntimeContainerState as State;
+        let uid = self.pod_uid(pod);
+        let Some(found) = self.newest_container(&uid, &container.name).await? else {
+            return Ok(true);
+        };
+        if found.pod_sandbox_id == sandbox_id {
+            return Ok(false);
+        }
+        let mut exit_code = 0;
+        let state = match v1::ContainerState::try_from(found.state) {
+            Ok(v1::ContainerState::ContainerCreated) => State::Created,
+            Ok(v1::ContainerState::ContainerRunning) => State::Running,
+            Ok(v1::ContainerState::ContainerExited) => {
+                let status = self.cri.clone().container_status(&found.id, false).await?;
+                exit_code = status.status.map_or(-1, |s| s.exit_code);
+                State::Exited
+            }
+            _ => State::Unknown,
+        };
+        let status = crate::lifecycle::RuntimeContainerStatus {
+            name: container.name.clone(),
+            state,
+            exit_code,
+        };
+        Ok(crate::lifecycle::should_container_be_restarted(
+            container,
+            pod,
+            &[status],
+        ))
+    }
+
+    /// `purgeInitContainers` (kuberuntime_container.go:991-1012): every
+    /// instance of every init container goes before a new sandbox runs them
+    /// again. A failed removal is logged and skipped.
+    async fn purge_init_containers(&self, pod: &Pod) {
+        let inits = pod.spec.as_ref().and_then(|s| s.init_containers.as_ref());
+        for init in inits.into_iter().flatten() {
+            let instances = match self.containers_named(&self.pod_uid(pod), &init.name).await {
+                Ok(instances) => instances,
+                Err(e) => {
+                    warn!("failed to list init container {}: {e}", init.name);
+                    continue;
+                }
+            };
+            let mut cri = self.cri.clone();
+            for c in instances {
+                if let Err(e) =
+                    remove_container_and_logs(&mut cri, &c.id, self.container_logs_dir.as_deref())
+                        .await
+                {
+                    warn!("failed to remove pod init container {}: {e}", init.name);
+                }
+            }
+        }
     }
 
     /// `computeInitContainerActions` (kuberuntime_container.go:1043) for
@@ -4144,11 +4218,19 @@ impl CriContainerRuntime {
         Ok(false)
     }
 
-    /// Whether any app container instance exists, in any state.
+    /// Whether the pod's latest sandbox holds any app container, in any state.
+    /// The records an old sandbox left for GC do not count.
     pub async fn has_app_container(&self, pod: &Pod) -> bool {
+        let Ok(Some(sandbox_id)) = self.sandbox_id_for_pod(pod).await else {
+            return false;
+        };
         let uid = self.pod_uid(pod);
         for app in pod.spec.iter().flat_map(|s| &s.containers) {
-            if self.container_exists(&uid, &app.name).await {
+            if self
+                .newest_container(&uid, &app.name)
+                .await
+                .is_ok_and(|c| c.is_some_and(|c| c.pod_sandbox_id == sandbox_id))
+            {
                 return true;
             }
         }
@@ -4213,7 +4295,8 @@ impl CriContainerRuntime {
     ) -> Result<Option<String>> {
         let filter = sandbox_filter_by_namespaced_name(namespace, pod_name, None);
         let mut cri = self.cri.clone();
-        let sandboxes = cri.list_pod_sandbox(Some(filter)).await?;
+        let mut sandboxes = cri.list_pod_sandbox(Some(filter)).await?;
+        sort_sandboxes_newest_first(&mut sandboxes);
         Ok(sandboxes.into_iter().next().map(|s| s.id))
     }
 

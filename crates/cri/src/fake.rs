@@ -57,6 +57,10 @@ struct FakeState {
     /// `PullImageRequest.SandboxConfig` of each `PullImage`, in call order.
     pull_sandbox_configs: Vec<Option<v1::PodSandboxConfig>>,
     create_configs: Vec<v1::ContainerConfig>,
+    /// The IPs the sandboxes report; unset is one IPv4 address.
+    sandbox_ips: Option<Vec<String>>,
+    /// Per-sandbox IPs by sandbox id, over `sandbox_ips`.
+    sandbox_ips_by_id: std::collections::HashMap<String, Vec<String>>,
     /// `ContainerStatus.StartedAt` / `FinishedAt` (unix nanos) by container id:
     /// the part of upstream's embedded `ContainerStatus` that `v1::Container`
     /// (the list item) does not carry.
@@ -507,10 +511,36 @@ impl FakeCri {
         });
     }
 
+    /// Seed a sandbox created at `created_at` (nanoseconds since the epoch)
+    /// in `state`, reporting `ips`.
+    pub fn add_sandbox_created_at(
+        &self,
+        id: &str,
+        labels: &[(&str, &str)],
+        state: v1::PodSandboxState,
+        created_at: i64,
+        ips: &[&str],
+    ) {
+        self.add_sandbox(id, labels);
+        let mut st = self.state.lock().unwrap();
+        for sb in st.sandboxes.iter_mut().filter(|s| s.id == id) {
+            sb.state = state as i32;
+            sb.created_at = created_at;
+        }
+        let ips = ips.iter().map(|i| i.to_string()).collect();
+        st.sandbox_ips_by_id.insert(id.to_string(), ips);
+    }
+
     /// RPC names received so far, in order (upstream `Called`).
     /// The `auth` of every `PullImage` call, in order.
     pub fn pull_auths(&self) -> Vec<Option<v1::AuthConfig>> {
         self.state.lock().unwrap().pull_auths.clone()
+    }
+
+    /// The primary and additional IPs `PodSandboxStatus` reports; empty is a
+    /// sandbox without a network.
+    pub fn set_sandbox_ips(&self, ips: &[&str]) {
+        self.state.lock().unwrap().sandbox_ips = Some(ips.iter().map(|i| i.to_string()).collect());
     }
 
     /// The `ContainerConfig` of every `CreateContainer`, in order.
@@ -1121,6 +1151,13 @@ fake_runtime_service! {
     ) -> Result<Response<v1::PodSandboxStatusResponse>, Status> {
         let id = request.into_inner().pod_sandbox_id;
         let mut st = self.state.lock().unwrap();
+        let mut ips = st
+            .sandbox_ips_by_id
+            .get(&id)
+            .or(st.sandbox_ips.as_ref())
+            .cloned()
+            .unwrap_or_else(|| vec!["192.168.192.168".to_string()])
+            .into_iter();
         st.record("PodSandboxStatus");
         st.pop_error("PodSandboxStatus")?;
         let Some(sb) = st.sandboxes.iter().find(|s| s.id == id) else {
@@ -1150,9 +1187,9 @@ fake_runtime_service! {
             state: sb.state,
             labels: sb.labels.clone(),
             annotations: sb.annotations.clone(),
-            network: Some(v1::PodSandboxNetworkStatus {
-                ip: "192.168.192.168".to_string(),
-                ..Default::default()
+            network: ips.next().map(|ip| v1::PodSandboxNetworkStatus {
+                ip,
+                additional_ips: ips.map(|ip| v1::PodIp { ip }).collect(),
             }),
             ..Default::default()
         };

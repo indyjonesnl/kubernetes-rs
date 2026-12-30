@@ -8,6 +8,8 @@
 use crate::types::TopCommands;
 use anyhow::{anyhow, bail, Result};
 use kubernetes_rs_client::http::ApiClient;
+use kubernetes_rs_common::field_selector::FieldSelector;
+use kubernetes_rs_common::label_selector::LabelSelector;
 use kubernetes_rs_common::quantity::Quantity;
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -438,6 +440,23 @@ pub fn check_pod_age(pod: &Value, now: chrono::DateTime<chrono::Utc>) -> Result<
     Ok(())
 }
 
+/// `labels.Parse` as `RunTopPod`/`RunTopNode` call it: before any request, and
+/// the request carries `Selector.String()`.
+fn parse_label_selector(selector: Option<String>) -> Result<Option<String>> {
+    Ok(match selector.filter(|s| !s.is_empty()) {
+        Some(s) => Some(LabelSelector::parse(&s)?.to_string()),
+        None => None,
+    })
+}
+
+/// `fields.ParseSelector`, likewise (`RunTopPod`).
+fn parse_field_selector(selector: Option<String>) -> Result<Option<String>> {
+    Ok(match selector.filter(|s| !s.is_empty()) {
+        Some(s) => Some(FieldSelector::parse(&s)?.to_string()),
+        None => None,
+    })
+}
+
 fn query(label: &Option<String>, field: &Option<String>) -> String {
     let enc = crate::commands::delete::urlencoding::encode;
     let mut parts = Vec::new();
@@ -486,6 +505,7 @@ pub async fn execute(
             use_protocol_buffers: _,
         } => {
             validate_top_node(&sort_by, &name, &selector)?;
+            let selector = parse_label_selector(selector)?;
             let mut printer = TopCmdPrinter::new(show_swap);
             require_metrics_api(client).await?;
             // getNodeMetricsFromMetricsAPI
@@ -570,6 +590,8 @@ pub async fn execute(
             use_protocol_buffers: _,
         } => {
             validate_top_pod(&sort_by, &name, &selector, &field_selector)?;
+            let selector = parse_label_selector(selector)?;
+            let field_selector = parse_field_selector(field_selector)?;
             let ns = namespace
                 .as_deref()
                 .unwrap_or(default_namespace)
@@ -605,13 +627,12 @@ pub async fn execute(
                         bail!("metrics not available yet");
                     }
                     None => {
-                        let pods_path = if all_namespaces {
-                            "/api/v1/pods".to_string()
-                        } else {
-                            format!("/api/v1/namespaces/{ns}/pods")
-                        };
+                        // `o.PodClient.Pods(o.Namespace)`, also under `-A`.
                         let list: Value = client
-                            .get(&format!("{pods_path}{}", query(&selector, &field_selector)))
+                            .get(&format!(
+                                "/api/v1/namespaces/{ns}/pods{}",
+                                query(&selector, &field_selector)
+                            ))
                             .await
                             .map_err(|e| anyhow!("{e}"))?;
                         let pods = list

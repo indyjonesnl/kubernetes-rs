@@ -8,7 +8,7 @@
 
 /// `strconv.IsPrint`: letters, marks, numbers, punctuation, symbols and the
 /// ASCII space.
-pub(crate) fn is_print(c: char) -> bool {
+pub fn is_print(c: char) -> bool {
     let r = u32::from(c);
     // Fast check for Latin-1.
     if r <= 0xFF {

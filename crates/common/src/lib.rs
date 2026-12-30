@@ -60,7 +60,6 @@ pub mod nested_field;
 pub mod node_declared_features;
 pub mod node_util;
 pub mod observability;
-pub mod pagination;
 pub mod patch;
 pub mod pdbhelper;
 pub mod pod_drop_disabled;
@@ -99,7 +98,6 @@ pub use kubernetes_rs_types::{deletion, quantity, serde_helpers, types};
 pub use kubernetes_rs_resources as resources;
 
 pub use error::{Error, Result};
-pub use pagination::{paginate, PaginationError, PaginationParams};
 pub use types::{List, ListMeta, Status, StatusCause, StatusDetails};
 
 pub use serde_helpers::null_default as deserialize_null_default;

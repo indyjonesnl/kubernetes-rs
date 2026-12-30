@@ -959,7 +959,7 @@ async fn chunking_should_continue_from_last_key_after_compaction() {
         .list_paginated::<ConfigMap>("/registry/configmaps/default/", 2, Some(&token1))
         .await
         .expect_err("compacted strict token must be rejected");
-    assert_eq!(err.reason(), "Gone", "must still map to 410 Gone");
+    assert_eq!(err.reason(), "Expired", "NewResourceExpired");
     let fresh = match &err {
         kubernetes_rs_common::Error::GoneWithContinue { continue_token, .. } => {
             continue_token.clone()

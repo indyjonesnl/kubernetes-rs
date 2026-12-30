@@ -637,11 +637,6 @@ pub trait Storage: Send + Sync {
     /// embed the next sort key in the token. Backends that can stream a
     /// partial range from native pagination (e.g. etcd `RangeRequest.limit`)
     /// may override for efficiency.
-    ///
-    /// This is a *storage-level* primitive that resumes by sort key. The
-    /// handler-level offset-based helper in `kubernetes_rs_common::pagination`
-    /// (see `paginate`) operates on already-fetched `Vec<T>` and is used by
-    /// resource handlers that need to filter/decorate items before paging.
     async fn list_paginated<T>(
         &self,
         prefix: &str,
@@ -755,14 +750,15 @@ pub trait Storage: Send + Sync {
 
         let end = (start + limit).min(indexed.len());
         let next_token = if end < indexed.len() {
-            let next_key = &indexed[end].0;
+            // `EncodeContinue(keyLastItem+"\x00", ...)` (continue.go:100-108).
+            let next_key = format!("{}\0", indexed[end - 1].0);
             // Carry `page_rv` forward unchanged — it is the revision this page
             // was actually read at. Re-reading `current_revision()` per page
             // would re-pin the sequence to "now" one page at a time, which is
             // the same live view the pin exists to prevent. Upstream threads
             // the first page's `withRev` through every continuation
             // (`etcd3/store.go`); only the first page establishes it.
-            Some(encode_default_token(next_key, page_rv))
+            Some(encode_default_token(&next_key, page_rv))
         } else {
             None
         };
@@ -873,7 +869,7 @@ fn default_sort_key(v: &serde_json::Value) -> String {
 /// Decoded continue token (opaque to callers).
 #[derive(Debug, Clone)]
 pub struct ContinueToken {
-    /// Sort key of the next item to return.
+    /// Key to resume at: the last returned key followed by `"\0"`.
     pub start_key: String,
     /// Revision this page sequence is pinned to — the revision the *first*
     /// page was read at, threaded through every continuation so the walk is a
@@ -915,9 +911,12 @@ pub fn compacted_continue_error(start_key: &str, rv: i64) -> Error {
 /// backends wrap that text into [`Error::Storage`]. Matching on the text is
 /// deliberate: the `Storage` trait deliberately does not leak the backend's
 /// error type.
-fn is_compaction_error(err: &Error) -> bool {
+pub fn is_compaction_error(err: &Error) -> bool {
     let msg = match err {
-        Error::Storage(m) | Error::Gone(m) => m.as_str(),
+        // A backend that already classified it (`MemoryStorage`, the
+        // api-server client).
+        Error::Gone(_) => return true,
+        Error::Storage(m) => m.as_str(),
         Error::GoneWithContinue { message, .. } => message.as_str(),
         _ => return false,
     };

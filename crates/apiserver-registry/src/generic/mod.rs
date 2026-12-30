@@ -3,7 +3,7 @@
 pub mod managed_fields_timestamps;
 pub mod store;
 
-pub use store::{page_for_delete_collection, reject_compacted_continue};
+pub use store::{page_by_key, reject_compacted_continue};
 pub use store::{CreateOptions, Deleted, GetOptions, Store, UpdateOptions};
 
 /// The first segment of a custom resource's storage key

@@ -26,7 +26,7 @@ use kubernetes_rs_common::{
     List, Result,
 };
 use kubernetes_rs_middleware::AuthContext;
-use kubernetes_rs_storage::{build_prefix, Storage};
+use kubernetes_rs_storage::build_prefix;
 use std::collections::HashMap;
 use std::sync::Arc;
 use tracing::debug;
@@ -287,10 +287,11 @@ pub async fn list_crds(
     // ValidateListOptions + the resourceVersion floor (#2683).
     kubernetes_rs_apiserver_core::list_options::prepare_list(&*state.storage, &params).await?;
 
-    let mut crds = state
-        .storage
-        .list::<CustomResourceDefinition>(&prefix)
-        .await?;
+    let mut crds = kubernetes_rs_apiserver_core::list_options::list_items::<
+        CustomResourceDefinition,
+        _,
+    >(&*state.storage, &prefix, &params)
+    .await?;
 
     // Apply field and label selector filtering
     kubernetes_rs_apiserver_defaults::filtering::apply_selectors(
@@ -308,6 +309,8 @@ pub async fn list_crds(
         "apiextensions.k8s.io/v1",
         crds,
     );
+    kubernetes_rs_apiserver_core::list_options::paginate_list(&mut list.items, &params)?
+        .apply(&mut list.metadata);
     list.metadata.resource_version = Some(
         kubernetes_rs_apiserver_core::list_options::list_resource_version(
             &state.storage,

@@ -128,3 +128,23 @@ async fn every_list_route_validates_list_options() {
         bypassing.join("\n")
     );
 }
+
+/// Every list route pages: a `limit` that is not a number is only read by the
+/// paging step (`GetList`'s `opts.Predicate.Limit`), so a 400 shows the route
+/// goes through it (#7013). Upstream refuses it while decoding `ListOptions`.
+#[tokio::test]
+async fn every_list_route_reads_limit() {
+    let server = TestApiServer::new();
+    let mut bypassing = Vec::new();
+    for url in LIST_URLS {
+        let (status, body) = server.get(&format!("{url}?limit=abc")).await;
+        if status.as_u16() != 400 || !body.to_string().contains("limit") {
+            bypassing.push(format!("{url} -> {status}"));
+        }
+    }
+    assert!(
+        bypassing.is_empty(),
+        "list routes that ignore limit:\n{}",
+        bypassing.join("\n")
+    );
+}

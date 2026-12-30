@@ -241,6 +241,8 @@ pub async fn list_roles(
     )?;
 
     let mut list = List::new("RoleList", "rbac.authorization.k8s.io/v1", roles);
+    kubernetes_rs_apiserver_core::list_options::paginate_list(&mut list.items, &params)?
+        .apply(&mut list.metadata);
     list.metadata.resource_version = Some(
         kubernetes_rs_apiserver_core::list_options::list_resource_version(
             &state.storage,
@@ -307,6 +309,8 @@ pub async fn list_all_roles(
     )?;
 
     let mut list = List::new("RoleList", "rbac.authorization.k8s.io/v1", roles);
+    kubernetes_rs_apiserver_core::list_options::paginate_list(&mut list.items, &params)?
+        .apply(&mut list.metadata);
     list.metadata.resource_version = Some(
         kubernetes_rs_apiserver_core::list_options::list_resource_version(
             &state.storage,
@@ -520,6 +524,8 @@ pub async fn list_rolebindings(
         "rbac.authorization.k8s.io/v1",
         rolebindings,
     );
+    kubernetes_rs_apiserver_core::list_options::paginate_list(&mut list.items, &params)?
+        .apply(&mut list.metadata);
     list.metadata.resource_version = Some(
         kubernetes_rs_apiserver_core::list_options::list_resource_version(
             &state.storage,
@@ -602,6 +608,8 @@ pub async fn list_all_rolebindings(
         "rbac.authorization.k8s.io/v1",
         rolebindings,
     );
+    kubernetes_rs_apiserver_core::list_options::paginate_list(&mut list.items, &params)?
+        .apply(&mut list.metadata);
     list.metadata.resource_version = Some(
         kubernetes_rs_apiserver_core::list_options::list_resource_version(
             &state.storage,
@@ -801,6 +809,8 @@ pub async fn list_clusterroles(
         "rbac.authorization.k8s.io/v1",
         clusterroles,
     );
+    kubernetes_rs_apiserver_core::list_options::paginate_list(&mut list.items, &params)?
+        .apply(&mut list.metadata);
     list.metadata.resource_version = Some(
         kubernetes_rs_apiserver_core::list_options::list_resource_version(
             &state.storage,
@@ -1005,6 +1015,8 @@ pub async fn list_clusterrolebindings(
         "rbac.authorization.k8s.io/v1",
         clusterrolebindings,
     );
+    kubernetes_rs_apiserver_core::list_options::paginate_list(&mut list.items, &params)?
+        .apply(&mut list.metadata);
     list.metadata.resource_version = Some(
         kubernetes_rs_apiserver_core::list_options::list_resource_version(
             &state.storage,

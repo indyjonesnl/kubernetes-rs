@@ -6,17 +6,9 @@
 //!
 //! The upstream test lists PodTemplates with `?limit`, follows every
 //! `continue` token to the end, and asserts that **all** items are returned
-//! exactly once **in key order**. The api-server LIST handler paginates with
-//! the offset-based `kubernetes_rs_common::paginate` helper over
-//! `Storage::list`. `MemoryStorage::list` iterates a `HashMap`, so its
-//! iteration order is NOT key order — without a deterministic sort in the
-//! handler the continue chain returns items out of order (and, once the map
-//! mutates, can drop or duplicate items across pages).
-//!
-//! This pins the fix: `list_podtemplates` / `list_all_podtemplates` sort by
-//! `(namespace, name)` before paginating, matching the `/registry/...` storage
-//! key order the upstream contract expects. The 410-Gone / inconsistent-token
-//! mechanism itself is covered separately by
+//! exactly once **in key order**. `MemoryStorage::list` iterates a `HashMap`,
+//! so this pins that the paging step orders by key. The 410-Gone /
+//! inconsistent-token mechanism is covered by
 //! `conformance_apimachinery_watch_chunking_gc::chunking_continue_after_compaction_returns_410_expired`.
 //!
 //! Harness mirrors `list_resource_version_router_test.rs`.

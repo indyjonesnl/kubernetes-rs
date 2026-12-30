@@ -304,6 +304,8 @@ pub async fn list(
     )?;
 
     let mut list = List::new("PodDisruptionBudgetList", "policy/v1", pdbs);
+    kubernetes_rs_apiserver_core::list_options::paginate_list(&mut list.items, &params)?
+        .apply(&mut list.metadata);
     list.metadata.resource_version = Some(
         kubernetes_rs_apiserver_core::list_options::list_resource_version(
             &state.storage,
@@ -373,6 +375,8 @@ pub async fn list_all(
     )?;
 
     let mut list = List::new("PodDisruptionBudgetList", "policy/v1", pdbs);
+    kubernetes_rs_apiserver_core::list_options::paginate_list(&mut list.items, &params)?
+        .apply(&mut list.metadata);
     list.metadata.resource_version = Some(
         kubernetes_rs_apiserver_core::list_options::list_resource_version(
             &state.storage,

@@ -25,6 +25,8 @@
 //!   (`etcd3/errors.go:53,68-72`). See [`list_items`] and
 //!   [`list_resource_version`].
 
+use kubernetes_rs_apiserver_registry::generic::page_by_key;
+use kubernetes_rs_apiserver_registry::rest::Object;
 use kubernetes_rs_common::feature_gates::{enabled, Feature};
 use std::collections::HashMap;
 
@@ -137,6 +139,65 @@ pub fn validate_list_options(params: &HashMap<String, String>) -> Vec<FieldError
     errs
 }
 
+/// The decoded `continue` token of a list, refused as
+/// `storage.ValidateListOptions` (storage/interfaces.go:346-360) refuses it.
+fn continue_token(
+    params: &HashMap<String, String>,
+) -> Result<Option<kubernetes_rs_storage::ContinueToken>> {
+    let Some(token) = params.get("continue").filter(|c| !c.is_empty()) else {
+        return Ok(None);
+    };
+    let decoded = kubernetes_rs_storage::decode_default_token(token).map_err(|e| {
+        let detail = match e {
+            Error::InvalidResource(detail) => detail,
+            other => other.to_string(),
+        };
+        Error::BadRequest(format!("invalid continue token: {detail}"))
+    })?;
+    if params
+        .get("resourceVersion")
+        .is_some_and(|rv| !rv.is_empty() && rv != "0")
+    {
+        return Err(Error::BadRequest(
+            "specifying resource version is not allowed when using continue".to_string(),
+        ));
+    }
+    Ok(Some(decoded))
+}
+
+/// The `continue` and `remainingItemCount` of one page's list metadata.
+#[derive(Debug, Default)]
+pub struct ListPage {
+    pub continue_token: Option<String>,
+    pub remaining_item_count: Option<i64>,
+}
+
+impl ListPage {
+    pub fn apply(self, metadata: &mut kubernetes_rs_common::types::ListMeta) {
+        metadata.continue_token = self.continue_token;
+        metadata.remaining_item_count = self.remaining_item_count;
+    }
+}
+
+/// Cut `items`, the matches of the request's selectors among what
+/// [`list_items`] read, to the page `limit` and `continue` ask for, as
+/// `GetList` does (etcd3/store.go:760-898). The token pins the revision the
+/// first page was read at.
+pub fn paginate_list<T: Object>(
+    items: &mut Vec<T>,
+    params: &HashMap<String, String>,
+) -> Result<ListPage> {
+    let revision = exact_list_revision(params)
+        .or_else(recorded_list_snapshot)
+        .unwrap_or(kubernetes_rs_storage::INCONSISTENT_CONTINUE_RV);
+    let page = page_by_key(std::mem::take(items), params, revision)?;
+    *items = page.items;
+    Ok(ListPage {
+        continue_token: page.continue_token,
+        remaining_item_count: page.remaining_item_count,
+    })
+}
+
 /// Validate the list options, then wait for the storage to reach the
 /// requested `resourceVersion`. Call after authorization and before reading
 /// the collection.
@@ -151,7 +212,7 @@ pub async fn prepare_list<S: Storage + ?Sized>(
     }
     // A continue token carries its own snapshot revision; the floor applies to
     // the first page only (ValidateListOptions forbids the match with it).
-    if params.get("continue").is_some_and(|c| !c.is_empty()) {
+    if continue_token(params)?.is_some() {
         return Ok(());
     }
     let rv = params
@@ -238,9 +299,50 @@ where
     T: serde::Serialize + serde::de::DeserializeOwned + Send + Sync,
     S: Storage + ?Sized,
 {
+    // A later page is read at the first page's revision; a token of revision
+    // -1 (`handleCompactedErrorForPaging`) reads the latest.
+    if let Some(token) = continue_token(params)? {
+        if let Some(rv) = token.compacted_at.filter(|rv| *rv > 0) {
+            if storage
+                .is_revision_compacted_of(prefix, rv)
+                .await
+                .unwrap_or(false)
+            {
+                return Err(kubernetes_rs_storage::compacted_continue_error(
+                    &token.start_key,
+                    rv,
+                ));
+            }
+            // The revision can be compacted between the check above and this
+            // read. Upstream classifies the range read's own error
+            // (`GetList` -> `interpretListError`, etcd3/store.go and
+            // etcd3/errors.go), so answer the same resumable 410.
+            let items = storage.list_at_revision(prefix, rv).await.map_err(|e| {
+                if kubernetes_rs_storage::is_compaction_error(&e) {
+                    kubernetes_rs_storage::compacted_continue_error(&token.start_key, rv)
+                } else {
+                    e
+                }
+            })?;
+            record_list_snapshot(Some(rv));
+            return Ok(items);
+        }
+    }
     if let Some(rv) = exact_list_revision(params) {
         record_list_snapshot(None);
-        return storage.list_at_revision(prefix, rv).await;
+        return storage.list_at_revision(prefix, rv).await.map_err(|e| {
+            // `interpretListError` without a continue token:
+            // `NewResourceExpired(expired)` (etcd3/errors.go).
+            if kubernetes_rs_storage::is_compaction_error(&e) {
+                Error::Status(Box::new(kubernetes_rs_common::types::Status::failure(
+                    "The resourceVersion for the provided list is too old.",
+                    "Expired",
+                    410,
+                )))
+            } else {
+                e
+            }
+        });
     }
     if let Some(rev) = crate::list_revision::list_snapshot_revision(storage, prefix).await {
         if let Ok(items) = storage.list_at_revision(prefix, rev).await {
@@ -278,6 +380,63 @@ pub async fn list_resource_version<T: serde::Serialize>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kubernetes_rs_storage::{MemoryStorage, Storage};
+
+    /// A store whose revision 1 can no longer be read although
+    /// `is_revision_compacted` still says it can: what a compaction between
+    /// that check and the pinned read looks like.
+    async fn compacted_after_the_check() -> MemoryStorage {
+        let storage = MemoryStorage::with_history_capacity(1);
+        for name in ["a", "b", "c"] {
+            storage
+                .create(
+                    &format!("/registry/things/{name}"),
+                    &serde_json::json!({"metadata": {"name": name}}),
+                )
+                .await
+                .unwrap();
+        }
+        assert!(!storage.is_revision_compacted(1).await.unwrap());
+        storage
+    }
+
+    async fn list_error(params: &[(&str, &str)]) -> Error {
+        let storage = compacted_after_the_check().await;
+        let params: HashMap<String, String> = params
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        list_items::<serde_json::Value, _>(&storage, "/registry/things/", &params)
+            .await
+            .unwrap_err()
+    }
+
+    /// `handleCompactedErrorForPaging` (etcd3/errors.go).
+    #[tokio::test]
+    async fn compaction_during_a_continued_read_is_the_resumable_410() {
+        let token = kubernetes_rs_storage::encode_default_token("a\0", 1);
+        let err = list_error(&[("continue", &token)]).await;
+        let Error::GoneWithContinue { continue_token, .. } = err else {
+            panic!("{err:?}");
+        };
+        let next = kubernetes_rs_storage::decode_default_token(&continue_token).unwrap();
+        assert_eq!(next.start_key, "a\0");
+        assert_eq!(
+            next.compacted_at,
+            Some(kubernetes_rs_storage::INCONSISTENT_CONTINUE_RV)
+        );
+    }
+
+    /// `interpretListError` without paging (etcd3/errors.go).
+    #[tokio::test]
+    async fn compaction_of_an_exact_read_is_expired() {
+        let err = list_error(&[("resourceVersion", "1"), ("resourceVersionMatch", "Exact")]).await;
+        assert_eq!(
+            (err.status_code(), err.reason()),
+            (410, "Expired"),
+            "{err:?}"
+        );
+    }
 
     fn opts(q: &[(&str, &str)]) -> Vec<FieldError> {
         let m: HashMap<String, String> = q

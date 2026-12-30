@@ -26,7 +26,7 @@ use kubernetes_rs_common::{
     List, Result,
 };
 use kubernetes_rs_middleware::AuthContext;
-use kubernetes_rs_storage::{build_prefix, Storage};
+use kubernetes_rs_storage::build_prefix;
 use std::collections::HashMap;
 use std::sync::Arc;
 use tracing::debug;
@@ -305,10 +305,11 @@ crate::registry::admissionregistration::validatingadmissionpolicy::convert_to_in
     // ValidateListOptions + the resourceVersion floor (#2683).
     kubernetes_rs_apiserver_core::list_options::prepare_list(&*state.storage, &params).await?;
 
-    let mut policies = state
-        .storage
-        .list::<ValidatingAdmissionPolicy>(&prefix)
-        .await?;
+    let mut policies = kubernetes_rs_apiserver_core::list_options::list_items::<
+        ValidatingAdmissionPolicy,
+        _,
+    >(&*state.storage, &prefix, &params)
+    .await?;
     // The storage codec defaults every object it decodes (#6087).
     policies
         .iter_mut()
@@ -330,6 +331,8 @@ crate::registry::admissionregistration::validatingadmissionpolicy::convert_to_in
         "admissionregistration.k8s.io/v1",
         policies,
     );
+    kubernetes_rs_apiserver_core::list_options::paginate_list(&mut list.items, &params)?
+        .apply(&mut list.metadata);
     list.metadata.resource_version = Some(
         kubernetes_rs_apiserver_core::list_options::list_resource_version(
             &state.storage,
@@ -479,10 +482,11 @@ crate::registry::admissionregistration::validatingadmissionpolicybinding::conver
     // ValidateListOptions + the resourceVersion floor (#2683).
     kubernetes_rs_apiserver_core::list_options::prepare_list(&*state.storage, &params).await?;
 
-    let mut bindings = state
-        .storage
-        .list::<ValidatingAdmissionPolicyBinding>(&prefix)
-        .await?;
+    let mut bindings = kubernetes_rs_apiserver_core::list_options::list_items::<
+        ValidatingAdmissionPolicyBinding,
+        _,
+    >(&*state.storage, &prefix, &params)
+    .await?;
     // The storage codec defaults every object it decodes (#6087).
     bindings
         .iter_mut()
@@ -504,6 +508,8 @@ crate::registry::admissionregistration::validatingadmissionpolicybinding::conver
         "admissionregistration.k8s.io/v1",
         bindings,
     );
+    kubernetes_rs_apiserver_core::list_options::paginate_list(&mut list.items, &params)?
+        .apply(&mut list.metadata);
     list.metadata.resource_version = Some(
         kubernetes_rs_apiserver_core::list_options::list_resource_version(
             &state.storage,

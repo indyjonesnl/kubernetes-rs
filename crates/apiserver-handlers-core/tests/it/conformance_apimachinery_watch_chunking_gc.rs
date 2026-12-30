@@ -539,7 +539,7 @@ async fn chunking_servers_should_support_limit_one() {
 /// Storage surfaces `Error::Gone` when
 /// the continue token references a revision older than the compaction
 /// watermark; the api-server error-to-Status mapping translates that to
-/// 410 Gone with reason `"Gone"` (the K8s wire contract for compacted
+/// 410 Gone with reason `"Expired"` (the K8s wire contract for compacted
 /// continue tokens).
 #[tokio::test]
 async fn chunking_continue_after_compaction_returns_410_expired() {
@@ -569,7 +569,7 @@ async fn chunking_continue_after_compaction_returns_410_expired() {
         .list_paginated::<ConfigMap>("/registry/configmaps/default/", 2, Some(&token1))
         .await
         .expect_err("compacted token must be rejected");
-    assert_eq!(err.reason(), "Gone", "must map to 410 Gone (reason Gone)");
+    assert_eq!(err.reason(), "Expired", "must map to 410 Expired");
     let msg = err.to_string();
     assert!(
         msg.to_lowercase().contains("compact") || msg.to_lowercase().contains("expired"),

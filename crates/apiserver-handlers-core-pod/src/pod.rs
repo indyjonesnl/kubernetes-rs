@@ -763,25 +763,6 @@ pub async fn list(
         kubernetes_rs_common::field_label::ResourceType::new("", "v1", "Pod"),
     )?;
 
-    // Deterministic sort by (namespace, name) so `?continue` chains are
-    // stable regardless of underlying storage iteration order. The offset
-    // helper below relies on a total, repeatable order across pages.
-    pods.sort_by(|a, b| {
-        a.metadata
-            .namespace
-            .cmp(&b.metadata.namespace)
-            .then_with(|| a.metadata.name.cmp(&b.metadata.name))
-    });
-
-    // Parse pagination parameters
-    let limit = params.get("limit").and_then(|l| l.parse::<i64>().ok());
-    let continue_token = params.get("continue").cloned();
-
-    let pagination_params = kubernetes_rs_common::PaginationParams {
-        limit,
-        continue_token,
-    };
-
     // Use the current etcd revision as the list resourceVersion.
     // K8s returns the etcd revision at the time of the LIST, not the max item RV.
     // This ensures LIST+WATCH consistency AND that successive lists have different RVs.
@@ -794,46 +775,22 @@ pub async fn list(
         &pods,
     )
     .await;
-
-    // Apply pagination
-    let paginated = match kubernetes_rs_common::paginate(pods, pagination_params, &resource_version)
-    {
-        Ok(p) => p,
-        Err(e) => {
-            if e.message.contains("410 Gone") {
-                let mut status = kubernetes_rs_common::Status::failure(&e.message, "Expired", 410);
-                if let Some(token) = e.fresh_continue_token {
-                    status.metadata = Some(kubernetes_rs_common::ListMeta {
-                        resource_version: Some(resource_version),
-                        continue_token: Some(token),
-                        remaining_item_count: None,
-                    });
-                }
-                return Ok((
-                    axum::http::StatusCode::GONE,
-                    kubernetes_rs_apiserver_core::audit::json_response(status),
-                )
-                    .into_response());
-            }
-            return Err(kubernetes_rs_common::Error::InvalidResource(e.message));
-        }
-    };
+    let page = kubernetes_rs_apiserver_core::list_options::paginate_list(&mut pods, &params)?;
 
     // Check if table format is requested
     let accept = headers.get("accept").and_then(|v| v.to_str().ok());
     if kubernetes_rs_middleware::table::wants_table(accept) {
-        let table = kubernetes_rs_middleware::table::pods_table(
-            paginated.items,
-            Some(resource_version.clone()),
-        );
+        let mut table =
+            kubernetes_rs_middleware::table::pods_table(pods, Some(resource_version.clone()));
+        table.metadata.continue_token = page.continue_token;
+        table.metadata.remaining_item_count = page.remaining_item_count;
         return Ok(kubernetes_rs_apiserver_core::audit::json_response(table).into_response());
     }
 
     // Wrap in proper List object with pagination metadata
-    let mut list = List::new("PodList", "v1", paginated.items);
-    list.metadata.continue_token = paginated.continue_token;
-    list.metadata.remaining_item_count = paginated.remaining_item_count;
-    list.metadata.resource_version = Some(paginated.resource_version);
+    let mut list = List::new("PodList", "v1", pods);
+    page.apply(&mut list.metadata);
+    list.metadata.resource_version = Some(resource_version);
 
     // Attach the PodList opt-in so the response middleware emits a native
     // protobuf envelope when the client negotiates
@@ -906,74 +863,28 @@ pub async fn list_all_pods(
         kubernetes_rs_common::field_label::ResourceType::new("", "v1", "Pod"),
     )?;
 
-    // Deterministic sort by (namespace, name) so `?continue` chains are
-    // stable regardless of underlying storage iteration order. The offset
-    // helper below relies on a total, repeatable order across pages.
-    pods.sort_by(|a, b| {
-        a.metadata
-            .namespace
-            .cmp(&b.metadata.namespace)
-            .then_with(|| a.metadata.name.cmp(&b.metadata.name))
-    });
-
-    // Parse pagination parameters
-    let limit = params.get("limit").and_then(|l| l.parse::<i64>().ok());
-    let continue_token = params.get("continue").cloned();
-
-    let pagination_params = kubernetes_rs_common::PaginationParams {
-        limit,
-        continue_token,
-    };
-
-    // The list RV must never fall below an item this same list returns.
-    // Upstream gets both from one etcd range response; here the store
-    // revision and the items are read separately, so take the max (#1825).
     let resource_version = kubernetes_rs_apiserver_core::list_options::list_resource_version(
         &state.storage,
         &params,
         &pods,
     )
     .await;
-
-    // Apply pagination
-    let paginated = match kubernetes_rs_common::paginate(pods, pagination_params, &resource_version)
-    {
-        Ok(p) => p,
-        Err(e) => {
-            if e.message.contains("410 Gone") {
-                let mut status = kubernetes_rs_common::Status::failure(&e.message, "Expired", 410);
-                if let Some(token) = e.fresh_continue_token {
-                    status.metadata = Some(kubernetes_rs_common::ListMeta {
-                        resource_version: Some(resource_version),
-                        continue_token: Some(token),
-                        remaining_item_count: None,
-                    });
-                }
-                return Ok((
-                    axum::http::StatusCode::GONE,
-                    kubernetes_rs_apiserver_core::audit::json_response(status),
-                )
-                    .into_response());
-            }
-            return Err(kubernetes_rs_common::Error::InvalidResource(e.message));
-        }
-    };
+    let page = kubernetes_rs_apiserver_core::list_options::paginate_list(&mut pods, &params)?;
 
     // Check if table format is requested
     let accept = headers.get("accept").and_then(|v| v.to_str().ok());
     if kubernetes_rs_middleware::table::wants_table(accept) {
-        let table = kubernetes_rs_middleware::table::pods_table(
-            paginated.items,
-            Some(resource_version.clone()),
-        );
+        let mut table =
+            kubernetes_rs_middleware::table::pods_table(pods, Some(resource_version.clone()));
+        table.metadata.continue_token = page.continue_token;
+        table.metadata.remaining_item_count = page.remaining_item_count;
         return Ok(kubernetes_rs_apiserver_core::audit::json_response(table).into_response());
     }
 
     // Wrap in proper List object with pagination metadata
-    let mut list = List::new("PodList", "v1", paginated.items);
-    list.metadata.continue_token = paginated.continue_token;
-    list.metadata.remaining_item_count = paginated.remaining_item_count;
-    list.metadata.resource_version = Some(paginated.resource_version);
+    let mut list = List::new("PodList", "v1", pods);
+    page.apply(&mut list.metadata);
+    list.metadata.resource_version = Some(resource_version);
 
     Ok(kubernetes_rs_apiserver_core::audit::json_response(list).into_response())
 }

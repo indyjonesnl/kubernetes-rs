@@ -156,6 +156,8 @@ pub async fn list_csistoragecapacities(
     )?;
 
     let mut list = List::new("CSIStorageCapacityList", "storage.k8s.io/v1", cscs);
+    kubernetes_rs_apiserver_core::list_options::paginate_list(&mut list.items, &params)?
+        .apply(&mut list.metadata);
     list.metadata.resource_version = Some(
         kubernetes_rs_apiserver_core::list_options::list_resource_version(
             &state.storage,
@@ -226,6 +228,8 @@ pub async fn list_all_csistoragecapacities(
     )?;
 
     let mut list = List::new("CSIStorageCapacityList", "storage.k8s.io/v1", cscs);
+    kubernetes_rs_apiserver_core::list_options::paginate_list(&mut list.items, &params)?
+        .apply(&mut list.metadata);
     list.metadata.resource_version = Some(
         kubernetes_rs_apiserver_core::list_options::list_resource_version(
             &state.storage,

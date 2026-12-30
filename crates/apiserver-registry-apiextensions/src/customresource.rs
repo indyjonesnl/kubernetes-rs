@@ -1343,11 +1343,8 @@ impl RestStorage<CustomResource> for CustomResourceRest {
             &mut items,
             list_options,
         )?;
-        let page = kubernetes_rs_apiserver_registry::generic::page_for_delete_collection(
-            items,
-            list_options,
-            revision,
-        )?;
+        let page =
+            kubernetes_rs_apiserver_registry::generic::page_by_key(items, list_options, revision)?;
         let items = self
             .store
             .delete_collection(ctx, page.items, delete_validation, options)

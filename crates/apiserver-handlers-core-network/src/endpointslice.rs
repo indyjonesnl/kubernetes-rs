@@ -242,6 +242,8 @@ pub async fn list_endpointslices(
     )?;
 
     let mut list = List::new("EndpointSliceList", "discovery.k8s.io/v1", endpointslices);
+    kubernetes_rs_apiserver_core::list_options::paginate_list(&mut list.items, &list_options)?
+        .apply(&mut list.metadata);
     list.metadata.resource_version = Some(
         kubernetes_rs_apiserver_core::list_options::list_resource_version(
             &state.storage,
@@ -325,6 +327,8 @@ pub async fn list_all_endpointslices(
     )?;
 
     let mut list = List::new("EndpointSliceList", "discovery.k8s.io/v1", endpointslices);
+    kubernetes_rs_apiserver_core::list_options::paginate_list(&mut list.items, &list_options)?
+        .apply(&mut list.metadata);
     list.metadata.resource_version = Some(
         kubernetes_rs_apiserver_core::list_options::list_resource_version(
             &state.storage,

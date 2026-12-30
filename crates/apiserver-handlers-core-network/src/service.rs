@@ -379,19 +379,25 @@ pub async fn list(
     )
     .await;
 
+    let page =
+        kubernetes_rs_apiserver_core::list_options::paginate_list(&mut services, &list_options)?;
+
     // Check if table format is requested
     let accept = headers.get("accept").and_then(|v| v.to_str().ok());
     if kubernetes_rs_middleware::table::wants_table(accept) {
-        let table = kubernetes_rs_middleware::table::typed_table(
+        let mut table = kubernetes_rs_middleware::table::typed_table(
             "Service",
             services,
             Some(resource_version.to_string()),
         );
+        table.metadata.continue_token = page.continue_token;
+        table.metadata.remaining_item_count = page.remaining_item_count;
         return Ok(kubernetes_rs_apiserver_core::audit::json_response(table).into_response());
     }
 
     // Wrap in proper List object
     let mut list = List::new("ServiceList", "v1", services);
+    page.apply(&mut list.metadata);
     list.metadata.resource_version = Some(
         kubernetes_rs_apiserver_core::list_options::list_resource_version(
             &state.storage,
@@ -480,18 +486,24 @@ pub async fn list_all_services(
     )
     .await;
 
+    let page =
+        kubernetes_rs_apiserver_core::list_options::paginate_list(&mut services, &list_options)?;
+
     // Check if table format is requested
     let accept = headers.get("accept").and_then(|v| v.to_str().ok());
     if kubernetes_rs_middleware::table::wants_table(accept) {
-        let table = kubernetes_rs_middleware::table::typed_table(
+        let mut table = kubernetes_rs_middleware::table::typed_table(
             "Service",
             services,
             Some(resource_version.to_string()),
         );
+        table.metadata.continue_token = page.continue_token;
+        table.metadata.remaining_item_count = page.remaining_item_count;
         return Ok(kubernetes_rs_apiserver_core::audit::json_response(table).into_response());
     }
 
     let mut list = List::new("ServiceList", "v1", services);
+    page.apply(&mut list.metadata);
     list.metadata.resource_version = Some(
         kubernetes_rs_apiserver_core::list_options::list_resource_version(
             &state.storage,

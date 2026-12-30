@@ -2038,7 +2038,7 @@ mod tests {
             panic!("want GoneWithContinue, got {err:?}");
         };
         let d = kubernetes_rs_storage::decode_default_token(&continue_token).unwrap();
-        assert_eq!(d.start_key, "test/c");
+        assert_eq!(d.start_key, "test/b\0");
         assert_eq!(
             d.compacted_at,
             Some(kubernetes_rs_storage::INCONSISTENT_CONTINUE_RV)

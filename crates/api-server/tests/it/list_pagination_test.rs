@@ -17,12 +17,11 @@
 //!      "no chunking", not "empty page"). Pinned as the upstream
 //!      behaviour kubernetes-rs is expected to match.
 //!   5. `?limit=N` + `resourceVersion=<old>` — pagination chain is
-//!      consistent at the snapshot resourceVersion.
+//!      consistent at the snapshot resourceVersion, which later pages take
+//!      from the token alone.
 //!   6. `?continue=<malformed>` — must return a `Status` body with HTTP
 //!      `4xx`/`410 Gone`, not a partial list.
-//!   7. `?continue=<expired>` — if the storage layer implements compaction,
-//!      expired tokens return `410 Gone` with `reason: Expired`. Otherwise
-//!      pinned as `#[ignore]` blocked on compaction implementation.
+//!   7. An expired token is covered by `list_chunking_all_resources_test`.
 //!   8. Mid-pagination mutation — a continue chain represents a snapshot at
 //!      the original list's resourceVersion; items created mid-chain MUST NOT
 //!      appear in subsequent pages of that chain.
@@ -30,16 +29,6 @@
 //! Harness: `Arc<MemoryStorage>` + `build_router(...)` + `oneshot`, same as
 //! `tests/integration_configmap_lifecycle.rs`. The authorizer is
 //! `AlwaysAllow`, so no bearer token is required.
-//!
-//! Status: ConfigMap LIST handler (`crates/api-server/src/handlers/configmap.rs`)
-//! does NOT currently wire `?limit`/`?continue` — it calls `storage.list()`
-//! and returns the unpaginated result. The HTTP-surface tests that depend on
-//! pagination wiring are marked `#[ignore = "blocked on issue #TBD: ..."]`
-//! until the handler adopts the pattern from
-//! `crates/api-server/src/handlers/pod.rs` (or `podtemplate.rs`). The
-//! pagination *primitive* (`kubernetes_rs_common::paginate` and
-//! `Storage::list_paginated`) is implemented and unit-tested elsewhere; this
-//! file is the wire-level contract pin.
 
 use axum::http::StatusCode;
 use kubernetes_rs_test_support::harness::TestApiServer;
@@ -432,11 +421,8 @@ async fn limit_with_explicit_resource_version_is_consistent() {
     assert_eq!(st, StatusCode::CREATED);
 
     // Page 2 reusing the snapshot token must not include the intruder.
-    let q2 = format!(
-        "limit=10&resourceVersion={}&continue={}",
-        snapshot_rv,
-        urlencode(&token)
-    );
+    // `ValidateListOptions` refuses a resourceVersion beside the token.
+    let q2 = format!("limit=10&continue={}", urlencode(&token));
     let (status, page2) = list_with_paging(&state, ns, &q2).await;
     assert_eq!(status, StatusCode::OK);
     let names = item_names(&page2);
@@ -479,50 +465,6 @@ async fn malformed_continue_token_returns_status_error() {
         "malformed-token response must be a Status object (kind=Status), got body={}",
         body
     );
-}
-
-// ---------------------------------------------------------------------------
-// 7. Expired continue token (compaction)
-// ---------------------------------------------------------------------------
-
-/// If the storage backend implements compaction (e.g. etcd compacts old
-/// revisions after `--etcd-compaction-interval`), a `?continue=<expired>`
-/// token must return `410 Gone` with `reason: Expired` and a fresh
-/// continue token so clients can restart the list cleanly.
-///
-/// `MemoryStorage` (and the rhino backends) do NOT yet implement
-/// compaction, so this scenario is pinned as `#[ignore]` rather than
-/// asserting a behaviour the system can't yet exhibit.
-#[tokio::test]
-async fn expired_continue_token_returns_410_gone() {
-    let state = make_state();
-    let ns = "pag-expired";
-    seed_configmaps(&state, ns, 5).await;
-
-    // Without compaction we cannot force a token to expire, so we
-    // simulate by submitting a syntactically valid but stale token
-    // referencing a fake old revision. Once compaction lands, replace
-    // this stub with a real "create token, compact past RV, replay"
-    // sequence.
-    let stale_token = base64::Engine::encode(
-        &base64::engine::general_purpose::STANDARD,
-        r#"{"start":2,"resource_version":"1","filters":{},"nonce":0,"total_at_creation":0,"created_at":1}"#,
-    );
-
-    let (status, body) = list_with_paging(
-        &state,
-        ns,
-        &format!("limit=2&continue={}", urlencode(&stale_token)),
-    )
-    .await;
-    assert_eq!(
-        status,
-        StatusCode::GONE,
-        "expired token must return 410 Gone, got {} body={}",
-        status,
-        body
-    );
-    assert_eq!(body["reason"].as_str().unwrap_or(""), "Expired");
 }
 
 // ---------------------------------------------------------------------------

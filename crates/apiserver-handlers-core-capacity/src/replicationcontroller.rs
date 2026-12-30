@@ -403,18 +403,23 @@ pub async fn list_replicationcontrollers(
     )
     .await;
 
+    let page = kubernetes_rs_apiserver_core::list_options::paginate_list(&mut rcs, &params)?;
+
     // Check if table format is requested
     let accept = headers.get("accept").and_then(|v| v.to_str().ok());
     if kubernetes_rs_middleware::table::wants_table(accept) {
-        let table = kubernetes_rs_middleware::table::typed_table(
+        let mut table = kubernetes_rs_middleware::table::typed_table(
             "ReplicationController",
             rcs,
             Some(resource_version.clone()),
         );
+        table.metadata.continue_token = page.continue_token;
+        table.metadata.remaining_item_count = page.remaining_item_count;
         return Ok(kubernetes_rs_apiserver_core::audit::json_response(table).into_response());
     }
 
     let mut list = List::new("ReplicationControllerList", "v1", rcs);
+    page.apply(&mut list.metadata);
     list.metadata.resource_version = Some(
         kubernetes_rs_apiserver_core::list_options::list_resource_version(
             &state.storage,
@@ -497,18 +502,23 @@ pub async fn list_all_replicationcontrollers(
     )
     .await;
 
+    let page = kubernetes_rs_apiserver_core::list_options::paginate_list(&mut rcs, &params)?;
+
     // Check if table format is requested
     let accept = headers.get("accept").and_then(|v| v.to_str().ok());
     if kubernetes_rs_middleware::table::wants_table(accept) {
-        let table = kubernetes_rs_middleware::table::typed_table(
+        let mut table = kubernetes_rs_middleware::table::typed_table(
             "ReplicationController",
             rcs,
             Some(resource_version.clone()),
         );
+        table.metadata.continue_token = page.continue_token;
+        table.metadata.remaining_item_count = page.remaining_item_count;
         return Ok(kubernetes_rs_apiserver_core::audit::json_response(table).into_response());
     }
 
     let mut list = List::new("ReplicationControllerList", "v1", rcs);
+    page.apply(&mut list.metadata);
     list.metadata.resource_version = Some(
         kubernetes_rs_apiserver_core::list_options::list_resource_version(
             &state.storage,

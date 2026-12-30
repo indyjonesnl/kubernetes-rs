@@ -4949,6 +4949,75 @@ mod sync_pod_fake_cri_tests {
 
     const KEY: &str = "/registry/pods/ns/p";
 
+    /// `nodestatus.VolumesInUse` (setters.go): an attachable volume a pod
+    /// wants is in the node status before it is mounted.
+    #[test]
+    #[serial_test::serial]
+    fn the_node_status_lists_the_volumes_in_use() {
+        on_big_stack(|| async {
+            let t = new_test_kubelet().await;
+            let create = |key: String, v: serde_json::Value| {
+                let storage = t.storage.clone();
+                async move { storage.create(&key, &v).await.unwrap() }
+            };
+            create(
+                "/registry/persistentvolumes/pv".to_string(),
+                serde_json::json!({
+                    "apiVersion": "v1", "kind": "PersistentVolume",
+                    "metadata": {"name": "pv"},
+                    "spec": {
+                        "capacity": {"storage": "1Gi"}, "accessModes": ["ReadWriteOnce"],
+                        "volumeMode": "Filesystem",
+                        "claimRef": {"namespace": "ns", "name": "claim", "uid": "pvc-uid"},
+                        "csi": {"driver": "d.example.com", "volumeHandle": "vol-1"}
+                    }
+                }),
+            )
+            .await;
+            create(
+                "/registry/persistentvolumeclaims/ns/claim".to_string(),
+                serde_json::json!({
+                    "apiVersion": "v1", "kind": "PersistentVolumeClaim",
+                    "metadata": {"name": "claim", "namespace": "ns", "uid": "pvc-uid"},
+                    "spec": {"volumeName": "pv", "accessModes": ["ReadWriteOnce"]},
+                    "status": {"phase": "Bound"}
+                }),
+            )
+            .await;
+            let mut p = pod("ns", "p", "uid-inuse");
+            let spec = p.spec.as_mut().unwrap();
+            spec.containers = serde_json::from_value(serde_json::json!([{
+                "name": "app", "image": "busybox",
+                "volumeMounts": [{"name": "data", "mountPath": "/d"}]
+            }]))
+            .unwrap();
+            spec.volumes = serde_json::from_value(serde_json::json!([
+                {"name": "data", "persistentVolumeClaim": {"claimName": "claim"}}
+            ]))
+            .unwrap();
+            t.kubelet.register_node().await.unwrap();
+            t.kubelet
+                .pod_cache
+                .reconcile(&[p], &*t.kubelet.pod_certificate_manager);
+            t.kubelet.volume_manager.run(|| true);
+
+            let in_use = tokio::time::timeout(Duration::from_secs(10), async {
+                loop {
+                    t.kubelet.update_node_status().await.unwrap();
+                    let node: kubernetes_rs_common::resources::Node =
+                        t.storage.get("/registry/nodes/node-test").await.unwrap();
+                    if let Some(v) = node.status.and_then(|s| s.volumes_in_use) {
+                        return v;
+                    }
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            })
+            .await
+            .expect("volumesInUse is reported");
+            assert_eq!(in_use, vec!["kubernetes.io/csi/d.example.com^vol-1"]);
+        });
+    }
+
     /// A sidecar whose restart fails reads the cached reason, unless its last
     /// instance exited 0: `convertToAPIContainerStatuses` skips those for
     /// every init container (kubelet_pods.go:2632-2637), sidecars included

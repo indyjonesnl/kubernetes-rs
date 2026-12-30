@@ -405,6 +405,41 @@ impl VolumeManager {
         Err(anyhow::anyhow!("mounted volumes={mounted:?}: {failure}"))
     }
 
+    /// Port of `GetVolumesInUse` (`volume_manager.go`): the attachable
+    /// volumes of both states, so a volume is in use from the decision to
+    /// attach it until it is safely unmounted. Sorted and unique.
+    pub fn get_volumes_in_use(&self) -> Vec<String> {
+        let desired = self.desired_state_of_world.get_volumes_to_mount();
+        let attached = self.actual_state_of_world.get_attached_volumes();
+        let in_use: std::collections::BTreeSet<String> = desired
+            .iter()
+            .filter(|v| v.0.plugin_is_attachable)
+            .map(|v| v.0.volume_name.0.clone())
+            .chain(
+                attached
+                    .iter()
+                    .filter(|v| v.plugin_is_attachable)
+                    .map(|v| v.volume_name.0.clone()),
+            )
+            .collect();
+        in_use.into_iter().collect()
+    }
+
+    /// `ReconcilerStatesHasBeenSynced` (`volume_manager.go`).
+    pub fn reconciler_states_has_been_synced(&self) -> bool {
+        self.reconciler.states_has_been_synced()
+    }
+
+    /// `MarkVolumesAsReportedInUse` (`volume_manager.go`).
+    pub fn mark_volumes_as_reported_in_use(&self, volumes_in_use: &[String]) {
+        let volumes: Vec<_> = volumes_in_use
+            .iter()
+            .map(|name| crate::volume_plugins::util::types::UniqueVolumeName(name.clone()))
+            .collect();
+        self.desired_state_of_world
+            .mark_volumes_reported_in_use(&volumes);
+    }
+
     /// Port of `Run` (`volume_manager.go:290-310`): starts the populator
     /// (`go vm.desiredStateOfWorldPopulator.Run(sourcesReady)`) and the
     /// reconciler (`go vm.reconciler.Run(stopCh)`).

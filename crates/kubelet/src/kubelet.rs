@@ -3996,6 +3996,15 @@ impl Kubelet {
             }
         }
 
+        // `nodestatus.VolumesInUse` (setters.go): only once the reconciler has
+        // synced its states, so a restart does not drop a mounted volume.
+        if let Some(status) = node.status.as_mut() {
+            if self.volume_manager.reconciler_states_has_been_synced() {
+                let in_use = self.volume_manager.get_volumes_in_use();
+                status.volumes_in_use = (!in_use.is_empty()).then_some(in_use);
+            }
+        }
+
         // NodeReady is composed from runtime health, never asserted
         // (nodestatus.ReadyCondition, setters.go:469).
         let ready_errs = self.ready_errors();
@@ -4087,6 +4096,14 @@ impl Kubelet {
                 .await?;
             self.status_report_state.lock().unwrap().last_report = Some(std::time::Instant::now());
         }
+        // `markVolumesFromNode` (kubelet_node_status.go), patched or not: a
+        // restarted kubelet's desired state starts unreported.
+        self.volume_manager.mark_volumes_as_reported_in_use(
+            node.status
+                .as_ref()
+                .and_then(|s| s.volumes_in_use.as_deref())
+                .unwrap_or_default(),
+        );
 
         Ok(())
     }

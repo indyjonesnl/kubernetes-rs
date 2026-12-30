@@ -37,6 +37,9 @@ pub struct Reconciler {
     /// devicePath is still to be read from the node's `volumesAttached`.
     pub(crate) volumes_need_update_from_node_status:
         std::sync::Mutex<Vec<crate::volume_plugins::util::types::UniqueVolumeName>>,
+    /// Whether `timeOfLastSync` is set: a pass has run with the actual state
+    /// fully populated.
+    states_synced: std::sync::atomic::AtomicBool,
 }
 
 impl Reconciler {
@@ -55,6 +58,7 @@ impl Reconciler {
             loop_sleep_duration,
             populator_has_added_pods: Box::new(populator_has_added_pods),
             volumes_failed_reconstruction: std::sync::Mutex::new(Vec::new()),
+            states_synced: Default::default(),
             volumes_need_update_from_node_status: std::sync::Mutex::new(Vec::new()),
         }
     }
@@ -137,7 +141,19 @@ impl Reconciler {
         if self.needs_update_from_node_status() {
             self.update_reconstructed_from_node_status().await;
         }
+        if !self.needs_update_from_node_status() {
+            // `updateLastSyncTime` (`reconstruct_common.go`): the actual state
+            // is now complete, so `node.status.volumesInUse` may follow it.
+            self.states_synced
+                .store(true, std::sync::atomic::Ordering::Release);
+        }
         operations
+    }
+
+    /// Port of `StatesHasBeenSynced` (`reconstruct_common.go`).
+    pub fn states_has_been_synced(&self) -> bool {
+        self.states_synced
+            .load(std::sync::atomic::Ordering::Acquire)
     }
 
     /// Port of `readyToUnmount` (`reconstruct.go:30-44`). During kubelet
@@ -291,8 +307,17 @@ pub type Operation = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Se
 /// here (`controllerAttachDetachEnabled`), so upstream's `AttachVolume` arm is
 /// not ported. A volume still waiting for its attachment is an expected
 /// failure (`isExpectedError`): it backs off and shows in the wait message as
-/// unattached.
+/// unattached. An attachable volume the node status does not list yet starts
+/// no operation at all, so it is not charged an exponential backoff.
 async fn wait_for_volume_attach(mounter: Arc<VolumeMounter>, v: VolumeToMount) {
+    if v.plugin_is_attachable && !v.reported_in_use {
+        debug!(
+            "operationExecutor.VerifyControllerAttachedVolume failed for volume {} pod {}: \
+             volume not marked in-use",
+            v.volume_name, v.pod_name
+        );
+        return;
+    }
     if let Err(e) = mounter.verify_controller_attached_volume(&v).await {
         debug!(
             "operationExecutor.VerifyControllerAttachedVolume failed for volume {} pod {}: {e:#}",

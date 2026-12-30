@@ -165,6 +165,7 @@ async fn run_resolves_a_mirror_pods_container_under_the_static_pod_uid() {
         .metadata
         .uid
         .clone();
+    deliver_static_pods(&k);
     // The API server gives the mirror a UID of its own.
     let key = build_key("pods", Some("ns-a"), "web-node-x");
     let mut mirror: Pod = k.storage.get(&key).await.unwrap();
@@ -172,44 +173,19 @@ async fn run_resolves_a_mirror_pods_container_under_the_static_pod_uid() {
     k.storage.update(&key, &mirror).await.unwrap();
     assert_ne!(static_uid, "mirror-uid");
 
-    fake.add_sandbox("sb-1", &[(labels::POD_UID, &static_uid)]);
-    fake.add_container_in_sandbox(
-        "c-1",
-        "sb-1",
-        &[
-            (labels::POD_UID, &static_uid),
-            (labels::CONTAINER_NAME, "c"),
-        ],
-        ContainerState::ContainerRunning,
-    );
+    run_container(&fake, &static_uid);
 
-    let app = run_router(
-        RunState {
-            server: ServerState {
-                node_name: "node-x".into(),
-                storage: k.storage.clone(),
-                kubelet: Some(k.clone()),
-            },
-            checkpoints_dir: dir.path().join("checkpoints"),
-        },
-        false,
-    );
-    let run = |uid: &'static str| {
+    let app = run_app(&k, dir.path());
+    let run = |uid: &str| {
+        let path = format!("/run/ns-a/web-node-x/{uid}/c?cmd=true");
         let app = app.clone();
-        async move {
-            app.oneshot(
-                Request::builder()
-                    .method(Method::POST)
-                    .uri(format!("/run/ns-a/web-node-x/{uid}/c?cmd=true"))
-                    .body(axum::body::Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap()
-            .status()
-            .as_u16()
-        }
+        async move { post(app, &path).await }
     };
+    assert_eq!(
+        run(&static_uid).await,
+        200,
+        "the static pod's own UID is the pod manager's"
+    );
     assert_eq!(
         run("mirror-uid").await,
         200,
@@ -220,6 +196,84 @@ async fn run_resolves_a_mirror_pods_container_under_the_static_pod_uid() {
         500,
         "a UID that is not the pod's is passed on as is: container not found"
     );
+}
+
+/// The pods the config source delivers reach the pod manager
+/// (`HandlePodAdditions`), as the sync loop does for them.
+fn deliver_static_pods(k: &Kubelet) {
+    let pods: Vec<Pod> = k.static_pods.lock().unwrap().values().cloned().collect();
+    for pod in pods {
+        k.pod_cache
+            .handle_pod_update(pod, &*k.pod_certificate_manager);
+    }
+}
+
+fn run_container(fake: &FakeCri, pod_uid: &str) {
+    fake.add_sandbox("sb-1", &[(labels::POD_UID, pod_uid)]);
+    fake.add_container_in_sandbox(
+        "c-1",
+        "sb-1",
+        &[(labels::POD_UID, pod_uid), (labels::CONTAINER_NAME, "c")],
+        ContainerState::ContainerRunning,
+    );
+}
+
+fn run_app(k: &Arc<Kubelet>, dir: &std::path::Path) -> axum::Router {
+    run_router(
+        RunState {
+            server: ServerState {
+                node_name: "node-x".into(),
+                storage: k.storage.clone(),
+                kubelet: Some(k.clone()),
+            },
+            checkpoints_dir: dir.join("checkpoints"),
+        },
+        false,
+    )
+}
+
+async fn post(app: axum::Router, path: &str) -> u16 {
+    app.oneshot(
+        Request::builder()
+            .method(Method::POST)
+            .uri(path)
+            .body(axum::body::Body::empty())
+            .unwrap(),
+    )
+    .await
+    .unwrap()
+    .status()
+    .as_u16()
+}
+
+/// `getRun` looks the pod up with `GetPodByName` (server.go:994), the pod
+/// manager (pod_manager.go:254-264): a static pod is there with no mirror pod.
+#[tokio::test]
+#[serial_test::serial]
+async fn run_finds_a_static_pod_that_has_no_mirror() {
+    let dir = tempfile::tempdir().unwrap();
+    let sock = dir.path().join("cri.sock");
+    let fake = FakeCri::new();
+    let _server = fake.serve(&sock);
+    std::env::set_var(
+        "CONTAINER_RUNTIME_ENDPOINT",
+        format!("unix://{}", sock.display()),
+    );
+    let k = kubelet_with_manifests(dir.path(), &[("web.yaml", &manifest("ns-a"))]).await;
+    k.poll_static_pods().await;
+    deliver_static_pods(&k);
+    k.storage
+        .delete(&build_key("pods", Some("ns-a"), "web-node-x"))
+        .await
+        .unwrap();
+    let uid = k.static_pods.lock().unwrap()["web-node-x_ns-a"]
+        .metadata
+        .uid
+        .clone();
+    run_container(&fake, &uid);
+
+    let app = run_app(&k, dir.path());
+    assert_eq!(post(app, "/run/ns-a/web-node-x/c?cmd=true").await, 200);
 }
 
 /// The pod workers were keyed by pod name alone, so the second of two same-named

@@ -245,6 +245,29 @@ mod tests {
         );
     }
 
+    /// `GetPodByName` reads `podByFullName` (`pod_manager.go:254-264`): the pod
+    /// last stored under the name, while the one it replaces is still held.
+    #[test]
+    fn find_node_pod_by_name_answers_the_replacement_pod() {
+        let found = |cache: &PodCache| {
+            cache
+                .find_node_pod_by_name("ns1", "a", "node1")
+                .map(|p| p.metadata.uid.clone())
+        };
+        // Each cache hashes differently, so a scan of the pods would not pass.
+        for _ in 0..32 {
+            let cache = PodCache::new();
+            let rec = Recording::new(cache.clone());
+            cache.handle_pod_update(pod("uid-old", "a"), &rec);
+            cache.handle_pod_update(pod("uid-new", "a"), &rec);
+            assert_eq!(found(&cache).as_deref(), Some("uid-new"));
+            cache.handle_pod_remove("uid-old", &rec);
+            assert_eq!(found(&cache).as_deref(), Some("uid-new"));
+            cache.reconcile(&[], &rec);
+            assert_eq!(found(&cache), None);
+        }
+    }
+
     /// `HandlePodRemoves` from the watch: `ForgetPod` BEFORE `RemovePod`.
     #[test]
     fn handle_pod_remove_forgets_before_removing() {

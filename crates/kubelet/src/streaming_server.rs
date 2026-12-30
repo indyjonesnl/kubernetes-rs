@@ -18,8 +18,9 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use kubernetes_rs_common::resources::pod::{PodLogOptions, LOG_STREAM_ALL};
-use kubernetes_rs_common::resources::Pod;
+use kubernetes_rs_common::resources::{Pod, PodStatus};
 use kubernetes_rs_common::types::ObjectMeta;
+use kubernetes_rs_storage::{build_key, Storage};
 use kubernetes_rs_validation_base::pod_log_options;
 use tracing::{info, warn};
 
@@ -904,7 +905,7 @@ pub async fn handle_container_logs(
     }
     let runtime_uid = runtime_pod_uid(&state, &pod);
     // GetKubeletContainerLogs: validateContainerLogStatus, errors are 400.
-    let pod_status = pod.status.clone().unwrap_or_default();
+    let pod_status = latest_pod_status(&state, &pod).await;
     let container_id = match validate_container_log_status(
         &pod.metadata.name,
         &pod_status,
@@ -992,9 +993,9 @@ pub async fn handle_container_logs(
 /// Route template of the `/checkpoint` web service (server.go:624-626).
 pub const CHECKPOINT_PATH: &str = "/checkpoint/:namespace/:pod/:container";
 
-/// State of the `/run` and `/checkpoint` handlers: `s.host.GetPodByName` is a
-/// lookup of the pods bound to this node and `kl.getCheckpointsDir()` is
-/// `<rootDir>/checkpoints` (kubelet_getters.go:89, `DefaultKubeletCheckpointsDirName`).
+/// State of the streaming, log, `/run` and `/checkpoint` handlers.
+/// `kl.getCheckpointsDir()` is `<rootDir>/checkpoints` (kubelet_getters.go:89,
+/// `DefaultKubeletCheckpointsDirName`).
 #[derive(Clone)]
 pub struct RunState {
     pub server: crate::server::ServerState,
@@ -1010,8 +1011,16 @@ fn pod_full_name(pod: &Pod) -> String {
     )
 }
 
-/// `s.host.GetPodByName(namespace, name)`.
+/// `s.host.GetPodByName(namespace, name)`: the pod manager's pod
+/// (pod_manager.go:254-264), an API or static pod and never a mirror. A server
+/// without a kubelet (router tests) has no pod manager and reads the store.
 async fn get_pod_by_name(state: &RunState, namespace: &str, name: &str) -> Option<Pod> {
+    if let Some(kubelet) = &state.server.kubelet {
+        return kubelet
+            .pod_cache
+            .find_node_pod_by_name(namespace, name, &state.server.node_name)
+            .map(|pod| (*pod).clone());
+    }
     let list = crate::server::pods_for_node(&state.server.storage, &state.server.node_name)
         .await
         .ok()?;
@@ -1057,13 +1066,12 @@ async fn find_container(
     container: &str,
 ) -> anyhow::Result<Option<String>> {
     let runtime_uid = runtime_pod_uid(state, pod);
-    // The request names either the stored pod or, for a mirror pod, the static
-    // pod it translates to.
-    if !pod_uid.is_empty() && pod.metadata.uid != pod_uid && runtime_uid != pod_uid {
+    // `podUID = kl.podManager.TranslatePodUID(podUID)` (kubelet_pods.go:2703):
+    // the request may name a static pod's mirror.
+    if !pod_uid.is_empty() && translate_requested_uid(state, pod, pod_uid).await != runtime_uid {
         return Ok(None);
     }
-    // `podUID = kl.podManager.TranslatePodUID(podUID)` (kubelet_pods.go:2703):
-    // the runtime holds a static pod's containers under the static pod's UID.
+    // The runtime holds a static pod's containers under the static pod's UID.
     let runtime_pod = pod_for_resolve(
         pod.metadata.namespace.as_deref().unwrap_or(""),
         &pod.metadata.name,
@@ -1073,7 +1081,44 @@ async fn find_container(
     kubernetes_rs_cri::stream::resolve_running_container_id(&mut cri, &runtime_pod, container).await
 }
 
-/// `kl.podManager.TranslatePodUID` for a stored pod: the UID the runtime records
+/// `kl.podManager.TranslatePodUID` of the UID a request names `pod` by. The pod
+/// manager does not hold mirror pods, so a mirror's UID is found in the store.
+async fn translate_requested_uid(state: &RunState, pod: &Pod, uid: &str) -> String {
+    let key = build_key(
+        "pods",
+        pod.metadata.namespace.as_deref(),
+        &pod.metadata.name,
+    );
+    match state.server.storage.get::<Pod>(&key).await {
+        Ok(stored) if stored.metadata.uid == uid => runtime_pod_uid(state, &stored),
+        _ => uid.to_string(),
+    }
+}
+
+/// The status `GetKubeletContainerLogs` reads: the status manager's for the
+/// pod's UID, else the pod's own. An API pod's is what the status manager last
+/// wrote to the store, which the pod manager's copy can trail.
+async fn latest_pod_status(state: &RunState, pod: &Pod) -> PodStatus {
+    let cached = match &state.server.kubelet {
+        Some(kubelet) => kubelet.static_pod_status(&pod.metadata.uid),
+        None => None,
+    };
+    if let Some(status) = cached {
+        return status;
+    }
+    let key = build_key(
+        "pods",
+        pod.metadata.namespace.as_deref(),
+        &pod.metadata.name,
+    );
+    let stored = match state.server.storage.get::<Pod>(&key).await {
+        Ok(stored) if stored.metadata.uid == pod.metadata.uid => stored.status,
+        _ => None,
+    };
+    stored.or_else(|| pod.status.clone()).unwrap_or_default()
+}
+
+/// `kl.podManager.TranslatePodUID` for `pod`: the UID the runtime records
 /// its containers under (the static pod's, for a mirror pod). The association
 /// lives in [`crate::static_pods::translate_pod_uid`]; this only reaches it
 /// through the kubelet.

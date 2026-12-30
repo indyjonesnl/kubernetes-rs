@@ -106,21 +106,23 @@ pub fn requires_permission_change(root: &Path, fs_group: i64, read_only: bool) -
 /// `changeFilePermission` (`volume_linux.go:147-181`): `Lchown(-1, fsGroup)`,
 /// skip `chmod` for a symlink, else `chmod(mode | mask)` where the mask is
 /// `roMask` for a read-only volume else `rwMask`, plus `setgid|execMask` on a
-/// directory.
+/// directory. Both failures are only logged, as upstream: a filesystem that
+/// refuses the change does not fail the volume.
 fn change_file_permission(
     path: &Path,
     fs_group: i64,
     read_only: bool,
     meta: &std::fs::Metadata,
 ) -> io::Result<()> {
-    rustix::fs::chownat(
+    if let Err(err) = rustix::fs::chownat(
         rustix::fs::CWD,
         path,
         None,
         Some(rustix::fs::Gid::from_raw(fs_group as u32)),
         rustix::fs::AtFlags::SYMLINK_NOFOLLOW,
-    )
-    .map_err(io::Error::from)?;
+    ) {
+        tracing::error!(path = %path.display(), %err, "Lchown failed");
+    }
 
     if meta.file_type().is_symlink() {
         return Ok(());
@@ -130,10 +132,13 @@ fn change_file_permission(
     if meta.is_dir() {
         mask |= SETGID | EXEC_MASK;
     }
-    std::fs::set_permissions(
+    if let Err(err) = std::fs::set_permissions(
         path,
         std::fs::Permissions::from_mode(meta.mode_bits() | mask),
-    )
+    ) {
+        tracing::error!(path = %path.display(), %err, "chmod failed");
+    }
+    Ok(())
 }
 
 trait ModeBits {

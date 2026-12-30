@@ -126,7 +126,7 @@ async fn edit_reopens_the_editor_until_the_object_is_valid() {
 #[tokio::test]
 async fn edit_last_applied_reopens_the_editor() {
     // The stored configuration has no data to change.
-    let editor = BREAK_THEN_FIX.replace("s/k: v/k: w/", "s/namespace: default/namespace: other/");
+    let editor = BREAK_THEN_FIX.replace("s/k: v/k: w/", "s/^kind: ConfigMap/&\\ndata: {k: w}/");
     let args = ["apply", "edit-last-applied", "configmap", "a"];
     let run = kubectl(&[], &editor, &args).await;
     assert!(run.ok, "{}", run.stderr);

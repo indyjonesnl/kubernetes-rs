@@ -107,6 +107,7 @@ mod discovery_errors;
 mod drain_tests;
 mod edit_command;
 mod edit_editor_tests;
+mod edit_last_applied;
 mod events_command;
 mod exec_attach_portforward_tests;
 mod exec_websocket;

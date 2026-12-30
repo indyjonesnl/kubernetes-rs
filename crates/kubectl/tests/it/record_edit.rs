@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 const CAUSE: &str = "kubernetes.io/change-cause";
 const LAST_APPLIED: &str = "kubectl.kubernetes.io/last-applied-configuration";
 
-fn deployment() -> Value {
+pub(crate) fn deployment() -> Value {
     let applied = json!({"apiVersion": "apps/v1", "kind": "Deployment",
         "metadata": {"name": "web", "namespace": "default"},
         "spec": {"replicas": 1}});
@@ -19,16 +19,21 @@ fn deployment() -> Value {
         "spec": {"replicas": 1}})
 }
 
-/// Returns the server URL and the PUT and PATCH bodies it received.
-fn spawn_server(object: Value) -> (String, Arc<Mutex<Vec<Value>>>) {
+/// The server URL, the PUT and PATCH bodies and the request lines it received.
+type Server = (String, Arc<Mutex<Vec<Value>>>, Arc<Mutex<Vec<String>>>);
+
+pub(crate) fn spawn_server(object: Value) -> Server {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let patches: Arc<Mutex<Vec<Value>>> = Arc::default();
     let seen = patches.clone();
+    let lines: Arc<Mutex<Vec<String>>> = Arc::default();
+    let seen_lines = lines.clone();
     std::thread::spawn(move || {
         for sock in listener.incoming() {
             let Ok(sock) = sock else { break };
             let (seen, object) = (seen.clone(), object.clone());
+            let seen_lines = seen_lines.clone();
             std::thread::spawn(move || {
                 let mut reader = BufReader::new(sock);
                 let mut head = Vec::new();
@@ -47,6 +52,7 @@ fn spawn_server(object: Value) -> (String, Arc<Mutex<Vec<Value>>>) {
                 let mut body = vec![0; length];
                 reader.read_exact(&mut body).unwrap();
                 let request = head.first().cloned().unwrap_or_default();
+                seen_lines.lock().unwrap().push(request.clone());
                 let mut words = request.split_whitespace();
                 let method = words.next().unwrap_or_default().to_string();
                 let path = words
@@ -82,12 +88,12 @@ fn spawn_server(object: Value) -> (String, Arc<Mutex<Vec<Value>>>) {
             });
         }
     });
-    (url, patches)
+    (url, patches, lines)
 }
 
 /// Run `kubectl <args>` with `editor`.
 fn run(editor: &str, args: &[&str]) -> (Output, Vec<Value>) {
-    let (url, sent) = spawn_server(deployment());
+    let (url, sent, _) = spawn_server(deployment());
     let out = crate::kubectl()
         .args(["--server", &url])
         .args(args)

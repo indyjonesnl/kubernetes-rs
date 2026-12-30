@@ -1,4 +1,4 @@
-//! `kubectl edit`.
+//! `kubectl edit` and `kubectl apply edit-last-applied`.
 //!
 //! The editor launcher is a port of
 //! `staging/src/k8s.io/kubectl/pkg/cmd/util/editor/editor.go` (`Editor`,
@@ -115,6 +115,7 @@ impl Editor {
     }
 }
 
+use crate::commands::apply::LAST_APPLIED_ANNOTATION;
 use crate::commands::create_common::{create_or_update_annotation, get_validation_directive};
 use crate::commands::describe::typed::status_message;
 use crate::commands::get::OutputFormat;
@@ -130,6 +131,7 @@ use crate::validation::Validator;
 use anyhow::{anyhow, bail, Context, Result};
 use kubernetes_rs_client::api_status::{self, ApiStatusError};
 use kubernetes_rs_client::http::{ApiClient, GetError};
+use kubernetes_rs_common::go_json;
 use kubernetes_rs_common::patch::three_way::{
     create_merge_patch, create_two_way_merge_patch, require_key_unchanged,
     require_metadata_key_unchanged, CreatePatchError,
@@ -142,7 +144,7 @@ use std::path::PathBuf;
 use std::process::Command;
 
 /// `EditOptions` (kubectl/pkg/cmd/util/editor/editoptions.go) as the flags of
-/// cmd/edit/edit.go fill it.
+/// cmd/edit/edit.go and cmd/apply/apply_edit_last_applied.go fill it.
 #[derive(Debug, Clone, Default)]
 pub struct EditArgs {
     /// `TYPE NAME...`, `TYPE/NAME...` or `TYPE1,TYPE2`.
@@ -170,22 +172,11 @@ pub struct EditArgs {
     pub save_config: bool,
     /// `--validate`; `None` is its default, strict.
     pub validate: Option<String>,
-    /// `--field-manager`, default `kubectl-edit`.
+    /// `--field-manager`, default `kubectl-edit` (`kubectl-client-side-apply`
+    /// for `apply edit-last-applied`).
     pub field_manager: String,
-}
-
-/// Finish with the file the user edited, as `EditOptions.Run`: removed on
-/// success, otherwise kept and named (`preservedFile`, editoptions.go).
-pub fn preserve_on_error<T>(result: Result<T>, path: &std::path::Path) -> Result<T> {
-    if result.is_ok() {
-        let _ = fs::remove_file(path);
-    } else if path.exists() {
-        eprintln!(
-            "A copy of your changes has been stored to \"{}\"",
-            path.display()
-        );
-    }
-    result
+    /// `ApplyEditMode`: edit the last-applied configuration, not the object.
+    pub apply_mode: bool,
 }
 
 /// `crlf.NewCRLFWriter`: every `\n` not already preceded by `\r` becomes `\r\n`.
@@ -260,91 +251,12 @@ pub(crate) fn preserved(e: anyhow::Error, file: Option<&PathBuf>) -> anyhow::Err
     e
 }
 
-/// `metadata.uid`, the key `extractManagedFields` saves them under.
 /// The header reason `editResults.addError` records for text that fails the
 /// schema (`editoptions.go:318-324,832-852`).
 pub(crate) fn invalid_reason(resource: &str, name: &str, error: &anyhow::Error) -> String {
     format!(
         "{resource} \"{name}\" was not valid:\n* <nil>: Invalid value: \"The edited file failed validation\": {error}"
     )
-}
-
-/// `<resource>[.<group>]` of an object's API path, as `addError` names it.
-pub(crate) fn resource_of(path: &str) -> String {
-    let parts: Vec<&str> = path.trim_start_matches('/').split('/').collect();
-    let plural = parts.len().checked_sub(2).map_or("", |i| parts[i]);
-    match parts.as_slice() {
-        ["apis", group, ..] => format!("{plural}.{group}"),
-        _ => plural.to_string(),
-    }
-}
-
-/// One object in the editor: the editor loop of `EditOptions.Run`.
-pub(crate) struct EditSession<'a> {
-    pub editor: &'a Editor,
-    pub validator: Validator,
-    pub apply_mode: bool,
-    pub json: bool,
-    pub windows_line_endings: bool,
-    pub resource: String,
-    pub name: &'a str,
-}
-
-impl EditSession<'_> {
-    /// Edit `original`, reopening the editor while the text fails the schema.
-    /// The text and the file holding it, or `None` when nothing is to be saved.
-    pub async fn run(&mut self, original: &str) -> Result<Option<(String, PathBuf)>> {
-        let (resource, name) = (self.resource.as_str(), self.name);
-        let suffix = if self.json { ".json" } else { ".yaml" };
-        let mut reasons: Vec<String> = Vec::new();
-        let mut edited = String::new();
-        let mut file: Option<PathBuf> = None;
-        loop {
-            let mut text = if self.json {
-                String::new()
-            } else {
-                header(&reasons, self.apply_mode)
-            };
-            let retry = !reasons.is_empty();
-            text.push_str(&if retry {
-                manual_strip(&edited)
-            } else {
-                original.to_string()
-            });
-            if self.windows_line_endings {
-                text = to_crlf(&text);
-            }
-            let (bytes, path) = self
-                .editor
-                .launch_temp_file("kubectl-edit-", suffix, text.as_bytes())
-                .map_err(|e| preserved(e, file.as_ref()))?;
-            let previous = std::mem::replace(&mut edited, String::from_utf8_lossy(&bytes).into());
-            if retry && strip_comments(&previous) == strip_comments(&edited) {
-                return Err(preserved(
-                    anyhow!("Edit cancelled, no valid changes were saved."),
-                    Some(&path),
-                ));
-            }
-            if let Some(old) = file.replace(path.clone()) {
-                let _ = fs::remove_file(old);
-            }
-            if let Err(e) = self.validator.validate_bytes(&edited).await {
-                eprintln!("error: {resource} \"{name}\" is invalid");
-                reasons = vec![invalid_reason(resource, name, &e)];
-                continue;
-            }
-            let cancelled = if strip_comments(original) == strip_comments(&edited) {
-                "Edit cancelled, no changes made."
-            } else if !has_lines(&edited) {
-                "Edit cancelled, saved file was empty."
-            } else {
-                return Ok(Some((edited.replace("\r\n", "\n"), path)));
-            };
-            let _ = fs::remove_file(path);
-            eprintln!("{cancelled}");
-            return Ok(None);
-        }
-    }
 }
 
 /// `info.Object` of the builder and the mapping it was found through.
@@ -437,11 +349,14 @@ async fn originals(
     }
     match aggregate(errs) {
         Some(e) => Err(e),
-        None if infos.is_empty() => Err(anyhow!("edit cancelled, no objects found")),
+        None if infos.is_empty() && !a.apply_mode => {
+            Err(anyhow!("edit cancelled, no objects found"))
+        }
         None => Ok(infos),
     }
 }
 
+/// `metadata.uid`, the key `extractManagedFields` saves them under.
 fn uid(object: &Value) -> Option<&Value> {
     object.pointer("/metadata/uid")
 }
@@ -513,6 +428,32 @@ async fn parse(
             })?;
         let object = target.object.take().context("missing object")?;
         infos.push(Info { target, object });
+    }
+    Ok(infos)
+}
+
+/// `ApplyEditMode` of `EditOptions.Run`: what is edited is the configuration
+/// each object stores in its annotation (`util.GetOriginalConfiguration`).
+async fn annotation_originals(
+    client: &ApiClient,
+    a: &EditArgs,
+    mapper: &mut RestMapper,
+    live: Vec<Info>,
+) -> Result<Vec<Info>> {
+    let mut infos = Vec::new();
+    for info in live {
+        let Some(data) = info
+            .object
+            .pointer("/metadata/annotations")
+            .and_then(|annotations| annotations.get(LAST_APPLIED_ANNOTATION))
+            .and_then(Value::as_str)
+        else {
+            continue;
+        };
+        infos.extend(parse(client, a, mapper, data).await?.into_iter().next());
+    }
+    if infos.is_empty() {
+        bail!("no last-applied-configuration annotation found on resources, to create the annotation, use command `kubectl apply set-last-applied --create-annotation`");
     }
     Ok(infos)
 }
@@ -624,6 +565,57 @@ impl Save<'_> {
         )
     }
 
+    /// `visitToApplyEditPatch`: the edited object goes back into the
+    /// annotation. The configurations carry no uid, so, as upstream, each is
+    /// compared with the first one.
+    async fn apply_edit_patch(
+        &self,
+        originals: &[Info],
+        updated: &[Info],
+        out: &mut dyn Write,
+    ) -> Result<()> {
+        for info in updated {
+            let original = originals
+                .iter()
+                .find(|o| uid(&o.object) == uid(&info.object))
+                .ok_or_else(|| anyhow!("no original object found for {}", info.object))?;
+            if original.object == info.object {
+                self.print(out, info.object.clone(), "skipped")?;
+                continue;
+            }
+            self.annotation_patch(info).await?;
+            self.print(out, info.object.clone(), "edited")?;
+        }
+        Ok(())
+    }
+
+    /// `annotationPatch` with `GetApplyPatch`: a JSON merge patch that only
+    /// sets the annotation, to the object as `UnstructuredJSONScheme` encodes
+    /// it (with the encoder's newline).
+    async fn annotation_patch(&self, info: &Info) -> Result<()> {
+        let applied = format!("{}\n", go_json::marshal(&info.object));
+        let patch = serde_json::json!({
+            "metadata": {"annotations": {LAST_APPLIED_ANNOTATION: applied}}
+        });
+        let path = build_path(
+            &info.target.mapping,
+            Some(&self.args.namespace),
+            Some(&info.target.name),
+        );
+        let path = self.patch_path(&path);
+        self.client
+            .patch::<_, Value>(&path, &patch, PatchType::JsonMergePatch.content_type())
+            .await?;
+        Ok(())
+    }
+
+    /// `resource.Helper.Patch`'s field manager and validation.
+    fn patch_path(&self, object_path: &str) -> String {
+        let path = patch_url(object_path, false, &self.args.field_manager);
+        let separator = if path.contains('?') { '&' } else { '?' };
+        format!("{path}{separator}fieldValidation={}", self.validation)
+    }
+
     /// `visitToPatch`.
     async fn patch(
         &self,
@@ -646,13 +638,7 @@ impl Save<'_> {
             if self.args.output_patch {
                 writeln!(out, "Patch: {patch}")?;
             }
-            let path = patch_url(
-                &object_path(info, self.subresource),
-                false,
-                &self.args.field_manager,
-            );
-            let separator = if path.contains('?') { '&' } else { '?' };
-            let path = format!("{path}{separator}fieldValidation={}", self.validation);
+            let path = self.patch_path(&object_path(info, self.subresource));
             match self
                 .client
                 .patch::<_, Value>(&path, &patch, patch_type.content_type())
@@ -666,7 +652,7 @@ impl Save<'_> {
     }
 }
 
-/// `EditOptions.Run` in `NormalEditMode`. `false` is `cmdutil.ErrExit`: the
+/// `EditOptions.Run` in `NormalEditMode` or `ApplyEditMode`. `false` is `cmdutil.ErrExit`: the
 /// command failed and has said why.
 pub async fn execute(client: &ApiClient, a: &EditArgs, out: &mut dyn Write) -> Result<bool> {
     let format = printer(a.output.as_deref())?;
@@ -685,7 +671,10 @@ pub async fn execute(client: &ApiClient, a: &EditArgs, out: &mut dyn Write) -> R
     let validation = get_validation_directive(a.validate.as_deref().unwrap_or("strict"))?;
     let subresource = a.subresource.as_deref().unwrap_or("");
     let mut mapper = RestMapper::from_server(client).await?;
-    let originals = originals(client, a, &mut mapper, subresource).await?;
+    let mut originals = originals(client, a, &mut mapper, subresource).await?;
+    if a.apply_mode {
+        originals = annotation_originals(client, a, &mut mapper, originals).await?;
+    }
     let save = Save {
         client,
         args: a,
@@ -707,7 +696,7 @@ pub async fn execute(client: &ApiClient, a: &EditArgs, out: &mut dyn Write) -> R
         let mut text = if json {
             String::new()
         } else {
-            header(&reasons, false)
+            header(&reasons, a.apply_mode)
         };
         // After an error the user's edits are reopened.
         if contains_error {
@@ -777,7 +766,11 @@ pub async fn execute(client: &ApiClient, a: &EditArgs, out: &mut dyn Write) -> R
                 }
                 a.recorder.record(&mut info.object);
             }
-            save.patch(&originals, &updated, &mut results, out).await
+            if a.apply_mode {
+                save.apply_edit_patch(&originals, &updated, out).await
+            } else {
+                save.patch(&originals, &updated, &mut results, out).await
+            }
         }
         .await;
         saved.map_err(|e| preserved(e, file.as_ref()))?;

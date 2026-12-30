@@ -3218,6 +3218,7 @@ async fn run() -> Result<()> {
                 save_config,
                 validate,
                 field_manager,
+                apply_mode: false,
             };
             if !commands::edit::execute(&client, &a, &mut std::io::stdout()).await? {
                 std::process::exit(1);

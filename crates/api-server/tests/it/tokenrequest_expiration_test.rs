@@ -119,6 +119,8 @@ async fn token_expiration_clamped_to_max_2714() {
         "expiration must be clamped to 7200s, got {}s: {body}",
         ts - before
     );
+    // The response echoes the shortened `req.Spec`.
+    assert_eq!(body["spec"]["expirationSeconds"], 7200, "{body}");
 }
 
 // --- `--service-account-extend-token-expiration` (#3725) --------------------
@@ -206,13 +208,16 @@ async fn pod_bound_warn_only_token_is_extended_3725() {
     );
     let warn = c["kubernetes.io"]["warnafter"].as_i64().unwrap();
     assert!((warn - now - 3607).abs() <= 5, "{c}");
-    // status.expirationTimestamp follows the extended expiry (token.go:244).
+    // status.expirationTimestamp is `nowTime + out.Spec.ExpirationSeconds`
+    // (token.go `TokenREST.Create`): the requested lifetime, not the extended
+    // one, so the kubelet rotates the token on schedule.
     let ts = chrono::DateTime::parse_from_rfc3339(
         body["status"]["expirationTimestamp"].as_str().unwrap(),
     )
     .unwrap()
     .timestamp();
-    assert_eq!(ts, c["exp"].as_i64().unwrap());
+    assert!((ts - now - 3607).abs() <= 5, "{body}");
+    assert_eq!(body["spec"]["expirationSeconds"], 3607, "{body}");
 }
 
 #[tokio::test]
@@ -247,4 +252,47 @@ async fn extension_disabled_by_flag_3725() {
     let (c, _) = bound_token(&state, "sa-off", Some("pod-off"), 3607).await;
     assert!(c["kubernetes.io"].get("warnafter").is_none(), "{c}");
     assert!((c["exp"].as_i64().unwrap() - now - 3607).abs() <= 5);
+}
+
+/// `TokenREST.Create` warns when it shortens a request, and echoes the
+/// audiences it defaulted to the API server's.
+#[tokio::test]
+async fn token_response_carries_the_tweaked_spec_and_warning() {
+    use kubernetes_rs_common::auth::{ServiceAccountOptions, TokenManager};
+    let fixture = |n: &str| {
+        format!(
+            "{}/../common/tests/fixtures/sa/{n}",
+            env!("CARGO_MANIFEST_DIR")
+        )
+    };
+    let tm = TokenManager::new(b"warn-secret")
+        .with_service_account_options(&ServiceAccountOptions {
+            key_files: vec![fixture("rsa.pub")],
+            signing_key_file: Some(fixture("rsa-pkcs1.key")),
+            issuers: vec![SA_ISSUER.to_string()],
+            max_expiration: Some(std::time::Duration::from_secs(7200)),
+            ..Default::default()
+        })
+        .unwrap();
+    let state = TestApiServer::builder().token_manager(tm).build();
+    make_sa(&state, "sa-warn").await;
+    let (code, headers, _, body) = state
+        .send_full(
+            "POST",
+            &token_uri("sa-warn"),
+            Some("application/json"),
+            None,
+            Some(token_req(86_400).to_string().into_bytes()),
+        )
+        .await;
+    assert_eq!(code, StatusCode::CREATED, "{body}");
+    assert_eq!(body["spec"]["audiences"], json!([SA_ISSUER]), "{body}");
+    let warnings: Vec<_> = headers.get_all("warning").iter().collect();
+    assert!(
+        warnings.iter().any(|w| w
+            .to_str()
+            .unwrap()
+            .contains("requested expiration of 86400 seconds shortened to 7200 seconds")),
+        "{warnings:?}"
+    );
 }

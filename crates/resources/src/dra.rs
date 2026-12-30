@@ -759,8 +759,8 @@ pub struct ResourceSliceSpec {
     pub all_nodes: Option<bool>,
 
     /// Devices lists devices in this pool
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub devices: Vec<Device>,
+    #[serde(default, skip_serializing_if = "PresenceList::is_empty_list")]
+    pub devices: PresenceList<Device>,
 
     /// PerDeviceNodeSelection defines whether node access is per-device
     #[serde(
@@ -774,9 +774,99 @@ pub struct ResourceSliceSpec {
     #[serde(
         rename = "sharedCounters",
         default,
-        skip_serializing_if = "Vec::is_empty"
+        skip_serializing_if = "PresenceList::is_empty_list"
     )]
-    pub shared_counters: Vec<CounterSet>,
+    pub shared_counters: PresenceList<CounterSet>,
+}
+
+/// A list that remembers whether it was sent. Go tells an absent (`nil`)
+/// slice from an explicit `[]`, and `validateResourceSliceSpec`
+/// (`pkg/apis/resource/validation/validation.go:706`) depends on it. It reads
+/// as a `Vec`; as with `omitempty` and `Semantic.DeepEqual`, an empty list is
+/// neither written out nor different from an absent one.
+#[derive(Debug, Clone)]
+pub struct PresenceList<T> {
+    items: Vec<T>,
+    present: bool,
+}
+
+impl<T> PresenceList<T> {
+    /// Go's `slice != nil`.
+    pub fn is_present(&self) -> bool {
+        self.present || !self.items.is_empty()
+    }
+
+    fn is_empty_list(&self) -> bool {
+        self.items.is_empty()
+    }
+}
+
+impl<T> Default for PresenceList<T> {
+    fn default() -> Self {
+        Self {
+            items: Vec::new(),
+            present: false,
+        }
+    }
+}
+
+impl<T> std::ops::Deref for PresenceList<T> {
+    type Target = Vec<T>;
+
+    fn deref(&self) -> &Vec<T> {
+        &self.items
+    }
+}
+
+impl<T> std::ops::DerefMut for PresenceList<T> {
+    fn deref_mut(&mut self) -> &mut Vec<T> {
+        &mut self.items
+    }
+}
+
+impl<'a, T> IntoIterator for &'a PresenceList<T> {
+    type Item = &'a T;
+    type IntoIter = std::slice::Iter<'a, T>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.items.iter()
+    }
+}
+
+impl<'a, T> IntoIterator for &'a mut PresenceList<T> {
+    type Item = &'a mut T;
+    type IntoIter = std::slice::IterMut<'a, T>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.items.iter_mut()
+    }
+}
+
+impl<T> From<Vec<T>> for PresenceList<T> {
+    fn from(items: Vec<T>) -> Self {
+        Self {
+            items,
+            present: true,
+        }
+    }
+}
+
+impl<T: PartialEq> PartialEq for PresenceList<T> {
+    fn eq(&self, other: &Self) -> bool {
+        self.items == other.items
+    }
+}
+
+impl<T: Serialize> Serialize for PresenceList<T> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.items.serialize(serializer)
+    }
+}
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for PresenceList<T> {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Ok(Option::<Vec<T>>::deserialize(deserializer)?.map_or_else(Self::default, Self::from))
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]

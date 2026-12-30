@@ -140,7 +140,7 @@ fn test_resourceclaim_status() {
                 node_selector: None,
                 ..Default::default()
             }),
-            devices: vec![],
+            devices: Default::default(),
             reserved_for: vec![],
             deallocation_requested: None,
         }),
@@ -385,9 +385,10 @@ fn test_resourceslice_serialization() {
                 binding_conditions: vec![],
                 binding_failure_conditions: vec![],
                 allow_multiple_allocations: None,
-            }],
+            }]
+            .into(),
             per_device_node_selection: None,
-            shared_counters: vec![],
+            shared_counters: Default::default(),
         },
     };
 
@@ -440,9 +441,9 @@ fn test_resourceslice_pool_info() {
             node_name: Some("node-123".to_string()),
             node_selector: None,
             all_nodes: None,
-            devices: vec![],
+            devices: Default::default(),
             per_device_node_selection: None,
-            shared_counters: vec![],
+            shared_counters: Default::default(),
         },
     };
 
@@ -585,9 +586,9 @@ fn test_resourceslice_with_all_nodes() {
             node_name: None,
             node_selector: None,
             all_nodes: Some(true),
-            devices: vec![],
+            devices: Default::default(),
             per_device_node_selection: None,
-            shared_counters: vec![],
+            shared_counters: Default::default(),
         },
     };
 

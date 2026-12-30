@@ -422,6 +422,7 @@ mod tests {
             .map(|i| serde_json::json!({"name": format!("counterset-{i}"), "counters": {"c": {"value": "1"}}}))
             .collect();
         let mut spec = spec_with_devices(vec![]);
+        spec.as_object_mut().unwrap().remove("devices");
         spec["sharedCounters"] = serde_json::json!(sets);
         spec
     }
@@ -910,5 +911,235 @@ mod device_capacity_scenarios {
             )),
         );
         let _ = run(&cap);
+    }
+}
+
+/// Cases of upstream `validation_resourceslice_test.go`
+/// (`TestValidateResourceSlice`) for attributes, capacity keys and node
+/// selection.
+mod device_fields {
+    use kubernetes_rs_common::resources::ResourceSlice;
+    use kubernetes_rs_validation::resourceslice::{
+        validate_resource_slice, validate_resource_slice_update,
+    };
+    use serde_json::{json, Value};
+
+    fn slice(spec_extra: Value) -> ResourceSlice {
+        let mut spec = json!({
+            "driver": "dra.example.com",
+            "pool": {"name": "pool-1", "generation": 1, "resourceSliceCount": 1},
+            "allNodes": true
+        });
+        for (k, v) in spec_extra.as_object().unwrap() {
+            if v.is_null() {
+                spec.as_object_mut().unwrap().remove(k);
+            } else {
+                spec[k] = v.clone();
+            }
+        }
+        serde_json::from_value(json!({"metadata": {"name": "s"}, "spec": spec})).unwrap()
+    }
+
+    fn errors(spec_extra: Value) -> Vec<String> {
+        validate_resource_slice(&slice(spec_extra))
+            .iter()
+            .map(ToString::to_string)
+            .collect()
+    }
+
+    fn device(extra: Value) -> Value {
+        let mut d = json!({"name": "gpu-0"});
+        for (k, v) in extra.as_object().unwrap() {
+            d[k] = v.clone();
+        }
+        json!({"devices": [d]})
+    }
+
+    const C_IDENTIFIER: &str = "a valid C identifier must start with alphabetic character or '_', followed by a string of alphanumeric characters or '_' (e.g. 'my_name',  or 'MY_NAME',  or 'MyName', regex used for validation is '[A-Za-z_][A-Za-z0-9_]*')";
+
+    #[test]
+    fn attribute_keys_are_qualified_names() {
+        assert_eq!(
+            errors(device(json!({"attributes": {"1a": {"int": 1}}}))),
+            [format!(
+                r#"spec.devices[0].attributes[1a]: Invalid value: "1a": {C_IDENTIFIER}"#
+            )]
+        );
+        assert_eq!(
+            errors(device(json!({"attributes": {"/": {"int": 1}}}))),
+            [
+                r#"spec.devices[0].attributes[/]: Invalid value: "": the domain must not be empty"#,
+                r#"spec.devices[0].attributes[/]: Invalid value: "": the name must not be empty"#,
+            ]
+        );
+        let long = "y".repeat(33);
+        assert_eq!(
+            errors(device(
+                json!({"capacity": {format!("a/{long}"): {"value": "1"}}})
+            )),
+            [format!(
+                "spec.devices[0].capacity[a/{long}]: Too long: may not be more than 32 bytes"
+            )]
+        );
+    }
+
+    #[test]
+    fn attribute_has_exactly_one_value() {
+        assert_eq!(
+            errors(device(json!({"attributes": {"a": {}}}))),
+            [
+                r#"spec.devices[0].attributes[a]: Invalid value: "": exactly one value must be specified"#
+            ]
+        );
+        assert_eq!(
+            errors(device(
+                json!({"attributes": {"a": {"string": "x", "version": "1.2.3"}}})
+            )),
+            [
+                r#"spec.devices[0].attributes[a]: Invalid value: {"BoolValue":null,"IntValue":null,"StringValue":"x","VersionValue":"1.2.3"}: exactly one value must be specified"#
+            ]
+        );
+    }
+
+    #[test]
+    fn attribute_values_are_bounded_and_versions_are_semver() {
+        let long = "x".repeat(65);
+        assert_eq!(
+            errors(device(json!({"attributes": {"a": {"string": long}}}))),
+            ["spec.devices[0].attributes[a].string: Too long: may not be more than 64 bytes"]
+        );
+        assert_eq!(
+            errors(device(json!({"attributes": {"a": {"version": "1.2"}}}))),
+            [
+                r#"spec.devices[0].attributes[a].version: Invalid value: "1.2": must be a string compatible with semver.org spec 2.0.0"#
+            ]
+        );
+        assert!(errors(device(
+            json!({"attributes": {"a": {"version": "1.2.3-alpha.1+build.5"}}})
+        ))
+        .is_empty());
+    }
+
+    #[test]
+    fn attributes_and_capacities_are_limited_together() {
+        let attributes: serde_json::Map<String, Value> = (0..32)
+            .map(|i| (format!("a{i}"), json!({"int": 1})))
+            .collect();
+        assert_eq!(
+            errors(device(
+                json!({"attributes": attributes, "capacity": {"c": {"value": "1"}}})
+            )),
+            ["spec.devices[0]: Invalid value: 33: the total number of attributes and capacities must not exceed 32"]
+        );
+    }
+
+    #[test]
+    fn node_selector_has_exactly_one_term() {
+        let term = json!({"matchExpressions": [{"key": "a", "operator": "Exists"}]});
+        let got =
+            errors(json!({"allNodes": null, "nodeSelector": {"nodeSelectorTerms": [term, term]}}));
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert!(got[0].starts_with("spec.nodeSelector.nodeSelectorTerms: Invalid value: "));
+        assert!(got[0].ends_with(": must have exactly one node selector term"));
+        assert_eq!(
+            errors(json!({"allNodes": null, "nodeSelector": {"nodeSelectorTerms": []}})),
+            [
+                "spec.nodeSelector.nodeSelectorTerms: Required value: must have at least one node selector term",
+                "spec.nodeSelector.nodeSelectorTerms: Invalid value: []: must have exactly one node selector term",
+            ]
+        );
+    }
+
+    #[test]
+    fn per_device_node_selection() {
+        const ONE_OF: &str = "exactly one of `nodeName`, `nodeSelector`, or `allNodes` is required when `perDeviceNodeSelection` is set to true in the ResourceSlice spec";
+        let per_device = |d: Value| {
+            let mut spec = device(d);
+            spec["allNodes"] = Value::Null;
+            spec["perDeviceNodeSelection"] = json!(true);
+            errors(spec)
+        };
+        assert_eq!(
+            per_device(json!({})),
+            [format!("spec.devices[0]: Required value: {ONE_OF}")]
+        );
+        assert_eq!(
+            per_device(json!({"nodeName": "n", "allNodes": true})),
+            [format!(
+                r#"spec.devices[0]: Invalid value: "{{`nodeName`, `allNodes`}}": {ONE_OF}"#
+            )]
+        );
+        assert_eq!(
+            per_device(json!({"nodeName": ""})),
+            [
+                r#"spec.devices[0].nodeName: Invalid value: "": must not be empty"#.to_string(),
+                format!("spec.devices[0]: Required value: {ONE_OF}"),
+            ]
+        );
+        assert_eq!(
+            errors(device(json!({"allNodes": true}))),
+            ["spec.devices[0]: Invalid value: null: `nodeName`, `nodeSelector` and `allNodes` can only be set if `perDeviceNodeSelection` is set to true in the ResourceSlice spec"]
+        );
+    }
+
+    #[test]
+    fn shared_counters_and_devices_are_exclusive() {
+        assert_eq!(
+            errors(json!({
+                "devices": [{"name": "gpu-0"}],
+                "sharedCounters": [{"name": "s", "counters": {"c": {"value": "1"}}}]
+            })),
+            [r#"spec: Invalid value: "": only one of `sharedCounters` or `devices` is allowed"#]
+        );
+    }
+
+    /// `!= nil`, not length (`validation.go:706`): an explicit `[]` counts.
+    #[test]
+    fn empty_lists_are_present() {
+        const ONLY_ONE: &str =
+            r#"spec: Invalid value: "": only one of `sharedCounters` or `devices` is allowed"#;
+        let sets = json!([{"name": "s", "counters": {"c": {"value": "1"}}}]);
+        assert_eq!(
+            errors(json!({"devices": [{"name": "gpu-0"}], "sharedCounters": []})),
+            [ONLY_ONE]
+        );
+        assert_eq!(
+            errors(json!({"devices": [], "sharedCounters": sets})),
+            [ONLY_ONE]
+        );
+        assert!(errors(json!({"devices": null, "sharedCounters": sets})).is_empty());
+    }
+
+    #[test]
+    fn counter_keys_are_labels() {
+        let got = errors(json!({
+            "sharedCounters": [{"name": "s", "counters": {"Bad": {"value": "1"}}}]
+        }));
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert!(
+            got[0].starts_with(r#"spec.sharedCounters[0].counters[Bad]: Invalid value: "Bad": "#),
+            "{got:?}"
+        );
+    }
+
+    #[test]
+    fn tainted_devices_lower_the_device_limit() {
+        let devices: Vec<Value> = (0..65)
+            .map(|i| {
+                json!({"name": format!("gpu-{i}"), "taints": [{"key": "k", "effect": "NoSchedule"}]})
+            })
+            .collect();
+        assert_eq!(
+            errors(json!({"devices": devices})),
+            ["spec.devices: Too many: 65: must have at most 64 items"]
+        );
+    }
+
+    #[test]
+    fn unchanged_taints_are_not_revalidated() {
+        let old = slice(device(
+            json!({"taints": [{"key": "not valid", "effect": "NoSchedule"}]}),
+        ));
+        assert!(validate_resource_slice_update(&old, &old).is_empty());
     }
 }

@@ -98,6 +98,19 @@ fn cases() -> Vec<(&'static str, Value, &'static str)> {
             "spec.devices[0].consumesCounters[0].counters: Required value",
         ),
         (
+            "an empty sharedCounters next to devices",
+            spec(json!({ "sharedCounters": [] })),
+            "only one of `sharedCounters` or `devices` is allowed",
+        ),
+        (
+            "an empty devices next to sharedCounters",
+            spec(json!({
+                "devices": [],
+                "sharedCounters": [{ "name": "set-1", "counters": { "mem": { "value": "1Gi" } } }]
+            })),
+            "only one of `sharedCounters` or `devices` is allowed",
+        ),
+        (
             "a shared counter set with no name",
             spec(json!({ "sharedCounters": [{ "counters": { "mem": { "value": "1Gi" } } }] })),
             "spec.sharedCounters[0].name: Required value",
@@ -169,9 +182,6 @@ async fn a_well_formed_resource_slice_is_written() {
                 "kind": "ResourceSlice",
                 "metadata": { "name": "slice-ok" },
                 "spec": spec(json!({
-                    "sharedCounters": [
-                        { "name": "set-1", "counters": { "mem": { "value": "1Gi" } } }
-                    ],
                     "devices": [{
                         "name": "gpu-0",
                         "taints": [

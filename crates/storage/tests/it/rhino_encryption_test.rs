@@ -494,6 +494,8 @@ struct RacingBackend {
     armed: std::sync::atomic::AtomicBool,
     /// Guarded deletes still to lose to a racing writer.
     delete_races: Arc<std::sync::atomic::AtomicUsize>,
+    /// Guarded updates still to lose to a racing writer.
+    update_races: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 #[async_trait::async_trait]
@@ -575,6 +577,18 @@ impl rhino::backend::Backend for RacingBackend {
                 .await?;
             assert!(ok, "racing write must win");
         }
+        use std::sync::atomic::Ordering::SeqCst;
+        if self
+            .update_races
+            .try_update(SeqCst, SeqCst, |n| n.checked_sub(1))
+            .is_ok()
+        {
+            let (_, _, ok) = self
+                .inner
+                .update(key, &self.racer_value, revision, 0)
+                .await?;
+            assert!(ok, "racing write must win");
+        }
         self.inner.update(key, value, revision, lease).await
     }
     async fn watch(
@@ -624,6 +638,7 @@ async fn unversioned_update_retry_revalidates_the_reread_object() {
             racer_value: b"not json".to_vec(),
             armed: std::sync::atomic::AtomicBool::new(false),
             delete_races: Default::default(),
+            update_races: Default::default(),
         }),
         bus: None,
         sizes: Default::default(),
@@ -702,6 +717,7 @@ async fn delete_outlasts_concurrent_writers() {
         racer_value: serde_json::to_vec(&secret()).unwrap(),
         armed: Default::default(),
         delete_races: Default::default(),
+        update_races: Default::default(),
     };
     let races = racing.delete_races.clone();
     // Unencrypted, so the racer's plain JSON is readable.
@@ -722,4 +738,38 @@ async fn delete_outlasts_concurrent_writers() {
         .await
         .unwrap();
     assert!(st.get::<Value>(skey).await.unwrap_err().is_not_found());
+}
+
+/// An unversioned write that keeps losing the revision to writers reads again
+/// until it wins (`GuaranteedUpdate`, etcd3/store.go).
+#[tokio::test]
+async fn unversioned_update_outlasts_concurrent_writers() {
+    use rhino::backend::Backend;
+    use std::sync::atomic::Ordering::SeqCst;
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("k.db").to_string_lossy().into_owned();
+    let skey = "/registry/secrets/default/s1";
+    let inner = rhino::SqliteBackend::new(rhino::SqliteConfig {
+        dsn: db,
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    inner.start().await.unwrap();
+    let rs = RhinoStorage {
+        backend: Arc::new(RacingBackend {
+            inner,
+            racer_value: serde_json::to_vec(&secret()).unwrap(),
+            armed: Default::default(),
+            delete_races: Default::default(),
+            update_races: Default::default(),
+        }),
+        bus: None,
+        sizes: Default::default(),
+    };
+    rs.create::<Value>(skey, &secret()).await.unwrap();
+    rs.backend.update_races.store(20, SeqCst);
+    rs.update::<Value>(skey, &secret()).await.unwrap();
+    rs.backend.update_races.store(20, SeqCst);
+    rs.update_raw(skey, &secret()).await.unwrap();
 }

@@ -647,7 +647,9 @@ impl<S: Storage + 'static> ServiceCIDRController<S> {
             Some(existing) => *existing = new,
             None => conditions.push(new),
         }
-        self.storage.update_status(&key, &current).await?;
+        // `UpdateStatus` carries the resourceVersion read above, so a conflict
+        // is returned to the caller (`servicecidr_controller.go:472-497`).
+        self.storage.update_status_cas(&key, &current).await?;
         debug!(
             "Updated ServiceCIDR {} Ready condition to {}",
             cidr.metadata.name, status

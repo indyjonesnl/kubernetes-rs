@@ -343,11 +343,6 @@ pub fn watch_client(client: &Client) -> WatchClient {
         .max_decoding_message_size(MAX_CALL_RECV_MSG_SIZE)
 }
 
-/// How many times an unversioned write re-reads and retries its guarded
-/// transaction before giving up, mirroring upstream's `GuaranteedUpdate` retry
-/// loop in `etcd3/store.go`.
-const GUARANTEED_UPDATE_ATTEMPTS: usize = 5;
-
 /// The exclusive upper bound of a prefix range, computed the way etcd's
 /// `WithPrefix` does: the prefix with its last non-`0xff` byte incremented. An
 /// empty or all-`0xff` prefix has no finite bound, which etcd spells as the
@@ -741,17 +736,6 @@ impl EtcdStorage {
         serde_json::to_string(value).map_err(Error::Serialization)
     }
 
-    /// Read a key's current `mod_revision`, or [`Error::NotFound`].
-    async fn read_mod_revision(client: &mut KvClient, key: &str) -> Result<i64> {
-        let resp = crate::latency::tracked(client.get(key, None))
-            .await
-            .map_err(|e| Error::Storage(format!("Failed to read resource: {}", e)))?;
-        resp.kvs()
-            .first()
-            .map(|kv| kv.mod_revision())
-            .ok_or_else(|| Error::NotFound(key.to_string()))
-    }
-
     /// The put a write carries: attached to a lease for `ttl` seconds, or
     /// bare for `ttl == 0` -- `ttlOpts` (`etcd3/store.go`) followed by
     /// `clientv3.OpPut(key, value, opts...)`. A put without a lease detaches
@@ -789,15 +773,25 @@ impl EtcdStorage {
     /// returning the new `mod_revision`.
     ///
     /// Upstream never issues a bare `Put`: a write with no expected revision
-    /// goes through `GuaranteedUpdate` (`etcd3/store.go`), which reads the
-    /// current revision, applies a `ModRevision`-guarded transaction, and
-    /// retries from the top when a concurrent writer moves the key underneath
-    /// it. Mirroring that keeps every mutation inside the upstream RPC subset
+    /// goes through `GuaranteedUpdate` (`etcd3/store.go`), which reads and
+    /// decodes the current object (`getState`), applies a `ModRevision`-guarded transaction, and
+    /// retries from the top, with no attempt limit (the request context ends
+    /// it), when a concurrent writer moves the key underneath it. Mirroring that keeps every mutation inside the upstream RPC subset
     /// *and* closes the lost-update race a bare `Put` leaves open.
     async fn put_guaranteed(&self, key: &str, json: &str, ttl: u64) -> Result<i64> {
         let mut client = kv_client(&self.client);
-        for _ in 0..GUARANTEED_UPDATE_ATTEMPTS {
-            let expected = Self::read_mod_revision(&mut client, key).await?;
+        let resp = crate::latency::tracked(client.get(key, None))
+            .await
+            .map_err(|e| Error::Storage(format!("Failed to read resource: {}", e)))?;
+        let mut current = resp.kvs().first().cloned();
+        loop {
+            let kv = current.ok_or_else(|| Error::NotFound(key.to_string()))?;
+            // `getState`: what is about to be replaced is transformed and
+            // decoded on every round; an unreadable value fails the write.
+            let (data, _stale) =
+                Self::decode_value_stale(&self.transformers, &self.key_prefix, key, kv.value())?;
+            crate::noop_candidate(data.as_bytes(), kv.mod_revision())?;
+            let expected = kv.mod_revision();
             // The failure branch's GET is upstream's `GetOnFailure: true`,
             // which `GuaranteedUpdate` always sets — it is part of the
             // recognised update shape, not an optional extra.
@@ -811,12 +805,13 @@ impl EtcdStorage {
             if resp.succeeded() {
                 return Ok(resp.header().map(|h| h.revision()).unwrap_or(0));
             }
-            // Lost the race — re-read and try again.
+            // Lost the race: the next round starts from what the failed
+            // transaction returned (`txnResp.KV`).
+            current = resp.op_responses().into_iter().find_map(|op| match op {
+                etcd_client::TxnOpResponse::Get(get) => get.kvs().first().cloned(),
+                _ => None,
+            });
         }
-        Err(Error::Conflict(format!(
-            "failed to update {} after {} attempts: concurrent writers keep moving the revision",
-            key, GUARANTEED_UPDATE_ATTEMPTS
-        )))
     }
 
     /// The shared paging walk behind [`Storage::list`] and

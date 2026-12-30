@@ -147,7 +147,11 @@ pub fn selectors_for_object(obj: &Value) -> Result<(String, String)> {
             }
             map_selector_string(sel)
         }
-        other => bail!("selector for {other} not implemented"),
+        other => {
+            let version = obj.get("apiVersion").and_then(Value::as_str).unwrap_or("");
+            let version = version.rsplit('/').next().unwrap_or("");
+            bail!("selector for *{version}.{other} not implemented")
+        }
     };
     Ok((ns, selector))
 }
@@ -436,35 +440,59 @@ pub async fn resolve_pod(client: &ApiClient, t: &Target<'_>, verb: &str) -> Resu
             ns = n.to_string();
         }
     } else if let Some(r) = t.resource_name {
-        let (rtype, name) = crate::commands::get::parse_resource_slash(r);
-        let (rtype, name) = match name {
-            Some(n) => (rtype, n),
-            None => ("pods", r),
-        };
-        let mapping = mapper
-            .resolve_or_refresh(client, rtype)
-            .await
-            .ok_or_else(|| anyhow!("the server doesn't have a resource type \"{rtype}\""))?;
-        obj = crate::ops::get_value(client, mapping, Some(t.namespace), name).await?;
+        obj = named_object(client, &mut mapper, r, t.namespace).await?;
     } else {
         bail!("pod, type/name or --filename must be specified");
     }
 
-    // attachablePodForObject
-    if obj.get("kind").and_then(Value::as_str) == Some("Pod") {
-        return Ok(obj);
-    }
-    let (sel_ns, selector) = selectors_for_object(&obj)
-        .map_err(|e| anyhow!("cannot {verb} to {}: {e}", kind_of(&obj)))?;
-    let sel_ns = if sel_ns.is_empty() { ns } else { sel_ns };
-    get_first_pod(client, &sel_ns, &selector, t.timeout).await
+    attachable_pod(client, &obj, &ns, t.timeout).await
 }
 
-fn kind_of(obj: &Value) -> String {
-    obj.get("kind")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_string()
+/// `builder.ResourceNames("pods", resource_name)...Do().Object()`: `NAME` is a
+/// pod and `TYPE/NAME` is resolved through discovery.
+pub(crate) async fn named_object(
+    client: &ApiClient,
+    mapper: &mut crate::discovery::RestMapper,
+    resource_name: &str,
+    namespace: &str,
+) -> Result<Value> {
+    let (rtype, name) = if resource_name.contains('/') {
+        let (rtype, name) = crate::resource_builder::split_resource_type_name(resource_name)?;
+        (rtype, name.unwrap_or_default())
+    } else {
+        ("pods".to_string(), resource_name.to_string())
+    };
+    let mapping = mapper
+        .resolve_or_refresh(client, &rtype)
+        .await
+        .ok_or_else(|| anyhow!("the server doesn't have a resource type \"{rtype}\""))?;
+    crate::ops::get_value(client, mapping, Some(namespace), &name).await
+}
+
+/// `attachablePodForObject` (polymorphichelpers/attachablepodforobject.go): a
+/// Pod is itself, anything else is the first pod of its selector.
+/// `namespace` is used for an object that names none.
+pub(crate) async fn attachable_pod(
+    client: &ApiClient,
+    obj: &Value,
+    namespace: &str,
+    timeout: Duration,
+) -> Result<Value> {
+    let field = |k: &str| obj.get(k).and_then(Value::as_str).unwrap_or("");
+    if field("kind") == "Pod" {
+        return Ok(obj.clone());
+    }
+    let (sel_ns, selector) = selectors_for_object(obj).map_err(|e| {
+        // Go's `%T` of the typed object.
+        let version = field("apiVersion").rsplit('/').next().unwrap_or("");
+        anyhow!("cannot attach to *{version}.{}: {e}", field("kind"))
+    })?;
+    let sel_ns = if sel_ns.is_empty() {
+        namespace
+    } else {
+        &sel_ns
+    };
+    get_first_pod(client, sel_ns, &selector, timeout).await
 }
 
 /// `GetFirstPod`/`GetPodList`: the best pod matching the selector, waiting

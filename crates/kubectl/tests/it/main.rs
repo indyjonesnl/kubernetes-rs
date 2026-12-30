@@ -155,6 +155,7 @@ mod plugin_binary;
 mod plugin_completion;
 mod plugin_handler;
 mod port_forward_address;
+mod port_forward_target;
 mod printers;
 mod proxy_listen;
 mod proxy_streaming;

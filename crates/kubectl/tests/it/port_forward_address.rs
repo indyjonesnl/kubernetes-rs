@@ -6,7 +6,7 @@ use std::net::TcpListener;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-/// Serve a running pod for every request.
+/// Serve discovery of pods, and a running pod for every other request.
 fn serve_pod() -> String {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
@@ -15,8 +15,17 @@ fn serve_pod() -> String {
             let mut stream = stream.unwrap();
             std::thread::spawn(move || {
                 let mut buf = [0; 4096];
-                while stream.read(&mut buf).unwrap_or(0) > 0 {
+                while let Ok(n @ 1..) = stream.read(&mut buf) {
                     let pod = r#"{"apiVersion":"v1","kind":"Pod","metadata":{"name":"p","namespace":"default"},"spec":{"containers":[{"name":"c","image":"i"}]},"status":{"phase":"Running"}}"#;
+                    let discovery = r#"{"apiVersion":"apidiscovery.k8s.io/v2","kind":"APIGroupDiscoveryList","items":[{"metadata":{},"versions":[{"version":"v1","freshness":"Current","resources":[{"resource":"pods","scope":"Namespaced","singularResource":"pod","responseKind":{"group":"","version":"v1","kind":"Pod"},"verbs":["get"]}]}]}]}"#;
+                    let request = String::from_utf8_lossy(&buf[..n]);
+                    let pod = match request.split_whitespace().nth(1) {
+                        Some(p) if p.split('?').next() == Some("/api") => discovery,
+                        Some(p) if p.split('?').next() == Some("/apis") => {
+                            r#"{"kind":"APIGroupDiscoveryList","items":[]}"#
+                        }
+                        _ => pod,
+                    };
                     write!(
                         stream,
                         "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\n\

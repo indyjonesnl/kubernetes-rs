@@ -813,8 +813,8 @@ enum Commands {
 
     /// Forward one or more local ports to a pod
     PortForward {
-        /// Pod name
-        pod_name: String,
+        /// Pod name, or TYPE/NAME
+        pod_name: Option<String>,
 
         /// Port mappings (e.g., 8080:80 or 8080)
         ports: Vec<String>,
@@ -3180,6 +3180,10 @@ async fn run() -> Result<()> {
             address,
             pod_running_timeout,
         } => {
+            // `len(args) < 2` (portforward.go `Complete`), before any request.
+            let Some(pod_name) = pod_name.filter(|_| !ports.is_empty()) else {
+                anyhow::bail!("TYPE/NAME and list of ports are required for port-forward\nSee 'kubectl port-forward -h' for help and examples");
+            };
             commands::port_forward::execute_target(
                 &client,
                 &pod_name,

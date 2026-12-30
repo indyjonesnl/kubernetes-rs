@@ -498,22 +498,6 @@ mod tests {
     }
 
     #[test]
-    fn selector_for_object_follows_selectors_for_object() {
-        use serde_json::json;
-        let svc = json!({"spec": {"selector": {"b": "2", "a": "1"}}});
-        assert_eq!(selector_for_object(&svc, "services").unwrap(), "a=1,b=2");
-        let dep = json!({"spec": {"selector": {
-            "matchLabels": {"app": "x"},
-            "matchExpressions": [{"key": "tier", "operator": "In", "values": ["a", "b"]}, {"key": "env", "operator": "DoesNotExist"}]
-        }}});
-        assert_eq!(
-            selector_for_object(&dep, "deployments").unwrap(),
-            "!env,app=x,tier in (a,b)"
-        );
-        assert!(selector_for_object(&json!({"spec": {}}), "services").is_err());
-    }
-
-    #[test]
     fn pod_choice_follows_reverse_active_pods() {
         use serde_json::json;
         let pod = |name: &str, deleted: bool, restarts: i64, created: &str| {

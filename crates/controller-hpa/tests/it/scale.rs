@@ -251,11 +251,13 @@ async fn a_greater_than_selector_is_accepted() {
 
     let got: HorizontalPodAutoscaler = storage.get(&hpa_key).await.unwrap();
     let conditions = got.status.unwrap().conditions.unwrap();
-    let active = conditions
+    // No metric to read, so the sync ends at the scale: a refused selector
+    // would add `ScalingActive`.
+    let set: Vec<_> = conditions
         .iter()
-        .find(|c| c.condition_type == "ScalingActive")
-        .unwrap();
-    assert_eq!(active.status, "True", "{active:?}");
+        .map(|c| (c.condition_type.as_str(), c.reason.as_deref()))
+        .collect();
+    assert_eq!(set, [("AbleToScale", Some("SucceededGetScale"))]);
 }
 
 /// `scaleFromCustomResource` converts with `int32(...)`, which wraps

@@ -92,6 +92,7 @@ mod pod_count_metrics;
 mod pod_features_admission;
 mod pod_overhead_test;
 mod pod_startup_latency;
+mod pod_worker_start_duration;
 mod podresources_test;
 mod pods_endpoint_test;
 mod qos_policy;

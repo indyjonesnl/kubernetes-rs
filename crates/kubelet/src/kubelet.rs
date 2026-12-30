@@ -5289,6 +5289,21 @@ impl Kubelet {
             return Box::pin(self.sync_terminating_pod(pod)).await;
         }
 
+        // `HandlePodAdditions` (kubelet.go:2746-2782): every pod that is not
+        // terminating or terminal is admitted when first seen, running or not,
+        // so a restarted kubelet re-admits what its predecessor started. A
+        // rejected pod never reaches a pod worker, so this precedes `SyncPod`.
+        if !phase_is_terminal(pod.status.as_ref().and_then(|s| s.phase.as_ref()))
+            && pod.metadata.deletion_timestamp.is_none()
+            && !self.admit_pod(pod).await
+        {
+            return Ok(());
+        }
+        // `SyncPod` starts here, and records this before anything else
+        // (kubelet.go:1972-1984). Only the pod's status is read ahead of it,
+        // as in `podWorkerLoop` (pod_workers.go:1279).
+        self.observe_worker_start(pod_uid);
+
         // Check activeDeadlineSeconds — terminate pod if it has been running too long
         if Box::pin(self.evict_past_active_deadline(pod)).await {
             return Ok(());
@@ -5366,15 +5381,6 @@ impl Kubelet {
         };
         let is_running = if init_incomplete { false } else { is_running };
 
-        // `HandlePodAdditions` (kubelet.go:2747-2760): every pod that is not
-        // terminating or terminal is admitted when first seen, running or not,
-        // so a restarted kubelet re-admits what its predecessor started.
-        if !phase_is_terminal(pod.status.as_ref().and_then(|s| s.phase.as_ref()))
-            && pod.metadata.deletion_timestamp.is_none()
-            && !self.admit_pod(pod).await
-        {
-            return Ok(());
-        }
         // `probeManager.AddPod` (`SyncPod`, kubelet.go): before any
         // container is started.
         self.runtime.add_probe_workers(pod);
@@ -5463,6 +5469,16 @@ impl Kubelet {
         }
 
         Ok(())
+    }
+
+    /// `metrics.PodWorkerStartDuration` (`SyncPod`, kubelet.go:1975-1979), for
+    /// the pod's first `SyncPod` to run. A sync cancelled or skipped before it
+    /// gets here leaves the first-seen time for the next one.
+    fn observe_worker_start(&self, uid: &str) {
+        if let Some(first_seen) = self.pod_cache.take_first_seen(uid) {
+            crate::server_metrics::POD_WORKER_START_DURATION
+                .observe(first_seen.elapsed().as_secs_f64());
+        }
     }
 
     /// `SyncTerminatedPod` (kubelet.go:2344): the containers are stopped, so

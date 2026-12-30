@@ -72,6 +72,15 @@ pub static HTTP_INFLIGHT_REQUESTS: LazyLock<GaugeVec> = LazyLock::new(|| {
     .expect("valid http inflight gauge definition")
 });
 
+/// `PodWorkerStartDuration` (pkg/kubelet/metrics/metrics.go:327-336).
+pub static POD_WORKER_START_DURATION: LazyLock<prometheus::Histogram> = LazyLock::new(|| {
+    prometheus::Histogram::with_opts(HistogramOpts::new(
+        format!("{KUBELET_SUBSYSTEM}_pod_worker_start_duration_seconds"),
+        "[ALPHA] Duration in seconds from kubelet seeing a pod to starting a worker.",
+    ))
+    .expect("valid pod worker start histogram definition")
+});
+
 /// `DevicePluginRegistrationCount` (pkg/kubelet/metrics/metrics.go:493-503).
 pub static DEVICE_PLUGIN_REGISTRATION_COUNT: LazyLock<CounterVec> = LazyLock::new(|| {
     CounterVec::new(
@@ -181,6 +190,8 @@ pub fn register() {
             .expect("http requests duration registered once");
         kubernetes_rs_common::observability::register_vec(r, &*HTTP_INFLIGHT_REQUESTS)
             .expect("http inflight gauge registered once");
+        r.register(Box::new(POD_WORKER_START_DURATION.clone()))
+            .expect("pod worker start histogram registered once");
         kubernetes_rs_common::observability::register_vec(
             prometheus::default_registry(),
             &*VOLUME_STAT_CAL_DURATION,

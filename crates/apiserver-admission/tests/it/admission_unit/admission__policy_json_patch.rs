@@ -396,6 +396,31 @@ mod tests {
         );
     }
 
+    // `AdmissionRequest.subResource`, `name` and `namespace` are `omitempty`
+    // (k8s.io/api/admission/v1/types.go), so the unstructured `request` has no
+    // such key while they are empty.
+    #[test]
+    fn request_variable_omits_empty_fields() {
+        let object = json!({"metadata": {}});
+        let mut attrs = attributes(&object);
+        attrs.name = "".into();
+        attrs.namespace = "".into();
+        let got = run_with(
+            JsonPatcher::new_patcher(
+                r#"[JSONPatch{op: "add", path: "/metadata/annotations", value: {
+                    "present": string(has(request.subResource) || has(request.requestSubResource)
+                        || has(request.name) || has(request.namespace))
+                }}]"#,
+            ),
+            object,
+            &attrs,
+        );
+        assert_eq!(
+            got.unwrap(),
+            json!({"metadata": {"annotations": {"present": "false"}}})
+        );
+    }
+
     // `CreateAdmissionRequest` (condition.go:128-153, :172-174): userInfo,
     // dryRun and options come from the request's attributes.
     #[test]

@@ -4284,10 +4284,11 @@ impl Kubelet {
         if let Some((_, capacity)) = node_stats.memory {
             self.update_thresholds(capacity);
         }
-        self.eviction_manager
-            .lock()
-            .unwrap()
-            .check_eviction_needed(node_stats);
+        {
+            let mut manager = self.eviction_manager.lock().unwrap();
+            manager.check_eviction_needed(node_stats);
+            manager.thresholds_updated_stats(node_stats, &observed.times);
+        }
 
         // (eviction_manager.go:363-368): pods over their local storage limits
         // go first, whatever the node's pressure; after such an eviction the

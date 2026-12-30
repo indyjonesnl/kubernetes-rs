@@ -355,6 +355,9 @@ pub struct EvictionManager {
     thresholds_met: HashSet<(EvictionSignal, bool)>,
     /// Signals of `thresholds_met` that may drive eviction this pass.
     eviction_signals: Vec<EvictionSignal>,
+    /// `lastObservations`: each signal observed in the previous pass, with
+    /// its collection time.
+    last_observations: HashMap<EvictionSignal, Option<SystemTime>>,
     /// The previously reported set of active hard-pressure signals.
     pub last_pressure_signals: HashSet<EvictionSignal>,
     /// When `last_pressure_signals` last transitioned.
@@ -427,6 +430,7 @@ impl EvictionManager {
             minimum_reclaim: HashMap::new(),
             thresholds_met: HashSet::new(),
             eviction_signals: Vec::new(),
+            last_observations: HashMap::new(),
             last_pressure_signals: HashSet::new(),
             last_pressure_change: None,
             last_pressure_log: None,
@@ -476,6 +480,35 @@ impl EvictionManager {
     ) -> Self {
         self.minimum_reclaim = minimum_reclaim;
         self
+    }
+
+    /// `thresholdsUpdatedStats` (helpers.go), then `m.lastObservations =
+    /// observations` (eviction_manager.go `synchronize`): this pass evicts
+    /// only for signals whose statistics were collected since the previous
+    /// pass, or carry no time. Call once after [`Self::check_eviction_needed`].
+    /// Node conditions and `MinReclaim` keep the unfiltered thresholds.
+    pub fn thresholds_updated_stats(&mut self, stats: &NodeStats, times: &ObservationTimes) {
+        let observations: HashMap<EvictionSignal, Option<SystemTime>> = [
+            EvictionSignal::MemoryAvailable,
+            EvictionSignal::AllocatableMemoryAvailable,
+            EvictionSignal::NodeFsAvailable,
+            EvictionSignal::NodeFsInodesFree,
+            EvictionSignal::ImageFsAvailable,
+            EvictionSignal::ImageFsInodesFree,
+            EvictionSignal::PidAvailable,
+        ]
+        .into_iter()
+        .filter(|signal| Self::observation(*signal, stats).is_some())
+        .map(|signal| (signal, times.get(&signal).copied()))
+        .collect();
+        let last = &self.last_observations;
+        self.eviction_signals.retain(|signal| {
+            observations.get(signal).is_some_and(|time| {
+                // `None` is the zero time, before every other.
+                time.is_none() || last.get(signal).is_none_or(|last| time > last)
+            })
+        });
+        self.last_observations = observations;
     }
 
     /// The signals whose thresholds are met right now, which is what eviction

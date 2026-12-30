@@ -138,6 +138,28 @@ async fn assert_rejected_within_cache_ttl(s: &TestApiServer, token: &str) {
     }
 }
 
+/// `TokenREST.Create` retries a failed Node lookup once, on any error, and
+/// fails the request only if the retry fails with something but NotFound.
+#[tokio::test]
+async fn a_failed_node_lookup_is_retried_once() {
+    for (failures, want) in [(1, 201), (2, 500)] {
+        let s = TestApiServer::new();
+        seed_sa(&s, "ns", "sa", "sa-uid").await;
+        seed_pod(&s, "ns", "p", "pod-uid", "sa", "n").await;
+        seed_node(&s, "n", "node-uid").await;
+        s.storage
+            .inject_get_errors(&build_key("nodes", None, "n"), failures);
+        let (st, body) = s
+            .post(
+                "/api/v1/namespaces/ns/serviceaccounts/sa/token",
+                &json!({"apiVersion": "authentication.k8s.io/v1", "kind": "TokenRequest",
+                        "spec": {"boundObjectRef": {"apiVersion": "v1", "kind": "Pod", "name": "p"}}}),
+            )
+            .await;
+        assert_eq!(st.as_u16(), want, "{body}");
+    }
+}
+
 #[tokio::test]
 async fn pod_bound_token_dies_with_the_pod() {
     let s = auth_server();

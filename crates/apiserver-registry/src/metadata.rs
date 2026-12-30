@@ -50,6 +50,16 @@ impl HasMetadata for kubernetes_rs_common::resources::Pod {
     }
 }
 
+impl HasMetadata for kubernetes_rs_common::resources::TokenRequest {
+    fn metadata(&self) -> &kubernetes_rs_common::types::ObjectMeta {
+        &self.metadata
+    }
+
+    fn metadata_mut(&mut self) -> &mut kubernetes_rs_common::types::ObjectMeta {
+        &mut self.metadata
+    }
+}
+
 impl HasMetadata for kubernetes_rs_common::resources::Scale {
     fn metadata(&self) -> &kubernetes_rs_common::types::ObjectMeta {
         &self.metadata

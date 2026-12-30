@@ -613,7 +613,7 @@ impl Admission<'_> {
         .await?;
 
         // NodeRestriction.Admit (admission.go:183-250): a node's request on
-        // pods and PVCs, on any operation or subresource of a
+        // pods and PVCs, its ServiceAccount token requests, on any operation or subresource of a
         // PodCertificateRequest, and its writes of Node objects.
         self.plugin("NodeRestriction", op, ADMIT, async {
             if self.resource.group.is_empty()
@@ -624,6 +624,33 @@ impl Admission<'_> {
             {
                 self.admit_node_restriction_pods_and_pvcs(op, &*obj, old)
                     .await?;
+            } else if self.resource.group.is_empty()
+                && self.resource.resource == "serviceaccounts"
+                && self.subresource == Some("token")
+            {
+                // `admitServiceAccount` (admission.go:623-674), on the request
+                // as sent: ahead of `TokenREST.Create`'s defaulting.
+                if create {
+                    let tr: kubernetes_rs_common::resources::TokenRequest = recast_obj(&*obj)?;
+                    kubernetes_rs_apiserver_core::node_restriction::admit_service_account_token(
+                        &**storage,
+                        &*self.state.authorizer,
+                        &kubernetes_rs_middleware::AuthContext {
+                            user: self.user.clone(),
+                        },
+                        namespace.unwrap_or(""),
+                        self.name,
+                        &tr,
+                        kubernetes_rs_common::feature_gates::enabled(
+                            kubernetes_rs_common::feature_gates::Feature::ServiceAccountNodeAudienceRestriction,
+                        ),
+                    )
+                    .await
+                    .map_err(|e| match e {
+                        Error::Forbidden(m) => self.forbidden(self.name, m),
+                        other => other,
+                    })?;
+                }
             } else if self.is_core("nodes") {
                 self.admit_node_restriction(op, Some(&*obj), old)?;
             } else if self.resource.group == "certificates.k8s.io"

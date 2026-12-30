@@ -1292,52 +1292,36 @@ pub async fn execute_subcommand(
 ) -> Result<()> {
     match command {
         ApplyCommands::ViewLastApplied {
-            resource_type,
-            name,
+            args,
+            filename,
+            recursive,
+            kustomize,
+            selector,
+            all,
             namespace,
             output,
         } => {
-            let ns = namespace.as_deref().unwrap_or(default_namespace);
-            let path = resolve_api_path(&resource_type, &name, ns)?;
-
-            let resource: Value = client
-                .get(&path)
-                .await
-                .map_err(|e| anyhow::anyhow!("{}", e))
-                .context("Failed to get resource")?;
-
-            let annotation = resource
-                .get("metadata")
-                .and_then(|m| m.get("annotations"))
-                .and_then(|a| a.get(LAST_APPLIED_ANNOTATION))
-                .and_then(|v| v.as_str());
-
-            match annotation {
-                Some(config) => {
-                    let fmt = output.as_deref().unwrap_or("yaml");
-                    match fmt {
-                        "json" => {
-                            // Parse and re-pretty-print
-                            let parsed: Value = serde_json::from_str(config)
-                                .unwrap_or_else(|_| Value::String(config.to_string()));
-                            println!("{}", serde_json::to_string_pretty(&parsed)?);
-                        }
-                        _ => {
-                            // Convert JSON annotation to YAML
-                            let parsed: Value = serde_json::from_str(config)
-                                .unwrap_or_else(|_| Value::String(config.to_string()));
-                            print!("{}", crate::printers::go_yaml::marshal(&parsed)?);
-                        }
-                    }
-                }
-                None => {
-                    anyhow::bail!(
-                        "no last-applied-configuration annotation found on {}/{}",
-                        resource_type,
-                        name
-                    );
-                }
-            }
+            use super::apply_view_last_applied::{execute, ViewLastApplied};
+            let selection = crate::resource_builder::Selection {
+                args: &args,
+                namespace: namespace.as_deref().unwrap_or(default_namespace),
+                enforce_namespace: enforce_namespace || namespace.is_some(),
+                filenames: &filename,
+                recursive,
+                kustomize: kustomize.as_deref(),
+                selector: selector.as_deref(),
+                all,
+                chunk_size: 500,
+                ..Default::default()
+            };
+            execute(
+                client,
+                &ViewLastApplied {
+                    selection,
+                    output: &output,
+                },
+            )
+            .await?;
         }
         ApplyCommands::SetLastApplied {
             filename,

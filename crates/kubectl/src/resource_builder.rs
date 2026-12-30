@@ -93,9 +93,17 @@ pub(crate) fn check_selection(s: &Selection<'_>) -> Result<()> {
     if s.kustomize.is_some() && s.recursive {
         bail!("the -k flag can't be used with -f or -R");
     }
-    // builder.go:1069/1127.
+    // `visitByPaths` (builder.go:1120-1137), after `ResourceTypeOrNameArgs` has
+    // sorted the arguments into resource types or resource/name tuples.
     if !s.args.is_empty() {
-        bail!("when paths, URLs, or stdin is provided as input, you may not specify a resource by arguments as well");
+        resource_requests(s.args)?;
+        if normalize_multiple_resources_args(s.args)
+            .iter()
+            .any(|a| a.contains('/'))
+        {
+            bail!("resource/name arguments cannot be provided when a path is specified");
+        }
+        bail!("when paths, URLs, or stdin is provided as input, you may not specify resource arguments as well");
     }
     Ok(())
 }
@@ -227,14 +235,25 @@ pub async fn build_targets(
         return Ok((targets, errs));
     }
     let pairs = resource_requests(s.args)?;
-    if pairs.is_empty() {
-        bail!("You must provide one or more resources by argument or filename.");
-    }
     let slash_form = s.args.first().is_some_and(|a| a.contains('/'));
     // builder.go:visitBySelector: a selector (or --all, which is the
     // everything-selector) cannot be combined with names or resource/name.
     let non_empty = |v: Option<&str>| v.is_some_and(|v| !v.trim().is_empty());
     let by_selector = s.all || non_empty(s.selector) || non_empty(s.field_selector);
+    if pairs.is_empty() {
+        // `visitBySelector` (builder.go:917), else `missingResourceError` (:118).
+        if by_selector {
+            bail!("at least one resource must be specified to use a selector");
+        }
+        bail!(
+            "You must provide one or more resources by argument or filename.
+Example resource specifications include:
+   '-f rsrc.yaml'
+   '--filename=rsrc.json'
+   '<resource> <name>'
+   '<resource>'"
+        );
+    }
     if by_selector {
         if slash_form {
             bail!("selectors and the all flag cannot be used when passing resource/name arguments");

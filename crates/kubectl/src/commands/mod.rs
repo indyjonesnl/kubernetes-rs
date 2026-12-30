@@ -4,6 +4,7 @@ pub mod api_versions;
 pub mod apply;
 pub mod apply_patcher;
 pub mod apply_prune;
+pub mod apply_view_last_applied;
 pub mod attach;
 pub mod auth;
 pub mod auth_reconcile;

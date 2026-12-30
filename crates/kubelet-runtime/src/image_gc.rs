@@ -115,9 +115,8 @@ pub struct FsStats {
     /// `FsStats.Inodes` / `InodesFree` (the `imagefs.inodesFree` eviction signal).
     pub inodes: Option<u64>,
     pub inodes_free: Option<u64>,
-    /// Device id of the filesystem (cadvisor `FsInfo.Device`), used to decide
-    /// whether the image filesystem is dedicated (`HasDedicatedImageFs`).
-    pub device: Option<u64>,
+    /// `FsStats.Time`: when the runtime collected these statistics.
+    pub time: Option<std::time::SystemTime>,
 }
 
 /// The subset of `container.Runtime` the image GC manager calls.
@@ -293,12 +292,6 @@ impl ImageGcManager {
             image_records: Mutex::new(HashMap::new()),
             image_cache: Mutex::new(Vec::new()),
         })
-    }
-
-    /// `ImageFsStats` of the manager's stats provider; the eviction manager
-    /// observes the `imagefs.*` signals from it (`makeSignalObservations`).
-    pub async fn image_fs_stats(&self) -> anyhow::Result<FsStats> {
-        self.stats_provider.image_fs_stats().await
     }
 
     pub fn image_records_len(&self) -> usize {

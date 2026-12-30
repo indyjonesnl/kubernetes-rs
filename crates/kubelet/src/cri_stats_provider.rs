@@ -776,7 +776,11 @@ pub async fn image_fs_stats(cri: &mut CriClient) -> Result<FsStats, CriError> {
     };
     let info = match &fs.fs_id {
         Some(id) => crate::host_stats_provider::dir_fs_info(&id.mountpoint)
-            .map_err(|e| CriError::Invalid(format!("get filesystem info: {e}")))?,
+            .map_err(|e| {
+                CriError::Invalid(format!(
+                    "get filesystem info: Failed to get the info of the filesystem with mountpoint: {e}"
+                ))
+            })?,
         None => None,
     };
     if let Some(info) = info {

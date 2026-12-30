@@ -426,13 +426,66 @@ fn test_eviction_threshold_percentage() {
     assert!(signals.contains(&EvictionSignal::NodeFsAvailable));
 }
 
+/// The image filesystem an eviction pass needs from the runtime.
+fn report_image_fs(fake: &kubernetes_rs_cri::fake::FakeCri, mountpoint: &std::path::Path) {
+    fake.set_image_filesystems(vec![kubernetes_rs_cri::v1::FilesystemUsage {
+        fs_id: Some(kubernetes_rs_cri::v1::FilesystemIdentifier {
+            mountpoint: mountpoint.display().to_string(),
+        }),
+        ..Default::default()
+    }]);
+}
+
+/// `HasDedicatedImageFs` fails without an image filesystem device, and
+/// `synchronize` then evicts nothing (eviction_manager.go:259-266).
+#[tokio::test]
+async fn a_pass_without_an_image_fs_device_evicts_nothing() {
+    let (evicted, _) = evict_once_with(false, EvictionSignal::PidAvailable, |fake, _, _| {
+        fake.set_image_filesystems(vec![kubernetes_rs_cri::v1::FilesystemUsage::default()]);
+    })
+    .await;
+    assert!(evicted.is_empty());
+}
+
+/// `summaryProviderImpl.Get` fails without `ImageFsStats`, and `synchronize`
+/// then evicts nothing (eviction_manager.go:296-300). No image GC is
+/// configured here: the stats do not depend on it.
+#[tokio::test]
+async fn a_pass_without_image_fs_stats_evicts_nothing() {
+    let (evicted, _) = evict_once_with(false, EvictionSignal::PidAvailable, |fake, _, _| {
+        fake.set_image_filesystems(Vec::new());
+    })
+    .await;
+    assert!(evicted.is_empty());
+}
+
+/// An image filesystem unknown to the node leaves its stats partial and is
+/// passed over for the device (`getFsInfo`, cri_stats_provider.go:564-584):
+/// the pass still evicts for other signals.
+#[tokio::test]
+async fn a_pass_with_an_unknown_first_image_fs_still_evicts() {
+    let (evicted, _) = evict_once_with(false, EvictionSignal::PidAvailable, |fake, _, _| {
+        let at = |mountpoint: &str| kubernetes_rs_cri::v1::FilesystemUsage {
+            fs_id: Some(kubernetes_rs_cri::v1::FilesystemIdentifier {
+                mountpoint: mountpoint.to_string(),
+            }),
+            ..Default::default()
+        };
+        fake.set_image_filesystems(vec![at("/nonexistent/imagefs"), at("/")]);
+    })
+    .await;
+    assert!(!evicted.is_empty());
+}
+
 /// Runs one node status sync with a pod whose only ephemeral usage is the
 /// managed hosts file, over a 1Ki pod limit, and returns the pod's reason.
 async fn sync_pod_over_limit_by_etc_hosts(isolation: bool) -> Option<String> {
     use kubernetes_rs_storage::{Storage, StorageBackend};
     let dir = tempfile::tempdir().unwrap();
     let sock = dir.path().join("fake-cri.sock");
-    let _server = kubernetes_rs_cri::fake::FakeCri::new().serve(&sock);
+    let fake = kubernetes_rs_cri::fake::FakeCri::new();
+    report_image_fs(&fake, dir.path());
+    let _server = fake.serve(&sock);
     std::env::set_var(
         "CONTAINER_RUNTIME_ENDPOINT",
         format!("unix://{}", sock.display()),
@@ -542,6 +595,7 @@ async fn evict_once_keeping_storage(
     let dir = tempfile::tempdir().unwrap();
     let sock = dir.path().join("fake-cri.sock");
     let fake = kubernetes_rs_cri::fake::FakeCri::new();
+    report_image_fs(&fake, dir.path());
     let _server = fake.serve(&sock);
     if fail_kill {
         // The first candidate has something to kill, and that fails.
@@ -747,4 +801,75 @@ async fn log_usage_alone_is_a_pod_statistic() {
     })
     .await;
     assert_eq!(evicted_names(&evicted), ["a-high"]);
+}
+
+/// The `kubelet_evictions` count and `kubelet_eviction_stats_age_seconds`
+/// sample count of one `eviction_signal`, as `/metrics` gathers them.
+fn eviction_metrics(signal: &str) -> (u64, u64) {
+    let (mut evictions, mut ages) = (0, 0);
+    for family in prometheus::default_registry().gather() {
+        for metric in family.get_metric() {
+            let labelled = metric
+                .get_label()
+                .iter()
+                .any(|l| l.name() == "eviction_signal" && l.value() == signal);
+            if !labelled {
+                continue;
+            }
+            match family.name() {
+                "kubelet_evictions" => evictions = metric.get_counter().value() as u64,
+                "kubelet_eviction_stats_age_seconds" => {
+                    ages = metric.get_histogram().get_sample_count()
+                }
+                _ => {}
+            }
+        }
+    }
+    (evictions, ages)
+}
+
+/// `synchronize` (eviction_manager.go:413-440): the stats age of the met
+/// threshold and one eviction, under its signal.
+#[tokio::test]
+async fn a_pressure_eviction_is_counted_under_its_signal() {
+    let before = eviction_metrics("pid.available");
+    evict_once(false).await;
+    let after = eviction_metrics("pid.available");
+    assert_eq!((after.0 - before.0, after.1 - before.1), (1, 1));
+}
+
+/// `podEphemeralStorageLimitEviction` (eviction_manager.go:575) counts the
+/// eviction and observes no stats age.
+#[tokio::test]
+async fn a_local_storage_eviction_is_counted_under_its_limit() {
+    let before = eviction_metrics("ephemeralpodfs.limit");
+    sync_pod_over_limit_by_etc_hosts(true).await;
+    let after = eviction_metrics("ephemeralpodfs.limit");
+    assert_eq!((after.0 - before.0, after.1 - before.1), (1, 0));
+}
+
+/// `metrics.SinceInSeconds(timeObserved.Time)` (eviction_manager.go:416): the
+/// age runs from when the statistics were collected.
+#[test]
+fn the_stats_age_runs_from_the_observation_time() {
+    let sum = || {
+        prometheus::default_registry()
+            .gather()
+            .iter()
+            .filter(|f| f.name() == "kubelet_eviction_stats_age_seconds")
+            .flat_map(|f| f.get_metric())
+            .filter(|m| {
+                m.get_label()
+                    .iter()
+                    .any(|l| l.value() == "imagefs.available")
+            })
+            .map(|m| m.get_histogram().get_sample_sum())
+            .sum::<f64>()
+    };
+    let before = sum();
+    kubernetes_rs_kubelet::eviction::observe_eviction_stats_age(
+        EvictionSignal::ImageFsAvailable,
+        std::time::SystemTime::now() - Duration::from_secs(60),
+    );
+    assert!(sum() - before >= 60.0);
 }

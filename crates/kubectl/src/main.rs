@@ -1933,7 +1933,11 @@ enum Commands {
 
         /// Output only events of given types (Normal, Warning)
         #[arg(long)]
-        types: Option<String>,
+        types: Vec<String>,
+
+        /// Accepted as upstream does; events are listed 500 at a time
+        #[arg(long, default_value_t = 500, allow_negative_numbers = true)]
+        chunk_size: i64,
 
         /// Watch for new events after listing
         #[arg(short = 'w', long)]
@@ -1943,9 +1947,13 @@ enum Commands {
         #[arg(long)]
         no_headers: bool,
 
-        /// Output format (json, yaml)
+        /// Output format (json, yaml, kyaml, name, go-template, jsonpath)
         #[arg(short = 'o', long)]
         output: Option<String>,
+
+        /// If true, keep the managedFields when printing objects in JSON or YAML format.
+        #[arg(long)]
+        show_managed_fields: bool,
     },
 
     /// Modify certificate resources (approve/deny CSRs)
@@ -3976,9 +3984,12 @@ async fn run() -> Result<()> {
             all_namespaces,
             for_object,
             types,
+            // `EventsOptions.Run` uses `DefaultChunkSize` whatever the flag says.
+            chunk_size: _,
             watch,
             no_headers,
             output,
+            show_managed_fields,
         } => {
             let ns = namespace.as_deref().unwrap_or(&default_namespace);
             commands::events::execute(
@@ -3986,10 +3997,11 @@ async fn run() -> Result<()> {
                 ns,
                 all_namespaces,
                 for_object.as_deref(),
-                types.as_deref(),
+                &types,
                 watch,
                 no_headers,
                 output.as_deref(),
+                show_managed_fields,
             )
             .await?;
         }

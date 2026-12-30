@@ -210,7 +210,8 @@ fn get_prints_with_every_template_format_and_flag() {
 
 /// Every command with `GoTemplatePrintFlags` takes `--template`
 /// (template_flags.go `AddFlags`); alone it implies `go-template`
-/// (get.go / print_flags.go `ToPrinter`).
+/// (get.go / print_flags.go `ToPrinter`), except where the command calls
+/// `ToPrinter` only for a given `-o`.
 #[test]
 fn printing_commands_take_the_template_flag() {
     let url = spawn_server();
@@ -242,13 +243,15 @@ fn printing_commands_take_the_template_flag() {
     let (ok, out, err) = kubectl(&url, &["auth", "whoami", "-o", "go-template={{"]);
     assert!(!ok, "{out}");
     assert!(err.contains("error parsing template"), "{err}");
+    // `events` builds a printer only for a non-empty `-o` (events.go
+    // `EventsFlags.ToOptions`): `--template` alone leaves the table.
+    let template = "{{range .items}}{{.metadata.name}}{{end}}";
+    let (ok, out, err) = kubectl(&url, &["events", "--template", template]);
+    assert!(ok, "{err}");
+    assert!(out.starts_with("LAST SEEN"), "{out}");
     let (ok, out, err) = kubectl(
         &url,
-        &[
-            "events",
-            "--template",
-            "{{range .items}}{{.metadata.name}}{{end}}",
-        ],
+        &["events", "-o", "go-template", "--template", template],
     );
     assert!(ok, "{err}");
     assert_eq!(out, "ev-a");
@@ -322,6 +325,8 @@ fn printing_commands_take_the_template_flag() {
         &[
             "events",
             "--watch",
+            "-o",
+            "go-template",
             "--template={{.kind}}/{{.metadata.name}};",
         ],
     );

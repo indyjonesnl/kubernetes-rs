@@ -434,13 +434,27 @@ impl HumanReadablePrinter {
 /// line is not part of any column. A column block is a run of consecutive
 /// lines that have a terminated cell in that column.
 pub fn tab_format(input: &str) -> String {
+    tab_format_remembering(input, &mut Vec::new())
+}
+
+/// [`tab_format`] on a writer that keeps `remembered`, the widest each column
+/// has been, across flushes (`tabwriter.RememberWidths`, which
+/// `GetNewTabWriter` sets; liggitt/tabwriter `Writer.format`).
+pub fn tab_format_remembering(input: &str, remembered: &mut Vec<usize>) -> String {
     let lines: Vec<Vec<&str>> = input
         .split_inclusive('\n')
         .map(|l| l.strip_suffix('\n').unwrap_or(l).split('\t').collect())
         .collect();
     let mut widths: Vec<Vec<usize>> = lines.iter().map(|l| vec![0; l.len()]).collect();
     // Terminated cells of a line: all but the last field.
-    fn compute(lines: &[Vec<&str>], widths: &mut [Vec<usize>], from: usize, to: usize, col: usize) {
+    fn compute(
+        lines: &[Vec<&str>],
+        widths: &mut [Vec<usize>],
+        remembered: &mut Vec<usize>,
+        from: usize,
+        to: usize,
+        col: usize,
+    ) {
         let mut i = from;
         while i < to {
             if lines[i].len() <= col + 1 {
@@ -453,14 +467,22 @@ pub fn tab_format(input: &str) -> String {
                 w = w.max(lines[i][col].chars().count() + TABWRITER_PADDING);
                 i += 1;
             }
-            let w = w.max(TABWRITER_MIN_WIDTH);
+            let mut w = w.max(TABWRITER_MIN_WIDTH);
+            // Columns are visited depth first, so `col` is at most one past.
+            match remembered.get_mut(col) {
+                Some(max) => {
+                    w = w.max(*max);
+                    *max = w;
+                }
+                None => remembered.push(w),
+            }
             for wl in widths.iter_mut().take(i).skip(start) {
                 wl[col] = w;
             }
-            compute(lines, widths, start, i, col + 1);
+            compute(lines, widths, remembered, start, i, col + 1);
         }
     }
-    compute(&lines, &mut widths, 0, lines.len(), 0);
+    compute(&lines, &mut widths, remembered, 0, lines.len(), 0);
     let mut out = String::new();
     for (l, line) in lines.iter().enumerate() {
         for (c, cell) in line.iter().enumerate() {

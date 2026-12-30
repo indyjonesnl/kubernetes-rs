@@ -320,10 +320,10 @@ mod exec_targets {
             selectors_for_object(&svc).unwrap_err().to_string(),
             "invalid service 's': Service is defined without a selector"
         );
-        let cm = json!({"kind": "ConfigMap", "metadata": {"name": "c"}});
+        let cm = json!({"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "c"}});
         assert_eq!(
             selectors_for_object(&cm).unwrap_err().to_string(),
-            "selector for ConfigMap not implemented"
+            "selector for *v1.ConfigMap not implemented"
         );
     }
 

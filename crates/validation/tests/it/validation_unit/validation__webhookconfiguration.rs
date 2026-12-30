@@ -186,3 +186,86 @@ mod match_condition_update_tests {
         );
     }
 }
+
+/// The `rules[].resources` cases of upstream
+/// `pkg/apis/admissionregistration/validation/validation_test.go`
+/// (`TestValidateValidatingWebhookConfiguration`).
+mod rule_resources_tests {
+    use kubernetes_rs_validation::field::Path;
+    use kubernetes_rs_validation::webhookconfiguration::validate_rule_parts;
+
+    fn errors(resources: &[&str]) -> Vec<String> {
+        let strings = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        validate_rule_parts(
+            &strings(&["CREATE"]),
+            &strings(&["a"]),
+            &strings(&["a"]),
+            &strings(resources),
+            None,
+            &Path::new("webhooks").index(0).child("rules").index(0),
+        )
+        .iter()
+        .map(ToString::to_string)
+        .collect()
+    }
+
+    const FIELD: &str = "webhooks[0].rules[0].resources";
+
+    #[test]
+    fn accepted_combinations() {
+        for resources in [
+            &["a/*", "a"][..],
+            &["*/a", "a"],
+            &["*", "a/b"],
+            &["*", "*/a", "x/*"],
+            &["a/b", "a/c"],
+        ] {
+            assert_eq!(errors(resources), Vec::<String>::new(), "{resources:?}");
+        }
+    }
+
+    #[test]
+    fn single_wildcard_cannot_mix_with_resources_without_subresources() {
+        assert_eq!(
+            errors(&["*", "a"]),
+            [format!(
+                r#"{FIELD}: Invalid value: ["*","a"]: if '*' is present, must not specify other resources without subresources"#
+            )]
+        );
+    }
+
+    #[test]
+    fn wildcard_subresource_cannot_mix_with_its_own_subresource() {
+        assert_eq!(
+            errors(&["a/*", "a/x"]),
+            [format!(
+                r#"{FIELD}[1]: Invalid value: "a/x": if 'a/*' is present, must not specify a/x"#
+            )]
+        );
+    }
+
+    #[test]
+    fn wildcard_resource_cannot_mix_with_its_own_resource() {
+        assert_eq!(
+            errors(&["*/a", "x/a"]),
+            [format!(
+                r#"{FIELD}[1]: Invalid value: "x/a": if '*/a' is present, must not specify x/a"#
+            )]
+        );
+    }
+
+    #[test]
+    fn double_wildcard_cannot_mix_with_other_resources() {
+        assert_eq!(
+            errors(&["*/*", "a"]),
+            [format!(
+                r#"{FIELD}: Invalid value: ["*/*","a"]: if '*/*' is present, must not specify other resources"#
+            )]
+        );
+    }
+
+    #[test]
+    fn empty_resource_is_required() {
+        assert_eq!(errors(&[""]), [format!("{FIELD}[0]: Required value")]);
+    }
+}

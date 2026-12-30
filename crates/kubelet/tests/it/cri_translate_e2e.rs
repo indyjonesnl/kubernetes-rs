@@ -292,7 +292,8 @@ async fn cri_container_runtime_lifecycle() {
             .list_all_pods()
             .await
             .expect("list_all_pods")
-            .contains(&(pod_ns.clone(), pod_name.clone())),
+            .iter()
+            .any(|p| p.namespace == pod_ns && p.name == pod_name),
         "pod missing from list_all_pods"
     );
     // Host-network pod: IP may be the node IP or empty depending on runtime;
@@ -317,7 +318,7 @@ async fn cri_container_runtime_lifecycle() {
         "running pod should have no terminated containers"
     );
     let age = runtime
-        .get_container_age(&pod_ns, &pod_name)
+        .get_container_age(&pod.metadata.uid)
         .await
         .expect("age");
     assert!(age > std::time::Duration::ZERO, "sandbox age should be > 0");

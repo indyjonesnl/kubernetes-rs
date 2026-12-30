@@ -1148,8 +1148,7 @@ fn sort_sandboxes_newest_first(sandboxes: &mut [v1::PodSandbox]) {
 }
 
 /// A `PodSandboxFilter` selecting sandboxes by `(namespace, name)`, for callers
-/// that only have what the runtime reports and no UID (orphan cleanup). Still
-/// namespace-scoped: without the namespace label, removing `srv` in one
+/// that have no UID. Still namespace-scoped: without the namespace label, removing `srv` in one
 /// namespace would tear down `srv` in every other namespace.
 pub fn sandbox_filter_by_namespaced_name(
     namespace: &str,
@@ -1175,6 +1174,14 @@ pub fn sandbox_filter_by_namespaced_name(
 /// `computeInitContainerActions`' kill message (kuberuntime_container.go).
 const UNKNOWN_INIT_CONTAINER_MESSAGE: &str =
     "Init container is in \"unknown\" state, try killing it before restart";
+
+/// A pod as the runtime knows it (`kubecontainer.Pod`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RuntimePod {
+    pub uid: String,
+    pub namespace: String,
+    pub name: String,
+}
 
 /// Drives a CRI v1 runtime (containerd → crun) for the kubelet.
 #[derive(Clone)]
@@ -4369,21 +4376,6 @@ impl CriContainerRuntime {
         Ok(sandboxes.into_iter().next().map(id_and_attempt))
     }
 
-    /// Find the sandbox id for a `(namespace, name)` pair. For callers that
-    /// only have what the runtime reports (orphan cleanup) and therefore no
-    /// UID; still namespace-scoped so it can't reach into another namespace.
-    pub async fn sandbox_id_for_namespaced(
-        &self,
-        namespace: &str,
-        pod_name: &str,
-    ) -> Result<Option<String>> {
-        let filter = sandbox_filter_by_namespaced_name(namespace, pod_name, None);
-        let mut cri = self.cri.clone();
-        let mut sandboxes = cri.list_pod_sandbox(Some(filter)).await?;
-        sort_sandboxes_newest_first(&mut sandboxes);
-        Ok(sandboxes.into_iter().next().map(|s| s.id))
-    }
-
     /// The statuses of the pod's sandboxes, newest first (`GetPodStatus`,
     /// kuberuntime_manager.go). One removed since the list is left out.
     async fn sandbox_statuses(&self, pod: &Pod) -> Result<Vec<v1::PodSandboxStatus>> {
@@ -4859,14 +4851,21 @@ impl CriContainerRuntime {
         (action.all_init_done, action.next_index, action.should_retry)
     }
 
-    /// `(namespace, name)` of every pod that has a sandbox on this runtime,
-    /// regardless of state (ready or not).
-    pub async fn list_all_pods(&self) -> Result<Vec<(String, String)>> {
+    /// Every pod that has a sandbox on this runtime, ready or not, once per
+    /// UID (`GetPods` with `all`, kuberuntime_manager.go).
+    pub async fn list_all_pods(&self) -> Result<Vec<RuntimePod>> {
         let mut cri = self.cri.clone();
         let sandboxes = cri.list_pod_sandbox(None).await?;
+        let mut seen = std::collections::HashSet::new();
         Ok(sandboxes
             .into_iter()
-            .filter_map(|s| s.metadata.map(|m| (m.namespace, m.name)))
+            .filter_map(|s| s.metadata)
+            .filter(|m| seen.insert(m.uid.clone()))
+            .map(|m| RuntimePod {
+                uid: m.uid,
+                namespace: m.namespace,
+                name: m.name,
+            })
             .collect())
     }
 
@@ -6650,18 +6649,18 @@ impl CriContainerRuntime {
         }
     }
 
-    /// Age of a pod's sandbox (time since it was created). Zero if the pod has
-    /// no sandbox or the runtime reports no creation time.
-    pub async fn get_container_age(
-        &self,
-        namespace: &str,
-        pod_name: &str,
-    ) -> Result<std::time::Duration> {
-        let Some(sandbox_id) = self.sandbox_id_for_namespaced(namespace, pod_name).await? else {
+    /// Age of the pod's newest sandbox (time since it was created). Zero if the
+    /// pod has no sandbox or the runtime reports no creation time.
+    pub async fn get_container_age(&self, pod_uid: &str) -> Result<std::time::Duration> {
+        let mut cri = self.cri.clone();
+        let mut sandboxes = cri
+            .list_pod_sandbox(Some(sandbox_filter_by_uid(pod_uid, None)))
+            .await?;
+        sort_sandboxes_newest_first(&mut sandboxes);
+        let Some(sandbox) = sandboxes.first() else {
             return Ok(std::time::Duration::ZERO);
         };
-        let mut cri = self.cri.clone();
-        let status = cri.pod_sandbox_status(&sandbox_id, false).await?;
+        let status = cri.pod_sandbox_status(&sandbox.id, false).await?;
         let created_at = status.status.map(|s| s.created_at).unwrap_or(0);
         if created_at <= 0 {
             return Ok(std::time::Duration::ZERO);
@@ -7085,23 +7084,23 @@ impl CriContainerRuntime {
         &self,
         namespace: &str,
         pod_name: &str,
+        pod_uid: &str,
         grace_period_seconds: i64,
     ) -> Result<()> {
         let mut cri = self.cri.clone();
-        let filter = sandbox_filter_by_namespaced_name(namespace, pod_name, None);
-        let mut pods: std::collections::HashMap<String, Vec<v1::PodSandbox>> = Default::default();
-        for sandbox in cri.list_pod_sandbox(Some(filter)).await? {
-            let uid = sandbox.metadata.as_ref().map(|m| m.uid.clone());
-            pods.entry(uid.unwrap_or_default())
-                .or_default()
-                .push(sandbox);
+        let filter = sandbox_filter_by_uid(pod_uid, None);
+        let sandboxes = cri.list_pod_sandbox(Some(filter)).await?;
+        if sandboxes.is_empty() {
+            return Ok(());
         }
-        futures::future::join_all(pods.iter().map(|(uid, sandboxes)| {
-            self.kill_runtime_pod(namespace, pod_name, uid, sandboxes, grace_period_seconds)
-        }))
+        self.kill_runtime_pod(
+            namespace,
+            pod_name,
+            pod_uid,
+            &sandboxes,
+            grace_period_seconds,
+        )
         .await
-        .into_iter()
-        .collect()
     }
 
     /// One runtime pod of [`Self::stop_pod_with_grace_period`].

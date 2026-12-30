@@ -2893,17 +2893,12 @@ impl Kubelet {
             tokio::spawn(async move { fast_self.fast_status_update_once().await });
         }
 
-        // Startup cleanup: immediately remove any containers from previous runs
-        // that don't correspond to pods in etcd. K8s kubelet does a full
-        // reconciliation at startup to ensure no stale containers remain.
-        self.startup_cleanup().await;
-
         // Container GC — runs every 60 seconds to remove dead containers.
         // K8s ref: pkg/kubelet/kubelet.go — ContainerGCPeriod = 1 minute
         {
             let gc_self = Arc::clone(self);
             tokio::spawn(async move {
-                // Wait before first GC run to let startup_cleanup finish
+                // Wait before the first GC run to let the sync loop's cleanup run
                 // and pods populate in etcd
                 tokio::time::sleep(Duration::from_secs(60)).await;
                 let mut gc_timer = tokio::time::interval(Duration::from_secs(60));
@@ -4469,12 +4464,16 @@ impl Kubelet {
         // Error handling is in each spawned task above.
         // This matches K8s podWorkerLoop which runs independently per pod.
 
-        // Clean up orphaned containers using the pod list we already fetched
-        if let Err(e) = self
-            .cleanup_orphaned_containers(&node_pods, &all_pods)
-            .await
-        {
-            error!("Error cleaning up orphaned containers: {}", e);
+        // Clean up orphaned containers using the pod list we already fetched.
+        // `syncLoopIteration` skips housekeeping until
+        // `sourcesReady.AllReady()`: a static pod not read yet looks unknown.
+        if self.static_sources_delivered() {
+            if let Err(e) = self
+                .cleanup_orphaned_containers(&node_pods, &all_pods)
+                .await
+            {
+                error!("Error cleaning up orphaned containers: {}", e);
+            }
         }
 
         // ...and the pod directories those containers left behind. Upstream
@@ -4548,97 +4547,33 @@ impl Kubelet {
         // No-op: let the API server manage pod lifecycle.
     }
 
-    /// Startup cleanup: remove all containers that don't correspond to pods
-    /// in etcd. Runs once at kubelet startup before the main sync loop.
-    /// K8s kubelet does this in syncLoopIteration → HandlePodCleanups.
-    async fn startup_cleanup(&self) {
-        info!("Running startup cleanup — removing stale containers from previous runs");
-
-        // Get all pods from etcd
-        let all_pods: Vec<Pod> = match self.storage.list("/registry/pods/").await {
-            Ok(pods) => pods,
-            Err(e) => {
-                warn!("Failed to list pods for startup cleanup: {}", e);
-                return;
+    /// The UIDs the runtime may hold containers under for the pods the sources
+    /// know (`workingPods` in `HandlePodCleanups`): each pod's own, a mirror
+    /// pod's static pod's (`TranslatePodUID`), and, for another node's mirror
+    /// pod on a shared runtime, the static pod hash it names.
+    ///
+    /// The phase is not looked at: `podWorkers.SyncKnownPods` (pod_workers.go)
+    /// purges a worker only when its pod left the config (or must restart), so
+    /// the finished worker of a terminal pod stays in `workingPods` and its
+    /// runtime pod is no orphan. The pod's own worker stops its containers.
+    fn known_runtime_uids<'a>(&self, pods: impl Iterator<Item = &'a Pod>) -> HashSet<String> {
+        let mut uids = HashSet::new();
+        for pod in pods {
+            uids.insert(self.runtime.pod_uid(pod).into_owned());
+            let node = pod.spec.as_ref().and_then(|s| s.node_name.as_deref());
+            if node != Some(self.node_name.as_str()) {
+                let annotations = pod.metadata.annotations.as_ref();
+                let hash =
+                    annotations.and_then(|a| a.get(crate::static_pods::CONFIG_MIRROR_ANNOTATION));
+                uids.extend(hash.cloned());
             }
-        };
-
-        // (namespace, name) — a bare name would match a same-named pod in
-        // another namespace and spare (or worse, remove) the wrong sandbox.
-        let existing_pods: std::collections::HashSet<(String, String)> = all_pods
-            .iter()
-            .map(|p| {
-                (
-                    p.metadata.namespace.clone().unwrap_or_default(),
-                    p.metadata.name.clone(),
-                )
-            })
-            .collect();
-
-        // Get all containers from Docker (including exited) so orphan cleanup
-        // can remove stopped containers from deleted pods
-        let running_pods = match self.runtime.list_all_pods().await {
-            Ok(pods) => pods,
-            Err(e) => {
-                warn!("Failed to list pods for startup cleanup: {}", e);
-                return;
-            }
-        };
-
-        // Find orphans — present in the runtime but not in etcd
-        let orphans: Vec<(String, String)> = running_pods
-            .into_iter()
-            .filter(|ns_name| !existing_pods.contains(ns_name))
-            .collect();
-
-        if orphans.is_empty() {
-            info!("Startup cleanup: no stale containers found");
-            return;
         }
-
-        info!(
-            "Startup cleanup: found {} stale containers, removing",
-            orphans.len()
-        );
-
-        // Clean up in parallel (up to 10 concurrent) for fast startup
-        let semaphore = Arc::new(tokio::sync::Semaphore::new(10));
-        let mut handles = Vec::new();
-
-        for (orphan_ns, orphan_name) in orphans {
-            let runtime = self.runtime.clone();
-            let sem = semaphore.clone();
-            handles.push(tokio::spawn(async move {
-                let _permit = sem.acquire().await;
-                // `HandlePodCleanups` kills a runtime pod it does not know with
-                // a 1s grace period (kubelet_pods.go), preStop hook included.
-                if let Err(e) = runtime
-                    .stop_pod_with_grace_period(&orphan_ns, &orphan_name, 1)
-                    .await
-                {
-                    warn!(
-                        "Startup cleanup: failed to remove {}/{}: {}",
-                        orphan_ns, orphan_name, e
-                    );
-                } else {
-                    info!(
-                        "Startup cleanup: removed stale container {}/{}",
-                        orphan_ns, orphan_name
-                    );
-                }
-            }));
-        }
-
-        for handle in handles {
-            let _ = handle.await;
-        }
-
-        info!("Startup cleanup complete");
+        uids
     }
 
     pub async fn cleanup_orphaned_containers(
         &self,
-        _current_pods: &[Pod],
+        current_pods: &[Pod],
         all_existing_pods: &[Pod],
     ) -> Result<()> {
         debug!("Checking for orphaned containers");
@@ -4648,20 +4583,12 @@ impl Kubelet {
         // (container_gc method), which runs independently every 60 seconds and removes
         // exited containers. This orphan cleanup only handles containers whose pods
         // have been fully removed from etcd.
-        // Keyed on (namespace, name): a bare name matches same-named pods in
-        // other namespaces, which either spares a real orphan or (worse, in the
-        // cleanup below) kills a live pod.
-        let existing_pods: std::collections::HashSet<(String, String)> = all_existing_pods
-            .iter()
-            .map(|p| {
-                (
-                    p.metadata.namespace.clone().unwrap_or_default(),
-                    p.metadata.name.clone(),
-                )
-            })
-            .collect();
+        // Keyed on UID, as `HandlePodCleanups`: a runtime pod whose name a
+        // newer pod has taken is an orphan too.
+        let existing_pods =
+            self.known_runtime_uids(all_existing_pods.iter().chain(current_pods.iter()));
 
-        debug!("Found {} pods in etcd", existing_pods.len());
+        debug!("Found {} pod UIDs in etcd", existing_pods.len());
 
         // Get every pod the runtime knows (including exited) so orphan cleanup
         // removes stopped containers from deleted pods.
@@ -4678,15 +4605,11 @@ impl Kubelet {
         //
         // IMPORTANT: In a shared runtime, ALL kubelets see ALL containers.
         // We must not kill containers belonging to other nodes' pods.
-        //
-        // There is no separate "a pod worker still tracks this" check: pod_states
-        // is keyed by pod UID, and an orphan is by definition absent from etcd, so
-        // its UID is unknown here. (The previous check compared UID keys against
-        // pod names and could never match.)
-        for (running_ns, running_pod_name) in &running_pods {
-            if existing_pods.contains(&(running_ns.clone(), running_pod_name.clone())) {
+        for running in &running_pods {
+            if existing_pods.contains(&running.uid) {
                 continue; // Pod exists in etcd — not an orphan
             }
+            let (running_ns, running_pod_name) = (&running.namespace, &running.name);
             let deleted_key = format!("{running_ns}/{running_pod_name}");
             // Fast path: if this pod was explicitly deleted (via watch event),
             // skip the grace period and clean up immediately.
@@ -4696,7 +4619,9 @@ impl Kubelet {
                 .unwrap()
                 .get(&deleted_key)
                 .cloned()
-                .flatten();
+                .flatten()
+                // Not the spec of another pod of the same name.
+                .filter(|pod| self.runtime.pod_uid(pod) == running.uid.as_str());
             let is_recently_deleted = cached_pod.is_some()
                 || self
                     .recently_deleted
@@ -4707,7 +4632,7 @@ impl Kubelet {
                 // Check container age — don't kill containers younger than 30s
                 let container_age = self
                     .runtime
-                    .get_container_age(running_ns, running_pod_name)
+                    .get_container_age(&running.uid)
                     .await
                     .unwrap_or(std::time::Duration::from_secs(0));
                 if container_age < std::time::Duration::from_secs(30) {
@@ -4728,25 +4653,18 @@ impl Kubelet {
                     deleted_key
                 );
             }
-            // Re-check etcd before cleanup — a new pod with the same name may have
-            // been created since we fetched the pod list at the start of sync_loop.
-            // Without this check, we'd delete volumes that the new pod needs.
-            let still_orphaned = {
-                let fresh_pods: Vec<Pod> = self
-                    .storage
-                    .list("/registry/pods/")
-                    .await
-                    .unwrap_or_default();
-                !fresh_pods.iter().any(|p| {
-                    p.metadata.name == *running_pod_name
-                        && p.metadata.namespace.as_deref().unwrap_or_default() == *running_ns
-                })
-            };
-            if !still_orphaned {
-                debug!(
-                    "Pod {} was recreated in etcd — skipping cleanup",
-                    deleted_key
-                );
+            // Re-check etcd before cleanup — the pod may have been created since
+            // we fetched the pod list at the start of sync_loop.
+            let fresh_pods: Vec<Pod> = self
+                .storage
+                .list("/registry/pods/")
+                .await
+                .unwrap_or_default();
+            if self
+                .known_runtime_uids(fresh_pods.iter())
+                .contains(&running.uid)
+            {
+                debug!("Pod {} is in etcd now — skipping cleanup", deleted_key);
                 continue;
             }
 
@@ -4773,7 +4691,7 @@ impl Kubelet {
                 // No cached spec: it is restored from the containers, 1s grace
                 if let Err(e) = self
                     .runtime
-                    .stop_pod_with_grace_period(running_ns, running_pod_name, 1)
+                    .stop_pod_with_grace_period(running_ns, running_pod_name, &running.uid, 1)
                     .await
                 {
                     warn!("Failed to stop orphaned pod {}: {}", deleted_key, e);
@@ -4809,6 +4727,13 @@ impl Kubelet {
         self.garbage_collect_containers(true).await;
     }
 
+    /// Whether every configured static pod source has delivered its set.
+    fn static_sources_delivered(&self) -> bool {
+        (self.pod_manifest_path.is_none() || self.static_pod_file_delivered.load(Ordering::SeqCst))
+            && (self.static_pod_url_source.is_none()
+                || self.static_pod_url_delivered.load(Ordering::SeqCst))
+    }
+
     async fn garbage_collect_containers(&self, evict_non_deleted_pods: bool) {
         // Snapshot before the pod list (see `pod_log_directories`).
         let log_dirs = self.runtime.pod_log_directories().unwrap_or_else(|e| {
@@ -4819,11 +4744,8 @@ impl Kubelet {
         // configured static pod source has delivered its set. Read before the
         // pods are collected, so a source that delivers meanwhile does not have
         // its pods taken for deleted ones.
-        let all_sources_ready = self.pods_synced.load(Ordering::SeqCst)
-            && (self.pod_manifest_path.is_none()
-                || self.static_pod_file_delivered.load(Ordering::SeqCst))
-            && (self.static_pod_url_source.is_none()
-                || self.static_pod_url_delivered.load(Ordering::SeqCst));
+        let all_sources_ready =
+            self.pods_synced.load(Ordering::SeqCst) && self.static_sources_delivered();
         // The pod objects the sources hold, by UID. A failed list is NOT "no
         // pods exist" (#5560): nothing is evicted as removed then.
         let existing_pods: Option<HashMap<String, Pod>> =

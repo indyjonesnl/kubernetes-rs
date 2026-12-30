@@ -232,33 +232,6 @@ mod tests {
     // ---- Existing tests ----
 
     #[test]
-    fn test_resolve_api_path_pods() {
-        let path = resolve_api_path("pod", "nginx", "default").unwrap();
-        assert_eq!(path, "/api/v1/namespaces/default/pods/nginx");
-    }
-
-    #[test]
-    fn test_resolve_api_path_deployments() {
-        let path = resolve_api_path("deployment", "web", "production").unwrap();
-        assert_eq!(path, "/apis/apps/v1/namespaces/production/deployments/web");
-    }
-
-    #[test]
-    fn test_resolve_api_path_clusterrole() {
-        let path = resolve_api_path("clusterrole", "admin", "default").unwrap();
-        assert_eq!(
-            path,
-            "/apis/rbac.authorization.k8s.io/v1/clusterroles/admin"
-        );
-    }
-
-    #[test]
-    fn test_resolve_api_path_unsupported() {
-        let result = resolve_api_path("foobar", "test", "default");
-        assert!(result.is_err());
-    }
-
-    #[test]
     fn test_last_applied_annotation_key() {
         assert_eq!(
             LAST_APPLIED_ANNOTATION,
@@ -551,93 +524,6 @@ mod tests {
     }
 
     #[test]
-    fn test_resolve_api_path_services() {
-        let path = resolve_api_path("svc", "my-svc", "default").unwrap();
-        assert_eq!(path, "/api/v1/namespaces/default/services/my-svc");
-    }
-
-    #[test]
-    fn test_resolve_api_path_statefulsets() {
-        let path = resolve_api_path("sts", "my-sts", "default").unwrap();
-        assert_eq!(path, "/apis/apps/v1/namespaces/default/statefulsets/my-sts");
-    }
-
-    #[test]
-    fn test_resolve_api_path_daemonsets() {
-        let path = resolve_api_path("ds", "my-ds", "default").unwrap();
-        assert_eq!(path, "/apis/apps/v1/namespaces/default/daemonsets/my-ds");
-    }
-
-    #[test]
-    fn test_resolve_api_path_configmaps() {
-        let path = resolve_api_path("cm", "my-cm", "default").unwrap();
-        assert_eq!(path, "/api/v1/namespaces/default/configmaps/my-cm");
-    }
-
-    #[test]
-    fn test_resolve_api_path_secrets() {
-        let path = resolve_api_path("secrets", "my-secret", "default").unwrap();
-        assert_eq!(path, "/api/v1/namespaces/default/secrets/my-secret");
-    }
-
-    #[test]
-    fn test_resolve_api_path_serviceaccounts() {
-        let path = resolve_api_path("sa", "my-sa", "default").unwrap();
-        assert_eq!(path, "/api/v1/namespaces/default/serviceaccounts/my-sa");
-    }
-
-    #[test]
-    fn test_resolve_api_path_jobs() {
-        let path = resolve_api_path("jobs", "my-job", "default").unwrap();
-        assert_eq!(path, "/apis/batch/v1/namespaces/default/jobs/my-job");
-    }
-
-    #[test]
-    fn test_resolve_api_path_cronjobs() {
-        let path = resolve_api_path("cj", "my-cj", "default").unwrap();
-        assert_eq!(path, "/apis/batch/v1/namespaces/default/cronjobs/my-cj");
-    }
-
-    #[test]
-    fn test_resolve_api_path_roles() {
-        let path = resolve_api_path("roles", "my-role", "default").unwrap();
-        assert_eq!(
-            path,
-            "/apis/rbac.authorization.k8s.io/v1/namespaces/default/roles/my-role"
-        );
-    }
-
-    #[test]
-    fn test_resolve_api_path_rolebindings() {
-        let path = resolve_api_path("rolebindings", "my-rb", "default").unwrap();
-        assert_eq!(
-            path,
-            "/apis/rbac.authorization.k8s.io/v1/namespaces/default/rolebindings/my-rb"
-        );
-    }
-
-    #[test]
-    fn test_resolve_api_path_clusterrolebindings() {
-        let path = resolve_api_path("clusterrolebindings", "my-crb", "default").unwrap();
-        assert_eq!(
-            path,
-            "/apis/rbac.authorization.k8s.io/v1/clusterrolebindings/my-crb"
-        );
-    }
-
-    #[test]
-    fn test_resolve_api_path_namespaces() {
-        let path = resolve_api_path("ns", "test-ns", "default").unwrap();
-        assert_eq!(path, "/api/v1/namespaces/test-ns");
-    }
-
-    #[test]
-    fn test_resolve_api_path_nodes() {
-        let path = resolve_api_path("nodes", "node-1", "default").unwrap();
-        assert_eq!(path, "/api/v1/nodes/node-1");
-    }
-
-    #[test]
     fn test_is_manifest_file_no_extension() {
         assert!(!is_manifest_file(Path::new("Dockerfile")));
     }
@@ -701,25 +587,6 @@ mod tests {
     }
 
     // --- 21 additional tests below ---
-
-    #[test]
-    fn test_resolve_api_path_pod_alias_po() {
-        let path = resolve_api_path("po", "my-pod", "default").unwrap();
-        assert_eq!(path, "/api/v1/namespaces/default/pods/my-pod");
-    }
-
-    #[test]
-    fn test_resolve_api_path_deploy_alias() {
-        let path = resolve_api_path("deploy", "web", "default").unwrap();
-        assert_eq!(path, "/apis/apps/v1/namespaces/default/deployments/web");
-    }
-
-    #[test]
-    fn test_resolve_api_path_ingress() {
-        // ingress is not supported in resolve_api_path
-        let result = resolve_api_path("ingress", "my-ing", "default");
-        assert!(result.is_err());
-    }
 
     #[test]
     fn test_is_manifest_file_uppercase() {
@@ -884,12 +751,6 @@ mod tests {
         };
         let qs = build_query_string(&options);
         assert!(qs.contains("fieldManager=kubectl-client-side-apply"));
-    }
-
-    #[test]
-    fn test_resolve_api_path_secret_alias() {
-        let path = resolve_api_path("secret", "my-secret", "ns1").unwrap();
-        assert_eq!(path, "/api/v1/namespaces/ns1/secrets/my-secret");
     }
 
     /// Replaced test_has_metadata_trait_pod: the typed HasMetadata machinery is

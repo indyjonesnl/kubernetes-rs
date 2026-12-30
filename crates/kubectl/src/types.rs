@@ -1042,13 +1042,32 @@ impl SetCommands {
 pub enum ApplyCommands {
     /// Edit the latest last-applied-configuration annotation of a resource
     EditLastApplied {
-        /// Resource type
-        resource_type: String,
-        /// Resource name
-        name: String,
+        /// RESOURCE/NAME
+        args: Vec<String>,
+        /// Filename, directory, or URL to files to use to edit the resource
+        #[arg(short = 'f', long = "filename", value_delimiter = ',')]
+        filename: Vec<String>,
+        /// Process the directory used in -f recursively
+        #[arg(short = 'R', long)]
+        recursive: bool,
+        /// Process the kustomization directory
+        #[arg(short = 'k', long)]
+        kustomize: Option<String>,
         /// Namespace
         #[arg(short = 'n', long)]
         namespace: Option<String>,
+        /// Output format: json, yaml or kyaml
+        #[arg(short = 'o', long)]
+        output: Option<String>,
+        /// If true, keep the managedFields when printing objects in JSON or YAML format.
+        #[arg(long)]
+        show_managed_fields: bool,
+        /// Defaults to the line ending native to your platform.
+        #[arg(long, default_value_t = cfg!(windows), num_args = 0..=1, default_missing_value = "true", require_equals = true)]
+        windows_line_endings: bool,
+        /// Name of the manager used to track field ownership.
+        #[arg(long, default_value = "kubectl-client-side-apply")]
+        field_manager: String,
         /// Record current kubectl command in the resource annotation
         /// (deprecated).
         #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]

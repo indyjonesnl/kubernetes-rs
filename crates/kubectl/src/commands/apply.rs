@@ -2,7 +2,6 @@ use super::apply_patcher::{self, Applied, DeleteSettings, Force, OpenApiPatch};
 use crate::commands::apply_prune;
 use crate::commands::create_common::get_validation_directive;
 use crate::commands::describe::typed::status_message;
-use crate::commands::edit::{preserve_on_error, resource_of, EditSession, Editor};
 use crate::discovery::RestMapper;
 use crate::record::Recorder;
 use crate::resource_builder::{add_source_to_err, aggregate};
@@ -1208,80 +1207,6 @@ async fn migrate_to_server_side(
 // Subcommand support (view-last-applied, set-last-applied, edit-last-applied)
 // ---------------------------------------------------------------------------
 
-/// Resolve an API path for a resource type and name.
-pub fn resolve_api_path(resource_type: &str, name: &str, namespace: &str) -> Result<String> {
-    let path = match resource_type {
-        "pod" | "pods" | "po" => {
-            format!("/api/v1/namespaces/{}/pods/{}", namespace, name)
-        }
-        "service" | "services" | "svc" => {
-            format!("/api/v1/namespaces/{}/services/{}", namespace, name)
-        }
-        "deployment" | "deployments" | "deploy" => {
-            format!(
-                "/apis/apps/v1/namespaces/{}/deployments/{}",
-                namespace, name
-            )
-        }
-        "statefulset" | "statefulsets" | "sts" => {
-            format!(
-                "/apis/apps/v1/namespaces/{}/statefulsets/{}",
-                namespace, name
-            )
-        }
-        "daemonset" | "daemonsets" | "ds" => {
-            format!("/apis/apps/v1/namespaces/{}/daemonsets/{}", namespace, name)
-        }
-        "configmap" | "configmaps" | "cm" => {
-            format!("/api/v1/namespaces/{}/configmaps/{}", namespace, name)
-        }
-        "secret" | "secrets" => {
-            format!("/api/v1/namespaces/{}/secrets/{}", namespace, name)
-        }
-        "serviceaccount" | "serviceaccounts" | "sa" => {
-            format!("/api/v1/namespaces/{}/serviceaccounts/{}", namespace, name)
-        }
-        "job" | "jobs" => {
-            format!("/apis/batch/v1/namespaces/{}/jobs/{}", namespace, name)
-        }
-        "cronjob" | "cronjobs" | "cj" => {
-            format!("/apis/batch/v1/namespaces/{}/cronjobs/{}", namespace, name)
-        }
-        "role" | "roles" => {
-            format!(
-                "/apis/rbac.authorization.k8s.io/v1/namespaces/{}/roles/{}",
-                namespace, name
-            )
-        }
-        "rolebinding" | "rolebindings" => {
-            format!(
-                "/apis/rbac.authorization.k8s.io/v1/namespaces/{}/rolebindings/{}",
-                namespace, name
-            )
-        }
-        "clusterrole" | "clusterroles" => {
-            format!("/apis/rbac.authorization.k8s.io/v1/clusterroles/{}", name)
-        }
-        "clusterrolebinding" | "clusterrolebindings" => {
-            format!(
-                "/apis/rbac.authorization.k8s.io/v1/clusterrolebindings/{}",
-                name
-            )
-        }
-        "namespace" | "namespaces" | "ns" => {
-            format!("/api/v1/namespaces/{}", name)
-        }
-        "node" | "nodes" => {
-            format!("/api/v1/nodes/{}", name)
-        }
-        _ => anyhow::bail!(
-            "Unsupported resource type for apply subcommands: {}",
-            resource_type
-        ),
-    };
-    Ok(path)
-}
-
 /// Execute apply subcommands (edit-last-applied, set-last-applied, view-last-applied)
 pub async fn execute_subcommand(
     client: &ApiClient,
@@ -1348,88 +1273,38 @@ pub async fn execute_subcommand(
             .await?;
         }
         ApplyCommands::EditLastApplied {
-            resource_type,
-            name,
+            args,
+            filename,
+            recursive,
+            kustomize,
             namespace,
+            output,
+            show_managed_fields,
+            windows_line_endings,
+            field_manager,
             record: _,
             validate,
         } => {
-            let ns = namespace.as_deref().unwrap_or(default_namespace);
-            let path = resolve_api_path(&resource_type, &name, ns)?;
-
-            let resource: Value = client
-                .get(&path)
-                .await
-                .map_err(|e| anyhow::anyhow!("{}", e))
-                .context("Failed to get resource")?;
-
-            let annotation = resource
-                .get("metadata")
-                .and_then(|m| m.get("annotations"))
-                .and_then(|a| a.get(LAST_APPLIED_ANNOTATION))
-                .and_then(|v| v.as_str());
-
-            let current_config = match annotation {
-                Some(config) => config.to_string(),
-                None => {
-                    anyhow::bail!(
-                        "no last-applied-configuration annotation found on {}/{}",
-                        resource_type,
-                        name
-                    );
-                }
-            };
-
-            // Write to temp file for editing
-            let parsed: Value = serde_json::from_str(&current_config)?;
-            let yaml_str = crate::printers::go_yaml::marshal(&parsed)?;
-            // `editor.NewDefaultEditor(editorEnvs())`.
-            let editor = Editor::new_default(&["KUBE_EDITOR", "EDITOR"]);
-            let directive = get_validation_directive(validate.as_deref().unwrap_or("strict"))?;
-            let mut session = EditSession {
-                editor: &editor,
-                validator: Validator::new(client, directive),
+            use super::edit::{execute, EditArgs};
+            let edit = EditArgs {
+                args,
+                enforce_namespace: enforce_namespace || namespace.is_some(),
+                namespace: namespace.unwrap_or_else(|| default_namespace.to_string()),
+                filenames: filename,
+                recursive,
+                kustomize,
+                output,
+                show_managed_fields,
+                windows_line_endings,
+                field_manager,
+                recorder: recorder.clone(),
+                validate,
                 apply_mode: true,
-                json: false,
-                windows_line_endings: cfg!(windows),
-                resource: resource_of(&path),
-                name: &name,
+                ..EditArgs::default()
             };
-            let Some((edited, tmp_path)) = session.run(&yaml_str).await? else {
-                return Ok(());
-            };
-            let saved = async {
-                let mut edited_value: Value = serde_yaml::from_str(&edited)?;
-                // `visitAnnotation` then `annotationPatch`: the change cause goes
-                // into the configuration stored in the annotation.
-                recorder.record(&mut edited_value);
-                let new_annotation = serde_json::to_string(&edited_value)?;
-
-                // Update the annotation
-                let patch = json!({
-                    "metadata": {
-                        "annotations": {
-                            LAST_APPLIED_ANNOTATION: new_annotation,
-                        }
-                    }
-                });
-                let _: Value = client
-                    .patch(
-                        &format!("{path}?fieldValidation={directive}"),
-                        &patch,
-                        "application/strategic-merge-patch+json",
-                    )
-                    .await
-                    .context("Failed to update last-applied-configuration")?;
-                anyhow::Ok(())
-            }
-            .await;
-            preserve_on_error(saved, &tmp_path)?;
-
-            println!(
-                "{}/{} last-applied-configuration edited",
-                resource_type, name
-            );
+            // `ApplyEditMode` returns its patch errors, so there is no
+            // `ErrExit` to act on.
+            execute(client, &edit, &mut std::io::stdout()).await?;
         }
     }
 

@@ -5,7 +5,7 @@
 //! See [`field`] for the [`field::Error`] / [`field::Path`] types and
 //! [`metav1`] for the metav1 validators.
 
-pub use kubernetes_rs_validation_base::{field, go_regexp, gomail};
+pub use kubernetes_rs_validation_base::{field, go_regexp, gomail, isprint};
 // Moved to `kubernetes-rs-validation-meta` so the structural-schema code does not need the per-resource validators.
 pub use kubernetes_rs_validation_meta::{metav1, objectmeta, structural};
 pub mod apiservice;

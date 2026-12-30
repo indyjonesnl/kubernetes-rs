@@ -7,6 +7,7 @@ mod oracle_crd;
 mod recorded_event_validation;
 mod validation_configmap;
 mod validation_controllerrevision;
+mod validation_crd_deprecation_warning;
 mod validation_cronjob;
 mod validation_csidriver;
 mod validation_csinode;

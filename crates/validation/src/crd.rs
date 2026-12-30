@@ -27,6 +27,7 @@
 
 use crate::crd_openapi_schema::OpenApiSchemaOptions;
 use crate::field::{BadValue, Error, ErrorList, Path};
+use crate::isprint::is_print;
 use crate::metav1::{is_dns1035_label, is_dns1123_subdomain};
 use crate::structural::Structural;
 use crate::webhookconfiguration::{validate_webhook_service, validate_webhook_url};
@@ -417,6 +418,32 @@ pub fn validate_custom_resource_definition_spec(
     )
 }
 
+/// `validateDeprecationWarning` (`validation.go:322-350`). Upstream's last
+/// check, `utf8.ValidString`, cannot fail on a `str`.
+fn validate_deprecation_warning(deprecated: bool, warning: Option<&str>) -> Vec<String> {
+    let Some(warning) = warning else {
+        return Vec::new();
+    };
+    if !deprecated {
+        return vec!["can only be set for deprecated versions".to_string()];
+    }
+    let mut msgs = Vec::new();
+    if warning.len() > 256 {
+        msgs.push("must be <= 256 characters long".to_string());
+    }
+    if warning.is_empty() {
+        msgs.push("must not be an empty string".to_string());
+    }
+    // `unicode.IsPrint` admits no control character, so upstream's
+    // `unicode.IsControl` branch is unreachable.
+    if let Some((i, _)) = warning.char_indices().find(|(_, c)| !is_print(*c)) {
+        msgs.push(format!(
+            "must only contain printable UTF-8 characters; non-printable character found at index {i}"
+        ));
+    }
+    msgs
+}
+
 /// [`validate_custom_resource_definition_spec`] with
 /// `validationOptions.allowInvalidCABundle` (`validation.go:146`) supplied.
 fn validate_custom_resource_definition_spec_opts(
@@ -526,6 +553,18 @@ fn validate_custom_resource_definition_spec_opts(
                 &vp.child("name"),
                 version.name.clone(),
                 msgs.join(","),
+            ));
+        }
+
+        // `validateCustomResourceDefinitionVersion` (`:296-300`).
+        for msg in validate_deprecation_warning(
+            version.deprecated.unwrap_or(false),
+            version.deprecation_warning.as_deref(),
+        ) {
+            errs.push(Error::invalid(
+                &vp.child("deprecationWarning"),
+                version.deprecation_warning.clone().unwrap_or_default(),
+                msg,
             ));
         }
 

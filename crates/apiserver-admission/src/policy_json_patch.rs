@@ -262,9 +262,10 @@ pub fn evaluate_expression_costed(
 /// equivalents and `requestKind`/`requestResource` the request's own.
 /// `userInfo` is `authenticationv1.UserInfo` (every field `omitempty`, so a
 /// nil user is `{}`), `dryRun` is `attr.IsDryRun()` and `options` is
-/// `attr.GetOperationOptions()` (omitted when there are none). Unlike the
-/// unstructured conversion, empty `subResource`/`name`/`namespace` are kept
-/// as `""`.
+/// `attr.GetOperationOptions()` (omitted when there are none). The request is
+/// converted to unstructured (activation.go), so the `omitempty`
+/// `subResource`, `requestSubResource`, `name` and `namespace` are absent while
+/// empty.
 fn create_admission_request(r: &PatchRequest<'_>) -> Value {
     let attr = r.attributes;
     let k = &r.versioned_attributes.versioned_kind;
@@ -287,7 +288,6 @@ fn create_admission_request(r: &PatchRequest<'_>) -> Value {
     let mut request = json!({
         "kind": {"group": k.group, "version": k.version, "kind": k.kind},
         "resource": {"group": res.group, "version": res.version, "resource": res.resource},
-        "subResource": attr.subresource,
         "requestKind": {
             "group": attr.kind.group, "version": attr.kind.version, "kind": attr.kind.kind,
         },
@@ -296,9 +296,6 @@ fn create_admission_request(r: &PatchRequest<'_>) -> Value {
             "version": attr.resource.version,
             "resource": attr.resource.resource,
         },
-        "requestSubResource": attr.subresource,
-        "name": attr.name,
-        "namespace": attr.namespace,
         "operation": match attr.operation {
             AdmissionOperation::Create => "CREATE",
             AdmissionOperation::Update => "UPDATE",
@@ -308,6 +305,16 @@ fn create_admission_request(r: &PatchRequest<'_>) -> Value {
         "userInfo": user_info,
         "dryRun": attr.dry_run,
     });
+    for (key, value) in [
+        ("subResource", &attr.subresource),
+        ("requestSubResource", &attr.subresource),
+        ("name", &attr.name),
+        ("namespace", &attr.namespace),
+    ] {
+        if !value.is_empty() {
+            request[key] = json!(value);
+        }
+    }
     if let Some(options) = &attr.operation_options {
         request["options"] = options.clone();
     }

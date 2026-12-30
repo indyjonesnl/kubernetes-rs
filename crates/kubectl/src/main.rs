@@ -291,9 +291,17 @@ enum Commands {
         /// Resource name(s)
         names: Vec<String>,
 
-        /// Delete from file
-        #[arg(short = 'f', long)]
-        file: Option<String>,
+        /// Filename, directory, or URL to files containing the resource to delete
+        #[arg(short = 'f', long = "filename", alias = "file", value_delimiter = ',')]
+        filename: Vec<String>,
+
+        /// Process the directory used in -f, --filename recursively
+        #[arg(short = 'R', long)]
+        recursive: bool,
+
+        /// Process a kustomization directory
+        #[arg(short = 'k', long)]
+        kustomize: Option<String>,
 
         /// Delete only when the user confirms
         #[arg(short = 'i', long)]
@@ -2758,7 +2766,9 @@ async fn run() -> Result<()> {
         Commands::Delete {
             resource_type,
             names,
-            file,
+            filename,
+            recursive,
+            kustomize,
             interactive,
             raw,
             namespace,
@@ -2799,7 +2809,10 @@ async fn run() -> Result<()> {
             let args = commands::delete::DeleteArgs {
                 resource_type,
                 names,
-                file,
+                filenames: filename,
+                recursive,
+                kustomize,
+                enforce_namespace: enforce_namespace || namespace.is_some(),
                 namespace: namespace.unwrap_or_else(|| default_namespace.clone()),
                 all_namespaces,
                 selector,
@@ -2809,8 +2822,14 @@ async fn run() -> Result<()> {
             };
             commands::delete::validate_selectors(&args)?;
             if let Some(raw) = raw.as_deref().filter(|r| !r.is_empty()) {
-                let file = args.file.as_deref();
-                commands::delete::validate_raw(raw, file, opts.output.as_deref(), interactive)?;
+                commands::delete::validate_raw(
+                    raw,
+                    &args.filenames,
+                    args.recursive,
+                    opts.output.as_deref(),
+                    interactive,
+                )?;
+                let file = args.filenames.first().map(String::as_str);
                 let mut out = std::io::stdout();
                 commands::delete::raw(&client, raw, file, &mut out).await?;
             } else {

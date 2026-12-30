@@ -1,4 +1,7 @@
-use crate::resource_builder::{add_source_to_err, aggregate};
+use crate::resource_builder::{
+    add_source_to_err, aggregate, build_targets, check_selection, file_target, read_sources,
+    Selection,
+};
 use anyhow::{Context, Result};
 use kubernetes_rs_client::api_status::is_not_found;
 use kubernetes_rs_client::http::{ApiClient, GetError};
@@ -7,6 +10,7 @@ use kubernetes_rs_client::watch::WatchEvent;
 use kubernetes_rs_client::watch_until::{
     until_with_sync, Context as WaitContext, UntilError, WatchItem,
 };
+use kubernetes_rs_common::label_selector::LabelSelector;
 use std::sync::Arc;
 
 /// Cascade strategy for delete operations, matching Kubernetes propagation policies.
@@ -236,24 +240,6 @@ pub fn resource_type_to_kind(resource_type: &str) -> &str {
     }
 }
 
-/// `(kind, name, namespace)` of one `-f` document.
-pub fn document_target(value: &serde_yaml::Value) -> Result<(String, String, Option<String>)> {
-    let kind = value
-        .get("kind")
-        .and_then(|k| k.as_str())
-        .context("Missing 'kind' field")?;
-    let metadata = value.get("metadata").context("Missing 'metadata' field")?;
-    let name = metadata
-        .get("name")
-        .and_then(|n| n.as_str())
-        .context("Missing 'name' in metadata")?;
-    let ns = metadata
-        .get("namespace")
-        .and_then(|n| n.as_str())
-        .map(String::from);
-    Ok((kind.to_string(), name.to_string(), ns))
-}
-
 pub async fn execute_with_selector(
     client: &ApiClient,
     resource_type: &str,
@@ -457,14 +443,49 @@ pub struct DeleteArgs {
     pub resource_type: Option<String>,
     /// Names after `TYPE`, or further `TYPE/NAME` args.
     pub names: Vec<String>,
-    pub file: Option<String>,
+    /// `-f/--filename`.
+    pub filenames: Vec<String>,
+    /// `-R/--recursive`.
+    pub recursive: bool,
+    /// `-k/--kustomize`.
+    pub kustomize: Option<String>,
     pub namespace: String,
+    /// `--namespace` was given: manifests must not name another one.
+    pub enforce_namespace: bool,
     pub all_namespaces: bool,
     pub selector: Option<String>,
     pub field_selector: Option<String>,
     pub all: bool,
     /// `--ignore-not-found` as given (`None` = flag not set).
     pub ignore_not_found: Option<bool>,
+}
+
+impl DeleteArgs {
+    /// The `args` of `ResourceTypeOrNameArgs`.
+    fn args(&self) -> Vec<String> {
+        self.resource_type
+            .iter()
+            .chain(&self.names)
+            .cloned()
+            .collect()
+    }
+
+    /// What the flags and arguments give the builder (`DeleteOptions.Complete`).
+    fn selection<'a>(&'a self, args: &'a [String]) -> Selection<'a> {
+        Selection {
+            args,
+            namespace: &self.namespace,
+            enforce_namespace: self.enforce_namespace,
+            filenames: &self.filenames,
+            recursive: self.recursive,
+            kustomize: self.kustomize.as_deref(),
+            selector: self.selector.as_deref(),
+            field_selector: self.field_selector.as_deref(),
+            all: self.all,
+            all_namespaces: self.all_namespaces,
+            ..Selection::default()
+        }
+    }
 }
 
 /// `Complete`: `--ignore-not-found` defaults to true with `--all`, `-l` or
@@ -487,70 +508,6 @@ pub fn validate_selectors(a: &DeleteArgs) -> Result<()> {
     }
     if a.all && a.field_selector.as_deref().is_some_and(|s| !s.is_empty()) {
         anyhow::bail!("cannot set --all and --field-selector at the same time");
-    }
-    Ok(())
-}
-
-/// `ResourceTypeOrNameArgs` for delete: the `(type, Option<name>)` pairs.
-pub fn split_type_args(a: &DeleteArgs) -> Result<Vec<(String, Option<String>)>> {
-    let Some(first) = a.resource_type.as_deref() else {
-        anyhow::bail!("You must provide one or more resources by argument or filename (.json|.yaml|.yml|.stdin)");
-    };
-    let mut out = Vec::new();
-    if first.contains('/') {
-        for arg in std::iter::once(first).chain(a.names.iter().map(String::as_str)) {
-            let (t, n) = crate::commands::get::parse_resource_slash(arg);
-            out.push((t.to_string(), n.map(String::from)));
-        }
-        return Ok(out);
-    }
-    if a.names.is_empty() {
-        for t in first.split(',') {
-            out.push((t.to_string(), None));
-        }
-    } else {
-        // `visitByName` (cli-runtime builder.go:1074-1076).
-        if first.contains(',') {
-            anyhow::bail!("you must specify only one resource");
-        }
-        for n in &a.names {
-            out.push((first.to_string(), Some(n.clone())));
-        }
-    }
-    Ok(out)
-}
-
-/// The argument-shape errors `Builder.visitorResult` raises before anything is
-/// visited (cli-runtime builder.go:861-901, `visitByPaths` :1122-1135,
-/// `visitBySelector` :903-913).
-pub fn validate_inputs(a: &DeleteArgs) -> Result<()> {
-    let selector_given = a.selector.as_deref().is_some_and(|s| !s.is_empty())
-        || a.field_selector.as_deref().is_some_and(|s| !s.is_empty());
-    let is_tuple = a.resource_type.as_deref().is_some_and(|t| t.contains('/'));
-    let has_names = !is_tuple && !a.names.is_empty();
-    if a.file.is_some() {
-        if a.resource_type.is_some() && !is_tuple {
-            anyhow::bail!(
-                "when paths, URLs, or stdin is provided as input, you may not specify resource arguments as well"
-            );
-        }
-        if has_names {
-            anyhow::bail!("name cannot be provided when a path is specified");
-        }
-        if is_tuple {
-            anyhow::bail!("resource/name arguments cannot be provided when a path is specified");
-        }
-        return Ok(());
-    }
-    if selector_given || a.all {
-        if has_names {
-            anyhow::bail!("name cannot be provided when a selector is specified");
-        }
-        if is_tuple {
-            anyhow::bail!(
-                "selectors and the all flag cannot be used when passing resource/name arguments"
-            );
-        }
     }
     Ok(())
 }
@@ -588,15 +545,23 @@ impl Prompt<'_> {
 /// The `--raw` checks of `DeleteOptions.Validate` (delete.go).
 pub fn validate_raw(
     raw: &str,
-    file: Option<&str>,
+    filenames: &[String],
+    recursive: bool,
     output: Option<&str>,
     interactive: bool,
 ) -> Result<()> {
     if interactive {
         anyhow::bail!("--interactive can not be used with --raw");
     }
+    if filenames.len() > 1 {
+        anyhow::bail!("--raw can only use a single local file or stdin");
+    }
+    let file = filenames.first();
     if file.is_some_and(|f| f.starts_with("http://") || f.starts_with("https://")) {
         anyhow::bail!("--raw cannot read from a url");
+    }
+    if recursive {
+        anyhow::bail!("--raw and --recursive are mutually exclusive");
     }
     if output.is_some_and(|o| !o.is_empty()) {
         anyhow::bail!("--raw and --output are mutually exclusive");
@@ -646,10 +611,13 @@ pub async fn run_with_prompt(
     let mut opts = opts.clone();
     opts.ignore_not_found = effective_ignore_not_found(a);
 
-    validate_inputs(a)?;
+    let args = a.args();
+    let files = a.selection(&args);
+    // `visitByPaths` refuses arguments beside files before anything is read.
+    if files.from_files() {
+        check_selection(&files)?;
+    }
     let mut mapper = crate::discovery::RestMapper::from_server(client).await?;
-    let selector_given = a.selector.as_deref().is_some_and(|s| !s.is_empty())
-        || a.field_selector.as_deref().is_some_and(|s| !s.is_empty());
     // Each with `Info.Source`: the file it came from, empty for arguments.
     let mut targets: Vec<(
         crate::discovery::ResourceMapping,
@@ -657,77 +625,46 @@ pub async fn run_with_prompt(
         String,
         String,
     )> = Vec::new();
-    if let Some(f) = &a.file {
-        // `visitByPaths`: every document becomes a target of the same pipeline
+    // `ContinueOnError`: neither a bad manifest nor a failed delete stops the
+    // others.
+    let mut errs = Vec::new();
+    if files.from_files() {
+        // `visitByPaths`: every object becomes a target of the same pipeline
         // as names and selectors, so `--ignore-not-found`, `--timeout` and the
-        // UID-aware `--wait` apply to `-f` too. Selectors are ignored with
-        // paths (visitorResult returns visitByPaths first).
-        let mut documents = Vec::new();
-        for source in crate::commands::apply::collect_files(std::slice::from_ref(f), false)? {
-            for value in crate::manifest::read_documents(&source)? {
-                documents.push((source.clone(), value));
+        // UID-aware `--wait` apply to `-f` too.
+        let selector =
+            match a.selector.as_deref().filter(|s| !s.is_empty()) {
+                Some(s) => Some(LabelSelector::parse(s).map_err(|e| {
+                    anyhow::anyhow!("the provided selector \"{s}\" is not valid: {e}")
+                })?),
+                None => None,
+            };
+        for (source, object) in read_sources(&files, &mut errs)? {
+            if selector
+                .as_ref()
+                .is_some_and(|s| !s.matches_resource(&object))
+            {
+                continue;
             }
-        }
-        for (source, value) in documents {
-            let (kind, name, ns) = document_target(&value)?;
-            let ns = ns.unwrap_or_else(|| a.namespace.clone());
-            let kind = kind.as_str();
-            let m = mapper
-                .resolve_or_refresh(client, kind)
-                .await
-                .ok_or_else(|| {
-                    anyhow::anyhow!("the server doesn't have a resource type \"{kind}\"")
-                })?;
-            targets.push((m.clone(), Some(ns), name, source));
-        }
-    }
-    let type_args = if a.file.is_some() {
-        Vec::new()
-    } else {
-        split_type_args(a)?
-    };
-    for (t, name) in type_args {
-        let m = mapper
-            .resolve_or_refresh(client, &t)
-            .await
-            .ok_or_else(|| anyhow::anyhow!("the server doesn't have a resource type \"{t}\""))?;
-        match name {
-            Some(n) => {
-                // `visitByName` (cli-runtime builder.go:1091-1101): a namespaced
-                // resource cannot be addressed by name across all namespaces.
-                if m.namespaced && a.all_namespaces {
-                    anyhow::bail!("a resource cannot be retrieved by name across all namespaces");
+            match file_target(client, &files, &mut mapper, object).await {
+                Ok(t) if t.name.is_empty() => {
+                    errs.push(anyhow::anyhow!("resource name may not be empty"))
                 }
-                targets.push((m.clone(), Some(a.namespace.clone()), n, String::new()))
-            }
-            None => {
-                if !a.all && !selector_given {
-                    anyhow::bail!("resource(s) were provided, but no name was specified");
-                }
-                let mut q: Vec<String> = Vec::new();
-                if let Some(s) = a.selector.as_deref().filter(|s| !s.is_empty()) {
-                    q.push(format!("labelSelector={}", urlencoding::encode(s)));
-                }
-                if let Some(s) = a.field_selector.as_deref().filter(|s| !s.is_empty()) {
-                    q.push(format!("fieldSelector={}", urlencoding::encode(s)));
-                }
-                let query = if q.is_empty() {
-                    String::new()
-                } else {
-                    format!("?{}", q.join("&"))
-                };
-                let items =
-                    crate::ops::list_value(client, m, Some(&a.namespace), a.all_namespaces, &query)
-                        .await?;
-                for it in &items {
-                    let n = crate::ops::value_name(it).context("Missing resource name")?;
-                    let ns = crate::ops::value_namespace(it).or(Some(a.namespace.clone()));
-                    targets.push((m.clone(), ns, n, String::new()));
-                }
+                Ok(t) => targets.push((t.mapping, Some(t.namespace), t.name, source)),
+                Err(e) => errs.push(e),
             }
         }
     }
-    if targets.is_empty() {
+    if !files.from_files() {
+        let (built, failed) = build_targets(client, &files, &mut mapper).await?;
+        errs.extend(failed);
+        targets.extend(
+            built
+                .into_iter()
+                .map(|t| (t.mapping, Some(t.namespace), t.name, String::new())),
+        );
+    }
+    if targets.is_empty() && errs.is_empty() {
         println!("No resources found");
         return Ok(());
     }
@@ -750,8 +687,6 @@ pub async fn run_with_prompt(
     }
     let mut found = 0;
     let mut deleted: Vec<(String, Option<String>)> = Vec::new();
-    // `ContinueOnError`: a failed delete does not stop the others.
-    let mut errs = Vec::new();
     for (m, ns, name, source) in &targets {
         // `DeleteResult`: a client dry run prints and returns before the
         // request, so there is nothing to wait for either.

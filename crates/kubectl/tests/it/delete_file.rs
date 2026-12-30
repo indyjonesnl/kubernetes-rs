@@ -13,7 +13,7 @@ pub(crate) struct Reply {
     hold: bool,
 }
 
-fn reply(code: u16, body: &str) -> Reply {
+pub(crate) fn reply(code: u16, body: &str) -> Reply {
     Reply {
         code,
         body: body.to_string(),

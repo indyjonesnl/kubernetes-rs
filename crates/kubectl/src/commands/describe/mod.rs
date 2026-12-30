@@ -64,7 +64,7 @@ pub async fn run(client: &ApiClient, opts: &DescribeOptions) -> Result<()> {
         recursive: opts.recursive,
         kustomize: opts.kustomize.as_deref(),
         selector: opts.selector.as_deref(),
-        all: !names_given && opts.selector.is_none(),
+        all: !names_given && opts.selector.as_deref().is_none_or(|s| s.trim().is_empty()),
         all_namespaces: opts.all_namespaces,
         chunk_size: opts.settings.chunk_size,
         ..Selection::default()

@@ -91,6 +91,7 @@ mod debug_custom;
 mod debug_targets;
 mod delete_dry_run;
 mod delete_file;
+mod delete_filenames;
 mod delete_raw_interactive;
 mod delete_wait;
 mod describe_builder;

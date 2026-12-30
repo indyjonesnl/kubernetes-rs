@@ -146,7 +146,10 @@ async fn delete_reads_a_directory() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("a.yaml"), CM).unwrap();
     let args = DeleteArgs {
-        file: Some(dir.path().to_str().unwrap().to_string()),
+        filenames: vec![dir.path().to_str().unwrap().to_string()],
+        recursive: false,
+        kustomize: None,
+        enforce_namespace: false,
         namespace: "ns".to_string(),
         resource_type: None,
         names: Vec::new(),

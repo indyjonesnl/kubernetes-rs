@@ -510,29 +510,6 @@ mod tests {
         assert!(result.is_err());
     }
 
-    #[test]
-    fn document_target_requires_kind_metadata_and_name() {
-        let v = |y: &str| serde_yaml::from_str::<serde_yaml::Value>(y).unwrap();
-        assert!(document_target(&v("metadata:\n  name: test"))
-            .unwrap_err()
-            .to_string()
-            .contains("kind"));
-        assert!(document_target(&v("kind: Pod"))
-            .unwrap_err()
-            .to_string()
-            .contains("metadata"));
-        assert!(
-            document_target(&v("kind: Pod\nmetadata:\n  namespace: default"))
-                .unwrap_err()
-                .to_string()
-                .contains("name")
-        );
-        assert_eq!(
-            document_target(&v("kind: Pod\nmetadata:\n  name: a\n  namespace: n")).unwrap(),
-            ("Pod".into(), "a".into(), Some("n".into()))
-        );
-    }
-
     // delete.go:420-430: Status.details.uid, else metadata.uid.
     #[test]
     fn delete_response_uid_reads_status_details_or_metadata() {
@@ -543,57 +520,6 @@ mod tests {
         // A Status without details falls through to metadata (none): no UID.
         let bare = serde_json::json!({"kind":"Status","status":"Success"});
         assert_eq!(delete_response_uid(&bare), None);
-    }
-
-    // builder.go visitorResult / visitByPaths / visitBySelector argument errors.
-    #[test]
-    fn validate_inputs_matches_the_builder() {
-        let err = |a: &DeleteArgs| validate_inputs(a).unwrap_err().to_string();
-        let mut a = dargs(Some("pods"), &["nginx"]);
-        a.selector = Some("app=x".into());
-        assert_eq!(
-            err(&a),
-            "name cannot be provided when a selector is specified"
-        );
-        let mut a = dargs(Some("pods"), &["nginx"]);
-        a.field_selector = Some("status.phase=Failed".into());
-        assert_eq!(
-            err(&a),
-            "name cannot be provided when a selector is specified"
-        );
-        let mut a = dargs(Some("pods"), &["nginx"]);
-        a.all = true;
-        assert_eq!(
-            err(&a),
-            "name cannot be provided when a selector is specified"
-        );
-        let mut a = dargs(Some("pods/nginx"), &[]);
-        a.selector = Some("app=x".into());
-        assert_eq!(
-            err(&a),
-            "selectors and the all flag cannot be used when passing resource/name arguments"
-        );
-        let mut a = dargs(Some("pods"), &["nginx"]);
-        a.file = Some("pod.yaml".into());
-        assert_eq!(
-            err(&a),
-            "when paths, URLs, or stdin is provided as input, you may not specify resource arguments as well"
-        );
-        let mut a = dargs(Some("pods/nginx"), &[]);
-        a.file = Some("pod.yaml".into());
-        assert_eq!(
-            err(&a),
-            "resource/name arguments cannot be provided when a path is specified"
-        );
-        // Valid shapes.
-        let mut a = dargs(None, &[]);
-        a.file = Some("pod.yaml".into());
-        a.selector = Some("app=x".into());
-        assert!(validate_inputs(&a).is_ok());
-        let mut a = dargs(Some("pods"), &[]);
-        a.selector = Some("app=x".into());
-        assert!(validate_inputs(&a).is_ok());
-        assert!(validate_inputs(&dargs(Some("pods"), &["a", "b"])).is_ok());
     }
 
     #[tokio::test]
@@ -673,7 +599,10 @@ mod tests {
         DeleteArgs {
             resource_type: rt.map(String::from),
             names: names.iter().map(|s| s.to_string()).collect(),
-            file: None,
+            filenames: Vec::new(),
+            recursive: false,
+            kustomize: None,
+            enforce_namespace: false,
             namespace: "default".into(),
             all_namespaces: false,
             selector: None,
@@ -750,40 +679,5 @@ mod tests {
             validate_selectors(&a).unwrap_err().to_string(),
             "cannot set --all and --field-selector at the same time"
         );
-    }
-
-    #[test]
-    fn split_type_args_forms() {
-        // visitByName (cli-runtime builder.go:1074-1076): several resource
-        // types cannot take names.
-        assert!(
-            split_type_args(&dargs(Some("pod,service"), &["baz", "foo"]))
-                .unwrap_err()
-                .to_string()
-                .contains("you must specify only one resource")
-        );
-        let r = split_type_args(&dargs(Some("pods"), &["a", "b"])).unwrap();
-        assert_eq!(
-            r,
-            vec![
-                ("pods".to_string(), Some("a".to_string())),
-                ("pods".to_string(), Some("b".to_string()))
-            ]
-        );
-        let r = split_type_args(&dargs(Some("pod/a"), &["svc/b"])).unwrap();
-        assert_eq!(
-            r,
-            vec![
-                ("pod".to_string(), Some("a".to_string())),
-                ("svc".to_string(), Some("b".to_string()))
-            ]
-        );
-        let r = split_type_args(&dargs(Some("pods,svc"), &[])).unwrap();
-        assert_eq!(
-            r,
-            vec![("pods".to_string(), None), ("svc".to_string(), None)]
-        );
-        assert!(split_type_args(&dargs(Some("pods,svc"), &["x"])).is_err());
-        assert!(split_type_args(&dargs(None, &[])).is_err());
     }
 }

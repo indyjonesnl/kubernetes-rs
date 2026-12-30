@@ -553,6 +553,7 @@ mod api_mode_service_account_key_tests {
     /// cmd/kube-controller-manager/app/service_accounts.go:47-77), not left
     /// unsigned because the API-mode config dropped the path.
     #[tokio::test]
+    #[serial_test::parallel(attach_detach_gauges)]
     async fn api_mode_signs_legacy_tokens_with_the_flag_key() {
         let dir = tempfile::tempdir().unwrap();
         let key_path = dir.path().join("sa.key");

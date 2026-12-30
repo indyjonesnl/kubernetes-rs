@@ -68,6 +68,10 @@
 //!   marked attachment that is no longer desired is still deleted rather than
 //!   leaked.
 //!
+//! - metrics `.../metrics/metrics.go` `attachDetachStateCollector` (#6959):
+//!   set at the end of each pass rather than collected at scrape time; test
+//!   `metrics_test.go`.
+//!
 //! - `.../reconciler/reconciler.go` `reportMultiAttachError` (`:376`), reported
 //!   once per volume/node (`MultiAttachErrorReported`, `:352`, reset when the
 //!   volume leaves the desired state of world), message from
@@ -99,11 +103,11 @@ use kubernetes_rs_common::resources::volume::{
     PersistentVolumeAccessMode, PersistentVolumeClaimPhase, PersistentVolumeSpec,
 };
 use kubernetes_rs_common::resources::{EventSource, EventType};
-use kubernetes_rs_common::resources::{Node, PersistentVolume, PersistentVolumeClaim, Pod};
+use kubernetes_rs_common::resources::{Node, PersistentVolume, PersistentVolumeClaim, Pod, Volume};
 use kubernetes_rs_common::types::{ObjectMeta, TypeMeta};
 use kubernetes_rs_common::Error;
 use kubernetes_rs_storage::{build_key, build_prefix, EventRecorder, Storage};
-use prometheus::{register_int_counter_vec, IntCounterVec};
+use prometheus::{register_int_counter_vec, register_int_gauge_vec, IntCounterVec, IntGaugeVec};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, LazyLock, Mutex};
@@ -130,6 +134,154 @@ struct PendingAttach {
     retry_at: Option<std::time::Instant>,
     /// `durationBeforeRetry`; zero before the first failure.
     backoff: Duration,
+}
+
+/// `CreateVolumeSpecWithNodeMigration` (`attachdetach/util/util.go:108-122`)
+/// over `createInTreeVolumeSpec` (`:36-85`) of a volume of `pod`, scheduled to
+/// `node`. `None` is upstream's error: the volume is skipped.
+#[allow(clippy::too_many_arguments)]
+fn create_volume_spec_with_node_migration(
+    pod: &Pod,
+    vol: &Volume,
+    node: &str,
+    pvcs: &[PersistentVolumeClaim],
+    pvs: &HashMap<String, PersistentVolume>,
+    csi_nodes: &HashMap<String, CSINode>,
+    pm: &PluginManager,
+    translator: &CsiTranslator,
+) -> Option<VolumeSpec> {
+    let ns = pod.metadata.namespace.as_deref().unwrap_or_default();
+    let (claim, read_only) = if let Some(p) = &vol.persistent_volume_claim {
+        (Some(p.claim_name.clone()), p.read_only.unwrap_or(false))
+    } else if vol.ephemeral.is_some() {
+        // ephemeral.VolumeClaimName
+        (Some(format!("{}-{}", pod.metadata.name, vol.name)), false)
+    } else {
+        (None, false)
+    };
+    let spec = match claim {
+        // "In-line volume": volume.NewSpecFromVolume.
+        None => VolumeSpec {
+            volume: Some(vol.clone()),
+            ..Default::default()
+        },
+        Some(claim) => {
+            let pvc = pvcs.iter().find(|c| {
+                c.metadata.name == claim && c.metadata.namespace.as_deref() == Some(ns)
+            })?;
+            // getPVCFromCache: Bound phase and non-empty volumeName.
+            let bound =
+                pvc.status.as_ref().map(|s| &s.phase) == Some(&PersistentVolumeClaimPhase::Bound);
+            let pv_name = pvc.spec.volume_name.as_ref().filter(|n| !n.is_empty())?;
+            if !bound {
+                return None;
+            }
+            let pv = pvs.get(pv_name)?;
+            // getPVSpecFromCache: claimRef set and pointing at this claim.
+            let uid_ok = pv
+                .spec
+                .claim_ref
+                .as_ref()
+                .is_some_and(|r| r.uid.as_deref().unwrap_or_default() == pvc.metadata.uid);
+            if !uid_ok {
+                return None;
+            }
+            VolumeSpec {
+                persistent_volume: Some(pv.clone()),
+                read_only,
+                ..Default::default()
+            }
+        }
+    };
+    // "Error processing volume for pod".
+    translate_in_tree_spec_to_csi_on_node_if_needed(spec, csi_nodes.get(node), pm, translator, ns)
+        .inspect_err(|e| {
+            debug!(
+                "Error processing volume {} for pod {}/{ns}: {e}",
+                vol.name, pod.metadata.name
+            )
+        })
+        .ok()
+}
+
+/// `csiPluginName` (`csi_plugin.go:54`).
+const CSI_PLUGIN_NAME: &str = "kubernetes.io/csi";
+
+/// `GetFullQualifiedPluginNameForVolume` (`pkg/volume/util/metrics.go:120-130`)
+/// of a CSI volume.
+fn qualified_csi_plugin_name(driver: &str) -> String {
+    format!("{CSI_PLUGIN_NAME}:{driver}")
+}
+
+/// `inUseVolumeMetricDesc` (`attachdetach/metrics/metrics.go`).
+static VOLUMES_IN_USE: LazyLock<IntGaugeVec> = LazyLock::new(|| {
+    register_int_gauge_vec!(
+        "storage_count_attachable_volumes_in_use",
+        "Measure number of volumes in use",
+        &["node", "volume_plugin"]
+    )
+    .expect("metric registers once")
+});
+
+/// `totalVolumesMetricDesc` (`attachdetach/metrics/metrics.go`).
+static TOTAL_VOLUMES: LazyLock<IntGaugeVec> = LazyLock::new(|| {
+    register_int_gauge_vec!(
+        "attachdetach_controller_total_volumes",
+        "Number of volumes in A/D Controller",
+        &["plugin_name", "state"]
+    )
+    .expect("metric registers once")
+});
+
+/// Replace the series of `gauge` with `counts`: the upstream collector emits
+/// only what its caches hold at scrape time.
+fn set_counts(gauge: &IntGaugeVec, counts: &HashMap<(String, String), i64>) {
+    gauge.reset();
+    for ((a, b), count) in counts {
+        gauge
+            .with_label_values(&[a.as_str(), b.as_str()])
+            .set(*count);
+    }
+}
+
+/// `getVolumeInUseCount` (`attachdetach/metrics/metrics.go`), keyed by
+/// (node, plugin): every volume of every scheduled pod that a plugin supports.
+/// Only the CSI plugin is implemented here, and its `CanSupport`
+/// (`csi_plugin.go:447-455`) takes CSI PVs and inline CSI volumes.
+fn volume_in_use_count(
+    pods: &[Pod],
+    pvcs: &[PersistentVolumeClaim],
+    pvs: &HashMap<String, PersistentVolume>,
+    csi_nodes: &HashMap<String, CSINode>,
+    pm: &PluginManager,
+    translator: &CsiTranslator,
+) -> HashMap<(String, String), i64> {
+    let mut out = HashMap::new();
+    for pod in pods {
+        let Some(spec) = pod.spec.as_ref() else {
+            continue;
+        };
+        let Some(node) = spec.node_name.as_deref().filter(|n| !n.is_empty()) else {
+            continue;
+        };
+        for vol in spec.volumes.iter().flatten() {
+            let Some(spec) = create_volume_spec_with_node_migration(
+                pod, vol, node, pvcs, pvs, csi_nodes, pm, translator,
+            ) else {
+                continue;
+            };
+            let driver = match (&spec.volume, &spec.persistent_volume) {
+                (Some(v), _) => v.csi.as_ref().map(|c| c.driver.as_str()),
+                (None, Some(pv)) => pv.spec.csi.as_ref().map(|c| c.driver.as_str()),
+                (None, None) => None,
+            };
+            if let Some(driver) = driver {
+                *out.entry((node.to_string(), qualified_csi_plugin_name(driver)))
+                    .or_default() += 1;
+            }
+        }
+    }
+    out
 }
 
 /// `ForceDetachMetricCounter`
@@ -459,7 +611,6 @@ impl<S: Storage + 'static> AttachDetachController<S> {
             if !nodes.contains(&node) {
                 continue; // "not managed by the controller" (NodeExists)
             }
-            let ns = pod.metadata.namespace.as_deref().unwrap_or_default();
             for vol in pod
                 .spec
                 .as_ref()
@@ -467,71 +618,10 @@ impl<S: Storage + 'static> AttachDetachController<S> {
                 .into_iter()
                 .flatten()
             {
-                // createInTreeVolumeSpec (util.go:36-85).
-                let (claim, read_only) = if let Some(p) = &vol.persistent_volume_claim {
-                    (Some(p.claim_name.clone()), p.read_only.unwrap_or(false))
-                } else if vol.ephemeral.is_some() {
-                    // ephemeral.VolumeClaimName
-                    (Some(format!("{}-{}", pod.metadata.name, vol.name)), false)
-                } else {
-                    (None, false)
-                };
-                let spec = match claim {
-                    // "In-line volume": volume.NewSpecFromVolume.
-                    None => VolumeSpec {
-                        volume: Some(vol.clone()),
-                        ..Default::default()
-                    },
-                    Some(claim) => {
-                        let Some(pvc) = pvcs.iter().find(|c| {
-                            c.metadata.name == claim && c.metadata.namespace.as_deref() == Some(ns)
-                        }) else {
-                            continue;
-                        };
-                        // getPVCFromCache: Bound phase and non-empty volumeName.
-                        let bound = pvc.status.as_ref().map(|s| &s.phase)
-                            == Some(&PersistentVolumeClaimPhase::Bound);
-                        let Some(pv_name) = pvc.spec.volume_name.clone().filter(|n| !n.is_empty())
-                        else {
-                            continue;
-                        };
-                        if !bound {
-                            continue;
-                        }
-                        let Some(pv) = pvs.get(&pv_name) else {
-                            continue;
-                        };
-                        // getPVSpecFromCache: claimRef set and pointing at this claim.
-                        let uid_ok = pv.spec.claim_ref.as_ref().is_some_and(|r| {
-                            r.uid.as_deref().unwrap_or_default() == pvc.metadata.uid
-                        });
-                        if !uid_ok {
-                            continue;
-                        }
-                        VolumeSpec {
-                            persistent_volume: Some(pv.clone()),
-                            read_only,
-                            ..Default::default()
-                        }
-                    }
-                };
-                // CreateVolumeSpecWithNodeMigration (util.go:108-122): an
-                // error skips the volume ("Error processing volume for pod").
-                let spec = match translate_in_tree_spec_to_csi_on_node_if_needed(
-                    spec,
-                    csi_nodes.get(&node),
-                    pm,
-                    translator,
-                    ns,
-                ) {
-                    Ok(s) => s,
-                    Err(e) => {
-                        debug!(
-                            "Error processing volume {} for pod {}/{ns}: {e}",
-                            vol.name, pod.metadata.name
-                        );
-                        continue;
-                    }
+                let Some(spec) = create_volume_spec_with_node_migration(
+                    pod, vol, &node, pvcs, pvs, csi_nodes, pm, translator,
+                ) else {
+                    continue;
                 };
                 // FindAttachablePluginBySpec: only a CSI PV is attachable (an
                 // inline CSI volume is ephemeral, `CanAttach` is false).
@@ -896,18 +986,7 @@ impl<S: Storage + 'static> AttachDetachController<S> {
             &self.translator,
         );
 
-        // Actual state: the VolumeAttachments this controller owns, i.e. whose
-        // name is what Attach() would have generated for their own source.
-        let mut attached: Vec<(&VolumeAttachment, CsiRef)> = vec![];
-        for va in &vas {
-            let Some(r) = self.va_csi_ref(va, &pvs) else {
-                continue;
-            };
-            if va.metadata.name != attachment_name(&r.handle, &r.driver, &va.spec.node_name) {
-                continue;
-            }
-            attached.push((va, r));
-        }
+        let attached = self.owned_attachments(&vas, &pvs);
 
         // The volumes each node reports as attached
         // (`GetVolumesToReportAttached`): every owned attachment not already
@@ -1062,10 +1141,8 @@ impl<S: Storage + 'static> AttachDetachController<S> {
                 .lock()
                 .unwrap()
                 .remove(&va.metadata.name);
-            self.marked_detached
-                .lock()
-                .unwrap()
-                .remove(&va.metadata.name);
+            // A marked attachment stays marked while a finalizer holds it;
+            // the `retain` above drops the mark once it is gone.
             info!(
                 "deleted VolumeAttachment {} (volume {unique}, node {})",
                 va.metadata.name, va.spec.node_name
@@ -1196,10 +1273,81 @@ impl<S: Storage + 'static> AttachDetachController<S> {
         // reconciliationLoopFunc (reconciler.go:117-131): reconcile, then sync.
         self.maybe_sync(&attached, &drivers);
 
+        set_counts(
+            &VOLUMES_IN_USE,
+            &volume_in_use_count(
+                &pods,
+                &pvcs,
+                &pvs,
+                &csi_nodes,
+                &self.plugin_manager,
+                &self.translator,
+            ),
+        );
+        // Upstream reads the actual state of world at scrape time, so list
+        // again: what this pass detached is gone, while a VolumeAttachment a
+        // finalizer still holds is attached until then (`Detach` waits for it
+        // to disappear, `csi_attacher.go:455-483`).
+        let vas: Vec<VolumeAttachment> = self
+            .storage
+            .list(&build_prefix("volumeattachments", None))
+            .await?;
+        set_counts(
+            &TOTAL_VOLUMES,
+            &self.total_volumes_count(&desired, &self.owned_attachments(&vas, &pvs)),
+        );
+
         if failed > 0 {
             anyhow::bail!("unable to update {failed} nodes");
         }
         Ok(())
+    }
+
+    /// Actual state: the VolumeAttachments this controller owns, i.e. whose
+    /// name is what `Attach()` would have generated for their own source.
+    fn owned_attachments<'a>(
+        &self,
+        vas: &'a [VolumeAttachment],
+        pvs: &HashMap<String, PersistentVolume>,
+    ) -> Vec<(&'a VolumeAttachment, CsiRef)> {
+        vas.iter()
+            .filter_map(|va| {
+                let r = self.va_csi_ref(va, pvs)?;
+                let name = attachment_name(&r.handle, &r.driver, &va.spec.node_name);
+                (va.metadata.name == name).then_some((va, r))
+            })
+            .collect()
+    }
+
+    /// `getTotalVolumesCount` (`attachdetach/metrics/metrics.go`), keyed by
+    /// (plugin, state). The actual state of world (`GetAttachedVolumes`) is
+    /// the owned attachments without those marked detached and those whose
+    /// first `Attach` is still running (neither attached nor uncertain).
+    fn total_volumes_count(
+        &self,
+        desired: &HashMap<String, Wanted>,
+        attached: &[(&VolumeAttachment, CsiRef)],
+    ) -> HashMap<(String, String), i64> {
+        let mut out = HashMap::new();
+        let mut add = |driver: &str, state: &str| {
+            *out.entry((qualified_csi_plugin_name(driver), state.to_string()))
+                .or_default() += 1;
+        };
+        for w in desired.values() {
+            add(&w.driver, "desired_state_of_world");
+        }
+        let marked = self.marked_detached.lock().unwrap();
+        let confirmed = self.attach_confirmed.lock().unwrap();
+        let pending = self.pending_attach.lock().unwrap();
+        for (va, r) in attached {
+            let name = &va.metadata.name;
+            let attaching =
+                !confirmed.contains(name) && pending.get(name).is_some_and(|p| p.backoff.is_zero());
+            if !marked.contains(name) && !attaching {
+                add(&r.driver, "actual_state_of_world");
+            }
+        }
+        out
     }
 
     /// `reconciliationLoopFunc` tail (`reconciler.go:122-130`).

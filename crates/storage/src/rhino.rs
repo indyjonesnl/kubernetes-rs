@@ -329,6 +329,32 @@ impl<B: Backend> RhinoStorage<B> {
         Ok(Ok(del_rev))
     }
 
+    /// `GuaranteedUpdate` (`etcd3/store.go`) for a write that names no
+    /// revision: read the current one, write under its guard, and start over
+    /// for as long as writers move the key (the request context ends it).
+    /// `getState` transforms and decodes what it is about to replace on every
+    /// round, so an unreadable value fails the write.
+    async fn guaranteed_write(&self, key: &str, stored: &[u8], lease: i64) -> Result<i64> {
+        loop {
+            let (_rev, kv) = retry_busy(RetryPolicy::default(), || {
+                self.backend.get(key, "", 1, 0, false)
+            })
+            .await
+            .map_err(|e| map_backend_error(key, "update", "check resource", &e))?;
+            let kv = kv.ok_or_else(|| Error::NotFound(key.to_string()))?;
+            crate::noop_candidate(&kv.value, kv.mod_revision)?;
+
+            let (new_rev, _prev_kv, succeeded) = retry_busy(RetryPolicy::default(), || {
+                self.backend.update(key, stored, kv.mod_revision, lease)
+            })
+            .await
+            .map_err(|e| map_backend_error(key, "update", "update resource", &e))?;
+            if succeeded {
+                return Ok(new_rev);
+            }
+        }
+    }
+
     /// Publish a watch event to the bus when one is attached; no-op otherwise.
     fn publish(&self, event: WatchEvent) {
         if let Some(bus) = &self.bus {
@@ -513,56 +539,8 @@ impl<B: Backend + Send + Sync + 'static> Storage for RhinoStorage<B> {
             self.publish(WatchEvent::Modified(key.to_string(), json_with_rv.clone()));
             serde_json::from_str(&json_with_rv).map_err(Error::Serialization)
         } else {
-            // No resourceVersion provided — check key exists, then update
-            // Use the current revision from a get to perform the update
-            let (_rev, existing_kv) = retry_busy(RetryPolicy::default(), || {
-                self.backend.get(key, "", 1, 0, false)
-            })
-            .await
-            .map_err(|e| map_backend_error(key, "update", "check resource", &e))?;
-
-            let existing_kv = existing_kv.ok_or_else(|| Error::NotFound(key.to_string()))?;
-            // `getState` (etcd3/store.go) decodes the object it is about to
-            // replace; an undecodable one fails the update.
-            crate::noop_candidate(&existing_kv.value, existing_kv.mod_revision)?;
-
-            let (new_rev, _prev_kv, succeeded) = retry_busy(RetryPolicy::default(), || {
-                self.backend
-                    .update(key, &stored, existing_kv.mod_revision, lease)
-            })
-            .await
-            .map_err(|e| map_backend_error(key, "update", "update resource", &e))?;
-
-            if !succeeded {
-                // Concurrent modification — retry once by re-reading
-                let (_rev, latest_kv) = retry_busy(RetryPolicy::default(), || {
-                    self.backend.get(key, "", 1, 0, false)
-                })
-                .await
-                .map_err(|e| map_backend_error(key, "update", "re-read resource", &e))?;
-
-                let latest_kv = latest_kv.ok_or_else(|| Error::NotFound(key.to_string()))?;
-                // GuaranteedUpdate re-runs `getState` (transform + decode) on every
-                // retry: the value may have changed since the first read.
-                crate::noop_candidate(&latest_kv.value, latest_kv.mod_revision)?;
-
-                let (new_rev, _prev_kv, succeeded) = retry_busy(RetryPolicy::default(), || {
-                    self.backend
-                        .update(key, &stored, latest_kv.mod_revision, lease)
-                })
-                .await
-                .map_err(|e| map_backend_error(key, "update", "update resource", &e))?;
-
-                if !succeeded {
-                    return Err(Error::Conflict(
-                        "resourceVersion mismatch after retry".to_string(),
-                    ));
-                }
-
-                let json_with_rv = Self::inject_resource_version(&json, new_rev);
-                self.publish(WatchEvent::Modified(key.to_string(), json_with_rv.clone()));
-                return serde_json::from_str(&json_with_rv).map_err(Error::Serialization);
-            }
+            // No resourceVersion provided: write over whatever is stored.
+            let new_rev = self.guaranteed_write(key, &stored, lease).await?;
 
             debug!("Updated resource at key: {}", key);
             self.sizes.update_key(key, json.len(), new_rev);
@@ -576,27 +554,7 @@ impl<B: Backend + Send + Sync + 'static> Storage for RhinoStorage<B> {
         let json = serde_json::to_string(value).map_err(Error::Serialization)?;
         let stored = crate::codec::encode_value(&json);
 
-        // Get current revision to perform update
-        let (_rev, existing_kv) = self
-            .backend
-            .get(key, "", 1, 0, false)
-            .await
-            .map_err(|e| Error::Storage(format!("Failed to check resource: {}", e)))?;
-
-        let existing_kv = existing_kv.ok_or_else(|| Error::NotFound(key.to_string()))?;
-
-        let (new_rev, _prev_kv, succeeded) = retry_busy(RetryPolicy::default(), || {
-            self.backend
-                .update(key, &stored, existing_kv.mod_revision, 0)
-        })
-        .await
-        .map_err(|e| map_backend_error(key, "update", "update resource", &e))?;
-
-        if !succeeded {
-            return Err(Error::Conflict(
-                "resource was modified concurrently".to_string(),
-            ));
-        }
+        let new_rev = self.guaranteed_write(key, &stored, 0).await?;
 
         debug!("Updated resource (raw) at key: {}", key);
         let json_with_rv = Self::inject_resource_version(&json, new_rev);

@@ -228,9 +228,10 @@ pub trait Storage: Send + Sync {
         // CAS-retry read-modify-write: graft status onto the current object and
         // write with its fresh resourceVersion. If a concurrent writer bumped
         // the version between our read and write, `update`'s optimistic
-        // concurrency check fails with Conflict and we re-read onto its value.
-        const MAX_ATTEMPTS: usize = 8;
-        for attempt in 0..MAX_ATTEMPTS {
+        // concurrency check fails with Conflict and we re-read onto its value,
+        // for as long as writers move the key (`GuaranteedUpdate`; only the
+        // request context ends it).
+        loop {
             let mut current: serde_json::Value = self.get(key).await?;
             if let Some(obj) = current.as_object_mut() {
                 match &new_status {
@@ -246,14 +247,10 @@ pub trait Storage: Send + Sync {
                 Ok(updated) => {
                     return serde_json::from_value(updated).map_err(Error::Serialization)
                 }
-                Err(Error::Conflict(_)) if attempt + 1 < MAX_ATTEMPTS => continue,
+                Err(Error::Conflict(_)) => continue,
                 Err(e) => return Err(e),
             }
         }
-        Err(Error::Conflict(format!(
-            "update_status: exhausted {} CAS retries for {}",
-            MAX_ATTEMPTS, key
-        )))
     }
 
     /// Compare-and-set status write: graft `value`'s `.status` onto the stored
@@ -1150,9 +1147,8 @@ where
     T: Serialize + DeserializeOwned + Send + Sync,
 {
     use kubernetes_rs_common::patch::{apply_patch_with_schema, PatchSchema, PatchType};
-    const MAX_ATTEMPTS: usize = 8;
-    for attempt in 0..MAX_ATTEMPTS {
-        let mut current: serde_json::Value = storage.get(key).await?;
+    loop {
+        let current: serde_json::Value = storage.get(key).await?;
         if let Some(p) = preconditions {
             p.check(key, &current)?;
         }
@@ -1160,22 +1156,32 @@ where
         // shared strategic-merge applier, so merge-keyed lists union and
         // `$deleteFromPrimitiveList/<key>` removes values, as on a real PATCH.
         let schema = PatchSchema::for_object(&current);
-        current = apply_patch_with_schema(
+        let patched = apply_patch_with_schema(
             &current,
             patch,
             PatchType::StrategicMergePatch,
             schema.as_ref(),
         )
         .map_err(|e| Error::InvalidResource(format!("invalid patch for {key}: {e}")))?;
-        match storage.update::<serde_json::Value>(key, &current).await {
+        let stale = names_other_revision(&current, &patched);
+        match storage.update::<serde_json::Value>(key, &patched).await {
             Ok(updated) => return serde_json::from_value(updated).map_err(Error::Serialization),
-            Err(Error::Conflict(_)) if attempt + 1 < MAX_ATTEMPTS => continue,
+            Err(Error::Conflict(_)) if !stale => continue,
             Err(e) => return Err(e),
         }
     }
-    Err(Error::Conflict(format!(
-        "patch_strategic_merge: exhausted {MAX_ATTEMPTS} CAS retries for {key}"
-    )))
+}
+
+/// Whether `next` names a resourceVersion other than the one `current` was read
+/// at. A conflict on such a write is the writer's own, which `Store.Update`
+/// returns from `tryUpdate` (`registry/generic/registry/store.go`), and not a
+/// lost race `GuaranteedUpdate` retries.
+pub(crate) fn names_other_revision(current: &serde_json::Value, next: &serde_json::Value) -> bool {
+    const RV: &str = "/metadata/resourceVersion";
+    next.pointer(RV)
+        .and_then(serde_json::Value::as_str)
+        .filter(|rv| !rv.is_empty())
+        .is_some_and(|rv| current.pointer(RV).and_then(serde_json::Value::as_str) != Some(rv))
 }
 
 /// Body of the default [`Storage::apply`]: the api-server's server-side apply
@@ -1207,8 +1213,7 @@ where
     use kubernetes_rs_common::fieldmanager::apply::retain_live_system_metadata;
     use kubernetes_rs_common::fieldmanager::versionconverter::UpdateFailure;
     use kubernetes_rs_common::fieldmanager::{FieldManager, ResetFields};
-    const MAX_ATTEMPTS: usize = 8;
-    for attempt in 0..MAX_ATTEMPTS {
+    loop {
         let current: Option<serde_json::Value> = match storage.get(key).await {
             Ok(v) => Some(v),
             Err(Error::NotFound(_)) => None,
@@ -1243,15 +1248,10 @@ where
         };
         match written {
             Ok(v) => return serde_json::from_value(v).map_err(Error::Serialization),
-            Err(Error::Conflict(_) | Error::AlreadyExists(_)) if attempt + 1 < MAX_ATTEMPTS => {
-                continue
-            }
+            Err(Error::Conflict(_) | Error::AlreadyExists(_)) => continue,
             Err(e) => return Err(e),
         }
     }
-    Err(Error::Conflict(format!(
-        "apply: exhausted {MAX_ATTEMPTS} CAS retries for {key}"
-    )))
 }
 
 /// Body of the default [`Storage::patch_status_strategic_merge`]: re-read the
@@ -1281,11 +1281,10 @@ where
     T: Serialize + DeserializeOwned + Send + Sync,
 {
     use kubernetes_rs_common::patch::{apply_patch_with_schema, PatchSchema, PatchType};
-    const MAX_ATTEMPTS: usize = 8;
     let typed_schema = serde_json::to_value(full)
         .ok()
         .and_then(|v| PatchSchema::for_object(&v));
-    for attempt in 0..MAX_ATTEMPTS {
+    loop {
         let current: serde_json::Value = storage.get(key).await?;
         let schema = typed_schema
             .clone()
@@ -1312,15 +1311,13 @@ where
                 }
             }
         }
+        let stale = names_other_revision(&current, &next);
         match storage.update::<serde_json::Value>(key, &next).await {
             Ok(updated) => return serde_json::from_value(updated).map_err(Error::Serialization),
-            Err(Error::Conflict(_)) if attempt + 1 < MAX_ATTEMPTS => continue,
+            Err(Error::Conflict(_)) if !stale => continue,
             Err(e) => return Err(e),
         }
     }
-    Err(Error::Conflict(format!(
-        "patch_status_strategic_merge: exhausted {MAX_ATTEMPTS} CAS retries for {key}"
-    )))
 }
 
 /// Body of the default [`Storage::update_status_cas`]: validate the caller's
@@ -2409,8 +2406,7 @@ impl Storage for StorageBackend {
                 _ => {
                     let incoming = serde_json::to_value(value).map_err(Error::Serialization)?;
                     let new_status = incoming.get("status").cloned();
-                    const MAX_ATTEMPTS: usize = 8;
-                    for attempt in 0..MAX_ATTEMPTS {
+                    loop {
                         let mut current: serde_json::Value = Storage::get(self, key).await?;
                         if let Some(obj) = current.as_object_mut() {
                             match &new_status {
@@ -2427,14 +2423,10 @@ impl Storage for StorageBackend {
                                 return serde_json::from_value(updated)
                                     .map_err(Error::Serialization)
                             }
-                            Err(Error::Conflict(_)) if attempt + 1 < MAX_ATTEMPTS => continue,
+                            Err(Error::Conflict(_)) => continue,
                             Err(e) => return Err(e),
                         }
                     }
-                    Err(Error::Conflict(format!(
-                        "update_status: exhausted {} CAS retries for {}",
-                        MAX_ATTEMPTS, key
-                    )))
                 }
             }
         })

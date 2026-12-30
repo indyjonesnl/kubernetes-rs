@@ -15,9 +15,6 @@ use serde_json::Value;
 
 use crate::{Preconditions, Storage};
 
-/// Attempts of the `GuaranteedUpdate` loop before giving up on a busy object.
-const MAX_ATTEMPTS: usize = 8;
-
 /// The resource segment of `/registry/{resource}/...`.
 fn resource_of(key: &str) -> &str {
     key.trim_start_matches('/').split('/').nth(1).unwrap_or("")
@@ -129,7 +126,7 @@ pub(crate) async fn delete<S: Storage + ?Sized>(
     policy: Option<DeletionPropagation>,
 ) -> Result<()> {
     let resource = resource_of(key);
-    for _ in 0..MAX_ATTEMPTS {
+    loop {
         let mut obj: Value = storage.get(key).await?;
         preconditions.check(key, &obj)?;
         let mut meta = object_meta(key, &obj)?;
@@ -222,9 +219,6 @@ pub(crate) async fn delete<S: Storage + ?Sized>(
             other => other,
         };
     }
-    Err(Error::Conflict(format!(
-        "delete: exhausted {MAX_ATTEMPTS} CAS retries for {key}"
-    )))
 }
 
 /// The removal that follows an update: a resourceVersion precondition now
@@ -275,7 +269,7 @@ pub(crate) async fn patch<S: Storage + ?Sized>(
         ));
     }
     let want_uid = str_at(patch, "/metadata/uid").map(str::to_string);
-    for _ in 0..MAX_ATTEMPTS {
+    loop {
         let current: Value = storage.get(key).await?;
         if let Some(uid) = &want_uid {
             Preconditions::new_uid(uid.clone()).check(key, &current)?;
@@ -284,25 +278,24 @@ pub(crate) async fn patch<S: Storage + ?Sized>(
         let patched = apply_patch_with_schema(&current, patch, patch_type.clone(), schema.as_ref())
             .map_err(|e| Error::InvalidResource(format!("invalid patch for {key}: {e}")))?;
         let old = object_meta(key, &current)?;
-        let result =
-            if should_delete_during_update(key, &object_meta(key, &patched)?, &old, &patched) {
-                let guard = Preconditions {
-                    uid: (!old.uid.is_empty()).then(|| old.uid.clone()),
-                    resource_version: old.resource_version.clone(),
-                };
-                match storage.delete_with_preconditions(key, &guard).await {
-                    Ok(()) | Err(Error::NotFound(_)) => Ok(patched),
-                    Err(e) => Err(e),
-                }
-            } else {
-                storage.update::<Value>(key, &patched).await
+        let stale = crate::names_other_revision(&current, &patched);
+        let result = if !stale
+            && should_delete_during_update(key, &object_meta(key, &patched)?, &old, &patched)
+        {
+            let guard = Preconditions {
+                uid: (!old.uid.is_empty()).then(|| old.uid.clone()),
+                resource_version: old.resource_version.clone(),
             };
+            match storage.delete_with_preconditions(key, &guard).await {
+                Ok(()) | Err(Error::NotFound(_)) => Ok(patched),
+                Err(e) => Err(e),
+            }
+        } else {
+            storage.update::<Value>(key, &patched).await
+        };
         match result {
-            Err(Error::Conflict(_)) => continue,
+            Err(Error::Conflict(_)) if !stale => continue,
             other => return other,
         }
     }
-    Err(Error::Conflict(format!(
-        "patch: exhausted {MAX_ATTEMPTS} CAS retries for {key}"
-    )))
 }
